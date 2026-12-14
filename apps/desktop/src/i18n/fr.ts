@@ -547,6 +547,7 @@ export const frOverrides = {
       speechFailed: p => `Impossible de lire les réponses : ${p} a échoué. Les réponses restent dans le chat ; vérifiez Réglages > Voix.`,
       speechKeyRejected: p => `Impossible de lire les réponses : ${p} a refusé la clé. Corrigez-la dans Réglages > Voix.`,
       speechProviderUnknown: 'le fournisseur vocal',
+      speechUnavailable: 'Impossible de lire les réponses : aucune voix n\'est configurée pour cet agent. Les réponses restent dans le chat.',
       recordingFailed: "Échec de l'enregistrement vocal",
       sayStopToEnd: phrase => `Dites « ${phrase} » pour terminer la conversation vocale.`,
       transcriptionFailed: 'Échec de la transcription vocale',
@@ -682,6 +683,7 @@ export const frOverrides = {
       'composer.focus': 'Mettre le focus sur le compositeur',
       'composer.modelPicker': 'Ouvrir le sélecteur de modèle',
       'composer.voice': 'Démarrer / arrêter la conversation vocale',
+      'composer.dictate': 'Démarrer / arrêter la dictée',
       'composer.reasoningUp': 'Augmenter le niveau de raisonnement',
       'composer.reasoningDown': 'Réduire le niveau de raisonnement',
       'view.toggleSidebar': 'Basculer la barre latérale des sessions',
@@ -1263,6 +1265,11 @@ export const frOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Appeler directement les fournisseurs vocaux',
+      'stt.streaming': 'Transcription en direct',
+      'stt.openai.streamingModel': 'Modèle de transcription en direct OpenAI',
+      'stt.xai.model': 'Modèle STT xAI',
+      'stt.deepinfra.model': 'Modèle STT DeepInfra',
       model: 'Modèle par défaut',
       modelContextLength: 'Fenêtre de contexte du modèle principal (forçage)',
       fallbackProviders: 'Modèles de secours',
@@ -1326,7 +1333,7 @@ export const frOverrides = {
         conciseResponses: 'Réponses parlées courtes',
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
-        voiceChatMode: 'Mode de conversation vocale',
+        voiceChatMode: 'Type d’appel',
         gptLive: {
           voice: 'Voix GPT-Live',
           instructions: 'Personnalité GPT-Live'
@@ -1460,6 +1467,10 @@ export const frOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Quand cette app est connectée à une machine distante, elle appelle elle-même les fournisseurs de reconnaissance et de synthèse vocale avec les réglages et la clé de cette machine, au lieu de faire transiter l’audio par elle. Désactivé : tout l’audio passe par la machine.',
+      'stt.streaming':
+        'Affiche le texte pendant que vous parlez (OpenAI, xAI, ElevenLabs). En cas d’échec, l’enregistrement est utilisé.',
       model: 'Utilisé pour les nouvelles conversations sauf si vous choisissez un autre modèle dans le compositeur.',
       modelContextLength:
         'Remplace la fenêtre de contexte détectée du modèle de conversation PRINCIPAL uniquement (en jetons). Laissez 0 pour utiliser la valeur détectée du modèle sélectionné. N’affecte pas les modèles auxiliaires/MoA.',
@@ -1527,7 +1538,7 @@ export const frOverrides = {
         conciseResponses: 'Demande quelques phrases courtes et faciles à dire (sans tableaux ni blocs de code) quand la réponse sera lue à voix haute. Désactivez pour traiter la dictée comme une saisie au clavier.',
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
-          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel.',
+          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel.',
         gptLive: {
           voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
           instructions:
@@ -1709,6 +1720,9 @@ export const frOverrides = {
         "Taille maximale d'un fichier local que Desktop chargera pour les aperçus et les pièces jointes image, en Mo. La valeur par défaut est 16. Les pièces jointes distantes non-image utilisent une limite distincte de 256 Mo. Une valeur très élevée charge le fichier entier en mémoire et peut figer ou planter l'application.",
       attachmentSizeUnit: 'Mo',
       attachmentSizeLabel: 'Taille maximale de chargement des aperçus / images en mégaoctets',
+      voiceShortcutHintTitle: 'Raccourci d’enregistrement vocal',
+      voiceShortcutHintDesc:
+        'Définissez le raccourci d’enregistrement vocal dans Réglages → Raccourcis clavier (« Démarrer / arrêter la conversation vocale »). La valeur de configuration voice.record_key ne s’applique qu’à la CLI et à la TUI.',
       desktopReadAloudTitle: 'Lire les réponses à haute voix dans cette app',
       desktopReadAloudDesc:
         "Lit chaque réponse terminée dans Desktop. Même interrupteur que celui du compositeur ; il s'applique à toutes les fenêtres ouvertes, et le désactiver coupe une réponse en pleine phrase. « Lire les réponses à haute voix » ci-dessous concerne la messagerie et la CLI.",
@@ -1816,6 +1830,10 @@ export const frOverrides = {
         'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
       updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
+      updateUpToDate: 'À jour',
+      updateAvailableShort: 'Mise à jour disponible',
+      updateAllNothing: 'Toutes les instances sont à jour.',
+      updateAllUnknown: 'Vérification impossible, laissée telle quelle',
       kindLocal: 'Locale',
       kindRemote: 'Gateway distante',
       kindCloud: 'Hermes Cloud',
@@ -3919,6 +3937,9 @@ export const frOverrides = {
     noMatch: query => `Aucune session ne correspond à « ${query} ».`,
     results: 'Résultats',
     pinned: 'Épinglées',
+    resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    hidePinnedDetails: 'Masquer le profil et le gateway',
+    showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Fichiers',
@@ -4091,7 +4112,7 @@ export const frOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live : connectez-vous ou ajoutez une clé API OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live : ajoutez une clé API Gemini',
-    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI ou Google, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
+    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI, Google ou ElevenLabs, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
     voiceAccessDescription: 'Les voix en direct utilisent votre abonnement ou votre propre clé API. Avec les deux, l\'abonnement passe en premier et la clé API prend le relais quand le quota vocal du forfait est épuisé.',
     voiceAccessUse: engine => `${engine} utilise`,
     voiceAccessAuto: 'Abonnement d\'abord, puis clé API',
@@ -4099,7 +4120,7 @@ export const frOverrides = {
     voiceAccessApiKeyOnly: vendor => `Clé API ${vendor} uniquement`,
     voiceAccessSignedIn: account => `Connexion ${account} : active`,
     voiceAccessNotSignedIn: account => `Connexion ${account} : non connectée`,
-    voiceAccessNoSubscription: 'Aucun abonnement n\'inclut Gemini Live : il faut une clé API Gemini.',
+    voiceAccessNoSubscription: (engine, vendor) => `${engine} n’a pas d’option de connexion : il fonctionne avec votre clé API ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Clé API ${vendor} : ajoutée`,
     voiceAccessKeyMissing: vendor => `Clé API ${vendor} : non ajoutée`,
     voiceAccessAddKey: 'Ajouter une clé API',
@@ -4328,6 +4349,7 @@ export const frOverrides = {
       criterionLabel: 'Critère',
       pauseGoal: "Mettre l'objectif en pause",
       resumeGoal: "Reprendre l'objectif",
+      continueGoal: turns => `Continuer ${turns} tours de plus`,
       resumeNow: 'Reprendre maintenant',
       clearGoal: "Supprimer l'objectif",
       clearGoalConfirmTitle: "Supprimer l'objectif ?",
@@ -4375,6 +4397,9 @@ export const frOverrides = {
       stopLoopConfirmTitle: 'Arrêter la boucle ?',
       stopLoopConfirmBody: 'Voulez-vous vraiment arrêter cette boucle ?',
       dismissLoop: 'Masquer la boucle',
+      dismissGoal: 'Masquer l’objectif',
+      goalIdleHours: hours => `inactif depuis ${hours} h`,
+      goalIdleDays: days => `inactif depuis ${days} j`,
       loopPromptLabel: 'Consigne',
       loopCadenceLabel: 'Fréquence',
       loopUntilLabel: "Condition d'arrêt",

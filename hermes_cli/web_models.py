@@ -242,6 +242,7 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -306,6 +307,11 @@ class STTLeaseRequest(BaseModel):
 class OAuthSubmitBody(BaseModel):
     session_id: str
     code: str
+
+class OAuthStartBody(BaseModel):
+    # An external CLI's sign-in only: "primary" (the profile's own login, the default), "new" (another
+    # account joining the pool) or a pool row id (sign that account in again).
+    account: Optional[str] = None
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]

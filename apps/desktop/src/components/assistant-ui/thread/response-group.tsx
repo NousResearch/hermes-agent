@@ -59,8 +59,10 @@ interface ResponseRow {
   rows: number[]
   /** A self-improvement review notice (SystemMessage's `review:` row). */
   review?: boolean
-  /** A prompt's voice turn id: the turn its spoken lines (`VoiceSpokenLines`) belong to. */
+  /** A prompt's voice turn id: the turn its spoken lines (`VoiceSpokenLines`) belong to. A
+   *  voice-aside row's is its turn's, with `voiceAsides` counting it among that turn's asides. */
   voiceTurn?: string
+  voiceAsides?: number
 }
 
 interface ResponseSection {
@@ -75,6 +77,7 @@ interface ResponseSection {
   /** A run of self-improvement review notices. */
   review?: boolean
   voiceTurn?: string
+  voiceAsides?: number
 }
 
 type ThreadMessages = readonly (GroupMessage & { id: string })[]
@@ -91,6 +94,37 @@ function messageById(messages: ThreadMessages, id: string) {
   }
 
   return index.get(id)
+}
+
+const isVoiceAside = (message: GroupMessage) => message.role === 'user' && message.metadata?.custom?.voiceAside === true
+
+/**
+ * The voice turn a user row's spoken lines belong to: a prompt's own, or, for a voice-aside row
+ * (words said to Voice Chat while a turn worked), the turn it was said into and how many of its
+ * asides this one makes it (`VoiceSpokenLine.asides`). Walks back only from an aside row.
+ */
+function voiceSlot(messages: ThreadMessages, message: ThreadMessages[number]) {
+  if (!isVoiceAside(message)) {
+    return { voiceTurn: voiceTurnId(message.id, message.metadata?.custom?.submissionId) }
+  }
+
+  let asides = 0
+
+  for (let index = messages.indexOf(message); index >= 0; index -= 1) {
+    const row = messages[index]!
+
+    if (row.role !== 'user') {
+      continue
+    }
+
+    if (!isVoiceAside(row)) {
+      return { voiceAsides: asides, voiceTurn: voiceTurnId(row.id, row.metadata?.custom?.submissionId) }
+    }
+
+    asides += 1
+  }
+
+  return {}
 }
 
 const sameIds = (a: readonly string[], b: readonly string[]) =>
@@ -125,7 +159,7 @@ export const ResponseMessages = memo(
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
-                  ...(message.role === 'user' && { voiceTurn: voiceTurnId(id, message.metadata?.custom?.submissionId) })
+                  ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
                 }
               ]
             : []
@@ -158,6 +192,7 @@ export const ResponseMessages = memo(
                 response,
                 promptId,
                 review: row.review,
+                voiceAsides: row.voiceAsides,
                 voiceTurn: row.voiceTurn
               }
 
@@ -176,12 +211,16 @@ export const ResponseMessages = memo(
       return result
     }, [signature])
 
-    // Voice Chat's spoken lines (not its answer) sit under the prompt they followed, and the ones
-    // said after the answer close the turn.
+    // Voice Chat's spoken lines (not its answer) sit under the prompt (or the voice aside) they
+    // followed, and the ones said after the answer close the turn.
     const voiceTurnOf = (section: ResponseSection) =>
       section.voiceTurn && chatId ? voiceTurnKey(chatId, section.voiceTurn) : null
 
-    const voiceTurns = sections.flatMap(section => voiceTurnOf(section) ?? [])
+    const voiceTurns = sections.flatMap(section => {
+      const turn = voiceTurnOf(section)
+
+      return turn ? [{ asides: section.voiceAsides, turn }] : []
+    })
 
     return [
       ...sections.map(section =>
@@ -198,11 +237,15 @@ export const ResponseMessages = memo(
         ) : (
           <Fragment key={section.key}>
             <ThreadPrimitive.Unstable_MessageById components={components} messageId={section.ids[0]!} />
-            {voiceTurnOf(section) && <VoiceSpokenLines placement="work" turnId={voiceTurnOf(section)!} />}
+            {voiceTurnOf(section) && (
+              <VoiceSpokenLines asides={section.voiceAsides} placement="work" turnId={voiceTurnOf(section)!} />
+            )}
           </Fragment>
         )
       ),
-      ...voiceTurns.map(turn => <VoiceSpokenLines key={`voice-after:${turn}`} placement="after" turnId={turn} />)
+      ...voiceTurns.map(({ asides, turn }) => (
+        <VoiceSpokenLines asides={asides} key={`voice-after:${turn}:${asides ?? 0}`} placement="after" turnId={turn} />
+      ))
     ]
   },
   (previous, next) => previous.components === next.components && sameIds(previous.ids, next.ids)

@@ -471,7 +471,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
   })
 
   it.each([
-    ['conversation', 'Client Direct', { readAloud: false, shortcut: true }],
+    ['conversation', 'Call Voice Providers Directly', { readAloud: false, shortcut: true }],
     ['transcription', 'Speech To Text', { readAloud: false, shortcut: false }],
     ['speech', 'Read Responses Aloud', { readAloud: true, shortcut: false }]
   ] as const)(

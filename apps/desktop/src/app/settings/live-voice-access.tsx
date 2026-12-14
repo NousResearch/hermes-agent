@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { ProfileScope } from '@/api/client'
+import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
@@ -21,6 +22,7 @@ import { requestRoute } from '@/store/recovery-requests'
 import { signInForLiveEngine } from '@/store/voice-live'
 
 import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { useVoiceKindsCopy } from './voice-kinds-copy'
 
 /** Which credential the next call on an engine uses, from what the profile holds and the
  *  preference being edited (the saved status lags the draft by the autosave). */
@@ -52,14 +54,28 @@ interface LiveVoiceAccessProps {
   profile?: string
 }
 
+/** What the call button starts right now, from the backend's resolved mode (Auto already picked). */
+export function callButtonSummary(
+  status: VoiceLiveStatus,
+  kinds: ReturnType<typeof useVoiceKindsCopy>,
+  engineName: (mode: LiveEngineMode) => string
+): string {
+  if (status.mode === 'chained') {
+    return kinds.callChat
+  }
+
+  return status.available ? kinds.callLive(engineName(status.mode)) : kinds.callNotReady(engineName(status.mode))
+}
+
 /**
- * Under the voice engine picker: for each live engine, which subscription sign-in and API key
+ * Under the voice engine picker: what the call button starts now, then for each live engine, which subscription sign-in and API key
  * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
  * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
  */
 export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
   const { t } = useI18n()
   const c = t.composer
+  const kinds = useVoiceKindsCopy()
   const scope = useSettingsRequestScope(profile)
   const [status, setStatus] = useState<null | VoiceLiveStatus>(null)
   // Only the newest read may land: one begun before a sign-in must not undo its "connected".
@@ -100,6 +116,12 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
 
   return (
     <div className="grid gap-2 pt-2" data-testid="live-voice-access">
+      <p className="text-sm font-medium" data-testid="voice-call-summary">
+        {callButtonSummary(status, kinds, mode => engineShortName(c, mode))}
+      </p>
+      {engines.some(mode => status.engines[mode]?.available) ? null : (
+        <p className="text-muted-foreground text-xs">{kinds.howToLive}</p>
+      )}
       <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
       {engines.map(mode => (
         <EngineAccessRow
@@ -109,6 +131,7 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
           keysEditable={keysEditable}
           mode={mode}
           onAuthChange={onAuthChange}
+          ready={status.engines[mode]?.available === true}
           scope={scope}
         />
       ))}
@@ -122,12 +145,25 @@ interface EngineAccessRowProps {
   keysEditable: boolean
   mode: LiveEngineMode
   onAuthChange: (key: string, value: LiveAuthMode) => void
+  ready: boolean
   scope?: ProfileScope
 }
 
-function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, scope }: EngineAccessRowProps) {
+/** What a live engine that is not ready still needs: its subscription sign-in or its API key. */
+function EngineNeeds({ account, vendor }: { account?: string; vendor: string }) {
+  const kinds = useVoiceKindsCopy()
+
+  return (
+    <span className="text-muted-foreground text-xs" data-testid="voice-engine-needs">
+      {account ? kinds.needsSignInOrKey(account, vendor) : kinds.needsKey(vendor)}
+    </span>
+  )
+}
+
+function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, ready, scope }: EngineAccessRowProps) {
   const { t } = useI18n()
   const c = t.composer
+  const kinds = useVoiceKindsCopy()
   const signIn = LIVE_ENGINE_SIGN_IN[mode]
   const vendor = KEY_NAME[mode]
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
@@ -142,7 +178,10 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, scop
   return (
     <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
       <div className="flex items-center justify-between gap-2">
-        <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>
+          <StatusLabel tone={ready ? 'ok' : 'neutral'}>{ready ? kinds.ready : kinds.notReady}</StatusLabel>
+        </span>
         {signIn ? (
           <Select onValueChange={value => onAuthChange(signIn.authKey, value as LiveAuthMode)} value={auth}>
             <SelectTrigger
@@ -161,13 +200,14 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, scop
           </Select>
         ) : null}
       </div>
+      {ready ? null : <EngineNeeds account={signIn?.account} vendor={vendor} />}
       <div className="flex items-center justify-between gap-2">
         <span className="text-muted-foreground">
           {signIn
             ? held.subscription
               ? c.voiceAccessSignedIn(signIn.account)
               : c.voiceAccessNotSignedIn(signIn.account)
-            : c.voiceAccessNoSubscription}
+            : c.voiceAccessNoSubscription(engineShortName(c, mode), vendor)}
         </span>
         {signIn && !held.subscription ? (
           <Button onClick={() => signInForLiveEngine(signIn.provider, scope)} size="sm" variant="outline">

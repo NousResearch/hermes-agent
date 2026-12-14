@@ -62,7 +62,7 @@ export const zhGatewayHost: GatewayHostTranslations = {
     title: '在此电脑上执行',
     description:
       '允许这个运行在另一台机器上的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。每个智能体有各自的设置。Hermes 的命令审批仍然适用。',
-    modes: { off: '关闭', ask: '每次询问', always: '始终允许' },
+    overviewDescription: '在这台电脑上运行命令、编辑文件和使用应用',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',

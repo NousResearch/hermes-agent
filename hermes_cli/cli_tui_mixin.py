@@ -778,7 +778,10 @@ class CLITuiMixin:
 
     def _tui_placeholder_text(self):
         if self._voice_recording:  # live STT partial text (stt.streaming) replaces the hint
-            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=self._voice_record_key_label())
+            key = self._voice_record_key_label()
+            if self._voice_live_listening():  # ty: ignore[missing-attribute]  # HermesCLI status-bar mixin
+                return self._voice_live_text or t("cli.voice.realtime.record_key_hint", shortcut=key)
+            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=key)
         if self._voice_processing:
             return self._voice_live_text or t("cli.tui.placeholder_transcribing")
         if self._sudo_state:

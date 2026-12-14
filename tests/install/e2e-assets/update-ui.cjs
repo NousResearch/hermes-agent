@@ -149,7 +149,9 @@ async function assertStagedBranch(page, expectedSha, log, { repoDir, gitExe } = 
   }
 }
 
-const UPDATE_ACTION = { name: /(?:update now|restart to update)/i }
+// Classic About and older shells say "Update now"; the redesigned About & Updates gives the
+// This device row a plain "Update" (its header's "Update all" and "Check for updates" must not match).
+const UPDATE_ACTION = { name: /(?:update now|restart to update)|^\s*update\s*$/i }
 
 // v1.0.0's rail row (data-slot="global-nav-update") reads "Restart to update" too but only opens
 // the "New update available" dialog. Prefer that dialog's own action, then About's action in the

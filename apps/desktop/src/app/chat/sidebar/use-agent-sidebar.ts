@@ -338,6 +338,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),
+    markArchived: !showArchived,
     pinnedIds,
     pinPending: pinWrites.pending,
     onResumeSession: (id: string, row?: SessionInfo) => {

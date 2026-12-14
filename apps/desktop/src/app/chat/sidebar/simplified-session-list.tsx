@@ -184,11 +184,15 @@ function SessionFoldBar({
   onCollapse: () => void
 }) {
   const { t } = useI18n()
+  // An expanded list whose older chats are still behind the fold pages and steps together:
+  // Load more must not wait for Show more to reveal every loaded chat first (HADESK-837).
+  const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore
 
   return (
     <div
       className="portal-session-more-row"
       data-expanded={fold.isExpanded ? 'true' : undefined}
+      data-paged={paged ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
       {fold.hiddenCount > 0 ? (
@@ -197,7 +201,9 @@ function SessionFoldBar({
           className="portal-session-more"
           onClick={cap.onShowMore ?? cap.onToggle}
         >
-          {t.simplifiedAgents.showMoreChats}
+          {/* A floor when the backend still holds older chats: the count says how many the list
+              already folds, not how many exist, and the plus keeps that honest. */}
+          {`${t.simplifiedAgents.showMoreChats} (${fold.hiddenCount}${cap.loadMore ? '+' : ''})`}
         </RowButton>
       ) : (
         cap.loadMore && (
@@ -211,6 +217,17 @@ function SessionFoldBar({
             {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
           </RowButton>
         )
+      )}
+      {fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && (
+        <RowButton
+          aria-busy={cap.loadMore.loading || undefined}
+          className="portal-session-more portal-session-load"
+          data-load-more=""
+          disabled={cap.loadMore.loading}
+          onClick={cap.loadMore.onLoad}
+        >
+          {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+        </RowButton>
       )}
       {fold.collapsible && (
         <RowButton
@@ -235,11 +252,16 @@ interface SimplifiedSessionListProps {
   branchTags?: PortalWorktreeTags
   cap?: SessionListCap
   searching?: boolean
+  /** Outside the Archived view, an archived chat a search found is tagged and stepped back
+   *  (HADESK-792). The Archived view leaves it unset: every row there is archived. */
+  markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
+  /** With `showAgent`: false leaves only the age, giving the title the rest of the row. */
+  agentDetails?: boolean
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -403,6 +425,31 @@ function sessionRowAccessibleName(
     .join(', ')
 }
 
+/** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
+ *  visible "Archived", and the row attribute that steps its title back. */
+function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
+  const label = mark && row.archived ? t.sidebar.filter.archived : undefined
+
+  return {
+    attr: label ? ('true' as const) : undefined,
+    label,
+    spoken: (name: string) => (label ? `${name}, ${label}` : name)
+  }
+}
+
+/** Visual twin of the accessible name's "Archived", worn like the worktree branch chip. */
+function ArchivedRowTag({ label }: { label?: string }) {
+  if (!label) {
+    return null
+  }
+
+  return (
+    <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag">
+      {label}
+    </span>
+  )
+}
+
 /** The faint corner arrow before a nested branch's title (HADESK-585). Decorative: the row's
  *  accessible name already says "branch of <parent>", and a non-branch row renders nothing. */
 function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
@@ -436,6 +483,7 @@ interface SessionRowTrailingMetaProps {
   row: SessionInfo
   showAgent?: boolean
   agentLabel?: (row: SessionInfo) => null | string
+  agentDetails?: boolean
 }
 
 function SessionSourceBadge({ source }: { source: string }) {
@@ -467,6 +515,7 @@ function SessionSourceBadge({ source }: { source: string }) {
 
 function SessionRowTrailingMeta({
   activeSubagents,
+  agentDetails = true,
   agentLabel,
   dotState,
   mode,
@@ -480,7 +529,8 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const profile =
+    showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
@@ -664,7 +714,9 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const archived = archivedRowMark(row, props.markArchived, t)
+  const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = archived.spoken(spokenName)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -729,6 +781,7 @@ function StoredSessionRow({
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
       onClick={event =>
         activateSessionRow({
@@ -842,11 +895,13 @@ function StoredSessionRow({
           </span>
         </Tip>
       )}
+      <ArchivedRowTag label={archived.label} />
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
+        agentDetails={props.agentDetails}
         agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}

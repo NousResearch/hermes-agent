@@ -406,6 +406,8 @@ export interface UnspokenTurnSpeech {
 
 export interface UnspokenBubble {
   id: string
+  /** When its message began (`ChatMessage.timestamp`, seconds), when the chat knows. */
+  startedAt?: number
   text: string
   /** How many of those rows come before this bubble: a bubble after the last one answers it. */
   correction: number
@@ -475,7 +477,12 @@ export function collectUnspokenTurnSpeech(
     const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
     if (text) {
-      speech.bubbles.push({ correction: corrections, id: message.id, text })
+      speech.bubbles.push({
+        correction: corrections,
+        id: message.id,
+        ...(message.timestamp !== undefined && { startedAt: message.timestamp }),
+        text
+      })
     }
   }
 

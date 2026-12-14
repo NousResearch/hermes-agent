@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // A live engine's own spoken words (its "On it" around a task, small talk it answers itself) go to
-// the chat's captions only; Hermes' answer it reads out is already in the chat and is not repeated,
-// and none of it is ever submitted, steered or given to a model.
+// the chat's captions only; Hermes' answer it reads out (the transport marks that speech `relayed`)
+// is already in the chat and is not repeated, and none of it is ever submitted, steered or given
+// to a model.
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +11,8 @@ import type { LiveTranscriptFragment, VoiceLiveHandlers } from '@/lib/voice-live
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
 const transport = vi.hoisted(() => ({
+  /** The transport's window: every fragment as it arrives (empty unless a test fills it). */
+  context: [] as LiveTranscriptFragment[],
   handlers: [] as VoiceLiveHandlers[],
   sessions: [] as { speak: ReturnType<typeof vi.fn> }[]
 }))
@@ -30,7 +33,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       speak = vi.fn()
       think = vi.fn()
       wrapUp = vi.fn()
-      contextWindow = () => []
+      contextWindow = () => transport.context
 
       constructor(handlers: VoiceLiveHandlers) {
         transport.handlers.push(handlers)
@@ -42,9 +45,27 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   }
 })
 
-const said = (text: string): LiveTranscriptFragment => ({ endMs: 0, speaker: 'assistant', startMs: 0, text })
+const said = (text: string, extra: Partial<LiveTranscriptFragment> = {}): LiveTranscriptFragment => ({
+  endMs: 0,
+  speaker: 'assistant',
+  startMs: 0,
+  text,
+  ...extra
+})
+
+/** What the voice says reading out text it was handed (Hermes' answer). */
+const relayed = (text: string) => said(text, { relayed: true })
+
+const heard = (text: string, utterance: number, startMs: number): LiveTranscriptFragment => ({
+  endMs: startMs + 400,
+  speaker: 'user',
+  startMs,
+  text,
+  utterance
+})
 
 beforeEach(() => {
+  transport.context = []
   transport.handlers.length = 0
   transport.sessions.length = 0
   vi.useFakeTimers()
@@ -127,8 +148,8 @@ describe('live voice spoken lines', () => {
 
     act(() => {
       handlers.onSpeakingChange?.(true)
-      handlers.onTranscript?.(said('Rome is warmer today at 24 degrees. '))
-      handlers.onTranscript?.(said('Lisbon is at 22.'))
+      handlers.onTranscript?.(relayed('Rome is warmer today at 24 degrees. '))
+      handlers.onTranscript?.(relayed('Lisbon is at 22.'))
       handlers.onSpeakingChange?.(false)
     })
     await wait(2_000)
@@ -194,7 +215,7 @@ describe('live voice spoken lines', () => {
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
     act(() => {
       handlers.onSpeakingChange?.(true)
-      handlers.onTranscript?.(said('Rome is warmer today at 24 degrees. Lisbon is at 22.'))
+      handlers.onTranscript?.(relayed('Rome is warmer today at 24 degrees. Lisbon is at 22.'))
       handlers.onSpeakingChange?.(false)
     })
     await wait(3_000)
@@ -217,7 +238,7 @@ describe('live voice spoken lines', () => {
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
 
     // It reads the answer (already in the chat), then the user asks how far along it is.
-    act(() => handlers.onTranscript?.(said(ANSWER)))
+    act(() => handlers.onTranscript?.(relayed(ANSWER)))
     await wait(2_000)
     act(() => {
       handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'What have you found so far?' })
@@ -248,4 +269,246 @@ describe('live voice spoken lines', () => {
 
     expect(show.mock.calls).toEqual([['Still on it, looking through the project now.']])
   })
+
+  it("the voice's reworded reading of Hermes' answer is never a caption next to that answer", async () => {
+    const show = vi.fn()
+    const { handlers, hook, session, turn, wait } = await liveCall(() => show)
+    const answer = 'It is done. Sunday looks better: sunny and about 55 degrees.'
+
+    act(() => {
+      handlers.onTranscript?.(said("Sure, I'll check the weather and the trails."))
+      handlers.onDelegation('d1', REQUEST)
+    })
+    hook.rerender({ busy: true })
+    await wait(2_000)
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: answer }], corrections: 0, id: 'a1', pending: false, text: answer }
+    hook.rerender({ busy: false })
+    await wait(4_000)
+    expect(session.speak).toHaveBeenCalledWith('d1', answer)
+
+    // GPT-Live paraphrases what it was handed: few of its word pairs are the answer's.
+    act(() => {
+      handlers.onTranscript?.(relayed("That's done. Sunday looks a little better, "))
+      handlers.onTranscript?.(relayed('sunny and around 55.'))
+    })
+    await wait(3_000)
+
+    expect(show.mock.calls).toEqual([["Sure, I'll check the weather and the trails."]])
+  })
+
+  it('one caption per thing said: the other speaker overlapping never splits a line, a stray mark is none', async () => {
+    const show = vi.fn()
+    const { handlers, wait } = await liveCall(() => show)
+
+    // The user's last word arrives after the voice began answering: both lines stay whole.
+    act(() => {
+      handlers.onTranscript?.(heard('How far along ', 1, 0))
+      handlers.onTranscript?.(heard('are', 1, 500))
+      handlers.onTranscript?.(said("I'm still ", { startMs: 1_600 }))
+      handlers.onTranscript?.(heard(' you?', 1, 900))
+      handlers.onTranscript?.(said('on it.', { startMs: 1_900 }))
+    })
+    await wait(2_000)
+    act(() => handlers.onTranscript?.(heard('.', 1, 1_000)))
+    await wait(20_000)
+
+    expect(show.mock.calls).toEqual([
+      ['How far along are you?', 'user'],
+      ["I'm still on it."]
+    ])
+  })
+
+  it("a backchannel while the user is still talking is no caption, and their words stay one row", async () => {
+    const show = vi.fn()
+    const { handlers, wait } = await liveCall(() => show)
+
+    act(() => {
+      handlers.onTranscript?.(heard('Perfect, ', 2, 10_000))
+      handlers.onTranscript?.(said('Mm-hmm.', { startMs: 10_700 }))
+      handlers.onTranscript?.(heard('Sunday it is. ', 2, 11_000))
+    })
+    await wait(1_000)
+    act(() => {
+      handlers.onTranscript?.(said('Sounds great!', { startMs: 12_000 }))
+      handlers.onTranscript?.(heard('Thanks!', 2, 12_300))
+    })
+    await wait(1_500)
+    act(() => handlers.onTranscript?.(said("You're welcome, enjoy the hike!", { startMs: 14_500 })))
+    await wait(20_000)
+
+    expect(show.mock.calls).toEqual([
+      ['Perfect, Sunday it is. Thanks!', 'user'],
+      ["You're welcome, enjoy the hike!"]
+    ])
+  })
 })
+
+describe('Words filed as "You said" are the voice\'s', () => {
+  it('live repro: an exchange the captions filed never opens the next request', async () => {
+    const lines: string[] = []
+    const { handlers, onSubmit, wait } = await liveCall(() => text => lines.push(text))
+    // GPT-Live's transcript: no question mark, and an answer too short to read as a full sentence.
+    const asked = heard("What's the tallest mountain in Japan", 1, 0)
+    const answer = said('Mount Fuji.', { endMs: 2_000, startMs: 1_500 })
+    const weather = heard('Nice. Can you look up the weather at Mount Fuji right now', 2, 7_000)
+
+    transport.context = [asked, answer]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(answer))
+    await wait(5_000)
+
+    expect(lines).toEqual(["What's the tallest mountain in Japan", 'Mount Fuji.'])
+
+    transport.context = [asked, answer, weather]
+    act(() => handlers.onTranscript?.(weather))
+    act(() => {
+      handlers.onDelegation('d1', [asked, answer, weather])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([
+      'Nice. Can you look up the weather at Mount Fuji right now'
+    ])
+  })
+  it('Greptile: words the voice asked back about stay in the request they open, however long the pause', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard('Book a table', 1, 0)
+    const back = said('Which day?', { endMs: 2_000, startMs: 1_500 })
+    const day = heard('Tomorrow', 2, 8_000)
+
+    transport.context = [asked, back]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(back))
+    await wait(5_000)
+    transport.context = [asked, back, day]
+    act(() => handlers.onTranscript?.(day))
+    act(() => {
+      handlers.onDelegation('d1', [asked, back, day])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Book a table Tomorrow'])
+  })
+  it('Greptile: a greeting the voice answered never opens the next request', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const hi = heard('Hi', 1, 0)
+    const hello = said('Hello!', { endMs: 1_200, startMs: 800 })
+    const ask = heard("Check tomorrow's weather", 2, 7_000)
+
+    transport.context = [hi, hello]
+    act(() => handlers.onTranscript?.(hi))
+    act(() => handlers.onTranscript?.(hello))
+    await wait(5_000)
+    transport.context = [hi, hello, ask]
+    act(() => handlers.onTranscript?.(ask))
+    act(() => {
+      handlers.onDelegation('d1', [hi, hello, ask])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["Check tomorrow's weather"])
+  })
+
+  it('a request the user goes on with right after a "Go on." is never filed, so it stays whole', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const first = heard("Check tomorrow's forecast", 1, 0)
+    const goOn = said('Go on.', { endMs: 1_000, startMs: 600 })
+    const rest = heard('and find three trails', 2, 1_800)
+
+    transport.context = [first, goOn]
+    act(() => handlers.onTranscript?.(first))
+    act(() => handlers.onTranscript?.(goOn))
+    await wait(1_000)
+    transport.context = [first, goOn, rest]
+    act(() => handlers.onTranscript?.(rest))
+    act(() => {
+      handlers.onDelegation('d1', [first, goOn, rest])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["Check tomorrow's forecast and find three trails"])
+  })
+})
+
+// Independent review of #168989 (d0ff3f7c5f4): a filed exchange is the voice's only when it asked
+// nothing but questions or greetings, and a hand-off that still comes for it gets its words back.
+describe('Review: a filed exchange never drops request words', () => {
+  it('R1: a restating ack whose hand-off lands after the caption grace keeps the user words', async () => {
+    const { handlers, onSubmit, session, wait } = await liveCall(() => () => {})
+    ;(session as unknown as { userWordsSettled: () => boolean }).userWordsSettled = () => true
+    const asked = heard("What's the weather in Tokyo", 1, 0)
+    const ack = said('The weather in Tokyo, coming right up.', { endMs: 2_500, startMs: 1_000 })
+
+    transport.context = [asked, ack]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(ack))
+    // The captions file the exchange (the voice went quiet) before the hand-off lands.
+    await wait(5_000)
+    act(() => {
+      handlers.onDelegation('d1', [asked, ack], { request: 'Get the current weather in Tokyo.' })
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["What's the weather in Tokyo"])
+  })
+
+  it('R2: two asks in one breath, the voice answers one: the work is not dropped', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard("What's two plus two, and book a table at Nopa for Friday", 1, 0)
+    const answer = said('Four.', { endMs: 1_800, startMs: 1_200 })
+    const more = heard('And the table', 2, 8_000)
+
+    transport.context = [asked, answer]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(answer))
+    await wait(5_000)
+    transport.context = [asked, answer, more]
+    act(() => handlers.onTranscript?.(more))
+    act(() => {
+      handlers.onDelegation('d1', [asked, answer, more])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([
+      "What's two plus two, and book a table at Nopa for Friday And the table"
+    ])
+  })
+
+  it('R3: a Spanish request the voice acknowledged keeps its words when the hand-off comes late', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard('Busca vuelos a Madrid para el viernes', 1, 0)
+    const ack = said('Claro, vuelos a Madrid el viernes.', { endMs: 2_500, startMs: 1_000 })
+
+    transport.context = [asked, ack]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(ack))
+    // The captions file the exchange (the voice went quiet) before the hand-off lands.
+    await wait(5_000)
+    act(() => {
+      handlers.onDelegation('d1', [asked, ack])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Busca vuelos a Madrid para el viernes'])
+  })
+  it('Greptile: a question that joins two things ("TCP and UDP?") is still one the voice answered', async () => {
+    const { handlers, onSubmit, wait } = await liveCall(() => () => {})
+    const asked = heard("What's the difference between TCP and UDP?", 1, 0)
+    const answer = said('TCP is reliable and ordered; UDP is not.', { endMs: 2_000, startMs: 1_200 })
+    const ask = heard('Look up the weather in Tokyo right now', 2, 8_000)
+
+    transport.context = [asked, answer]
+    act(() => handlers.onTranscript?.(asked))
+    act(() => handlers.onTranscript?.(answer))
+    await wait(5_000)
+    transport.context = [asked, answer, ask]
+    act(() => handlers.onTranscript?.(ask))
+    act(() => {
+      handlers.onDelegation('d1', [asked, answer, ask])
+    })
+    await wait(3_000)
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Look up the weather in Tokyo right now'])
+  })
+})
+

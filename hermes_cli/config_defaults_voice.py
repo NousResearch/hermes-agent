@@ -26,7 +26,7 @@ VOICE_DEFAULTS = {
         #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
         #   api_key      — the OpenAI API key only
         "auth": "auto",
-        "model": "gpt-live-1",
+        "model": "gpt-live-1.1",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
@@ -82,6 +82,10 @@ VOICE_DEFAULTS = {
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
     "max_recording_seconds": 120,
+    # PortAudio device for CLI/TUI voice: an index or a name substring from `/voice devices`;
+    # null = system default. Wake word has its own wake_word.input_device.
+    "input_device": None,
+    "output_device": None,
     "auto_tts": False,
     "auto_tts_mode": "all",  # all (legacy) | voice_only (audio only after voice input)
     # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over

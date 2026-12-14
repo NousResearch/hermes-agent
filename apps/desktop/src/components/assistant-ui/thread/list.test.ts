@@ -14,13 +14,13 @@ import {
   nextTranscriptBackfillBudget,
   resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
-  shouldAnchorBeforePrepend,
   shouldClampTranscriptBudget,
   shouldRePinOnTranscriptReload,
   shouldSnapOnRunStart,
   subscribeToThreadForeground,
   transcriptPaneBudget
 } from './list'
+import { shouldAnchorBeforePrepend } from './prepend-anchor'
 
 afterEach(() => {
   vi.restoreAllMocks()

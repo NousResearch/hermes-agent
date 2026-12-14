@@ -154,7 +154,8 @@ def _try_lazy_install_stt() -> bool:
 # narrow (library names + dlopen phrasing) so legitimate runtime failures like "CUDA
 # out of memory" surface to the user instead of silently running on CPU.
 _CUDA_LIB_ERROR_MARKERS = (
-    "libcublas", "libcudnn", "libcudart", "cannot be loaded", "cannot open shared object",
+    # Lowercase library stems match Linux (libcublas.so.12) and Windows (cublas64_12.dll) names.
+    "cublas", "cudnn", "cudart", "cannot be loaded", "cannot open shared object",
     "no kernel image is available", "CUBLAS_STATUS_NOT_SUPPORTED", "no CUDA-capable device",
     "CUDA driver version is insufficient")
 
@@ -162,6 +163,21 @@ _CUDA_LIB_ERROR_MARKERS = (
 def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     """Heuristic: is this a missing/broken CUDA runtime library (not a legitimate runtime failure)?"""
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
+
+
+# Why CUDA proved unusable in this process (first missing-library failure), or None. Once set,
+# every later model load goes straight to CPU: CUDA is an opportunistic choice, never a retry loop.
+_cuda_unusable: Optional[str] = None
+
+
+def mark_cuda_unusable(exc: BaseException) -> None:
+    """Remember a CUDA library failure for the process; log it once."""
+    global _cuda_unusable
+    if _cuda_unusable is not None:
+        return
+    _cuda_unusable = str(exc)
+    logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
+                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
 
 
 def _sysctl_value(name: str) -> str:
@@ -249,13 +265,14 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
         logger.info("Apple Silicon/Rosetta detected — loading faster-whisper on CPU "
                     "(int8) to avoid native device autodetection crashes")
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
+    if device != "cpu" and _cuda_unusable is not None:
+        return _create_whisper_model(model_name, device="cpu", compute_type="int8")
     try:
         return _create_whisper_model(model_name, device=device, compute_type=compute_type)
     except Exception as exc:
         if not _looks_like_cuda_lib_error(exc):
             raise
-        logger.warning("faster-whisper CUDA load failed (%s) — falling back to CPU (int8). "
-                       "Install the NVIDIA CUDA runtime (libcublas/libcudnn) to use GPU.", exc)
+        mark_cuda_unusable(exc)
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
 
 

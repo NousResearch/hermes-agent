@@ -283,7 +283,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.local.model': ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
   // Speech-to-text backends — kept in sync with BUILTIN_STT_PROVIDERS in
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
-  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
+  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
   'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
@@ -381,6 +381,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.groq.model': ['whisper-large-v3-turbo', 'whisper-large-v3'],
   'stt.mistral.model': ['voxtral-mini-latest', 'voxtral-mini-2602'],
   'stt.xai.model': ['grok-voice-transcribe-2.0', 'grok-voice-transcribe-1.0'],
+  'stt.gemini.model': ['gemini-transcribe-1'],
+  'stt.gemini.mode': ['verbatim', 'smart'],
   'tts.openai.model': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
   'tts.elevenlabs.model_id': [
     'eleven_v3',
@@ -418,6 +420,7 @@ export const FREE_INPUT_KEYS = new Set([
   'stt.mistral.model',
   'stt.xai.model',
   'stt.deepinfra.model',
+  'stt.gemini.model',
   'tts.gemini.model',
   'tts.gemini.voice',
   'tts.xai.voice_id',
@@ -496,8 +499,9 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   },
   voice: {
     maxRecordingSeconds: 'Max Recording Length',
+    clientDirect: 'Call Voice Providers Directly',
     autoTts: 'Read Responses Aloud',
-    voiceChatMode: 'Voice Chat Mode',
+    voiceChatMode: 'Call Type',
     instructions: 'Voice Instructions',
     conciseResponses: 'Short Spoken Replies',
     greeting: 'Greet on Connect',
@@ -548,6 +552,10 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     },
     deepinfra: {
       model: 'DeepInfra STT Model'
+    },
+    gemini: {
+      model: 'Gemini STT Model',
+      mode: 'Gemini Transcription Mode'
     },
     elevenlabs: {
       modelId: 'ElevenLabs STT Model',
@@ -706,6 +714,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     }
   },
   voice: {
+    clientDirect:
+      'When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend\'s settings and key, instead of passing audio through the backend. Off relays all audio through the backend.',
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
       'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
@@ -914,6 +924,8 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.mistral.model',
       'stt.xai.model',
       'stt.deepinfra.model',
+      'stt.gemini.model',
+      'stt.gemini.mode',
       'stt.elevenlabs.model_id',
       'stt.elevenlabs.language_code',
       'stt.elevenlabs.tag_audio_events',

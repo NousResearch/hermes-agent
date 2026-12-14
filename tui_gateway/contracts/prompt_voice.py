@@ -409,12 +409,14 @@ method("voice.record", params=VoiceRecordParams, result=VoiceRecordResult,
 
 
 class VoiceTtsParams(Params):
-    text: str
+    """``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off)."""
+    text: str = ""
+    stop: bool = False
     profile: str | None = None
 
 
 class VoiceTtsResult(Result):
-    status: str  # "speaking"
+    status: str  # "speaking" | "stopped"
 
 
 method("voice.tts", params=VoiceTtsParams, result=VoiceTtsResult,

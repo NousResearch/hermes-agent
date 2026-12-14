@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
 from agent.models_dev import ModelInfo
+from agent.prompt_cache_lifecycle.economics import prefix_at_risk
+from agent.usage_pricing import format_cost_label, get_pricing_entry
 
 
 @dataclass(frozen=True)
@@ -117,12 +119,17 @@ def _context_cache_guard(
     tokens = int(ctx.context_tokens)
     if threshold <= 0 or tokens < threshold:
         return None
+    try:
+        estimate = prefix_at_risk(tokens, get_pricing_entry(target, provider=provider, base_url=base_url, api_key=api_key))
+    except Exception:
+        estimate = None  # unpriced: the token count alone
+    cost = f" ({format_cost_label(estimate.rewrite_usd)})" if estimate and estimate.rewrite_usd is not None else ""
     message = "\n".join([
         "!!! LARGE CONTEXT MODEL SWITCH !!!",
         "",
         f"This session holds ~{tokens:,} tokens of context.",
         f"Switching to {target} makes the next reply re-read all of it uncached (providers key "
-        "prompt caches per model) — a one-time full-price input cost.",
+        f"prompt caches per model) — a one-time full-price input cost{cost}.",
         "",
         f"Threshold: model.switch_context_confirm_tokens (currently {threshold:,}; 0 disables this check).",
         "Confirm only if you intend to switch now."])

@@ -1,7 +1,7 @@
 """The prompt-cache lifecycle: one controller per chat, driven by the shared prompt-cache clock.
 
 Modules: ``replay`` (which requests replay, with which output cap, through which client), ``economics``
-(a keep-alive's cost against the rewrite it prevents), ``edge`` (the cache-edge gates: compact or offload),
+(a keep-alive's cost against the rewrite it prevents; the prefix a route change re-reads), ``edge`` (the cache-edge gates: compact or offload),
 ``warmer`` (``PromptCacheWarmer``: keep-alives, budget, first-miss stop, ``claim_edge``; the agent-facing
 seams), ``in_flight`` (the window a request still awaiting its reply keeps warm), ``divergence`` (the first request piece
 that stopped extending the previous request, and whether its content changed or only its bytes). This facade is the surface; code imports topic modules directly inside the package.
@@ -49,7 +49,9 @@ thinking is budget-based is skipped because the replay's small output cap would 
 from agent.prompt_cache_lifecycle.economics import (
     MIN_CACHEABLE_PREFIX_TOKENS,
     CacheWarmingDecision,
+    PrefixAtRisk,
     evaluate_economics,
+    prefix_at_risk,
 )
 from agent.prompt_cache_lifecycle.edge import (
     CHECK_INTERVAL_SECONDS,
@@ -96,6 +98,7 @@ __all__ = [
     "WARM_REQUEST_TIMEOUT_S",
     "CacheWarmingDecision",
     "EdgeDecision",
+    "PrefixAtRisk",
     "PromptCacheWarmer",
     "bounded_chat_replay",
     "cache_warming_delay_s",
@@ -109,6 +112,7 @@ __all__ = [
     "human_paced",
     "is_replayable",
     "learned_window",
+    "prefix_at_risk",
     "prompt_cache_warming_disabled",
     "replay_cap_honoured",
     "replay_output_cap",

@@ -1,10 +1,13 @@
-"""Warn when an in-session model switch will trigger preflight compression on the next turn."""
+"""Context consequences of an in-session model switch: the prompt the next reply re-reads without
+its cache, and preflight compression when the new window is too small for the session."""
 
 from __future__ import annotations
 
 from typing import Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
+from agent.prompt_cache_lifecycle.economics import MIN_CACHEABLE_PREFIX_TOKENS, PrefixAtRisk, prefix_at_risk
+from agent.usage_pricing import format_cost_label, get_pricing_entry
 from hermes_cli.model_switch import ModelSwitchResult, resolve_display_context_length
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
 
@@ -51,6 +54,35 @@ def _estimate_tokens(agent: Any, messages: Optional[list[dict]]) -> Optional[int
     return last if last > 0 else None
 
 
+def switch_prefix_at_risk(result: ModelSwitchResult, agent: Any) -> Optional[PrefixAtRisk]:
+    """What switching *agent* to *result*'s route re-reads uncached on its first request: the
+    agent's last measured prompt, priced at the target's rates. None for the route it already runs
+    (its cache stays warm) and for an agent with no measured request (fresh, or just compacted)."""
+    cc = getattr(agent, "context_compressor", None)
+    last = int(getattr(cc, "last_prompt_tokens", 0) or 0) if cc is not None else 0
+    if (result.new_model, result.target_provider) == (getattr(agent, "model", None), getattr(agent, "provider", None)):
+        return None
+    if last < MIN_CACHEABLE_PREFIX_TOKENS:
+        return None
+    try:
+        pricing = get_pricing_entry(
+            result.new_model, provider=result.target_provider,
+            base_url=result.base_url or getattr(agent, "base_url", "") or "",
+            api_key=switch_probe_key(result, getattr(agent, "api_key", ""), getattr(agent, "base_url", "")))
+    except Exception:
+        pricing = None  # an unpriced route shows tokens only
+    return prefix_at_risk(last, pricing)
+
+
+def _merge_prefix_at_risk(result: ModelSwitchResult, agent: Any) -> None:
+    estimate = switch_prefix_at_risk(result, agent)
+    if estimate is None:
+        return
+    cost = f" ({format_cost_label(estimate.rewrite_usd)})" if estimate.rewrite_usd is not None else ""
+    _append_warning(result, f"Prompt cache: the next reply re-reads ~{estimate.tokens:,} tokens of context "
+                            f"uncached on {result.new_model}{cost}.")
+
+
 def merge_preflight_compression_warning(
     result: ModelSwitchResult,
     *,
@@ -61,9 +93,11 @@ def merge_preflight_compression_warning(
     configured_model: str | None = None,
     configured_provider: str | None = None,
     configured_base_url: str | None = None) -> None:
-    """If the next user message will likely preflight-compress, append a warning."""
+    """Append the switch's context warnings: the prompt the next reply re-reads uncached, then a
+    preflight compression the next user message will run."""
     if not result.success or agent is None:
         return
+    _merge_prefix_at_risk(result, agent)
     if not getattr(agent, "compression_enabled", True):
         return
 

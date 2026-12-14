@@ -194,6 +194,16 @@ def turn_trace_span(name: str, started: float, **notes: Any) -> None:
         trace.span(name, started, **notes)
 
 
+async def turn_trace_await(span: str, hop: str, awaitable: Any) -> Any:
+    """Await ``awaitable`` as the ``span`` phase (``<span>_ms`` + ``rows`` when it returns a sized
+    result), then stamp ``hop``. The result and any exception pass through untouched."""
+    started = time.monotonic()
+    result = await awaitable
+    turn_trace_span(span, started, rows=len(result) if hasattr(result, "__len__") else "-")
+    turn_trace_mark(hop)
+    return result
+
+
 @_best_effort()
 def note_first_output(agent: Any, kind: str) -> None:
     """The attempt's first meaningful output (``text``, ``reasoning``, ``tool`` call, or a wire's

@@ -106,6 +106,15 @@ def _pressure_sample(level: str) -> dict:
     return {"mem_available_kib": total // 2, "mem_total_kib": total}
 
 
+def _swap_saturated_sample() -> dict:
+    return {
+        "mem_available_kib": 1024 * 1024,
+        "mem_total_kib": 2048 * 1024,
+        "swap_total_kib": 8 * GIB,
+        "swap_free_kib": 0,
+    }
+
+
 def test_dispatch_spawns_nothing_under_critical_pressure(
     kanban_home, all_assignees_spawnable, monkeypatch,
 ):
@@ -160,6 +169,26 @@ def test_dispatch_elevated_pressure_spawns_at_most_one(
     monkeypatch.setattr(
         kbd, "_system_memory_sample", lambda: _pressure_sample("elevated")
     )
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        for title in ("a", "b", "c"):
+            kb.create_task(conn, title=title, assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+
+    assert len(spawns) == 1
+    assert res.memory_pressure == "elevated"
+
+
+def test_dispatch_saturated_swap_spawns_at_most_one(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """Swap pressure must apply the same dispatch guard as dashboard pressure."""
+    monkeypatch.setattr(kbd, "_system_memory_sample", _swap_saturated_sample)
     spawns = []
 
     def fake_spawn(task, workspace, board=None):

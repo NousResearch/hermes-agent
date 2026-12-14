@@ -699,7 +699,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const searching = Boolean(query.trim())
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
-  const settled = quiet && rows.length === 0
+  // Project and file answers count as matches too (they are never listed outside a search).
+  const settled = quiet && rows.length === 0 && pathHits.length === 0
   const needle = query.trim().toLowerCase()
 
   // A search answers from every section: chats (pinned or under an agent), agents by name, and
@@ -709,7 +710,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       searching &&
       settled &&
       pinned.length === 0 &&
-      pathHits.length === 0 &&
       !agents.agents.some(agent => agent.label.toLowerCase().includes(needle)) &&
       !(groups && groups.rooms.length + groups.names.length > 0)
 

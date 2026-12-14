@@ -111,7 +111,7 @@ def run(leg):
     for rel, text in {"alpha/Notes.md": "# Project A notes\n\nLaunch on Friday.\n", "alpha/docs/plan.md": "plan\n",
                       "beta/Notes.md": "# Project B notes\n\nBudget review.\n"}.items():
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
-        (data / rel).write_text(text)
+        (data / rel).write_text(text, encoding="utf-8")
     for project in rpc(leg, "projects.list", {})["projects"]:
         if project["name"] in ("Project A", "Project B"):
             rpc(leg, "projects.delete", {"id": project["id"]})

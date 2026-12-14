@@ -19,6 +19,7 @@
     "../provider-runtime",
     "../config-backend",
     "../programmatic-integration",
+    "../workflows-internals",
     "../gateway-ssh-clients"
   ]
 }

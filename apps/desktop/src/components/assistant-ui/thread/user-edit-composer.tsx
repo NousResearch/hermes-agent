@@ -52,7 +52,7 @@ import {
 import { detectTrigger, openDirectiveScope, textBeforeCaret, type TriggerState } from '@/app/chat/composer/text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from '@/app/chat/composer/touch-text-entry'
 import { ComposerTriggerPopover } from '@/app/chat/composer/trigger-popover'
-import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 import { chipTypedUrlOnSpace, linkifyUrls } from '@/app/chat/composer/url-refs'
 import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {

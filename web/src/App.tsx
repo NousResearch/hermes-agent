@@ -43,6 +43,7 @@ import {
   Plug,
   Puzzle,
   Radio,
+  Workflow,
   RotateCw,
   Settings,
   Shield,
@@ -84,6 +85,7 @@ const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
 const LogsPage = lazy(() => import("@/pages/LogsPage"));
 const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"));
 const ModelsPage = lazy(() => import("@/pages/ModelsPage"));
+const WorkflowsPage = lazy(() => import("@/pages/WorkflowsPage"));
 const CronPage = lazy(() => import("@/pages/CronPage"));
 const ProfilesPage = lazy(() => import("@/pages/ProfilesPage"));
 const ProfileBuilderPage = lazy(() => import("@/pages/ProfileBuilderPage"));
@@ -102,7 +104,7 @@ import type { Translations } from "@/i18n/types";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
 import { useTheme } from "@/themes";
-import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
+import { isDashboardEmbeddedChatEnabled, isDashboardWorkflowsEnabled } from "@/lib/dashboard-flags";
 import { latchChatActivation } from "@/lib/chat-activation";
 import { sharedGatewayProfiles, sharedGatewayRestartDescription } from "@/lib/shared-gateway";
 import { api } from "@/lib/api";
@@ -304,6 +306,19 @@ function partitionSidebarNav(
   return { coreItems, pluginItems };
 }
 
+/** Keep automation together without changing plugin placement or the remaining links' order. */
+function groupSidebarNav(builtIn: NavItem[], manifests: PluginManifest[]) {
+  const { coreItems, pluginItems } = partitionSidebarNav(builtIn, manifests);
+  const automationItems = coreItems.filter(item => item.path === "/cron" || item.path === "/webhooks");
+  if (isDashboardWorkflowsEnabled()) {
+    automationItems.unshift({ path: "/workflows", label: "Workflows", icon: Workflow });
+  }
+  const otherItems = coreItems.filter(item => !automationItems.includes(item));
+  const divider = otherItems.findIndex(item => item.path === "/plugins");
+  const split = divider < 0 ? otherItems.length : divider;
+  return { mainItems: otherItems.slice(0, split), settingsItems: otherItems.slice(split), pluginItems, automationItems };
+}
+
 function buildRoutes(
   builtinRoutes: Record<string, ComponentType>,
   manifests: PluginManifest[],
@@ -453,6 +468,7 @@ export default function App() {
     () => ({
       ...BUILTIN_ROUTES_CORE,
       ...(embeddedChat ? { "/chat": ChatRouteSink } : {}),
+      ...(isDashboardWorkflowsEnabled() ? { "/workflows": WorkflowsPage } : {}),
     }),
     [embeddedChat],
   );
@@ -466,10 +482,7 @@ export default function App() {
       : base.filter((n) => n.path !== "/analytics");
   }, [embeddedChat, showTokenAnalytics]);
 
-  const sidebarNav = useMemo(
-    () => partitionSidebarNav(builtinNav, manifests),
-    [builtinNav, manifests],
-  );
+  const sidebarNav = useMemo(() => groupSidebarNav(builtinNav, manifests), [builtinNav, manifests]);
   const routes = useMemo(
     () => buildRoutes(builtinRoutes, manifests),
     [builtinRoutes, manifests],
@@ -648,31 +661,8 @@ export default function App() {
 
             <ProfileSwitcher collapsed={isDesktopCollapsed} />
 
-            <nav
-              className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden border-t border-current/10 py-2"
-              aria-label={t.app.navigation}
-            >
-              <ul className="flex flex-col">
-                {sidebarNav.coreItems.map((item) => (
-                  <SidebarNavLink
-                    closeMobile={closeMobile}
-                    collapsed={isDesktopCollapsed}
-                    item={item}
-                    key={item.path}
-                    t={t}
-                    tooltipWarmRef={tooltipWarmRef}
-                  />
-                ))}
-              </ul>
-
-              <SidebarPluginNav
-                closeMobile={closeMobile}
-                collapsed={isDesktopCollapsed}
-                items={sidebarNav.pluginItems}
-                t={t}
-                tooltipWarmRef={tooltipWarmRef}
-              />
-            </nav>
+            <SidebarNavigation groups={sidebarNav} closeMobile={closeMobile} collapsed={isDesktopCollapsed}
+              t={t} tooltipWarmRef={tooltipWarmRef} />
 
             <CockpitSidebarSlot layoutVariant={layoutVariant} />
 
@@ -908,15 +898,44 @@ function SidebarNavLink({
   );
 }
 
-function SidebarPluginNav({
+/** Render built-in links and labeled groups through the same sidebar controls. */
+function SidebarNavigation({ groups, ...linkProps }: Omit<SidebarNavLinkProps, "item"> & {
+  groups: ReturnType<typeof groupSidebarNav>;
+}) {
+  return (
+    <nav className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden border-t border-current/10 py-2"
+      aria-label={linkProps.t.app.navigation}>
+      <SidebarNavList items={groups.mainItems} {...linkProps} />
+      <SidebarNavSection heading="Automation" headingId="hermes-sidebar-automation-heading"
+        items={groups.automationItems} {...linkProps} />
+      {groups.automationItems.length > 0 && groups.settingsItems.length > 0 &&
+        <div aria-hidden="true" className="border-t border-current/10 pt-2" />}
+      <SidebarNavList items={groups.settingsItems} {...linkProps} />
+      <SidebarNavSection heading={linkProps.t.app.pluginNavSection} headingId="hermes-sidebar-plugin-nav-heading"
+        items={groups.pluginItems} {...linkProps} />
+    </nav>
+  );
+}
+
+function SidebarNavList({ items, ...linkProps }: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[] }) {
+  return (
+    <ul className="flex flex-col">
+      {items.map(item => <SidebarNavLink {...linkProps} item={item} key={item.path} />)}
+    </ul>
+  );
+}
+
+function SidebarNavSection({
+  heading,
+  headingId,
   items,
   ...linkProps
-}: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[] }) {
+}: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[]; heading: string; headingId: string }) {
   if (items.length === 0) return null;
 
   return (
     <div
-      aria-labelledby="hermes-sidebar-plugin-nav-heading"
+      aria-labelledby={headingId}
       className="flex flex-col border-t border-current/10 pb-2"
       role="group"
     >
@@ -926,16 +945,12 @@ function SidebarPluginNav({
           "font-sans text-display text-xs tracking-[0.12em] text-text-tertiary",
           linkProps.collapsed && "lg:hidden",
         )}
-        id="hermes-sidebar-plugin-nav-heading"
+        id={headingId}
       >
-        {linkProps.t.app.pluginNavSection}
+        {heading}
       </span>
 
-      <ul className="flex flex-col">
-        {items.map((item) => (
-          <SidebarNavLink {...linkProps} item={item} key={item.path} />
-        ))}
-      </ul>
+      <SidebarNavList items={items} {...linkProps} />
     </div>
   );
 }

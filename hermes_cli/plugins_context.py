@@ -924,6 +924,23 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self._manager._subscribe_event(self.plugin_id, event, callback)
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
+    def register_workflow_block(self, key: str, *, kind: str, title: str, version: int = 1,
+                                description: str = "", fields=None, handler=None, icon: str = "") -> PluginRegistration:
+        """Declare a trigger, action or condition in this profile’s workflow editor."""
+        from hermes_cli.workflows.blocks import register
+        return register(self, key, kind, title, version, description, fields, handler, icon)
+
+    def deliver_workflow_trigger(self, key: str, *, workflow: str, delivery: str, payload: dict,
+                                 version: int = 1) -> str:
+        """Queue a named trigger durably and return its stable run ID, including on retry."""
+        from hermes_cli.workflows.blocks import deliver
+        return deliver(self, key, workflow, delivery, payload, version)
+
+    def workflow_targets(self, key: str, *, version: int = 1) -> list[dict[str, str]]:
+        """List saved workflows that can accept this plugin’s trigger."""
+        from hermes_cli.workflows.blocks import targets
+        return targets(self, key, version)
+
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill
     from hermes_cli.plugin_rpc import emit_to_session, register_rpc, request_client
 

@@ -2625,6 +2625,49 @@ def register(ctx):
     ctx.register_hook("post_llm_call", on_post_llm_call)
 ```
 
+### Register workflow triggers, actions and conditions
+
+Enabled plugins add buttons to the workflow toolbar. Triggers follow Schedule and Webhook. Actions and conditions follow the built-in nodes. Click a button or drag it onto the canvas. When space runs out, open the ellipsis in that group. A trigger starts a saved workflow when the plugin receives an event. Actions return JSON objects. Conditions return a boolean to select the true or false branch.
+
+The optional `icon` names a glyph supplied by the host. Supported names include `mail`, `calendar`, `bell`, `package`, `database`, `file`, `filter`, `git-pull-request`, `globe`, `link`, `send`, `tools` and `zap`. Missing or unfamiliar names use the default icon for the block kind. Changing an icon leaves saved workflows and contract versions intact.
+
+```python
+def register(ctx):
+    ctx.register_workflow_block(
+        "received", kind="trigger", title="Message received", icon="mail",
+        fields={"subject": "string", "message_id": "string"},
+    )
+    ctx.register_workflow_block(
+        "has_subject", kind="condition", title="Has a subject",
+        handler=lambda data, origin: bool(data["payload"].get("subject")),
+    )
+    ctx.register_workflow_block(
+        "normalize", kind="action", title="Normalize subject",
+        fields={"subject": "string"},
+        handler=lambda data, origin: {"subject": data["payload"]["subject"].strip()},
+    )
+
+
+def on_message(ctx, selected_workflow, account_id, message):
+    return ctx.deliver_workflow_trigger(
+        "received", workflow=selected_workflow,
+        delivery=f"{account_id}:{message.id}",
+        payload={"subject": message.subject, "message_id": message.id},
+    )
+```
+
+1. Register blocks from the plugin entry point. Hermes scopes each key to the plugin and profile. Registrations return disposable handles. The editor stores the block ID and its positive integer `version` (default `1`). Missing or incompatible blocks remain editable and prevent new runs until resolved.
+2. Let the user choose a destination from `ctx.workflow_targets("received")`. Each entry contains the `id` and `name` of a saved workflow with that trigger. Pass the selected ID to the delivery call in your event callback. For a new contract, pass the same `version` to registration, lookup and delivery.
+3. Use a stable delivery ID for retries. Hermes returns the run ID once it has stored the run. Repeating a delivery for the same profile, workflow, trigger and version returns the original ID. Check run history for downstream failures. Make external writes idempotent as well.
+
+`fields` describes required top-level trigger payload or action output properties. The supported types are `string`, `boolean`, `integer`, `number`, `object` and `array`. The editor suggests these fields before the first run. Conditions have no field map.
+
+Handlers receive `data["payload"]`, direct `inputs` and ancestor `outputs`. Hermes supplies a separate `origin` with `workflow`, `run_id`, `step`, `occurrence_id`, `source` and `test`. For actions that require a live event, reject tests and check the source against `plugin_trigger:<plugin_id>:<key>:<version>:<workflow_id>`. Treat payloads as untrusted data. Run history stores payloads and outputs, so leave out credentials and unnecessary private content.
+
+For an action that writes to an external service, use `origin["occurrence_id"]` as the idempotency key for that write. Scope it to the owning profile and destination. Each visit to the same step gets a distinct ID, even when two loop items have identical values or an inner loop repeats under a new outer item. The ID is stable for the same checkpoint and independent of the payload.
+
+The trigger's `delivery` key deduplicates incoming events before the workflow runs. One delivery can produce many action occurrences. If a worker stops during an action, Hermes marks the step interrupted on recovery. Check the external service before starting a fresh run, which gets new occurrence IDs.
+
 ### Reconcile an agent's platforms in a running gateway [#reconcile-a-profiles-platforms-in-a-running-gateway]
 
 After your plugin changes an agent's platform setup (a dashboard route that pairs or unpairs a device, for example), `hermes_cli.gateway_platform_live.reconcile_running_gateway_platforms(profile_name, home, *, timeout=15.0)` asks the running gateway that serves the agent to start, restart or stop that agent's adapters now instead of at its next restart. It is what the dashboard's messaging save and `hermes config set` call. `profile_name` is the agent's name (`"default"` for the default agent) and `home` its Hermes home, as a `str` or `Path` (`~` and environment variables are expanded and a relative path is made absolute). An agent that a multiplexing gateway serves is reconciled through that gateway, whichever agent hosts it; any other agent through its own. It returns the gateway's answer as a dict (`changed`, `started`, `restarted`, `stopped`, `pending`, `platforms` and related keys), or `None` when no gateway answered or the gateway is too old to know the request. It never raises for an absent gateway. `timeout` is the socket timeout for each operation on the control socket, not a total wall-clock cap: a gateway that answers slowly in pieces, plus the lookup of a multiplexing gateway before the request, can take longer. Call it from a worker thread in async code.

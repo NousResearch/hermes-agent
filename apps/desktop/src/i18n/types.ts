@@ -3016,6 +3016,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     review: string
     logs: string
     cronJobs: string
+    workflows: string
     groupAriaGrouped: string
     groupAriaUngrouped: string
     showProjects: string

@@ -3946,6 +3946,7 @@ export const frOverrides = {
     review: 'Revue',
     logs: 'Journaux',
     cronJobs: 'Tâches cron',
+    workflows: 'Flux de travail',
     groupAriaGrouped: 'Afficher les sessions en une seule liste',
     groupAriaUngrouped: 'Grouper les sessions par espace de travail',
     showProjects: 'Afficher les projets',

@@ -151,7 +151,7 @@ def mount_spa(application: FastAPI):
     """
     from hermes_cli.web_server import WEB_DIST, _DASHBOARD_EMBEDDED_CHAT_ENABLED
     from hermes_cli.web_deps import _server
-    from hermes_cli.web_server_surface import policy
+    from hermes_cli.web_server_surface import dashboard_workflows_enabled, policy
     from hermes_cli.web_server_static_assets import (
         NO_STORE_STATIC_FILES, is_static_asset_path, public_font_file,
     )
@@ -229,6 +229,7 @@ def mount_spa(application: FastAPI):
         bootstrap_script = (
             f"<script>{token_js}"
             f"window.__HERMES_DASHBOARD_EMBEDDED_CHAT__={chat_js};"
+            f"window.__HERMES_DASHBOARD_WORKFLOWS__={json.dumps(dashboard_workflows_enabled(application.state))};"
             f'window.__HERMES_BASE_PATH__="{prefix}";'
             f"window.__HERMES_AUTH_REQUIRED__={'true' if gated else 'false'};"
             f"window.__HERMES_INITIAL_PROFILE__={initial_profile_js};"

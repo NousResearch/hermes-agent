@@ -351,3 +351,132 @@ def test_a_reused_pid_does_not_keep_an_idle_on_demand_gateway_unaccounted(monkey
     outcomes = [{"outcome": "unaccounted"}]
     fleet_verify._settle_idle_on_demand_gone(restart, runtimes, outcomes)
     assert outcomes[0]["outcome"] == ("stopped" if settled else "unaccounted")
+
+
+def test_same_pid_mapped_and_stopped_unmapped_cannot_deadlock_single_profile_host(monkeypatch, tmp_path):
+    """Recording the same gateway PID both as an identified profile and as stopped_unmapped deadlocked
+    single-profile hosts forever because covered - owed was always empty. Both the writer and the
+    reader (for markers already on disk) must treat a same-PID unmapped row as covered by the mapped row."""
+    from hermes_cli import update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify
+    from hermes_cli import update_host_obligation as host, update_receipt
+
+    monkeypatch.setattr(host, "host_obligation_path", lambda: tmp_path / "host-update-restart.json")
+    monkeypatch.setattr(fleet, "_current_checkout_sha", lambda: "head")
+
+    # 1. Writer must not duplicate an already-mapped PID as a stopped_unmapped row, and records
+    # a stopped mapped gateway omitted from the plan by its profile rather than as unmapped.
+    plan = _plan([RuntimeRecord(kind="gateway", profile="default", pid=78093, supervisor="launchd")])
+    fleet_verify._record_owed_gateway_inventory(
+        plan, stopped_unmapped_pids=[78093], stopped_mapped={88001: "work"},
+    )
+    fields = fleet._obligation_fields()
+    assert fields is not None
+    rows = json.loads(fields["inventory"])["runtimes"]
+    assert not any(r.get("stopped_unmapped") and r.get("pid") == 78093 for r in rows)
+    assert {"kind": "gateway", "profile": "work", "pid": 88001} in rows
+
+    # 2. Reader must self-heal a pre-existing poisoned marker where the same positive PID appears twice,
+    # while keeping missing/zero PIDs and distinct unmapped PIDs fail-closed.
+    fleet._write_fleet_restart_pending_marker(expected_sha="head", runtimes=[
+        {"kind": "gateway", "profile": "default", "pid": 78093, "supervisor": "launchd"},
+        {"kind": "gateway", "profile": None, "pid": 78093, "stopped_unmapped": True},
+    ])
+    monkeypatch.setattr(
+        update_receipt, "collect_fleet_versions",
+        lambda **kw: [{"profile": "default", "state": "current", "code_sha": "head", "pid": 90667}],
+    )
+    assert fleet._marker_only_restart_obsolete() is True
+    assert not fleet._fleet_restart_obligation_armed()
+
+    for fail_closed_row in (
+        {"kind": "gateway", "profile": None, "pid": None, "stopped_unmapped": True},
+        {"kind": "gateway", "profile": None, "pid": 0, "stopped_unmapped": True},
+        {"kind": "gateway", "profile": None, "pid": 999, "stopped_unmapped": True},
+    ):
+        fleet._write_fleet_restart_pending_marker(expected_sha="head", runtimes=[
+            {"kind": "gateway", "profile": "default", "pid": 0 if fail_closed_row["pid"] == 0 else 78093},
+            {"kind": "gateway", "profile": None, "pid": 78093, "stopped_unmapped": True},
+            fail_closed_row,
+        ])
+        assert fleet._marker_only_restart_obsolete() is False
+        assert fleet._fleet_restart_obligation_armed()
+
+
+def test_unrestartable_mapped_profile_gateway_stays_owed_without_unmapped_deadlock(monkeypatch, tmp_path):
+    """When _restart_manual_gateways stops a profile-mapped gateway it could not arm a relaunch for,
+    the restart stays owed (incomplete=True) without adding that mapped PID to stopped_unmapped_pids;
+    launchd wrapper descendants are excluded and ancestor self-restarts are never counted as killed."""
+    import hermes_cli.dashboard_procs as dash_procs
+    from hermes_cli import gateway as gw, update_cmd_fleet as fleet
+
+    killed = []
+    waited = []
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: {90653})
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause.already_restarted", lambda: {"pids": set()})
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda exclude_pids=None, all_profiles=True: [101, 202, 303, 90667])
+    monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [90654, 90653] if pid == 90667 else [])
+    monkeypatch.setattr(
+        gw, "find_profile_gateway_processes",
+        lambda exclude_pids=None: [
+            gw.ProfileGatewayProcess(profile="default", path=tmp_path / "p1", pid=101),
+            gw.ProfileGatewayProcess(profile="work", path=tmp_path / "p2", pid=303),
+        ],
+    )
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, keep=None: list(pids))
+    monkeypatch.setattr(
+        gw, "_prepare_profile_gateway_update_restart",
+        lambda profile, pid: "watcher" if pid == 303 else None,
+    )
+    monkeypatch.setattr(fleet, "_signalled_identity", lambda pid: 1000.0)
+    monkeypatch.setattr(
+        fleet, "_drain_or_signal_gateway_for_update",
+        lambda pid, budget, label, *, self_restart_pending=None: (
+            self_restart_pending.add(pid) if self_restart_pending is not None else None
+        ) or True,
+    )
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: waited.append(k))
+    monkeypatch.setattr(fleet.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    out = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[101, 202, 303, 90667], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    fleet._restart_manual_gateways(out, 1.0)
+
+    assert out.incomplete is True
+    assert out.killed_pids == {101, 202}
+    assert out.self_restart_pending_pids == {303}
+    assert out.relaunched_profiles == []
+    assert out.stopped_mapped_gateways == {101: "default"}
+    assert out.stopped_unmapped_pids == {202}
+    assert {pid for pid, _ in killed} == {101, 202}
+    assert waited == []
+
+
+def test_launchd_ancestor_self_restart_records_gateway_pid_not_only_wrapper_pid(monkeypatch, tmp_path):
+    """On macOS launchd wraps gateway run inside osascript -> stderr_timestamp, so launchctl reports
+    the wrapper PID (78084) while gateway_state.json / collect_fleet_versions reports the Python
+    gateway PID (78093). The self-restart pending set must contain 78093 so the fleet matrix marks
+    it restart_pending rather than stale."""
+    import gateway.status as gw_status
+    from hermes_cli import gateway as gw, update_cmd_fleet as fleet, update_fleet_scope
+
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(update_fleet_scope, "launchd_label_skip_notice", lambda label: None)
+    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label: 78084)
+    monkeypatch.setattr(gw_status, "get_running_pid", lambda: 78093)
+    monkeypatch.setattr(gw, "launchd_restart", lambda: None)
+    monkeypatch.setattr(gw, "_is_pid_ancestor_of_current_process", lambda pid: pid in (78084, 78093))
+
+    pending: set[int] = set()
+    restarted, failed = fleet._restart_launchd_gateway_after_update(
+        supervision_verify=True, self_restart_pending=pending,
+    )
+    assert restarted == ["ai.hermes.gateway"]
+    assert failed == []
+    assert 78093 in pending
+    assert 78084 in pending
+

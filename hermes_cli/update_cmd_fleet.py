@@ -314,19 +314,26 @@ def _marker_owed_gateways(inventory: object) -> set[tuple[str, str]] | None:
     runtimes = inventory.get("runtimes")
     if not isinstance(runtimes, list):
         raise ValueError("fleet-restart inventory has no runtime list")
-    owed: set[tuple[str, str]] = set()
+    mapped_pids, unmapped_pids, owed = set(), [], set()
     for runtime in runtimes:
         if not isinstance(runtime, dict):
             raise ValueError("fleet-restart inventory row is not an object")
         if runtime_outside_gateway_evidence(runtime):
             continue
+        pid = runtime.get("pid")
+        pos_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
         if runtime.get("kind") == "gateway" and runtime.get("stopped_unmapped"):
-            owed.add(_UNMAPPED_GATEWAY)
+            unmapped_pids.append(pos_pid)
             continue
         profile = runtime.get("profile")
         if runtime.get("kind") != "gateway" or not isinstance(profile, str) or not profile.strip() or profile == "unknown":
             raise ValueError("fleet-restart inventory row is not an identified gateway")
         owed.add(("gateway", profile))
+        if pos_pid is not None:
+            mapped_pids.add(pos_pid)
+    # Ignore same-PID unmapped duplicates so pre-existing poisoned markers self-heal.
+    if any(p is None or p not in mapped_pids for p in unmapped_pids):
+        owed.add(_UNMAPPED_GATEWAY)
     return owed
 
 
@@ -878,6 +885,11 @@ def _restart_launchd_gateway_after_update(
         # actually changed distinguishes a restart from a no-op (the sibling loop's contract). Read-only
         # and verification-only — the restart itself is never gated on `launchctl list` (#74973).
         old_pid = _launchctl_supervised_pid(current_label) if supervision_verify else None
+        running_pid = None
+        if supervision_verify:
+            with suppress(OSError, ValueError, RuntimeError):
+                from gateway.status import get_running_pid
+                running_pid = get_running_pid()
         try:
             if (pending_pid := launchd_restart()) is not None:
                 if self_restart_pending is not None:
@@ -904,12 +916,12 @@ def _restart_launchd_gateway_after_update(
 
     if not supervision_verify:
         return [current_label], []
-    if old_pid is not None and _is_pid_ancestor_of_current_process(old_pid):
-        # launchd_restart() handed the restart to the gateway this updater runs INSIDE (cron job in
-        # the gateway tree, #100179): it exits only after this process does, so no fresh supervised
-        # pid can appear while we wait. Record it as pending for the fleet matrix (#119597).
+    ancestor_pids = [p for p in (old_pid, running_pid) if isinstance(p, int) and p > 0]
+    if any(_is_pid_ancestor_of_current_process(p) for p in ancestor_pids):
+        # Ancestor gateway drains itself after this updater exits (#100179/#119597); record both
+        # the launchd wrapper PID and the Python gateway PID that collect_fleet_versions reads.
         if self_restart_pending is not None:
-            self_restart_pending.add(old_pid)
+            self_restart_pending.update(ancestor_pids)
         return [current_label], []
 
     # launchd_restart() returning only means "restart REQUESTED" (async). A helper dying
@@ -1530,10 +1542,10 @@ class _GatewayRestartOutcome:
     relaunched_profiles: list
     externally_supervised_profiles: list
     killed_pids: set
-    #: Gateways stopped with NO successor (no profile mapping / relaunch could not be armed);
-    #: the summary tells the user to restart them by hand, so the fleet probe must not expect
-    #: a row for them.
+    #: Gateways stopped with NO successor and no profile mapping; fleet probe skips them.
     stopped_unmapped_pids: set = field(default_factory=set)
+    #: ``{pid: profile}`` for mapped gateways stopped without automatic relaunch (owed by profile).
+    stopped_mapped_gateways: dict = field(default_factory=dict)
     #: ``scope/name`` of every settled systemd unit; the fleet probe stops waiting for a state stamp
     #: once none of them is active or activating any more (the successor died, nothing will publish).
     restarted_scoped_units: set = field(default_factory=set)
@@ -1558,9 +1570,9 @@ class _GatewayRestartOutcome:
     idle_on_demand_started: dict = field(default_factory=dict)
 
     def fleet_probe_signals(self) -> tuple:
-        """``(pre_restart_pids, killed_pids)`` with the unmapped stops and the idle on-demand gateways
-        removed — the signals that legitimately predict a fleet-matrix row."""
-        gone = self.stopped_unmapped_pids | self.idle_on_demand_pids
+        """``(pre_restart_pids, killed_pids)`` with the unmapped/no-successor stops and the idle
+        on-demand gateways removed — the signals that legitimately predict a fleet-matrix row."""
+        gone = self.stopped_unmapped_pids | set(self.stopped_mapped_gateways) | self.idle_on_demand_pids
         pre = self.pre_restart_gateway_pids
         if pre is not None:
             pre = [pid for pid in pre if pid not in gone]
@@ -1616,10 +1628,10 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         _wait_for_gateway_exit,
     )
     # Exclude just-restarted service PIDs so we don't kill what systemd/launchd spawned.
+    from hermes_cli.gateway_supervised_restart import exclude_service_tree_pids
     from hermes_cli.update_cmd_posix_pause import already_restarted
-    # Plus the gateways this update paused and already restarted on the new code.
     service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"]
-    manual_pids = find_gateway_pids(exclude_pids=service_pids, all_profiles=True)
+    manual_pids = exclude_service_tree_pids(find_gateway_pids(exclude_pids=service_pids, all_profiles=True), service_pids)
     profile_processes = {
         proc.pid: proc
         for proc in find_profile_gateway_processes(exclude_pids=service_pids)
@@ -1659,6 +1671,8 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
                 continue
             with suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, _signal.SIGTERM)
+        elif pid in out.self_restart_pending_pids:
+            continue  # ancestor drains asynchronously after this updater exits (#100179/#119597)
         # Wait ≤5s for exit: Telegram keeps the old getUpdates session ~30s; a new gateway
         # inside that window gets a 409 (_handle_polling_conflict retries, but a brief
         # wait avoids it on fast machines).
@@ -1675,7 +1689,11 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         with suppress(ProcessLookupError, PermissionError):
             os.kill(pid, _signal.SIGTERM)
             out.killed_pids.add(pid)
-            out.stopped_unmapped_pids.add(pid)
+            if pid in profile_processes:
+                out.stopped_mapped_gateways[pid] = profile_processes[pid].profile
+                out.incomplete = True
+            else:
+                out.stopped_unmapped_pids.add(pid)
 
     if out.restarted_services or out.killed_pids:
         print()
@@ -1705,7 +1723,9 @@ def _force_kill_stuck_gateways(killed_pids) -> None:
         # for the old PID to exit — if it never does, no respawn happens and the user keeps hitting
         # ImportError against a stale sys.modules.
         _time.sleep(3.0)
-        _surviving = find_gateway_pids(exclude_pids=_get_service_pids(all_profiles=True), all_profiles=True)
+        from hermes_cli.gateway_supervised_restart import exclude_service_tree_pids
+        _service_pids = _get_service_pids(all_profiles=True)
+        _surviving = exclude_service_tree_pids(find_gateway_pids(exclude_pids=_service_pids, all_profiles=True), _service_pids)
         # Only PIDs we already tried to kill; newer ones are left alone.
         _stuck = [pid for pid in _surviving if pid in killed_pids]
         if _stuck:

@@ -131,3 +131,165 @@ def test_verify_fleet_hands_stale_rows_to_survivor_signalling(monkeypatch):
     # Contract C3: was SystemExit(1); now flagged incomplete (owed restart, marker kept).
     assert restart.incomplete
     assert seen["fleet"] == stale_fleet
+
+
+def test_stale_survivor_ancestor_self_restart_is_not_marked_stopped_manual(monkeypatch, capsys):
+    """An update running inside the stale gateway's own process tree hands it SIGUSR1 to drain
+    itself asynchronously (#100179). It is still alive, NOT stopped and NOT an unmapped manual process."""
+    import hermes_cli.gateway as gw
+    import hermes_cli.gateway_supervised_restart as sup_restart
+    import hermes_cli.update_cmd_fleet as fleet_mod
+    from hermes_cli.update_cmd_fleet import _GatewayRestartOutcome
+    from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
+
+    def fake_drain(pid, budget, label, *, self_restart_pending=None):
+        if self_restart_pending is not None:
+            self_restart_pending.add(pid)
+        return True
+
+    monkeypatch.setattr(fleet_mod, "_drain_or_signal_gateway_for_update", fake_drain)
+    monkeypatch.setattr(fleet_mod, "_signalled_identity", lambda pid: 1000.0)
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: set())
+    monkeypatch.setattr(sup_restart, "gateway_declares_external_supervisor", lambda pid, home=None: False)
+    restart = _GatewayRestartOutcome(
+        incomplete=True, phase_errors=[], pre_restart_gateway_pids=[78093], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    # Multiplexed duplicate rows for the same PID must still be signalled only once.
+    fleet = [
+        {"profile": "default", "pid": 78093, "state": "stale", "code_sha": "a" * 40},
+        {"profile": None, "pid": 78093, "state": "stale", "code_sha": "a" * 40},
+    ]
+
+    signalled = signal_stale_fleet_survivors(fleet, restart, 10.0)
+    out = capsys.readouterr().out
+
+    assert signalled == [78093]
+    assert restart.self_restart_pending_pids == {78093}
+    assert restart.killed_pids == set()
+    assert restart.stopped_unmapped_pids == set()
+    assert "no supervisor to respawn them" not in out
+
+    # A second pass (or an ancestor already marked self-pending in the restart phase) must skip it.
+    assert signal_stale_fleet_survivors(fleet, restart, 10.0) == []
+
+
+@pytest.mark.parametrize("via", ["wrapper_ancestor", "external_supervisor"])
+def test_stale_survivor_under_launchd_wrapper_or_external_supervisor_is_supervised(monkeypatch, capsys, tmp_path, via):
+    """A macOS launchd gateway runs inside an osascript -> stderr_timestamp wrapper whose PID is what
+    launchctl reports, and custom supervisors set --external-supervisor / control-socket identity
+    (checked in the gateway's own profile home). Neither may be classified as an unsupervised stop."""
+    import hermes_cli.dashboard_procs as dash_procs
+    import hermes_cli.gateway as gw
+    import hermes_cli.gateway_supervised_restart as sup_restart
+    import hermes_cli.update_cmd_fleet as fleet_mod
+    import hermes_cli.update_receipt as ur
+    from hermes_cli.update_cmd_fleet import _GatewayRestartOutcome
+    from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
+
+    work_home = tmp_path / "profiles" / "work"
+    seen_homes = []
+    monkeypatch.setattr(fleet_mod, "_drain_or_signal_gateway_for_update", lambda *a, **k: True)
+    monkeypatch.setattr(fleet_mod, "_signalled_identity", lambda pid: 1000.0)
+    monkeypatch.setattr(ur, "_profile_homes", lambda: [("default", tmp_path), ("work", work_home)])
+    if via == "wrapper_ancestor":
+        monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: {78084})
+        monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [78085, 78084])
+        monkeypatch.setattr(sup_restart, "gateway_declares_external_supervisor", lambda pid, home=None: False)
+    else:
+        monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: set())
+        monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [])
+
+        def fake_ext(pid, home=None):
+            seen_homes.append((pid, home))
+            return pid == 78093 and home == work_home
+
+        monkeypatch.setattr(sup_restart, "gateway_declares_external_supervisor", fake_ext)
+
+    restart = _GatewayRestartOutcome(
+        incomplete=True, phase_errors=[], pre_restart_gateway_pids=[78093], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    fleet = [{"profile": "work", "pid": 78093, "state": "stale", "code_sha": "a" * 40}]
+
+    signalled = signal_stale_fleet_survivors(fleet, restart, 10.0)
+    out = capsys.readouterr().out
+
+    assert signalled == [78093]
+    assert restart.killed_pids == {78093}
+    assert restart.stopped_unmapped_pids == set()
+    assert "no supervisor to respawn them" not in out
+    if via == "external_supervisor":
+        assert seen_homes == [(78093, work_home)]
+
+
+def test_stale_survivor_drain_timeout_records_pending_with_supervised_flag(monkeypatch):
+    """When draining a stale supervised survivor times out, _restart_left_pending receives
+    restart.self_restart_pending_pids and supervised=True."""
+    import hermes_cli.dashboard_procs as dash_procs
+    import hermes_cli.gateway as gw
+    import hermes_cli.gateway_supervised_restart as sup_restart
+    import hermes_cli.update_cmd_fleet as fleet_mod
+    from hermes_cli.update_cmd_fleet import _GatewayRestartOutcome
+    from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
+
+    calls = []
+
+    def fake_left_pending(pid, label, pending, born, *, supervised=True):
+        calls.append((pid, pending, supervised))
+        if pending is not None:
+            pending.add(pid)
+        return True
+
+    monkeypatch.setattr(fleet_mod, "_drain_or_signal_gateway_for_update", lambda *a, **k: False)
+    monkeypatch.setattr(fleet_mod, "_signalled_identity", lambda pid: 1000.0)
+    monkeypatch.setattr(fleet_mod, "_restart_left_pending", fake_left_pending)
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: {78084})
+    monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [78085, 78084])
+    monkeypatch.setattr(sup_restart, "gateway_declares_external_supervisor", lambda pid, home=None: False)
+
+    restart = _GatewayRestartOutcome(
+        incomplete=True, phase_errors=[], pre_restart_gateway_pids=[78093], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    fleet = [{"profile": "default", "pid": 78093, "state": "stale", "code_sha": "a" * 40}]
+
+    assert signal_stale_fleet_survivors(fleet, restart, 10.0) == []
+    assert restart.self_restart_pending_pids == {78093}
+    assert calls == [(78093, restart.self_restart_pending_pids, True)]
+
+
+def test_stale_survivor_mapped_manual_gateway_does_not_poison_unmapped_debt(monkeypatch, capsys):
+    """Stopping a stale manual gateway whose profile is known prints manual-restart guidance without
+    adding it to stopped_unmapped_pids; only genuinely unmapped stale rows join stopped_unmapped_pids."""
+    import hermes_cli.dashboard_procs as dash_procs
+    import hermes_cli.gateway as gw
+    import hermes_cli.gateway_supervised_restart as sup_restart
+    import hermes_cli.update_cmd_fleet as fleet_mod
+    from hermes_cli.update_cmd_fleet import _GatewayRestartOutcome
+    from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
+
+    monkeypatch.setattr(fleet_mod, "_drain_or_signal_gateway_for_update", lambda *a, **k: True)
+    monkeypatch.setattr(fleet_mod, "_signalled_identity", lambda pid: 1000.0)
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=True: set())
+    monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [])
+    monkeypatch.setattr(sup_restart, "gateway_declares_external_supervisor", lambda pid, home=None: False)
+    restart = _GatewayRestartOutcome(
+        incomplete=True, phase_errors=[], pre_restart_gateway_pids=[5555, 6666], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    fleet = [
+        {"profile": "default", "pid": 5555, "state": "stale", "code_sha": "a" * 40},
+        {"profile": None, "pid": 5555, "state": "stale", "code_sha": "a" * 40},
+        {"profile": None, "pid": 6666, "state": "stale", "code_sha": "a" * 40},
+    ]
+
+    signalled = signal_stale_fleet_survivors(fleet, restart, 10.0)
+    out = capsys.readouterr().out
+
+    assert signalled == [5555, 6666]
+    assert restart.killed_pids == {5555, 6666}
+    assert restart.stopped_mapped_gateways == {5555: "default"}
+    assert restart.stopped_unmapped_pids == {6666}
+    assert "Stopped 2 manual gateway process(es) that had no supervisor to respawn them" in out
+

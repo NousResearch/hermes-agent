@@ -19,9 +19,18 @@ const originalStyle = root.style.cssText
 const originalClass = root.className
 const disposers: Array<() => void> = []
 
+// One frame, in browser order: the MutationObserver batch, rAF, then the task after the frame.
+const frames: FrameRequestCallback[] = []
+const runFrame = () => frames.splice(0).forEach(run => run(0))
+const nextTask = () => new Promise(resolve => setTimeout(resolve))
+
+vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+
 const flush = async () => {
   await act(async () => {
     await Promise.resolve()
+    runFrame()
+    await nextTask()
   })
 }
 
@@ -200,6 +209,37 @@ describe('theme repaint subscriptions', () => {
     root.style.setProperty('--workspace-left', '38px')
     await flush()
     expect(repaint).toHaveBeenCalledOnce()
+  })
+
+  it('repaints a geometry-reading skin once per rail-drag move, and a palette change at once', async () => {
+    const style = window.document.createElement('style')
+    style.id = 'hermes-desktop-custom-css'
+    style.textContent = ':root { --author-pad: calc(var(--portal-rail-width) / 10); }'
+    window.document.head.append(style)
+    const repaint = vi.fn()
+    disposers.push(onThemeRepaint(repaint))
+
+    // Each move: the rail's layout effect writes before rAF, the workspace ResizeObserver after it.
+    for (let i = 0; i < 20; i += 1) {
+      root.style.setProperty('--portal-rail-width', `${240 + i}px`)
+      await Promise.resolve()
+      runFrame()
+      root.style.setProperty('--workspace-left', `${240 + i}px`)
+      await Promise.resolve()
+      await nextTask()
+      // An idle frame before the next move: a slow drag must not split one move in two.
+      runFrame()
+      await nextTask()
+    }
+
+    expect(repaint).toHaveBeenCalledTimes(20)
+
+    // A palette change publishes on its own observer batch, without waiting for a frame.
+    root.style.setProperty('--theme-primary', '#102030')
+    await Promise.resolve()
+    expect(repaint).toHaveBeenCalledTimes(21)
+    await flush()
+    expect(repaint).toHaveBeenCalledTimes(21)
   })
 
   it('ignores geometry under authored CSS that never reads it (a palette-only skin like Portal)', async () => {

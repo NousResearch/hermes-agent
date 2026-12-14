@@ -171,13 +171,30 @@ def subprocess_command(argv: list[str]) -> str:
     return subprocess.list2cmdline(argv)
 
 
-def environment_pairs(value: str) -> dict[str, str]:
-    # systemctl uses C escapes for unusual bytes. Do not silently reinterpret
-    # those with shell escaping (not the same grammar).
-    if "\\" in value:
+def _decode_systemd_c_quoting(val: str) -> str:
+    if val.startswith("$'"):
+        if not val.endswith("'") or len(val) < 3:
+            _unverified("the manager environment has an unclosed ANSI-C quote")
+        import codecs
+        try:
+            return codecs.decode(val[2:-1], "unicode_escape")
+        except Exception:
+            _unverified("the manager environment has invalid ANSI-C escapes")
+    if "\\" in val:
         _unverified("the manager environment uses C escapes")
+    return val
+
+
+def environment_pairs(value: str) -> dict[str, str]:
     result = {}
-    for item in shlex.split(value):
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        key, separator, val = line.partition("=")
+        if not separator or not key:
+            _unverified("the manager environment has an invalid entry")
+        result[key] = _decode_systemd_c_quoting(val)
+    return result
         key, separator, val = item.partition("=")
         if not separator:
             _unverified("a manager environment entry has no =")

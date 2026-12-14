@@ -64,9 +64,12 @@ def _live_ports(checkout: str, *, skip: str = "") -> frozenset[int]:
 def _spawn(server: _Server, avoid: frozenset[int]) -> None:
     """Start *server*'s recipe on a free port of its lane and arm its readiness watch."""
     server.namespace = lane_namespace(server.checkout, key=server.recipe.id, avoid=avoid)
+    # The user started it, not a turn: its own owner key, and no agent lifecycle sweep (session end,
+    # turn timeout, agent close) stops it; an explicit kill still does.
+    owner = f"preview-servers:{server.namespace.name}"
     session = _registry().spawn_local(
-        server.recipe.command, cwd=os.path.join(server.checkout, server.recipe.cwd),
-        session_key=f"preview-servers:{server.namespace.name}", env_vars=server.namespace.env())
+        server.recipe.command, cwd=os.path.join(server.checkout, server.recipe.cwd), task_id=owner,
+        owner_task_id=owner, session_key=owner, env_vars=server.namespace.env(), persist_on_release=True)
     server.process_id, server.state, server.error = session.id, "starting", ""
     server.generation += 1
     spawn_context_thread(target=_watch, args=(server, server.generation), daemon=True,

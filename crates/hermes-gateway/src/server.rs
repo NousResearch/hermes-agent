@@ -59,6 +59,14 @@ pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Maximum length accepted for echoed WhatsApp `hub.challenge` and MS Graph `validationToken` values.
 const MAX_WEBHOOK_ECHO_TOKEN_CHARS: usize = 512;
 
+/// Maximum number of pure read-only RPCs executing concurrently on one WebSocket.
+const WS_CONCURRENT_READ_LIMIT: usize = 2;
+/// Maximum number of read-only RPCs waiting for a running slot before the socket reader applies backpressure.
+const WS_WAITING_READ_LIMIT: usize = 16;
+
+#[cfg(test)]
+pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
+
 #[derive(Default)]
 struct BrokerInner {
     pending: HashMap<String, (u64, oneshot::Sender<ApprovalChoice>)>,
@@ -345,6 +353,8 @@ struct RuntimeState {
     config: GatewayConfig,
     controls: Arc<TurnControls>,
     ws_auth_timeout: Duration,
+    #[cfg(test)]
+    ws_read_hook: Option<Arc<WsReadHook>>,
 }
 
 impl RuntimeState {
@@ -797,6 +807,8 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
         ws_auth_timeout: WS_AUTH_TIMEOUT,
+        #[cfg(test)]
+        ws_read_hook: None,
     });
     router_from_runtime(runtime)
 }
@@ -1350,6 +1362,10 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
     let (mut writer, mut reader) = socket.split();
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<WsMessage>();
     let mut tasks = JoinSet::new();
+    let read_admission = Arc::new(tokio::sync::Semaphore::new(
+        WS_CONCURRENT_READ_LIMIT.saturating_add(WS_WAITING_READ_LIMIT),
+    ));
+    let read_running = Arc::new(tokio::sync::Semaphore::new(WS_CONCURRENT_READ_LIMIT));
     let auth_deadline = tokio::time::Instant::now() + state.ws_auth_timeout;
     loop {
         tokio::select! {
@@ -1388,6 +1404,16 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                                 break;
                             }
                             authenticated = true;
+                            continue;
+                        }
+                        if dispatch_ws_read(
+                            &value,
+                            &state,
+                            &outgoing_tx,
+                            &read_admission,
+                            &read_running,
+                            &mut tasks,
+                        ) {
                             continue;
                         }
                         if let Some(response) =
@@ -1429,7 +1455,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
                 if let Some(Err(error)) = completed
                     && !error.is_cancelled()
                 {
-                    tracing::warn!(%error, "WebSocket turn task failed");
+                    tracing::warn!(%error, "WebSocket request task failed");
                 }
             }
         }
@@ -1437,6 +1463,103 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket, mut authen
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     let _ = writer.close().await;
+}
+
+fn is_concurrent_ws_read(value: &Value) -> bool {
+    value.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+        && matches!(
+            value.get("method").and_then(Value::as_str),
+            Some("health" | "session.list" | "session.history" | "cron.list")
+        )
+}
+
+fn dispatch_ws_read(
+    value: &Value,
+    state: &Arc<RuntimeState>,
+    outgoing: &SharedSender,
+    admission: &Arc<tokio::sync::Semaphore>,
+    running: &Arc<tokio::sync::Semaphore>,
+    tasks: &mut JoinSet<()>,
+) -> bool {
+    if !is_concurrent_ws_read(value) {
+        return false;
+    }
+    let Ok(admission_permit) = Arc::clone(admission).try_acquire_owned() else {
+        if let Some(id) = value.get("id").cloned() {
+            let response = ws_rpc_error(id, -32029, "Too many concurrent read requests", None);
+            let _ = outgoing.send(ws_text(&response));
+        }
+        return true;
+    };
+    let value = value.clone();
+    let state = Arc::clone(state);
+    let outgoing = outgoing.clone();
+    let running = Arc::clone(running);
+    tasks.spawn(async move {
+        let _admission_permit = admission_permit;
+        let Ok(_running_permit) = running.acquire_owned().await else {
+            return;
+        };
+        match tokio::task::spawn_blocking(move || handle_ws_read_request(&value, &state)).await {
+            Ok(Some(response)) => {
+                let _ = outgoing.send(ws_text(&response));
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "WebSocket read task failed"),
+        }
+    });
+    true
+}
+
+fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Value> {
+    if !is_concurrent_ws_read(value) {
+        return None;
+    }
+    let method = value.get("method")?.as_str()?;
+    let response_id = value.get("id").cloned().unwrap_or(Value::Null);
+    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    #[cfg(test)]
+    if let Some(hook) = state.ws_read_hook.as_ref() {
+        hook(method);
+    }
+    let result = match method {
+        "health" => Ok(json!({
+            "status": "ok",
+            "protocol": PROTOCOL_VERSION,
+            "version": crate::CRATE_VERSION
+        })),
+        "session.list" => {
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(50, |limit| limit.min(100) as usize);
+            let offset = params
+                .get("offset")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(0);
+            match state.store.list_sessions(limit, offset) {
+                Ok(sessions) => to_value(&sessions),
+                Err(error) => Err((-32603, error.to_string())),
+            }
+        }
+        "session.history" => match required_ws_session(&params) {
+            Ok(session_id) => match state.store.load_messages(&session_id) {
+                Ok(messages) => to_value(&messages),
+                Err(error) => Err((-32603, error.to_string())),
+            },
+            Err(error) => Err(error),
+        },
+        "cron.list" => match state.cron.list_jobs() {
+            Ok(jobs) => to_value(&jobs),
+            Err(error) => Err((-32603, error.to_string())),
+        },
+        _ => return None,
+    };
+    Some(match result {
+        Ok(result) => ws_rpc_result(response_id, result),
+        Err((code, message)) => ws_rpc_error(response_id, code, &message, None),
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1464,11 +1587,6 @@ async fn handle_ws_request(
                 Err((-32001, "Unauthorized".to_owned()))
             }
         }
-        "health" => Ok(json!({
-            "status": "ok",
-            "protocol": PROTOCOL_VERSION,
-            "version": crate::CRATE_VERSION
-        })),
         "session.create" => {
             let session_id = optional_session(&params).unwrap_or_else(SessionId::generate);
             let model = params
@@ -1482,28 +1600,6 @@ async fn handle_ws_request(
                 Err(error) => Err((-32603, error.to_string())),
             }
         }
-        "session.list" => {
-            let limit = params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map_or(50, |limit| limit.min(100) as usize);
-            let offset = params
-                .get("offset")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
-            match state.store.list_sessions(limit, offset) {
-                Ok(sessions) => to_value(&sessions),
-                Err(error) => Err((-32603, error.to_string())),
-            }
-        }
-        "session.history" => match required_ws_session(&params) {
-            Ok(session_id) => match state.store.load_messages(&session_id) {
-                Ok(messages) => to_value(&messages),
-                Err(error) => Err((-32603, error.to_string())),
-            },
-            Err(error) => Err(error),
-        },
         "turn.send" => match required_ws_session(&params) {
             Ok(session_id) => match params
                 .get("prompt")
@@ -1584,10 +1680,6 @@ async fn handle_ws_request(
                 )),
             }
         }
-        "cron.list" => match state.cron.list_jobs() {
-            Ok(jobs) => to_value(&jobs),
-            Err(error) => Err((-32603, error.to_string())),
-        },
         _ => Err((-32601, "Method not found".to_owned())),
     };
     let response = match result {
@@ -1654,7 +1746,7 @@ async fn spawn_ws_turn(
     None
 }
 
-fn spawn_ws_event_forwarder(
+pub(crate) fn spawn_ws_event_forwarder(
     mut events: mpsc::UnboundedReceiver<AgentEvent>,
     outgoing: &SharedSender,
     session_id: SessionId,
@@ -2419,6 +2511,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) web_dist_dir: Option<PathBuf>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
+    pub(crate) ws_read_hook: Option<Arc<WsReadHook>>,
 }
 
 #[cfg(test)]
@@ -2434,6 +2527,7 @@ impl Default for TestRouterOptions {
             web_dist_dir: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
+            ws_read_hook: None,
         }
     }
 }
@@ -2500,6 +2594,7 @@ pub(crate) fn build_router_for_test_with_options(
         config: options.config,
         controls: controls.clone(),
         ws_auth_timeout: options.ws_auth_timeout,
+        ws_read_hook: options.ws_read_hook,
     });
     Ok((router_from_runtime(runtime), store, controls))
 }

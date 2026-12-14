@@ -7,14 +7,17 @@
 //! `Optional`. All mutating operations are strictly confined to the user's
 //! `<HERMES_HOME>/skills` tree and refuse symlinked or traversing paths.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(unix)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesHome, HermesResult};
-use hermes_security::{PathPolicy, Redactor};
+use hermes_security::PathPolicy;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
@@ -30,24 +33,167 @@ const DEFAULT_CATEGORY_DIR: &str = "custom";
 /// Description budget (chars) per entry in the compact catalog index.
 const INDEX_DESC_MAX_CHARS: usize = 110;
 
-/// Maximum number of path-scoped frontmatter parses retained by one registry.
-const PARSE_MEMO_MAX: usize = 4_096;
+/// Maximum number of path-scoped stat, digest, and parsed-record entries retained by one registry.
+const FILE_CACHE_MAX_ENTRIES: usize = 2_048;
 
-/// Very large documents are parsed fresh rather than retained in the memo.
-const PARSE_MEMO_MAX_DOCUMENT_BYTES: usize = 256 * 1024;
+/// Very large documents are parsed fresh rather than retained in the cache.
+const FILE_CACHE_MAX_DOCUMENT_BYTES: u64 = 256 * 1024;
 
-#[derive(Debug)]
-struct ParseMemoEntry {
-    digest: String,
-    frontmatter: ParsedSkill,
+/// Fresh timestamps can remain unchanged across a same-tick write, so they cannot back a cache hit yet.
+const RACY_STAT_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileSignature {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    modified_ns: i128,
+    #[cfg(unix)]
+    ctime_ns: i128,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    device: u64,
 }
 
-#[derive(Debug, Default)]
-struct SkillParseMemo {
-    entries: HashMap<PathBuf, ParseMemoEntry>,
+impl FileSignature {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            let nanos = |seconds, subsecond| {
+                i128::from(seconds) * i128::from(1_000_000_000_u32) + i128::from(subsecond)
+            };
+            Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                modified_ns: nanos(metadata.mtime(), metadata.mtime_nsec()),
+                ctime_ns: nanos(metadata.ctime(), metadata.ctime_nsec()),
+                inode: metadata.ino(),
+                device: metadata.dev(),
+            }
+        }
+        #[cfg(not(unix))]
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn is_racy(self, window: Duration) -> bool {
+        if window.is_zero() {
+            return false;
+        }
+        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return true;
+        };
+        let now_ns = i128::try_from(elapsed.as_nanos()).unwrap_or(i128::MAX);
+        let window_ns = i128::try_from(window.as_nanos()).unwrap_or(i128::MAX);
+        now_ns.saturating_sub(self.modified_ns.max(self.ctime_ns)) < window_ns
+    }
+
+    #[cfg(not(unix))]
+    fn is_racy(self, _window: Duration) -> bool {
+        false
+    }
+
+    fn updated_at(self) -> DateTime<Utc> {
+        self.modified.map_or_else(Utc::now, DateTime::<Utc>::from)
+    }
+}
+
+#[derive(Debug)]
+struct FileCacheEntry {
+    signature: FileSignature,
+    record: SkillRecord,
+}
+
+type FileCacheKey = (SkillSource, PathBuf);
+
+#[derive(Debug)]
+struct SkillFileCache {
+    entries: HashMap<FileCacheKey, FileCacheEntry>,
+    lru: VecDeque<FileCacheKey>,
+    max_entries: usize,
+    racy_window: Duration,
+    reuse_enabled: bool,
     generation: u64,
     hits: u64,
     misses: u64,
+}
+
+impl SkillFileCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+            max_entries,
+            racy_window: RACY_STAT_WINDOW,
+            reuse_enabled: cfg!(unix),
+            generation: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    fn lookup(
+        &mut self,
+        source: SkillSource,
+        path: &Path,
+        signature: FileSignature,
+    ) -> Option<SkillRecord> {
+        let key = (source, path.to_path_buf());
+        let cached = if self.reuse_enabled && !signature.is_racy(self.racy_window) {
+            self.entries
+                .get(&key)
+                .filter(|entry| entry.signature == signature)
+                .map(|entry| entry.record.clone())
+        } else {
+            None
+        };
+        if let Some(record) = cached {
+            self.hits = self.hits.saturating_add(1);
+            self.touch(&key);
+            Some(record)
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            None
+        }
+    }
+
+    fn publish(
+        &mut self,
+        source: SkillSource,
+        path: &Path,
+        signature: FileSignature,
+        record: SkillRecord,
+        generation: u64,
+    ) {
+        if !self.reuse_enabled || self.generation != generation || self.max_entries == 0 {
+            return;
+        }
+        let key = (source, path.to_path_buf());
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= self.max_entries {
+                let Some(oldest) = self.lru.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries
+            .insert(key.clone(), FileCacheEntry { signature, record });
+        self.touch(&key);
+    }
+
+    fn touch(&mut self, key: &FileCacheKey) {
+        if let Some(index) = self.lru.iter().position(|cached| cached == key) {
+            self.lru.remove(index);
+        }
+        self.lru.push_back(key.clone());
+    }
 }
 
 /// Where a discovered skill came from.
@@ -121,8 +267,8 @@ pub struct SkillManager {
     roots: Vec<(SkillSource, PathBuf)>,
     /// The user's writable skills directory.
     home_skills_dir: PathBuf,
-    /// Path-scoped, digest-validated frontmatter parses shared by registry clones.
-    parse_memo: Arc<Mutex<SkillParseMemo>>,
+    /// Stat-keyed parsed records shared by registry clones.
+    file_cache: Arc<Mutex<SkillFileCache>>,
 }
 
 impl SkillManager {
@@ -136,65 +282,72 @@ impl SkillManager {
         Self {
             roots,
             home_skills_dir,
-            parse_memo: Arc::new(Mutex::new(SkillParseMemo::default())),
+            file_cache: Arc::new(Mutex::new(SkillFileCache::new(FILE_CACHE_MAX_ENTRIES))),
         }
     }
 
-    /// Drop all memoized frontmatter immediately and prevent parses started
-    /// before this reload from republishing their old results afterwards.
+    /// Clear cached skill records across clones and advance the generation so
+    /// reads started before this reload cannot publish stale entries afterward.
     pub fn reload(&self) {
-        let mut memo = self.memo_lock();
-        memo.generation = memo.generation.wrapping_add(1);
-        memo.entries.clear();
+        let mut cache = self.cache_lock();
+        cache.entries.clear();
+        cache.lru.clear();
+        cache.generation = cache.generation.wrapping_add(1);
     }
 
-    fn memo_lock(&self) -> MutexGuard<'_, SkillParseMemo> {
-        match self.parse_memo.lock() {
+    fn cache_lock(&self) -> MutexGuard<'_, SkillFileCache> {
+        match self.file_cache.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 
-    fn parse_frontmatter_memoized(&self, path: &Path, raw: &str) -> HermesResult<ParsedSkill> {
-        if raw.len() > PARSE_MEMO_MAX_DOCUMENT_BYTES {
-            return frontmatter::parse_frontmatter_metadata(raw);
-        }
-        let digest = Redactor::sha256_hex(raw.as_bytes());
-        let generation = {
-            let mut memo = self.memo_lock();
-            let cached = memo
-                .entries
-                .get(path)
-                .filter(|entry| entry.digest == digest)
-                .map(|entry| entry.frontmatter.clone());
-            if let Some(frontmatter) = cached {
-                memo.hits = memo.hits.saturating_add(1);
-                return Ok(frontmatter);
-            }
-            memo.misses = memo.misses.saturating_add(1);
-            memo.generation
+    fn cached_record_with_reader<F>(
+        &self,
+        source: SkillSource,
+        path: &Path,
+        metadata: &std::fs::Metadata,
+        read: F,
+    ) -> HermesResult<SkillRecord>
+    where
+        F: FnOnce() -> std::io::Result<String>,
+    {
+        let signature = FileSignature::from_metadata(metadata);
+        let (cached, generation, racy_window) = {
+            let mut cache = self.cache_lock();
+            let cached = cache.lookup(source, path, signature);
+            (cached, cache.generation, cache.racy_window)
         };
-        let parsed = frontmatter::parse_frontmatter_metadata(raw)?;
-        let mut memo = self.memo_lock();
-        if memo.generation == generation {
-            if memo.entries.len() >= PARSE_MEMO_MAX {
-                memo.entries.clear();
-            }
-            memo.entries.insert(
-                path.to_path_buf(),
-                ParseMemoEntry {
-                    digest,
-                    frontmatter: parsed.clone(),
-                },
-            );
+        if let Some(record) = cached {
+            return Ok(record);
         }
-        Ok(parsed)
+
+        let raw = read()?;
+        let parsed = frontmatter::parse_frontmatter_metadata(&raw)?;
+        let record = record_from_parsed_at(source, path.to_path_buf(), &parsed, signature);
+        let unchanged_after_read = std::fs::symlink_metadata(path)
+            .is_ok_and(|current| FileSignature::from_metadata(&current) == signature);
+        if signature.len <= FILE_CACHE_MAX_DOCUMENT_BYTES
+            && !signature.is_racy(racy_window)
+            && unchanged_after_read
+        {
+            self.cache_lock()
+                .publish(source, path, signature, record.clone(), generation);
+        }
+        Ok(record)
     }
 
     #[cfg(test)]
-    fn memo_stats(&self) -> (usize, u64, u64) {
-        let memo = self.memo_lock();
-        (memo.entries.len(), memo.hits, memo.misses)
+    fn configure_file_cache(&self, max_entries: usize, racy_window: Duration) {
+        let mut cache = self.cache_lock();
+        cache.max_entries = max_entries;
+        cache.racy_window = racy_window;
+    }
+
+    #[cfg(test)]
+    fn file_cache_stats(&self) -> (usize, u64, u64) {
+        let cache = self.cache_lock();
+        (cache.entries.len(), cache.hits, cache.misses)
     }
 
     /// Discover all skills across the configured roots.
@@ -235,21 +388,22 @@ impl SkillManager {
                     tracing::warn!(path = %path.display(), error = %err, "refusing unconfined skill read");
                     continue;
                 }
-                let raw = match std::fs::read_to_string(path) {
-                    Ok(raw) => raw,
+                let metadata = match entry.metadata() {
+                    Ok(metadata) => metadata,
                     Err(err) => {
-                        tracing::warn!(path = %path.display(), error = %err, "skipping unreadable skill file");
+                        tracing::warn!(path = %path.display(), error = %err, "skipping unstattable skill file");
                         continue;
                     }
                 };
-                let parsed = match self.parse_frontmatter_memoized(path, &raw) {
-                    Ok(parsed) => parsed,
+                let record = match self.cached_record_with_reader(*source, path, &metadata, || {
+                    std::fs::read_to_string(path)
+                }) {
+                    Ok(record) => record,
                     Err(err) => {
-                        tracing::warn!(path = %path.display(), error = %err, "skipping malformed skill document");
+                        tracing::warn!(path = %path.display(), error = %err, "skipping unreadable or malformed skill document");
                         continue;
                     }
                 };
-                let record = record_from_parsed(*source, path.to_path_buf(), &parsed);
                 let replace = match best.get(&record.name) {
                     None => true,
                     Some(existing) => {
@@ -643,6 +797,25 @@ impl SkillManager {
 
 /// Build a [`SkillRecord`] from a parsed document and its provenance.
 fn record_from_parsed(source: SkillSource, path: PathBuf, parsed: &ParsedSkill) -> SkillRecord {
+    let updated_at = updated_at_of(&path);
+    record_from_parsed_with_timestamp(source, path, parsed, updated_at)
+}
+
+fn record_from_parsed_at(
+    source: SkillSource,
+    path: PathBuf,
+    parsed: &ParsedSkill,
+    signature: FileSignature,
+) -> SkillRecord {
+    record_from_parsed_with_timestamp(source, path, parsed, signature.updated_at())
+}
+
+fn record_from_parsed_with_timestamp(
+    source: SkillSource,
+    path: PathBuf,
+    parsed: &ParsedSkill,
+    updated_at: DateTime<Utc>,
+) -> SkillRecord {
     SkillRecord {
         name: parsed.frontmatter.name.clone(),
         description: parsed.frontmatter.description.clone(),
@@ -651,7 +824,7 @@ fn record_from_parsed(source: SkillSource, path: PathBuf, parsed: &ParsedSkill) 
         triggers: parsed.frontmatter.triggers.clone(),
         source,
         content_sha256: parsed.content_sha256.clone(),
-        updated_at: updated_at_of(&path),
+        updated_at,
         path,
     }
 }
@@ -773,6 +946,9 @@ fn compact_description(description: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::cell::Cell;
+
     use super::*;
     use tempfile::tempdir;
 
@@ -781,44 +957,209 @@ mod tests {
         let home = HermesHome::new(directory.path(), "default")
             .unwrap_or_else(|error| panic!("home: {error}"));
         let manager = SkillManager::new(&home, Vec::new());
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, Duration::ZERO);
         let skill_dir = home.skills_dir().join("custom/memo");
         std::fs::create_dir_all(&skill_dir)
             .unwrap_or_else(|error| panic!("skill directory: {error}"));
         let path = skill_dir.join(SKILL_FILE);
-        write_skill(&path, description);
+        write_skill(&path, "memo", description);
         (directory, manager, path)
     }
 
-    fn write_skill(path: &Path, description: &str) {
+    fn write_skill(path: &Path, name: &str, description: &str) {
         let raw =
-            format!("---\nname: memo\ndescription: {description}\ntags: [original]\n---\nbody\n");
+            format!("---\nname: {name}\ndescription: {description}\ntags: [original]\n---\nbody\n");
         std::fs::write(path, raw).unwrap_or_else(|error| panic!("skill write: {error}"));
     }
 
-    #[test]
-    fn parse_memo_uses_sha256_digest_and_follows_in_place_edits() {
-        let (_directory, manager, path) = manager_with_one_skill("first");
-        let initial_misses = manager.memo_stats().2;
-        assert_eq!(
-            manager.discover().unwrap_or_else(|e| panic!("{e}"))[0].description,
-            "first"
-        );
-        let (_, hits_after_first, misses_after_first) = manager.memo_stats();
-        assert_eq!(misses_after_first, initial_misses + 1);
-        manager.discover().unwrap_or_else(|e| panic!("{e}"));
-        assert!(manager.memo_stats().1 > hits_after_first);
+    #[cfg(unix)]
+    fn load_record(
+        manager: &SkillManager,
+        path: &Path,
+        reads: &Cell<usize>,
+    ) -> HermesResult<SkillRecord> {
+        let metadata = std::fs::metadata(path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        manager.cached_record_with_reader(SkillSource::UserHome, path, &metadata, || {
+            reads.set(reads.get().saturating_add(1));
+            std::fs::read_to_string(path)
+        })
+    }
 
-        write_skill(&path, "other");
-        assert_eq!(
-            manager.discover().unwrap_or_else(|e| panic!("{e}"))[0].description,
-            "other"
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_file_reuses_cached_digest_and_reload_clears_across_clones() {
+        let (_directory, manager, path) = manager_with_one_skill("first");
+        let reads = Cell::new(0);
+        let first = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        let second = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(first, second);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(manager.file_cache_stats(), (1, 1, 1));
+
+        manager.clone().reload();
+        assert_eq!(manager.file_cache_stats().0, 0);
+        let reloaded = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(reloaded.content_sha256, first.content_sha256);
+        assert_eq!(reads.get(), 2);
+        assert_eq!(manager.file_cache_stats(), (1, 1, 2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_read_started_before_reload_cannot_publish_after_reload() {
+        let (_directory, manager, path) = manager_with_one_skill("stale");
+        let metadata =
+            std::fs::symlink_metadata(&path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        let reloader = manager.clone();
+        let record = manager
+            .cached_record_with_reader(SkillSource::UserHome, &path, &metadata, || {
+                reloader.reload();
+                std::fs::read_to_string(&path)
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(record.description, "stale");
+        assert_eq!(manager.file_cache_stats().0, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_roots_preserve_distinct_skill_source_provenance_and_precedence() {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let shared_root = directory.path().join("shared-skills");
+        let skill_dir = shared_root.join("overlap");
+        std::fs::create_dir_all(&skill_dir)
+            .unwrap_or_else(|error| panic!("skill directory: {error}"));
+        write_skill(&skill_dir.join(SKILL_FILE), "overlap", "shared root");
+
+        let manager = SkillManager::new(
+            &home,
+            vec![
+                (SkillSource::Optional, shared_root.clone()),
+                (SkillSource::Project, shared_root),
+            ],
         );
-        manager.reload();
-        assert_eq!(manager.memo_stats().0, 0);
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, Duration::ZERO);
+        let discovered = manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        let skill = discovered
+            .iter()
+            .find(|record| record.name == "overlap")
+            .unwrap_or_else(|| panic!("expected overlap skill"));
+        assert_eq!(skill.source, SkillSource::Project);
+        assert_eq!(manager.file_cache_stats().0, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_length_timestamp_restoring_edit_invalidates_cached_record() {
+        let (_directory, manager, path) = manager_with_one_skill("first");
+        let reads = Cell::new(0);
+        let first = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        let modified = std::fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or_else(|error| panic!("modified: {error}"));
+
+        let replacement = path.with_file_name("SKILL.md.replacement");
+        write_skill(&replacement, "memo", "other");
+        let replacement_file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap_or_else(|error| panic!("open replacement: {error}"));
+        replacement_file
+            .set_modified(modified)
+            .unwrap_or_else(|error| panic!("restore mtime: {error}"));
+        drop(replacement_file);
+        std::fs::rename(&replacement, &path).unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let changed = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(changed.description, "other");
+        assert_ne!(changed.content_sha256, first.content_sha256);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_read_never_poisons_cache_and_is_retried() {
+        let (_directory, manager, path) = manager_with_one_skill("valid");
+        let reads = Cell::<usize>::new(0);
+        let metadata = std::fs::metadata(&path).unwrap_or_else(|error| panic!("metadata: {error}"));
+        let failed =
+            manager.cached_record_with_reader(SkillSource::UserHome, &path, &metadata, || {
+                reads.set(reads.get().saturating_add(1));
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected read failure",
+                ))
+            });
+        assert!(failed.is_err());
+        assert_eq!(manager.file_cache_stats().0, 0);
+
+        let recovered = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(recovered.description, "valid");
+        assert_eq!(recovered.content_sha256.len(), 64);
+        assert_eq!(reads.get(), 2);
+        let cached = load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(cached, recovered);
+        assert_eq!(reads.get(), 2);
+        assert_eq!(manager.file_cache_stats(), (1, 1, 2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parsed_record_cache_stays_bounded_at_configured_cap() {
+        const CAP: usize = 4;
+
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        manager.configure_file_cache(CAP, Duration::ZERO);
+        for index in 0..CAP + 3 {
+            let skill_dir = home.skills_dir().join(format!("custom/skill-{index}"));
+            std::fs::create_dir_all(&skill_dir)
+                .unwrap_or_else(|error| panic!("skill directory: {error}"));
+            write_skill(
+                &skill_dir.join(SKILL_FILE),
+                &format!("skill-{index}"),
+                "bounded",
+            );
+        }
+
+        let records = manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(records.len(), CAP + 3);
+        assert_eq!(manager.file_cache_stats().0, CAP);
+        assert_eq!(manager.cache_lock().lru.len(), CAP);
+        manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(manager.file_cache_stats().0, CAP);
+        assert_eq!(manager.cache_lock().lru.len(), CAP);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn racy_file_is_reread_until_its_signature_settles() {
+        let (_directory, manager, path) = manager_with_one_skill("settling");
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, RACY_STAT_WINDOW);
+        let reads = Cell::new(0);
+        load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(manager.file_cache_stats().0, 0);
+
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, Duration::ZERO);
+        load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(reads.get(), 3);
+        assert_eq!(manager.file_cache_stats(), (1, 1, 3));
+
+        // Re-entering a racy window (e.g. backward clock step) must bypass cached hits.
+        manager.configure_file_cache(FILE_CACHE_MAX_ENTRIES, RACY_STAT_WINDOW);
+        load_record(&manager, &path, &reads).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(reads.get(), 4);
     }
 
     #[test]
-    fn memoized_frontmatter_is_an_isolated_owned_clone_for_each_caller() {
+    fn cached_record_is_an_isolated_owned_clone_for_each_caller() {
         let (_directory, manager, _path) = manager_with_one_skill("shared");
         let mut first = manager.discover().unwrap_or_else(|e| panic!("{e}"));
         first[0].tags.push("caller-mutation".to_owned());
@@ -826,18 +1167,5 @@ mod tests {
         let second = manager.discover().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(second[0].tags, vec!["original"]);
         assert_eq!(second[0].description, "shared");
-    }
-
-    #[test]
-    fn reload_drops_entries_for_all_manager_clones() {
-        let (_directory, manager, _path) = manager_with_one_skill("shared");
-        let clone = manager.clone();
-        manager.discover().unwrap_or_else(|e| panic!("{e}"));
-        assert!(clone.memo_stats().0 > 0);
-        clone.reload();
-        assert_eq!(manager.memo_stats().0, 0);
-        let prior_misses = manager.memo_stats().2;
-        manager.discover().unwrap_or_else(|e| panic!("{e}"));
-        assert!(manager.memo_stats().2 > prior_misses);
     }
 }

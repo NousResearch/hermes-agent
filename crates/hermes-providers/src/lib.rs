@@ -24,16 +24,25 @@ pub use types::{
     ToolDefinition,
 };
 
+const PROVIDER_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const PROVIDER_TCP_KEEPALIVE: Duration = Duration::from_secs(20);
+const PROVIDER_POOL_MAX_IDLE_PER_HOST: usize = 20;
+
 /// Build the hardened HTTP client shared by provider transports.
 ///
 /// Redirects are disabled, connections time out after 30 seconds, and whole
-/// requests time out after five minutes. Client construction never panics; a
-/// builder failure is surfaced as [`HermesError::Provider`].
+/// requests time out after five minutes. Idle pooled sockets and TCP keep-alive
+/// probes use the same 20-second bound as upstream's conservative proxy-safe
+/// policy, with at most 20 idle sockets retained per host. Client construction
+/// never panics; a builder failure is surfaced as [`HermesError::Provider`].
 pub(crate) fn build_hardened_client() -> HermesResult<Client> {
     hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))
+        .pool_idle_timeout(PROVIDER_POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(PROVIDER_POOL_MAX_IDLE_PER_HOST)
+        .tcp_keepalive(PROVIDER_TCP_KEEPALIVE)
         .build()
         .map_err(|error| {
             HermesError::Provider(format!("failed to build hardened HTTP client: {error}"))
@@ -875,6 +884,15 @@ mod tests {
         assert_eq!(first, StreamChunk::TextDelta("stream me".to_owned()));
         let second = rx.try_recv().unwrap();
         assert!(matches!(second, StreamChunk::Done { .. }));
+    }
+
+    #[test]
+    fn hardened_client_builds_with_the_bounded_keepalive_policy() {
+        assert_eq!(PROVIDER_POOL_IDLE_TIMEOUT, Duration::from_secs(20));
+        assert_eq!(PROVIDER_TCP_KEEPALIVE, Duration::from_secs(20));
+        assert_eq!(PROVIDER_POOL_MAX_IDLE_PER_HOST, 20);
+        let client = build_hardened_client().unwrap();
+        drop(client);
     }
 
     #[test]

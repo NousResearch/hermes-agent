@@ -65,8 +65,8 @@ mod tests {
     use crate::server::{
         DASHBOARD_CSP, GatewayAgent, TestRouterOptions, TurnControls, TurnOutput,
         build_router_for_test, build_router_for_test_with_options,
-        build_router_for_test_with_web_dist, run_controlled_turn, stable_chunks,
-        verify_webhook_signature,
+        build_router_for_test_with_web_dist, run_controlled_turn, spawn_ws_event_forwarder,
+        stable_chunks, verify_webhook_signature,
     };
 
     type HmacSha256 = Hmac<Sha256>;
@@ -1033,6 +1033,259 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn websocket_slow_read_does_not_hold_the_following_turn_send() {
+        let (read_started_tx, read_started_rx) = std::sync::mpsc::channel();
+        let (read_release_tx, read_release_rx) = std::sync::mpsc::channel();
+        let read_release_rx = Arc::new(Mutex::new(read_release_rx));
+        let read_hook = move |method: &str| {
+            if method == "session.list" {
+                let _ = read_started_tx.send(());
+                let _ = read_release_rx.lock().unwrap().recv();
+            }
+        };
+        let agent = MockAgent::new("read-lane response");
+        let calls = Arc::clone(&agent.calls);
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"ws-concurrent-read-pairing").unwrap(),
+        ));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                ws_read_hook: Some(Arc::new(read_hook)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+        let read_started = tokio::task::spawn_blocking(move || read_started_rx.recv());
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 1, "method": "session.list" }).to_string())
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "turn.send",
+                    "params": { "session_id": "read-lane", "prompt": "run beside the read" }
+                })
+                .to_string(),
+            )
+            .await;
+        timeout(Duration::from_secs(2), read_started)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let turn_started = timeout(Duration::from_secs(2), async {
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let _ = read_release_tx.send(());
+        turn_started.unwrap();
+
+        let responses = ws_responses(&mut client, &[1, 2]).await;
+        let read = responses
+            .iter()
+            .find(|response| response["id"] == json!(1))
+            .unwrap();
+        assert!(read["result"].is_array());
+        let turn = responses
+            .iter()
+            .find(|response| response["id"] == json!(2))
+            .unwrap();
+        assert_eq!(turn["result"]["response"], "read-lane response");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn websocket_first_text_delta_bypasses_any_coalescing_delay() {
+        let session_id = SessionId("first-delta".to_owned());
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel();
+        spawn_ws_event_forwarder(events_rx, &outgoing_tx, session_id, None);
+        events_tx
+            .send(AgentEvent::TextDelta {
+                delta: "first token".to_owned(),
+            })
+            .unwrap();
+
+        let message = timeout(Duration::from_secs(1), outgoing_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let axum::extract::ws::Message::Text(text) = message else {
+            panic!("expected a text WebSocket frame");
+        };
+        let notification: Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(notification["method"], "event");
+        assert_eq!(notification["params"]["event"]["type"], "text_delta");
+        assert_eq!(notification["params"]["event"]["delta"], "first token");
+        assert_eq!(notification["params"]["event"]["offset"], 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn websocket_saturated_read_lane_rejects_excess_without_blocking_turns() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let read_hook = move |method: &str| {
+            if method == "session.list" {
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        };
+        let agent = MockAgent::new("turn under saturated reads");
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"ws-saturated-read-pairing").unwrap(),
+        ));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                ws_read_hook: Some(Arc::new(read_hook)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+        let two_running = tokio::task::spawn_blocking(move || {
+            started_rx.recv().unwrap();
+            started_rx.recv().unwrap();
+        });
+        for id in 1..=18 {
+            client
+                .send_text(
+                    &json!({ "jsonrpc": "2.0", "id": id, "method": "session.list" }).to_string(),
+                )
+                .await;
+        }
+        timeout(Duration::from_secs(2), two_running)
+            .await
+            .unwrap()
+            .unwrap();
+        // 19th read exceeds the 2+16 admission cap and must fail fast with -32029 without blocking select!
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 19, "method": "session.list" }).to_string())
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "turn.send",
+                    "params": { "session_id": "sat-lane", "prompt": "must not stall" }
+                })
+                .to_string(),
+            )
+            .await;
+
+        let fast_responses = ws_responses(&mut client, &[19, 20]).await;
+        let overflow = fast_responses
+            .iter()
+            .find(|response| response["id"] == json!(19))
+            .unwrap();
+        assert_eq!(overflow["error"]["code"], -32029);
+        let turn = fast_responses
+            .iter()
+            .find(|response| response["id"] == json!(20))
+            .unwrap();
+        assert_eq!(turn["result"]["response"], "turn under saturated reads");
+
+        for _ in 0..18 {
+            let _ = release_tx.send(());
+        }
+        drop(release_tx);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn websocket_read_after_write_sees_created_session_and_disconnect_cleans_up() {
+        let fixture = fixture(None, None);
+        let (address, server) = spawn_router(fixture.router.clone()).await;
+        let mut client = WsClient::connect(address).await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": { "session_id": "rw-ordered", "model": "hermes" }
+                })
+                .to_string(),
+            )
+            .await;
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 2, "method": "session.list" }).to_string())
+            .await;
+        let responses = ws_responses(&mut client, &[1, 2]).await;
+        let listed = responses
+            .iter()
+            .find(|response| response["id"] == json!(2))
+            .unwrap();
+        let sessions = listed["result"].as_array().unwrap();
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session["id"] == json!("rw-ordered")),
+            "session.list sent after session.create must observe the created session"
+        );
+        drop(client);
+        server.abort();
+
+        // Client disconnect while concurrent reads are blocked must tear down cleanly without panic.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let read_hook = move |method: &str| {
+            if method == "session.list" {
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        };
+        let agent = MockAgent::new("unused");
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"ws-disconnect-read-pairing").unwrap(),
+        ));
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent),
+            pairing,
+            TestRouterOptions {
+                ws_read_hook: Some(Arc::new(read_hook)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+        client
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 1, "method": "session.list" }).to_string())
+            .await;
+        let started = tokio::task::spawn_blocking(move || started_rx.recv());
+        timeout(Duration::from_secs(2), started)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(client);
+        let _ = release_tx.send(());
+        drop(release_tx);
+        // A second client can still connect and get health immediately after disconnect.
+        let mut client2 = WsClient::connect(address).await;
+        client2
+            .send_text(&json!({ "jsonrpc": "2.0", "id": 7, "method": "health" }).to_string())
+            .await;
+        let responses = ws_responses(&mut client2, &[7]).await;
+        assert_eq!(responses[0]["result"]["status"], "ok");
+        server.abort();
     }
 
     #[tokio::test]

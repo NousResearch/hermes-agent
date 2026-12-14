@@ -2,9 +2,50 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `2e63d5f963722790b3531d1160a843eeac4901a0`
+Pinned commit: `f6a0b11053f37405ec7fdecd0328c7d98d7f3ce9`
 
-This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable section also accounts for upstream changes whose source subsystems have no counterpart here.
+This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `f6a0b11053`
+
+The table below accounts for every commit in `2e63d5f963722790b3531d1160a843eeac4901a0..f6a0b11053f37405ec7fdecd0328c7d98d7f3ce9`, oldest first. "Already native" means the Rust implementation needed no production change for that upstream behavior; it does not imply that the Python subsystem itself exists here.
+
+| Upstream commit(s) | Disposition | Rust accounting |
+|---|---|---|
+| `7d0f2705b5974c6f54bfa525388532ad6c9ac869` | N/A | Repairs Python-only dynamic attribute probes, the Python MCP adopter, model-call role plumbing, Kanban callback compatibility, MoA leftovers, and the Python `blindfold_lint` / `boundary_lint` ratchets. Those objects, reflection fallbacks, scripts, and baselines have no counterpart in the statically typed 17-crate DAG. |
+| `8de2c6f24c2f8b180ba9a0bcc7d732cee777f41e` | N/A | Routes Python Desktop `/reload mcp` through `reload.mcp` and changes Python AST lint resolution. The Rust gateway and `web/` expose neither `reload.mcp` nor a slash-worker/live-session MCP mirror, so the ordering fix does not apply; the lint changes do not apply either. |
+| `a265c35d554fcc71d4150428c6e8507884eae0a1` | N/A | Compute-host `/reload mcp` request identity and consent persistence belong to the absent Python/Desktop reload RPC and compute-host authority architecture. |
+| `8304b0f1e8b37885600259425df57db466923ab7` | N/A | Shares Python AST parse state, adjusts a Python turn-facade lease signature, and checks compute-host reload acknowledgements. None of those source surfaces exists in Rust. |
+| `3b6e076dbc786c793d8dafda2e1db73a022ab95a`, `13570fc96cf2f879029f21fef5d85bf7abf9f40c`, `c1f6f5f9ad47a142c62ad9f1669fe0377b093c4e` | N/A | Python AST parser/linter refactors, baselines, and TypeScript `/reload mcp` import ordering only. |
+| `54858a8f68c4c864582b8775e2e2db4188ffcc03`, `fc25c01c2c1458ad9b651e1022bb2f52e1f96f4d`, `2f99aad8a20da0a5a02a3334caf9f2f22a18d701`, `4c54d9a4f905e8b493def41b7183ca07afcc9854` | N/A | Python/Desktop `/reload mcp` message placement, polling, no-server reporting, and revision coalescing have no corresponding Rust or `web/` reload flow. |
+| `9e6d867ead11ae0cd49ac393b1cd014af693e56a`, `fe1c464b693ee3de0b356472510e9e0fb669dd1a`, `a0ecc2d9b34f2a74ab99e6b9d1b57f3bc9cdeb52` | N/A | Python lint baselines and Python test-double cleanup have no production behavior to port into the Rust workspace. |
+| `43d1197ee7f9777735f920427bdf3b905e76e4e9`, `5378c7d25021012b8a9d17fe975760e4561fb758`, `30fac26438d53e84fe4d639e42557aecfe9565e0`, `0767de1d64c8238a16573216083c4d96aa7b76dd`, `81cc8d6d63b6fd587cba6a151b2651e5b87af246` | N/A | `/reload mcp` confirmation parsing, partial results, opt-out persistence and localization, and Python/Desktop end-to-end tests all depend on the absent reload workflow. Rust tool approval persistence is a separate subsystem. |
+| `c8b2e479756abd7c3924609c9526254e6c2d359e` | N/A | The numeric billing-preset ID collision and multi-word localized reload answer belong to Python modal/reload inputs that Rust and `web/` do not implement. `ApprovalModal.tsx` emits fixed semantic choices, not row numbers or billing IDs. The deferred-call AST lint fix is also Python-only. |
+| `d2035091f3ca5258887695f3e46730c802abb497` | N/A | Corrects which deferred calls the Python `typeerror_retry` AST rule visits; there is no corresponding Rust lint rule. |
+| `46985e221c1734c0c6e83e8bdc2175e9acc2dc60` | Ported | `crates/hermes-skills/src/registry.rs` now caches each settled file's SHA-256 digest and owned `SkillRecord` under `(SkillSource, PathBuf)` and metadata signature, avoiding reads and reparses during repeated discovery when unchanged while clearing entries on explicit `reload()`. |
+| `9744283d2f762f56806ffa8175cc3a51fde9a35b` | N/A | Avoids a Python whole-config deep copy during custom-provider session-affinity header lookup. Rust has no `session_affinity_header` configuration or lookup path and constructs its provider configuration without a corresponding deep copy. |
+| `059855117c9378ee4c6b251e89e8deef8787528b` | Ported | `crates/hermes-providers/src/lib.rs` gives every inference client a bounded pool of 20 idle sockets per host, a 20-second pool idle timeout, and 20-second TCP keep-alive. The single endpoint-agnostic Rust factory deliberately keeps the conservative 20-second reap rather than adding upstream's separate 120-second direct-Nous exemption. |
+| `f134ab1bcca6e4f4675082375a0d3c747583d6e6` | Ported (tests) | Skills digest-reuse tests inject a zero settling window instead of sleeping on wall-clock time. Production retains the two-second racy-stat guard. |
+| `b254c5bef309bc08ff557d68c39917e27721df43` | Ported | Unix cache keys include length, nanosecond mtime, ctime, inode, and device; a same-size atomic replacement is covered. `reuse_enabled = cfg!(unix)` disables digest reuse where ctime is not a change time, so those platforms always re-read and re-hash. |
+| `0391fa2f7c9ebfc0ac3d7fcfdcda96df42537849` | Ported | Only successful reads and successful frontmatter parses can publish cache entries. An injected I/O failure returns an error, creates no placeholder entry, and is retried on the next discovery. |
+| `926a6317dbaf0430953cf98dd4c3d5e2d65f14b4` | Ported | The shared hardened client applies the same conservative 20-second idle reap to direct and proxied provider routes; there is no separate proxy transport configuration that could accidentally retain a longer expiry. |
+| `e5b00f88cafca2e85194dff12688c0328a8ef553` | Ported | The per-manager file cache is a poison-recovering, mutex-protected 2,048-entry path LRU shared by manager clones. Reads and parsing occur outside the lock; the entry map and its LRU metadata are bounded at the same cap. |
+| `c3f546bf7821414405aa6576804da7c05734f45b` | Ported (tests) | Digest-reuse tests are `#[cfg(unix)]`, matching the only platforms where this cache intentionally reuses file content. |
+| `21a864f55a1cfd5d05a0338242a811f0ea014797` | Ported (tests) | `websocket_slow_read_does_not_hold_the_following_turn_send` blocks a real `session.list` RPC on synchronization channels and verifies that the following `turn.send` enters its agent before the read is released. |
+| `4c68a770cc8c839c12b5491b6e6098479da30d9b` | Ported | `crates/hermes-gateway/src/server.rs` dispatches the four pure projections (`health`, `session.list`, `session.history`, `cron.list`) through `spawn_blocking`, with two running and sixteen waiting read slots per socket (failing fast with JSON-RPC `-32029` when saturated so outbound writes, heartbeats, and controls never stall). Reads start in arrival order after any earlier serial write, later writes do not wait for them, and every mutation remains serial. |
+| `782dc5ca82481bf233bf970ca81e6d27cf2b7f1b` | Already native | Neither WebSocket nor OpenAI SSE has a token-coalescing timer: `spawn_ws_event_forwarder` and `forward_openai_events` enqueue every text delta immediately. `websocket_first_text_delta_bypasses_any_coalescing_delay` adds focused regression coverage. |
+| `ae859247b9f83f2f183be4c95b411f9d3a5643e2` | Already native | Rust has no side-effecting `session.control.read` RPC. Turn controls, approvals, session creation, and all other mutating RPCs stay on the serial path; only the four audited pure projections can run beside them. |
+| `32c4a29a08caf7ae3d40402f72d3746a7d8412be` | N/A (architecture) | Upstream restricts concurrent burst reads by authority and cold-session restoration because some reads commit catch-up work. Rust has no authority/adoption phase, and its concurrent set contains only direct, non-mutating projections, so that gate has no corresponding state to inspect. |
+| `557a289cdd0f28e43779019062b1da30f716fd0e`, `dead3f9112e7cb5f19e58d8736333dc72abbfefc` | N/A (architecture) | Picker-usage authority probes and sibling-profile live-session routing do not exist in the Rust RPC surface. There is no `model.options`, `picker_usage`, authority pointer, or sibling authority to dereference. |
+| `f6a0b11053f37405ec7fdecd0328c7d98d7f3ce9` | Already native (test design) | Gateway ordering waits are driven by channel state and actual agent entry, never by an assumed read duration. Timeouts are failure bounds, not scheduling delays. |
+
+### Skills cache and WebSocket invariants
+
+Skill cache entries are keyed by `(SkillSource, PathBuf)` and retained only after a successful read shows the same `lstat` metadata before and after parsing and the newest timestamp has settled. Deletion, LRU eviction (`while len >= max_entries`), and explicit `reload()` (which clears entries and advances the generation so older in-flight reads cannot publish) keep memory bounded and provenance accurate even across overlapping or dynamic roots.
+
+Pure WebSocket reads may complete out of order with one another. They cannot overtake an earlier serial dispatch, and mutations do not move onto the read lane. The existing `turn.send` followed by `turn.cancel` race-free test continues to cover control-write ordering. SSE and WebSocket text deltas pass through unbounded MPSC channels and a single socket writer, without a token batching timer.
+
+## Earlier parity entries
 
 | Upstream commit | Improvement | Rust port |
 |---|---|---|
@@ -18,7 +59,7 @@ This file records the upstream improvements ported into the pure-Rust workspace.
 | `45f1c24e863736a21c148583c72d2df052b116a2` | Skip impossible equals-assignment scans in ordinary output. | `crates/hermes-security/src/redact.rs` |
 | `9c6d51294b9c46591d8ab50fb4cddf0666eda898` | Keep the assignment prefilter synchronized with every secret-key grammar literal and test that invariant. | `crates/hermes-security/src/redact.rs` |
 | `501a76d2ee173269ee2bda7086c47f4f9b6a70fb` | Memoize `SKILL.md` frontmatter parses on exact content. | `crates/hermes-skills/src/registry.rs`, `crates/hermes-skills/src/frontmatter.rs` |
-| `f2b6eb1942e9d8f30b2a9004a15a2e85070da639` | Key parse memoization by SHA-256 content digest and drop memoized parses on reload. | `crates/hermes-skills/src/registry.rs` |
+| `f2b6eb1942e9d8f30b2a9004a15a2e85070da639` | Key parse memoization by SHA-256 content digest and clear cached entries on explicit `reload()`. | `crates/hermes-skills/src/registry.rs` |
 | `f65bd680f00a8aa5233f16f6b37a786274df82a6` | Return isolated owned frontmatter to callers and prevent in-flight parses from repopulating a reloaded memo. | `crates/hermes-skills/src/registry.rs` |
 | `94773dd1df30b997f9c38a194bf562b8097a4f64` | Deliver the complete skill through `skill_view`, never a premature preview. | `crates/hermes-tools/src/state_tools.rs`, `crates/hermes-tools/src/lib.rs` |
 | `781706891e41bacc0ba0348a9d528ade159d1b85` | Seal an open streamed reply before starting an in-band follow-up or steer reply. | `crates/hermes-gateway/src/stream.rs`, `crates/hermes-gateway/src/server.rs` |
@@ -28,7 +69,7 @@ This file records the upstream improvements ported into the pure-Rust workspace.
 
 The model entry deliberately uses the 1,048,576-token context stated by `301954928a` and requested for this port. At that same commit, upstream's `agent/model_metadata.py` family table instead says 1,000,000 for `deepseek-v4.1-flash`; this upstream prose/table discrepancy is not silently normalized here.
 
-## Non-applicable changes at the pinned commit
+## Non-applicable changes through the previous pin
 
 | Upstream commit(s) | Source subsystem | Why no Rust port applies |
 |---|---|---|

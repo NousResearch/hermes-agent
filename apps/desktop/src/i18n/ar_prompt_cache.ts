@@ -10,7 +10,7 @@ export const arPromptCache: PromptCacheCopy = {
   missHeading: 'آخر إخفاق في الذاكرة المؤقتة',
   missNone: 'لا يوجد إخفاق في الذاكرة المؤقتة في هذه المحادثة بعد.',
   missUnreported: 'هذا المزوّد لا يبلّغ عن قراءات الذاكرة المؤقتة، لذا لا يمكن رؤية الإخفاق.',
-  missCounts: (expected, surprises) => `${expected} إعادة بناء متوقعة · ${surprises} إخفاقات غير متوقعة`,
+  missCounts: (expected, surprises) => `إعادة بناء متوقعة: ${expected} · إخفاقات غير متوقعة: ${surprises}`,
   missRecached: tokens => `أُعيد تخزين ~${tokens} رمزًا بسبب إخفاقات غير متوقعة`,
   missScope: 'هذه المحادثة فقط: لا تُحتسب الوكلاء الفرعيون وطلبات الإبقاء.',
   missCause: {

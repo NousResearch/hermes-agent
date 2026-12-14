@@ -105,6 +105,9 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
     for name, value in layers[Layer.SOURCE_FILL].items():
         if provenance.get(name) is Layer.PROFILE_DOTENV and values[name] == "":
             values[name], provenance[name] = value, Layer.SOURCE_FILL
+    from hermes_cli.env_loader import cleaned_credential  # as the load leaves os.environ: no copy-paste non-ASCII
+
+    values = {name: cleaned_credential(name, value) for name, value in values.items()}
     return ProfileSecretSnapshot(home, values, provenance)
 
 
@@ -158,11 +161,21 @@ def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, 
     if not any("${" in value for layer in layers.values() for value in layer.values()):
         return layers, None
     from hermes_cli.env_loader import dotenv_template_lookup
-    from hermes_cli.managed_scope import load_managed_env
+    from hermes_cli.managed_scope import get_managed_dir
 
+    managed_dir = get_managed_dir()
+    # The files' bytes, not their parsed dicts: a name assigned twice resolves an earlier template line
+    # against its first value, which a last-wins dict no longer holds.
     return layers, (routed, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE),
-                    tuple(profile_env.load_env_file(home / ".env").items()), tuple(load_managed_env().items()),
+                    _file_bytes(home / ".env"), _file_bytes(managed_dir / ".env") if managed_dir else None,
                     tuple(dotenv_template_lookup(home).items()))
+
+
+def _file_bytes(path: Path) -> Optional[bytes]:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],

@@ -405,7 +405,7 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
-def _cleaned_credential(key: str, value: str) -> str:
+def cleaned_credential(key: str, value: str) -> str:
     """*value* as ``_sanitize_loaded_credentials`` leaves it: non-ASCII stripped from a credential name."""
     if value.isascii() or not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
         return value
@@ -420,7 +420,7 @@ def _sanitize_loaded_credentials() -> None:
     provider-side "invalid API key" errors (see #6843).
     """
     for key, value in list(os.environ.items()):
-        cleaned = _cleaned_credential(key, value)
+        cleaned = cleaned_credential(key, value)
         if cleaned == value:
             continue
         os.environ[key] = cleaned
@@ -538,7 +538,7 @@ def launch_supplied(name: str) -> bool:
         if name in _LOADED_DOTENV_KEYS:
             return False
         launch = (_LAUNCH_ENVIRON or {}).get(name)
-        return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
+        return launch is not None and os.environ.get(name) in (launch, cleaned_credential(name, launch))
 
 
 def environ_before_dotenv(name: str) -> str | None:

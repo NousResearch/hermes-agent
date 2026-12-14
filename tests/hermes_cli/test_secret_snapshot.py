@@ -270,3 +270,20 @@ def test_a_source_value_holds_authority_only_where_both_records_agree(home, monk
     monkeypatch.setitem(env_loader._SECRET_SOURCE_RESTORE_BY_HOME, hermes_home_key(home), {"K": "new-override"})
 
     assert build_profile_secret_snapshot(home, process_home=False).values["K"] == "dotenv"
+
+
+def test_the_cache_follows_an_earlier_assignment_of_a_name_assigned_twice(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("REF=old\nOPENAI_API_KEY=${REF}\nREF=final\n")
+    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
+    (home / ".env").write_text("REF=new\nOPENAI_API_KEY=${REF}\nREF=final\n")
+
+    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "new"
+
+
+def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii(home):
+    (home.parent / "managed" / ".env").write_text("MANAGED_API_KEY=sk-ab\u200bcd\nLABEL=caf\u00e9\n", encoding="utf-8")
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert (snap.values["MANAGED_API_KEY"], snap.values["LABEL"]) == ("sk-abcd", "caf\u00e9")

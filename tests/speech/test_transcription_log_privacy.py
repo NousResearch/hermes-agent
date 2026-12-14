@@ -329,3 +329,27 @@ def test_oversized_recording_name_stays_private_after_failed_close(tmp_path, mon
     assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
         before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns)
     assert CLIP not in caplog.text and str(clip) not in caplog.text and PRIVATE not in caplog.text
+
+
+def test_local_metadata_failure_does_not_update_idle_policy(monkeypatch, caplog):
+    class Info:
+        duration = 1.0
+
+        @property
+        def language(self):
+            raise RuntimeError(PRIVATE)
+
+    model = Mock()
+    model.transcribe.return_value = ([SimpleNamespace(text="recognized speech")], Info())
+    touch, watcher = Mock(), Mock()
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(transcriber, "_load_stt_config", lambda: {"local": {"unload_after_idle_seconds": 10}})
+    monkeypatch.setattr(transcriber, "_get_or_load_local_model", lambda *_: model)
+    monkeypatch.setattr(transcriber, "_touch_transcription_time", touch)
+    monkeypatch.setattr(transcriber, "_start_idle_unload_watcher", watcher)
+    with caplog.at_level(logging.INFO):
+        result = transcriber._transcribe_local(CLIP, "base", language="en")
+    assert not result["success"] and result["error"] == "Local transcription failed: " + PRIVATE
+    touch.assert_called_once_with()
+    watcher.assert_not_called()
+    assert CLIP not in caplog.text and PRIVATE not in caplog.text

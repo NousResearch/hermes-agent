@@ -18,7 +18,7 @@ export function TerminalPaneChrome() {
   const redesigned = usePortalShell()
 
   return (
-    <div className={cn('flex min-h-0 min-w-0 flex-1', redesigned && 'flex-col')}>
+    <div className={cn('flex min-h-0 min-w-0 flex-1', redesigned ? 'flex-col' : 'h-full items-stretch')}>
       {redesigned && terminals.length > 0 && <TerminalRail />}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <TerminalSlot />

@@ -7,7 +7,7 @@ import {
   useMessagePartText
 } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type FC, type ReactNode, use, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type FC, type ReactNode, use, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { CatalogInstallTool } from '@/components/assistant-ui/catalog-install-tool'
@@ -50,6 +50,26 @@ type TimelineToolCallProps = ToolCallMessagePartProps & { completedAt?: number; 
 // neither pending nor successful; only the generic row can say so.
 const settledWithoutResult = ({ completedAt, result }: TimelineToolCallProps): boolean =>
   result === undefined && completedAt !== undefined
+
+// HyperX Sun: each letter rides its own loop. Durations and delays are a fixed
+// function of the letter index — never re-randomized — so a re-render resumes
+// the same phase instead of flickering. Rendered under the One Dark theme's
+// `.od-sun` keyframes; other themes leave the class inert.
+const sunLetters = (label: string) =>
+  Array.from(label).map((letter, index) => (
+    <span
+      aria-hidden="true"
+      key={`${index}-${letter}`}
+      style={
+        {
+          '--delay': `-${((index % 8) * 0.25).toFixed(2)}s`,
+          '--d': `${(1.6 + (index % 8) * 0.19).toFixed(2)}s`
+        } as CSSProperties
+      }
+    >
+      {letter}
+    </span>
+  ))
 
 const ImageGenerateTool: FC<TimelineToolCallProps> = props => {
   const { args, completedAt, result, timestamp } = props
@@ -367,7 +387,9 @@ const ThinkingDisclosure: FC<{
           </span>
         }
       >
-        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
+        <span aria-label={thoughtLabel} className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer od-sun')}>
+          {pending ? sunLetters(thoughtLabel) : thoughtLabel}
+        </span>
         {snippet && !open && (
           <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
             {snippet}

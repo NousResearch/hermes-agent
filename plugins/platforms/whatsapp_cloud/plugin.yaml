@@ -53,6 +53,10 @@ optional_env:
     description: "Graph API version (default: v20.0)"
     prompt: "Graph API version"
     password: false
+  - name: WHATSAPP_CLOUD_GRAPH_BASE
+    description: "Graph API base URL, for a proxy in front of Meta (default: https://graph.facebook.com)"
+    prompt: "Graph API base URL"
+    password: false
   - name: WHATSAPP_CLOUD_ALLOWED_USERS
     description: "Comma-separated WhatsApp phone numbers allowed to talk to the bot"
     prompt: "Allowed phone numbers (comma-separated)"

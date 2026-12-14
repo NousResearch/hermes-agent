@@ -4423,6 +4423,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 state = state or {}  # one gate for every picker: admitted, then its opener or an admin
                 if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
+                    # Model picker state is already keyed by that message, so this guard is live for the
+                    # chat-scoped choice pickers (and any state written before the keying).
                     tapped = getattr(query.message, "message_id", None)
                     if state and None not in (state.get("msg_id"), tapped) and str(state["msg_id"]) != str(tapped):
                         await answer_or_note(self, query, _toast("platform.telegram.picker.expired_rerun"))

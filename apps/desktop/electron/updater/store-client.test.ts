@@ -29,14 +29,14 @@ it('the production runner passes modes, full HWND and isolated payload imports',
     run: async (python, script, deps) => {
       calls.push({
         python,
-        args: [script, ...(deps.args ?? [])],
-        env: deps.env,
-        timeout: deps.timeoutMs,
-        waitForExit: deps.waitForExit
+        args: [script, ...(deps?.args ?? [])],
+        env: deps?.env,
+        timeout: deps?.timeoutMs,
+        waitForExit: deps?.waitForExit
       })
 
       return {
-        code: deps.args?.includes('check') ? 2 : 0,
+        code: deps?.args?.includes('check') ? 2 : 0,
         stdout: JSON.stringify({ ok: true, available: true, packages: ['package-v2'] })
       }
     }

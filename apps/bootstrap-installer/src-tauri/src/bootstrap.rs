@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,10 +50,28 @@ pub struct StartBootstrapArgs {
     /// Optional override for HERMES_HOME. Tests use this; production
     /// almost always falls back to the OS default.
     pub hermes_home: Option<String>,
+    /// The welcome screen's "Run Hermes in the background at login" box
+    /// (checked by default). Decides the gateway stage's service flag.
+    #[serde(default = "default_true")]
+    pub install_gateway_service: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// The gateway stage's explicit service choice. Both install.ps1 and
+/// install.sh accept the PowerShell spelling, like `-NonInteractive`; the
+/// choice lets the stage run under `-NonInteractive`. Other stages get none.
+fn gateway_service_arg(stage: &str, install_gateway_service: bool) -> Option<&'static str> {
+    if !stage.eq_ignore_ascii_case("gateway") {
+        return None;
+    }
+    Some(if install_gateway_service {
+        "-InstallGatewayService"
+    } else {
+        "-NoGatewayService"
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -165,20 +184,53 @@ pub async fn get_bootstrap_status(
 /// Returns Err with a human-readable message if the binary doesn't exist
 /// (e.g. when Stage-Desktop was skipped) so the frontend can present
 /// actionable failure UI rather than silently doing nothing.
+///
+/// A success is terminal for the process (`app.exit(0)`), so exactly one
+/// launch may ever run. `claim_launch_slot()` enforces that process-wide:
+/// a second invoke while the first is still in flight — e.g. the frontend's
+/// recovery timeout re-enabling Launch while the first command is stalled in
+/// its AV-held probe — reports an error instead of spawning a second
+/// Hermes.exe moments before the first one appears.
 #[tauri::command]
 pub async fn launch_hermes_desktop(
     app: AppHandle,
     install_root: String,
 ) -> Result<(), String> {
+    claim_launch_slot()?;
+    // Shared with the exe probe's worker: a probe that outlives its deadline
+    // keeps running on the blocking pool (a started spawn_blocking task can't
+    // be aborted), so the slot frees only once this command AND that worker
+    // are both done. A retry while the stalled probe still runs is refused
+    // instead of stacking a second blocked probe behind it.
+    let slot = Arc::new(LaunchSlotReleaseOnExit);
     let install_root = PathBuf::from(install_root);
-    let exe_path = resolve_hermes_desktop_exe(&install_root).ok_or_else(|| {
-        format!(
-            "Couldn't find a built Hermes desktop at {}. The desktop build step \
-             may have been skipped or failed. Run `hermes desktop` from a \
-             terminal to build and launch it.",
-            install_root.join("apps").join("desktop").join("release").display()
-        )
-    })?;
+    // Logged BEFORE the lookup: everything below can stall or fail, and until
+    // now the first trace came AFTER it, so a failure here left a log that
+    // simply stopped -- indistinguishable from the command never running.
+    tracing::info!(?install_root, "launch requested: locating the desktop exe");
+
+    // resolve_hermes_desktop_exe() does blocking std::fs metadata probes, and
+    // it was being awaited inline in this async command. Two problems, both
+    // observed in CI: it blocks the executor, and the Launch button is an
+    // unbounded spinner, so if a probe stalls the installer sits on
+    // "LAUNCHING" forever with no error and no log line. Seen repeatedly on
+    // Windows immediately after a desktop rebuild, where the probe targets a
+    // ~214 MB Electron binary written seconds earlier -- the shape of an
+    // on-access AV scan holding the metadata query. The bounded probe runs it
+    // off the executor and under a deadline, so this command ALWAYS settles
+    // into success or a message.
+    let exe_path = match resolve_desktop_exe_bounded(&install_root, Arc::clone(&slot)).await {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return Err(format!(
+                "Couldn't find a built Hermes desktop at {}. The desktop build step \
+                 may have been skipped or failed. Run `hermes desktop` from a \
+                 terminal to build and launch it.",
+                install_root.join("apps").join("desktop").join("release").display()
+            ));
+        }
+        Err(message) => return Err(message),
+    };
 
     tracing::info!(?exe_path, "launching Hermes desktop");
 
@@ -194,6 +246,11 @@ pub async fn launch_hermes_desktop(
             exe_path.display()
         )
     })?;
+    // Spawned: the slot stays claimed for the rest of the process. `app.exit(0)`
+    // can return without exiting (update.rs::exit_after_success), and returning
+    // Ok would otherwise drop the guard and let a second click spawn another
+    // Hermes.exe once the frontend backstop re-enables Launch.
+    std::mem::forget(slot);
 
     // Give Windows ~150ms to actually start the new process before we exit.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -231,6 +288,133 @@ pub(crate) fn resolve_hermes_desktop_exe(install_root: &std::path::Path) -> Opti
         }
     }
     None
+}
+
+/// One launch may ever run per process: a success exits the installer, and a
+/// second `Hermes.exe` moments after the first would double-launch the app.
+/// The frontend's recovery timeout can re-enable Launch while the first
+/// invoke is still stalled on its (AV-held) exe probe, so the guard lives on
+/// the backend where both invokes land. Compare-and-swap lets exactly one
+/// caller flip false→true; every concurrent or later caller is refused.
+static LAUNCH_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Error for a second `launch_hermes_desktop` while one is already in flight.
+/// Extracted so the guard's contract is unit-testable.
+pub(crate) fn launch_already_running_error() -> String {
+    "A desktop launch is already in progress — it should appear in a moment. \
+     If it doesn't, close the installer and run `hermes desktop` from a \
+     terminal."
+        .to_string()
+}
+
+/// Claim the process-wide launch slot. `Ok(())` exactly once per process;
+/// every later claim fails with [`launch_already_running_error`].
+pub(crate) fn claim_launch_slot() -> Result<(), String> {
+    if LAUNCH_CLAIMED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        Ok(())
+    } else {
+        Err(launch_already_running_error())
+    }
+}
+
+/// Frees the launch slot when a launch fails, so the user can retry Launch
+/// after an error. The command shares it (`Arc`) with its exe probe's worker,
+/// so a probe still blocked past its deadline keeps the slot claimed until it
+/// returns. A successful spawn `mem::forget`s it, so the flag stays claimed
+/// for the life of the process: a second launch attempt racing the exit (or a
+/// wedged `app.exit`) must not spawn another Hermes.exe.
+struct LaunchSlotReleaseOnExit;
+
+impl Drop for LaunchSlotReleaseOnExit {
+    fn drop(&mut self) {
+        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Bound for the blocking exe probe in `launch_hermes_desktop`. Long enough
+/// for a healthy filesystem probe (~µs); short enough that an on-access AV
+/// scan holding the freshly-written 214 MB binary can't pin the Launch
+/// button forever. The frontend's backstop timeout sits ABOVE this so the
+/// backend's specific error wins the race when its own deadline works.
+pub(crate) const EXE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// User-facing message when the exe probe outlives its deadline (the
+/// on-access-AV shape on a freshly built binary). Extracted so the copy is
+/// unit-testable without forcing a filesystem stall.
+pub(crate) fn probe_deadline_error(install_root: &std::path::Path) -> String {
+    tracing::error!(
+        ?install_root,
+        "timed out locating the desktop exe after 30s"
+    );
+    format!(
+        "Timed out looking for the Hermes desktop under {}. Antivirus \
+         software can hold a freshly built binary; retry, or start it \
+         with `hermes desktop` from a terminal.",
+        install_root
+            .join("apps")
+            .join("desktop")
+            .join("release")
+            .display()
+    )
+}
+
+/// The bounded exe probe `launch_hermes_desktop` runs: off the async executor
+/// (`spawn_blocking`) so a stalled metadata query can't block unrelated
+/// tasks, and under `EXE_PROBE_TIMEOUT` so the invoke ALWAYS settles —
+/// Ok(Some(exe)), Ok(None) (nothing built), or Err (deadline / join failure).
+/// Every arm is terminal: nothing here can hang the caller.
+pub(crate) async fn resolve_desktop_exe_bounded<H: Send + 'static>(
+    install_root: &std::path::Path,
+    held_by_probe: H,
+) -> Result<Option<PathBuf>, String> {
+    bounded_exe_probe(install_root, EXE_PROBE_TIMEOUT, resolve_hermes_desktop_exe, held_by_probe).await
+}
+
+/// [`resolve_desktop_exe_bounded`] with the probe and deadline as parameters,
+/// so a test can stall the probe past a short deadline and watch it settle.
+/// `held_by_probe` is dropped by the worker when the probe itself returns,
+/// which can be long after a deadline settled the caller.
+pub(crate) async fn bounded_exe_probe<P, H>(
+    install_root: &std::path::Path,
+    deadline: std::time::Duration,
+    probe: P,
+    held_by_probe: H,
+) -> Result<Option<PathBuf>, String>
+where
+    P: FnOnce(&std::path::Path) -> Option<PathBuf> + Send + 'static,
+    H: Send + 'static,
+{
+    let probe_root = install_root.to_path_buf();
+    match tokio::time::timeout(
+        deadline,
+        tokio::task::spawn_blocking(move || {
+            let resolved = probe(&probe_root);
+            drop(held_by_probe);
+            resolved
+        }),
+    )
+    .await
+    {
+        Ok(joined) => match joined {
+            Ok(resolved) => Ok(resolved),
+            Err(join_err) => {
+                tracing::error!(%join_err, "desktop exe lookup task failed");
+                Err(format!(
+                    "Couldn't start the search for the Hermes desktop under {}. \
+                     Run `hermes desktop` from a terminal to launch it.",
+                    install_root
+                        .join("apps")
+                        .join("desktop")
+                        .join("release")
+                        .display()
+                ))
+            }
+        },
+        Err(_elapsed) => Err(probe_deadline_error(install_root)),
+    }
 }
 
 pub(crate) fn resolve_hermes_desktop_app(install_root: &std::path::Path) -> Option<PathBuf> {
@@ -719,6 +903,9 @@ async fn run_bootstrap(
         if args.include_desktop {
             stage_args.push("-IncludeDesktop".to_string());
         }
+        if let Some(flag) = gateway_service_arg(&stage.name, args.install_gateway_service) {
+            stage_args.push(flag.to_string());
+        }
 
         // A Windows PowerShell host can occasionally terminate with raw status
         // 0xffffffff while a long-running native child (npm / Playwright) is
@@ -1100,6 +1287,27 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gateway_stage_carries_the_service_choice_and_other_stages_none() {
+        use super::gateway_service_arg;
+        assert_eq!(gateway_service_arg("gateway", true), Some("-InstallGatewayService"));
+        assert_eq!(gateway_service_arg("gateway", false), Some("-NoGatewayService"));
+        assert_eq!(gateway_service_arg("setup", true), None);
+        assert_eq!(gateway_service_arg("desktop", false), None);
+    }
+
+    #[test]
+    fn start_bootstrap_args_default_to_installing_the_gateway_service() {
+        let args: super::StartBootstrapArgs =
+            serde_json::from_str(r#"{"commit":null,"branch":null,"hermes_home":null}"#).unwrap();
+        assert!(args.install_gateway_service);
+        let args: super::StartBootstrapArgs = serde_json::from_str(
+            r#"{"commit":null,"branch":null,"hermes_home":null,"install_gateway_service":false}"#,
+        )
+        .unwrap();
+        assert!(!args.install_gateway_service);
+    }
+
     use super::*;
     #[cfg(windows)]
     use std::io::{Read, Write};
@@ -1360,6 +1568,89 @@ mod tests {
             !should_retry_missing_stage_frame(Some(-1), false, MAX_STAGE_ATTEMPTS),
             "the retry policy must stay bounded"
         );
+    }
+
+    // ---- one-shot launch slot (double-launch guard, #128804) --------------
+    // The frontend's recovery timeout can re-enable Launch while the first
+    // invoke is still stalled on its exe probe. The slot guarantees a retry
+    // is idempotent: the second invoke is refused instead of spawning a
+    // second Hermes.exe moments before the first one appears.
+
+    #[tokio::test]
+    async fn a_stalled_probe_settles_with_the_deadline_error() {
+        // The probe stands in for an AV-held metadata query: it blocks on a
+        // latch the test never releases before the deadline. The invoke must
+        // settle with the deadline's message while the probe is still held,
+        // which is the whole guarantee the Launch button relies on. The message
+        // must name the timeout and the terminal fallback, because the
+        // frontend renders it verbatim.
+        let (release, latch) = std::sync::mpsc::channel::<()>();
+        let root = unique_tmp_dir("probe-deadline");
+        let message = bounded_exe_probe(
+            &root,
+            std::time::Duration::from_millis(50),
+            move |_: &std::path::Path| {
+                let _ = latch.recv();
+                None
+            },
+            (),
+        )
+        .await
+        .expect_err("a probe stalled past its deadline must settle Err");
+        drop(release);
+        assert!(
+            message.contains("Timed out"),
+            "deadline error must say what happened: {message}"
+        );
+        assert!(
+            message.contains("hermes desktop"),
+            "deadline error must tell the user the terminal fallback: {message}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_retry_waits_for_a_probe_still_blocked_past_its_deadline() {
+        // A started spawn_blocking worker can't be aborted, so a deadline that
+        // settles the command leaves the AV-held probe running. The slot must
+        // stay claimed until that worker returns, or every Launch retry would
+        // stack another blocked probe on the pool.
+        // The only test touching the process-wide LAUNCH_CLAIMED.
+        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
+        claim_launch_slot().expect("first launch claims the slot");
+        let slot = Arc::new(LaunchSlotReleaseOnExit);
+        let (release, latch) = std::sync::mpsc::channel::<()>();
+        let (worker_done_tx, worker_done) = std::sync::mpsc::channel::<()>();
+        let root = unique_tmp_dir("probe-held-slot");
+
+        // Fields drop in order: the slot first, then the done sender.
+        let held = (Arc::clone(&slot), worker_done_tx);
+        bounded_exe_probe(
+            &root,
+            std::time::Duration::from_millis(30),
+            move |_: &std::path::Path| {
+                let _ = latch.recv();
+                None
+            },
+            held,
+        )
+        .await
+        .expect_err("the deadline settles the command first");
+        drop(slot); // the failed command returns and drops its share
+
+        assert!(
+            claim_launch_slot().is_err(),
+            "a retry must be refused while the timed-out probe still runs"
+        );
+
+        drop(release);
+        let _ = worker_done.recv();
+        assert!(
+            claim_launch_slot().is_ok(),
+            "once the probe worker returns, a retry is admitted"
+        );
+        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

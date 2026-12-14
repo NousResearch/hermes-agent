@@ -14,11 +14,25 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 
 export type FreeTierNoticePlacement = 'limit_card' | 'sidebar' | 'tray'
 
+/** How loudly a notice's status pill speaks (Figma 660:4963 §3.2 neutral, §4.1 warning, §4.2 danger). */
+export type FreeTierNoticeTone = 'danger' | 'neutral' | 'warning'
+
+const TONES: readonly FreeTierNoticeTone[] = ['neutral', 'warning', 'danger']
+
 export interface FreeTierNotice {
   id: string
   placement: FreeTierNoticePlacement
   title: string
   body?: string
+  /** A short status pill above the copy ("Free tier · Local", "Trial ends in 2 days", "Trial ended"). */
+  badge?: string
+  /** Muted metadata on the header's trailing edge ("Paused"). */
+  statusLabel?: string
+  /** The quieter second action ("Continue on local free model (Desktop)"). */
+  secondaryCtaLabel?: string
+  /** Where the second action leaves for; refused unless it is on the Portal origin. */
+  secondaryCtaUrl?: string
+  tone?: FreeTierNoticeTone
   ctaLabel?: string
   ctaUrl?: string
   dismissible?: boolean
@@ -46,6 +60,11 @@ export function sanitizePortalNoticeUrl(raw: string | undefined): string | null 
   }
 }
 
+/** A URL field off the wire: only a string is offered to the origin allowlist. */
+function portalUrl(value: unknown): string | null {
+  return typeof value === 'string' ? sanitizePortalNoticeUrl(value) : null
+}
+
 function text(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null
@@ -54,6 +73,19 @@ function text(value: unknown): string | null {
   const trimmed = value.trim()
 
   return trimmed ? trimmed : null
+}
+
+const TEXT_FIELDS = ['body', 'badge', 'statusLabel', 'secondaryCtaLabel', 'ctaLabel'] as const
+
+/** Every plain-text field the backend may send, kept only when it holds something after trimming. */
+function assignText(notice: FreeTierNotice, record: Record<string, unknown>) {
+  for (const field of TEXT_FIELDS) {
+    const value = text(record[field])
+
+    if (value) {
+      notice[field] = value
+    }
+  }
 }
 
 function sanitizeNotice(raw: unknown): FreeTierNotice | null {
@@ -71,20 +103,22 @@ function sanitizeNotice(raw: unknown): FreeTierNotice | null {
   }
 
   const notice: FreeTierNotice = { id, placement, title }
-  const body = text(record.body)
-  const ctaLabel = text(record.ctaLabel)
-  const ctaUrl = sanitizePortalNoticeUrl(typeof record.ctaUrl === 'string' ? record.ctaUrl : undefined)
+  assignText(notice, record)
 
-  if (body) {
-    notice.body = body
-  }
+  const tone = TONES.find(option => option === record.tone)
+  const ctaUrl = portalUrl(record.ctaUrl)
+  const secondaryCtaUrl = portalUrl(record.secondaryCtaUrl)
 
-  if (ctaLabel) {
-    notice.ctaLabel = ctaLabel
+  if (tone) {
+    notice.tone = tone
   }
 
   if (ctaUrl) {
     notice.ctaUrl = ctaUrl
+  }
+
+  if (secondaryCtaUrl) {
+    notice.secondaryCtaUrl = secondaryCtaUrl
   }
 
   if (typeof record.dismissible === 'boolean') {

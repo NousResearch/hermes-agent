@@ -230,4 +230,39 @@ describe('a free-tier notice in the notifications tray', () => {
     expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
     expect($dismissedFreeTierNoticeIds.get()).toContain('free-tier-notice')
   })
+
+  it('keeps the trial notice row to its title, body and action', () => {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'trial-ended',
+          placement: 'tray',
+          tone: 'danger',
+          badge: 'Trial ended',
+          statusLabel: 'Paused',
+          title: 'Your 7-day free trial has ended',
+          body: 'Pick a plan to wake your Cloud Agent right back up.',
+          ctaLabel: 'Choose a plan',
+          ctaUrl: 'https://portal.nousresearch.com/pricing',
+          secondaryCtaLabel: 'Continue on local free model (Desktop)',
+          secondaryCtaUrl: 'https://portal.nousresearch.com/desktop'
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+
+    const entry = within(tray()).getByText('Your 7-day free trial has ended').closest('article')!
+    expect(within(entry).getByText('Pick a plan to wake your Cloud Agent right back up.')).toBeTruthy()
+    expect(within(entry).queryByText('Trial ended')).toBeNull()
+    expect(within(entry).queryByText('Paused')).toBeNull()
+
+    fireEvent.click(within(entry).getByRole('button', { name: 'Choose a plan' }))
+    expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
+  })
 })

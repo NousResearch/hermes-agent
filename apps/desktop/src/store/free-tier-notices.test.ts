@@ -104,6 +104,78 @@ describe('setFreeTierNotices', () => {
   })
 })
 
+describe('the trial card fields (Figma 660:4963)', () => {
+  it('keeps a validated tone, badge, status label and second action', () => {
+    setFreeTierNotices([
+      notice({
+        id: 'trial-ended',
+        placement: 'sidebar',
+        tone: 'danger',
+        badge: '  Trial ended  ',
+        statusLabel: '  Paused  ',
+        secondaryCtaLabel: '  Continue on local free model (Desktop)  ',
+        secondaryCtaUrl: 'https://portal.nousresearch.com/desktop'
+      })
+    ])
+
+    expect($sidebarFreeTierNotice.get()).toEqual({
+      badge: 'Trial ended',
+      id: 'trial-ended',
+      placement: 'sidebar',
+      secondaryCtaLabel: 'Continue on local free model (Desktop)',
+      secondaryCtaUrl: 'https://portal.nousresearch.com/desktop',
+      statusLabel: 'Paused',
+      title: 'A free-tier note',
+      tone: 'danger'
+    })
+  })
+
+  it.each(['neutral', 'warning', 'danger'] as const)('keeps the %s tone', tone => {
+    setFreeTierNotices([notice({ tone })])
+
+    expect($trayFreeTierNotice.get()?.tone).toBe(tone)
+  })
+
+  it('drops an unknown tone but keeps the notice', () => {
+    setFreeTierNotices([notice({ id: 'bad-tone', tone: 'critical' as FreeTierNotice['tone'] })])
+
+    expect($freeTierNotices.get()).toEqual([{ id: 'bad-tone', placement: 'tray', title: 'A free-tier note' }])
+  })
+
+  it('refuses a second action off the Portal origin', () => {
+    setFreeTierNotices([
+      notice({ secondaryCtaLabel: 'Continue locally', secondaryCtaUrl: 'https://evil.example/download' })
+    ])
+
+    expect($freeTierNotices.get()).toEqual([
+      { id: 'notice-1', placement: 'tray', secondaryCtaLabel: 'Continue locally', title: 'A free-tier note' }
+    ])
+  })
+
+  it('leaves every new field off a notice that only sends the original ones', () => {
+    setFreeTierNotices([notice({ body: 'Body', ctaLabel: 'Open', ctaUrl: `${PORTAL}/pricing` })])
+
+    expect($freeTierNotices.get()).toEqual([
+      {
+        body: 'Body',
+        ctaLabel: 'Open',
+        ctaUrl: `${PORTAL}/pricing`,
+        id: 'notice-1',
+        placement: 'tray',
+        title: 'A free-tier note'
+      }
+    ])
+  })
+
+  it('treats blank new fields as absent', () => {
+    setFreeTierNotices([
+      notice({ badge: '   ', secondaryCtaLabel: '', secondaryCtaUrl: '   ', statusLabel: '\t' })
+    ])
+
+    expect($freeTierNotices.get()).toEqual([{ id: 'notice-1', placement: 'tray', title: 'A free-tier note' }])
+  })
+})
+
 describe('placement selectors', () => {
   it('picks the notice for each placement', () => {
     setFreeTierNotices([

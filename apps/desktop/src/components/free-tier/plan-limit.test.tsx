@@ -9,7 +9,7 @@ import { Thread } from '@/components/assistant-ui/thread'
 import { en } from '@/i18n/en'
 import { toChatMessages } from '@/lib/chat-messages'
 import { fmtClock } from '@/lib/time'
-import { $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
+import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $gateway } from '@/store/gateway'
 
 import { FreePlanLimitStrip } from './plan-limit'
@@ -172,4 +172,78 @@ it('falls back to the default plan copy and link when the notice link is untrust
   for (const link of links) {
     expect(link.getAttribute('href')).toBe(portal)
   }
+})
+
+it('draws the trial-ended card (660:4963 §4.2) with its pill, headline, body and both actions', async () => {
+  setFreeTierNotices([
+    {
+      id: 'trial-ended',
+      placement: 'limit_card',
+      tone: 'danger',
+      badge: '7-day free trial ended · Cloud Agent paused',
+      title: 'Your 7-day free trial has ended',
+      body: 'Your Cloud Agent is paused — all chats, routines, memory, and connected apps are safely kept for 14 days.',
+      ctaLabel: 'Choose a plan',
+      ctaUrl: 'https://portal.nousresearch.com/pricing',
+      secondaryCtaLabel: 'Continue on local free model (Desktop)',
+      secondaryCtaUrl: 'https://portal.nousresearch.com/desktop'
+    }
+  ])
+
+  const { openExternal } = mount()
+
+  const card = (await screen.findByText('Your 7-day free trial has ended')).closest('.free-tier-plan-notice')!
+  expect(card.getAttribute('data-tone')).toBe('danger')
+  expect(card.hasAttribute('data-free-tier-notice')).toBe(true)
+  expect(screen.getByText('7-day free trial ended · Cloud Agent paused').className).toBe('free-tier-notice-pill')
+  expect(
+    screen.getByText(
+      'Your Cloud Agent is paused — all chats, routines, memory, and connected apps are safely kept for 14 days.'
+    )
+  ).toBeTruthy()
+
+  const primary = screen.getByRole('link', { name: 'Choose a plan' })
+  const secondary = screen.getByRole('link', { name: 'Continue on local free model (Desktop)' })
+  expect(primary.getAttribute('href')).toBe('https://portal.nousresearch.com/pricing')
+  expect(secondary.getAttribute('href')).toBe('https://portal.nousresearch.com/desktop')
+
+  fireEvent.click(secondary)
+  expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/desktop')
+})
+
+it('puts the notice away from its second action when it has no Portal destination', async () => {
+  setFreeTierNotices([
+    {
+      id: 'trial-ended',
+      placement: 'limit_card',
+      tone: 'danger',
+      badge: 'Trial ended',
+      title: 'Your 7-day free trial has ended',
+      body: 'Pick a plan to wake it right back up.',
+      ctaLabel: 'Choose a plan',
+      secondaryCtaLabel: 'Continue on local free model (Desktop)'
+    }
+  ])
+
+  mount()
+
+  const secondary = await screen.findByRole('button', { name: 'Continue on local free model (Desktop)' })
+  expect(screen.queryByRole('link', { name: 'Continue on local free model (Desktop)' })).toBeNull()
+
+  fireEvent.click(secondary)
+
+  expect(await screen.findByText(copy.title)).toBeTruthy()
+  expect(screen.queryByText('Your 7-day free trial has ended')).toBeNull()
+  expect($dismissedFreeTierNoticeIds.get()).toContain('trial-ended')
+  // The person is back on the standard card, with its own button still wired to the plans page.
+  expect(screen.getAllByRole('link', { name: copy.viewPlans }).length).toBeGreaterThanOrEqual(1)
+})
+
+it('keeps the error system card exactly as it was when no notice is active', async () => {
+  mount()
+
+  expect(await screen.findByText(copy.body(null))).toBeTruthy()
+  expect(screen.getByText(copy.title).closest('.free-plan-limit-card')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Continue on local free model (Desktop)' })).toBeNull()
+  expect(screen.queryByText('Your 7-day free trial has ended')).toBeNull()
 })

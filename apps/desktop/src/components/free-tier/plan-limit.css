@@ -49,3 +49,138 @@
   height: 16px;
   margin: 0;
 }
+
+/* ── The trial-ended notice (Figma 660:4963 §4.2, 666:1625) ──────────────────────────────────
+   What a `limit_card` notice draws instead of the error system's card: a status pill, the headline,
+   the body and two actions. It keeps its own element so the error card's own rules (and its inline
+   tint) never reach it. Every property below is a local name resolved either to Classic's own roles
+   here or to the redesign's tokens under the Portal gate further down, so one rule set draws both
+   shells and every skin. */
+.free-tier-plan-notice {
+  --free-notice-fill: var(--ui-bg-elevated);
+  --free-notice-stroke: var(--ui-stroke-tertiary);
+  --free-notice-radius: 12px;
+  --free-notice-title-ink: var(--ui-text-primary);
+  --free-notice-title-size: 1.125rem;
+  --free-notice-title-weight: 600;
+  --free-notice-body-ink: var(--ui-text-secondary);
+  --free-notice-body-size: 0.875rem;
+  --free-notice-body-line: 1.25rem;
+  --free-notice-body-weight: 500;
+  --free-notice-brand-fill: var(--plan-blue);
+  --free-notice-on-brand: var(--dt-primary-solid-foreground);
+  --free-notice-cta-radius: 8px;
+  --free-notice-cta-size: 0.875rem;
+  --free-notice-cta-line: 1.25rem;
+  --free-notice-secondary-stroke: var(--ui-stroke-secondary);
+  --free-notice-secondary-hover: var(--ui-row-hover-background);
+
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  margin-top: 0.375rem;
+  max-width: 640px;
+  padding: 1.375rem 1.5rem;
+  border: 1px solid var(--free-notice-stroke);
+  border-radius: var(--free-notice-radius);
+  background: var(--free-notice-fill);
+  color: var(--free-notice-title-ink);
+}
+
+.free-tier-plan-notice-title {
+  margin: 0;
+  color: var(--free-notice-title-ink);
+  font-size: var(--free-notice-title-size);
+  font-weight: var(--free-notice-title-weight);
+  line-height: normal;
+}
+
+.free-tier-plan-notice-body {
+  margin: 0;
+  color: var(--free-notice-body-ink);
+  font-size: var(--free-notice-body-size);
+  font-weight: var(--free-notice-body-weight);
+  line-height: var(--free-notice-body-line);
+  text-wrap: pretty;
+}
+
+.free-tier-plan-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.free-tier-plan-notice-primary.ref,
+.free-tier-plan-notice-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--free-notice-cta-radius);
+  font-size: var(--free-notice-cta-size);
+  font-weight: var(--free-notice-title-weight);
+  line-height: var(--free-notice-cta-line);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.free-tier-plan-notice-primary.ref {
+  background: var(--free-notice-brand-fill);
+  color: var(--free-notice-on-brand);
+}
+
+.free-tier-plan-notice-primary.ref:hover {
+  filter: brightness(0.92);
+  text-decoration: none;
+}
+
+.free-tier-plan-notice-secondary {
+  border: 1px solid var(--free-notice-secondary-stroke);
+  background: transparent;
+  color: var(--free-notice-title-ink);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.free-tier-plan-notice-secondary.ref {
+  color: var(--free-notice-title-ink);
+}
+
+.free-tier-plan-notice-secondary:hover {
+  background: var(--free-notice-secondary-hover);
+}
+
+.free-tier-plan-notice-secondary.ref:hover {
+  text-decoration: none;
+}
+
+/* The redesign's card language: the lifted card surface under an ink-10 hairline, Figma's 12px
+   corners, 14/20 body and both buttons 8/14 on the brand fill (666:1631, 666:1633). */
+:root[data-shell='portal'] .free-tier-plan-notice {
+  --free-notice-fill: var(--portal-surface-card);
+  --free-notice-stroke: var(--portal-stroke-hairline);
+  --free-notice-radius: var(--portal-radius-tile);
+  --free-notice-title-ink: var(--portal-text-primary);
+  --free-notice-title-weight: var(--portal-weight-semibold);
+  --free-notice-body-ink: var(--portal-text-secondary);
+  --free-notice-body-weight: var(--portal-weight-medium);
+  --free-notice-brand-fill: var(--portal-surface-brand);
+  --free-notice-on-brand: var(--portal-text-on-brand);
+  --free-notice-cta-radius: var(--portal-radius-floating);
+  --free-notice-secondary-stroke: var(--portal-stroke-control);
+  --free-notice-secondary-hover: var(--portal-sidebar-hover);
+
+  max-width: none;
+  font-family: var(--portal-font-body);
+}
+
+:root[data-shell='portal'] .free-tier-plan-notice-primary.ref:hover {
+  background: var(--portal-surface-brand-hover);
+  filter: none;
+}
+
+:root[data-shell='portal'] .free-tier-plan-notice :is(a, button):focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}

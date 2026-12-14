@@ -71,9 +71,17 @@ async def test_each_routine_is_ranked_on_its_own_spend(owner):
                         input_tokens=90, output_tokens=10, estimated_cost_usd=0.1)
     await _fire(owner, small, model='m-small', billing_provider='p', input_tokens=30, output_tokens=5)
     silent = executions.create_execution(quiet, source='test')['id']
+    executions.mark_execution_running(silent)
+    # A check still running, or one that failed with no usage behind it, is not yet a check that made
+    # no model call: only a completed one is.
+    pending = _by_id(cron_routes._cron_usage_sync('default', 30)['jobs'])[quiet]
+    assert (pending['checks'], pending['silent_checks']) == (1, 0)
     executions.finish_execution(silent, success=True)
+    broken = executions.create_execution(small, source='test')['id']
+    executions.finish_execution(broken, success=False, error='boom')
 
     rows = _by_id(cron_routes._cron_usage_sync('default', 30)['jobs'])
+    assert rows[small]['silent_checks'] == 0
 
     # The failed attempt still cost money and counts once; its retry counts once more, flagged as a retry.
     assert (rows[big]['checks'], rows[big]['model_runs'], rows[big]['retries'], rows[big]['failed']) == (2, 2, 1, 1)

@@ -73,19 +73,25 @@ def _aware(stamp: Optional[str]) -> Optional[datetime]:
 
 def rollup_job_usage(runs: list[dict[str, Any]], attempts: dict[str, Any]) -> dict[str, Any]:
     """One job's period figures. A check is one execution attempt (retries included, each once);
-    a legacy job with no ledger rows counts its runs. ``silent_checks`` are checks that made no
-    model call (a script that did not wake the agent, a script-only job). Per-run averages divide
-    by the runs that called a model (tokens) or were priced (cost)."""
+    a legacy job with no ledger rows counts its runs. ``silent_checks`` are COMPLETED checks that
+    made no model call (a script that did not wake the agent, a script-only job): a running attempt,
+    or a failed one with no usage behind it, is never claimed as one. Per-run averages divide by the
+    runs that called a model (tokens) or were priced (cost)."""
     model_runs = [run for run in runs if run["api_calls"] or run["tokens"]]
     priced = [run for run in model_runs if run["cost_usd"] is not None]
     checks = max(int(attempts.get("attempts") or 0), len(runs))
+    ended_model_runs = sum(1 for run in model_runs if run.get("ended_at") is not None)
+    if attempts.get("attempts"):
+        silent = max(0, int(attempts.get("completed") or 0) - ended_model_runs)
+    else:
+        silent = sum(1 for run in runs if run.get("ended_at") is not None) - ended_model_runs
     tokens = sum(run["tokens"] for run in runs)
     cost = sum(run["cost_usd"] for run in priced)
     last_run = max((float(run["started_at"]) for run in runs), default=None)
     return {
         "checks": checks,
         "model_runs": len(model_runs),
-        "silent_checks": max(0, checks - len(model_runs)),
+        "silent_checks": silent,
         "retries": int(attempts.get("retry_attempts") or 0),
         "failed": int(attempts.get("failed") or 0) + int(attempts.get("unknown") or 0),
         "manual_runs": int(attempts.get("manual_runs") or 0),

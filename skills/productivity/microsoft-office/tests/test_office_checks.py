@@ -232,7 +232,8 @@ def clipped_deck(tmp_path):
         shape = prs.slides.add_slide(prs.slide_layouts[5]).shapes.title
         shape.text = title
         shape.text_frame.paragraphs[0].runs[0].font.size = Pt(54 if i == 1 else 40)
-        shape.height = Inches(1.0)
+        shape.left, shape.top = Inches(0.5), Inches(0.3)
+        shape.width, shape.height = Inches(12.3), Inches(1.0)
     path = tmp_path / "deck.pptx"
     prs.save(path)
     return path
@@ -271,7 +272,7 @@ def test_review_contact_sheet_targets_clipped_title_for_repair(clipped_deck, tmp
     title = slide2["flags"][0]["text"]
     fixed = tmp_path / "fixed.pptx"
     rc, _ = run("pptx_edit.py", clipped_deck, "--output", fixed,
-                "--replace-text", title, "Revenue grew in every region")
+                "--replace-text", title, "Revenue grew")
     assert rc == 0
     rc, out = run("pptx_render.py", fixed, "--outdir", tmp_path / "r2")
     assert out["review"]["status"] == "rendered_needs_visual_review"

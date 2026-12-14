@@ -125,6 +125,10 @@ def _row(leg, job: str) -> None:
     name = json.dumps(JOBS["names"][job])
     finder = (f"[...document.querySelectorAll('.routines-row')].find(b => {{ const t = b.innerText.toLowerCase(); "
               f"return b.innerText.includes({name}) && {agent} }})")
+    # A selected routine's detail replaces the list: back to it by the page's own breadcrumb.
+    back = "document.querySelector('button.portal-page-breadcrumb-link')"
+    if not leg.eval(f"!!({finder})") and _tag(leg, back, "crumb"):
+        _tap(leg, "crumb", 0.4)
     leg.wait_for(f"!!({finder})", 60, f"the {job} row")
     _tag(leg, finder, f"row-{job}")
     _tap(leg, f"row-{job}")

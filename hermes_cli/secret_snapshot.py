@@ -11,10 +11,11 @@ for the process's own profile; process-global names only for another; a template
 but the managed layer left out takes the managed file's result). Only the process's own profile gets the
 allow-all grant.
 
-Process-global names (``profile_env.is_global_env``) never come from a profile's sources or its managed
-layer: readers take those from ``os.environ``. The launch process's ``.op.env`` and the project ``.env`` are
-not layers here (a routed profile never sees them); what the launch process loaded from them is already in
-the launch env a caller passes.
+Process-global names (``profile_env.is_global_env``) never come from a profile's sources or a scope's managed
+layer: a scope's readers take those from ``os.environ``. ``current_profile_secret_snapshot`` keeps the managed
+file's whole set outside a routed scope, as the load applies it. The launch process's ``.op.env`` and the
+project ``.env`` are not layers here (a routed profile never sees them); what the launch process loaded from
+them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
@@ -39,9 +40,9 @@ class Layer(str, enum.Enum):
     ``os.environ`` (bridged by ``gateway.config_loader``)."""
     SOURCE_FILL = "source_fill"
     """A name a secret source supplied but did not apply over the ``.env`` (``override_existing`` off, or the
-    name in ``preserve_existing``): it fills a name the ``.env`` lacks or leaves empty once expanded (the load
-    treats both as unset), and a later ``.env`` edit beats it (the recorded value is what the name held at the
-    load)."""
+    name in ``preserve_existing``): it fills a name the ``.env`` lacks or leaves empty once expanded and cleaned
+    (the load treats both as unset), and a later ``.env`` edit beats it (the recorded value is what the name held
+    at the load)."""
     PROFILE_DOTENV = "profile_dotenv"
     """``<home>/.env``, launch-only keys dropped, ``${VAR}`` expanded as the load expands it (a templated
     process-global name the managed ``.env`` also sets takes the managed file's value)."""
@@ -154,8 +155,9 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
 def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, str]], Optional[tuple]]:
     """*home*'s layers (a *routed* home's ``.env`` without process-global names; otherwise the managed ``.env``'s
     process-global names too, which the load applies over the user's), and when one holds a template,
-    everything the walk reads: the layers, both whole files (the layers drop some names) and the env the
-    templates resolve against. ``None`` without a template."""
+    everything the walk reads: whether the home is routed or run elsewhere, the layers, both files' bytes (the
+    layers drop some names; a run-elsewhere home's own file is never opened) and the env the templates resolve
+    against. ``None`` without a template."""
     layers = _layers(home, process_home=None, launch_env=None)
     if routed:
         layers[Layer.PROFILE_DOTENV] = {k: v for k, v in layers[Layer.PROFILE_DOTENV].items()

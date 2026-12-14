@@ -281,16 +281,22 @@ export function useConnectorTools(scope: ProfileScope, slug: null | string, list
   return {
     refresh: () => revalidate.mutate(),
     retry: () => {
-      // A retry starts over: the failed "Look again" no longer marks the listing stale.
-      revalidate.reset()
-      void invalidateConnectorApp(scope, slug ?? '')
+      // A failed refresh must not be cleared by reading the same cached listing again.
+      if (tools.data !== undefined) {
+        revalidate.mutate()
+        void queryClient.invalidateQueries({ queryKey: connectorsListQueryKey(scope) })
+      } else {
+        void invalidateConnectorApp(scope, slug ?? '')
+      }
     },
     signedOut: reason === 'NEEDS_NOUS_AUTH',
-    stale: tools.data?.stale === true || revalidate.isError,
+    stale: tools.data?.stale === true || tools.isRefetchError || revalidate.isError,
     status:
       slug === null
         ? null
-        : toolReadStatus({ hasData: tools.data !== undefined, listHasApp, pending: tools.isPending, reason }),
+        : revalidate.isPending
+          ? 'loading'
+          : toolReadStatus({ hasData: tools.data !== undefined, listHasApp, pending: tools.isPending, reason }),
     tools: tools.data?.tools ?? []
   }
 }

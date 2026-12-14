@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,7 +8,7 @@ import { $freeTierTurnCompleted, noteFreeTierTurnComplete } from '@/store/free-t
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 
 import { connectorsListQueryKey } from './keys'
-import { useHostedConnectors } from './queries'
+import { useConnectorTools, useHostedConnectors } from './queries'
 
 const row = { connected: false, connector: 'notion', enabled: true, gateway_disabled_tools: [] }
 
@@ -45,6 +45,32 @@ const asked = (request: ReturnType<typeof gateway>, method: string) =>
 afterEach(() => {
   cleanup()
   queryClient.clear()
+})
+
+it('keeps cached tools stale through a failed retry until a successful read', async () => {
+  const listing = { stale: false, tools: [{ slug: 'GET_MESSAGE' }] }
+  const request = vi.fn().mockResolvedValueOnce(listing).mockRejectedValue(new Error('CONNECTOR_REQUEST_FAILED'))
+
+  // SAFETY: exercise the real query and mutation with only the gateway transport replaced.
+  setPrimaryGateway({ request } as never)
+  setPrimaryGatewayConnectionId('connection-1')
+  const { result } = renderHook(() => useConnectorTools('default', 'gmail', true), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  })
+
+  await waitFor(() => expect(result.current.tools).toEqual(listing.tools))
+  act(() => result.current.refresh())
+  await waitFor(() => expect(result.current.stale).toBe(true))
+  act(() => result.current.retry())
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(queryClient.isFetching() + queryClient.isMutating()).toBe(0))
+  expect(result.current.tools).toEqual(listing.tools)
+  expect(result.current.stale).toBe(true)
+
+  request.mockResolvedValue({ stale: false, tools: [] })
+  act(() => result.current.retry())
+  await waitFor(() => expect(result.current.tools).toEqual([]))
+  expect(result.current.stale).toBe(false)
 })
 
 describe('connector rules on the Connectors page', () => {
@@ -96,7 +122,11 @@ describe('a connected app first seen on a list read', () => {
 
   it('waits for the backend read when the page starts from saved connected rows', async () => {
     const request = gateway([{ ...row, connected: true }])
-    queryClient.setQueryData(connectorsListQueryKey('default'), { available: true, connectors: [{ ...row, connected: true }] }, { updatedAt: 1 })
+    queryClient.setQueryData(
+      connectorsListQueryKey('default'),
+      { available: true, connectors: [{ ...row, connected: true }] },
+      { updatedAt: 1 }
+    )
     const before = $freeTierTurnCompleted.get()
 
     mount()

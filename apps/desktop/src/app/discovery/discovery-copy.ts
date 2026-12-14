@@ -59,6 +59,67 @@ export interface DiscoveryCopy {
   formerlyLine: (classic: string) => string
 }
 
+const pl: DiscoveryCopy = {
+  classicNames: {
+    sessions: 'Sesje',
+    profiles: 'Profile',
+    artifacts: 'Artefakty',
+    cron: 'Zadania cron',
+    gateways: 'Gatewaye'
+  },
+  tray: {
+    title: 'Powiadomienia',
+    heading: 'Powiadomienia i aktualizacje',
+    unseen: 'Coś nowego',
+    empty: 'Na razie nic nowego.',
+    newBadge: 'Nowe',
+    markAllRead: 'Oznacz wszystko jako przeczytane',
+    dismiss: 'Zamknij',
+    footnote: 'Aktualizacje pozostają tutaj, dopóki ich nie wyczyścisz.',
+    openIntroduction: 'Otwórz wprowadzenie'
+  },
+  renameItem: {
+    title: 'Hermes ma nowy wygląd',
+    description: 'Zobacz nowe nazwy i gdzie teraz są Twoje prace',
+    action: 'Otwórz'
+  },
+  updateItem: {
+    title: 'Dostępna aktualizacja',
+    description: 'Zainstaluj, kiedy będziesz gotowy',
+    action: 'Aktualizuj'
+  },
+  routineResult: {
+    description: (agent, when) => `${agent} · ukończono ${when}`,
+    action: 'Otwórz'
+  },
+  newVersion: {
+    eyebrow: 'Aktualizacja gotowa',
+    title: 'Nowa wersja Hermesa jest gotowa',
+    description: 'Wczyta się, gdy rozpoczniesz nowy czat. Nic, co robisz, nie zostanie utracone.',
+    notice: 'Nowy Hermes jest gotowy. Wczyta się, gdy rozpoczniesz nowy czat.',
+    refresh: 'Odśwież teraz',
+    later: 'Później'
+  },
+  renameSplash: {
+    eyebrow: 'Witaj ponownie / Co się przeniosło',
+    title: 'Hermes ma nowy wygląd',
+    subtitle: 'Nowe nazwy, znane pojęcia. Wybierz wiersz, aby znaleźć nowe miejsce.',
+    listLabel: 'Co zmieniło nazwę',
+    renamed: (classic, current) => `${classic}, teraz ${current}`,
+    lines: {
+      chats: 'Każdy czat jest przypisany do agenta, który go prowadził',
+      agents: 'Twoi eksperci wraz z ich ustawieniami i pamięcią',
+      library: 'Wszystko, co tworzą Twoi agenci',
+      routines: 'Zadania wykonywane cyklicznie według harmonogramu',
+      machines: 'Gdzie działają Twoi agenci'
+    },
+    atLeast: count => `${count}+`,
+    footnote: 'Kliknij pozycję nawigacji lub naciśnij Esc, aby zamknąć. Otwórz ponownie w Powiadomieniach.',
+    done: 'Zabieramy się do pracy'
+  },
+  formerlyLine: classic => `Dawniej: ${classic}`
+}
+
 const en: DiscoveryCopy = {
   classicNames: {
     sessions: 'Sessions',
@@ -545,7 +606,7 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const discoveryCopy = redesignCopy('discovery', COPY)
 

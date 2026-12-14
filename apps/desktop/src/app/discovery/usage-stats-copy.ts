@@ -34,6 +34,32 @@ export interface UsageStatsCopy {
   }
 }
 
+const pl: UsageStatsCopy = {
+  card: {
+    title: 'Udostępnić statystyki zużycia?',
+    body: 'Pomóż ulepszyć aplikację, udostępniając statystyki zużycia Hermes.',
+    details: 'Szczegóły',
+    share: 'Udostępnij Nous',
+    decline: 'Nie, dziękuję',
+    later: 'Przenieś do powiadomień'
+  },
+  dialog: {
+    title: 'Pomóż ulepszyć Hermes',
+    intro:
+      'Udostępnij statystyki zużycia, abyśmy mogli znajdować błędy i sprawdzać, co działa. Twoje czaty i pliki nigdy nie są udostępniane.',
+    sending: 'Wysyłane raz dziennie z losowym identyfikatorem. Możesz to w każdej chwili wyłączyć w Ustawieniach.',
+    seeShared: 'Zobacz, co jest udostępniane',
+    share: 'Udostępnij statystyki',
+    notNow: 'Nie teraz'
+  },
+  tray: {
+    title: 'Udostępnić statystyki zużycia?',
+    description: 'Pomóż ulepszyć Hermes. Twoje czaty i pliki nigdy nie są udostępniane.',
+    action: 'Recenzja',
+    clear: 'Wyczyść'
+  }
+}
+
 const en: UsageStatsCopy = {
   card: {
     title: 'Share usage stats?',
@@ -265,7 +291,7 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

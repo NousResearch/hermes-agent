@@ -212,6 +212,35 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']
+  },
+  pl: {
+    groups: {
+      text: 'Tekst',
+      chat: 'Czat',
+      layout: 'Układ',
+      device: 'To urządzenie'
+    },
+    interfaceScale: ['Skala interfejsu', 'Skaluje menu i elementy sterujące. Skróty Ctrl/Cmd + i − też działają.'],
+    chatFont: ['Czcionka czatu', 'Podmień na czcionkę ułatwiającą czytanie, np. OpenDyslexic.'],
+    textDirection: ['Kierunek tekstu', 'Auto podąża za pierwszą literą akapitu. Kod pozostaje od lewej do prawej.'],
+    toolCalls: ['Wywołania narzędzi', 'Simple ukrywa surowe dane, Technical pokazuje pełne wejście i wyjście.'],
+    hideCodeDiffs: [
+      'Ukryj różnice w kodzie',
+      'Pokazuj zmiany plików jako jednolinijkowe podsumowanie dodanych i usuniętych linii.'
+    ],
+    linkPreviews: ['Podglądy linków', 'Rozbudowane osadzenia z witryn takich jak YouTube i X.'],
+    reactions: ['Reakcje na wiadomości', 'Reakcje emoji na wiadomościach, w obu kierunkach.'],
+    vibeHearts: ['Serca nastroju', 'Unoszące się serca, gdy podziękujesz.'],
+    bubble: ['Przezroczystość dymka wiadomości', 'Pełny kolor przy 0%; tylko obrys przy 100%.'],
+    collapseThinking: ['Zwiń myślenie', 'Chowaj rozumowanie Hermesa, dopóki go nie otworzysz.'],
+    density: ['Odstępy', 'Ile miejsca zajmują wiersze na listach i na pasku bocznym.'],
+    readingWidth: [
+      'Szerokość czytania',
+      'Jak szeroko rozciągają się wiadomości czatu i pole pisania na dużych monitorach.'
+    ],
+    timeline: ['Oś czasu wątku', 'Paski nawigacji wzdłuż prawej krawędzi rozmowy.'],
+    pricing: ['Ceny modeli', 'Pokazuj ceny za milion tokenów w wyborze modelu.'],
+    welcome: ['Ekran powitalny', 'Znak słowny i prompt na pustym czacie.']
   }
 }
 
@@ -226,7 +255,12 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   zh: { comfortable: '舒适', wide: '宽屏', full: '全宽' },
   'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
   ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
-  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
+  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' },
+  pl: {
+    comfortable: 'Komfortowa',
+    wide: 'Szeroka',
+    full: 'Pełna'
+  }
 }
 
 export const readingWidthLabels = redesignCopy('readingWidthLabels', READING_WIDTH_LABELS)

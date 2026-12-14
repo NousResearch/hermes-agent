@@ -372,6 +372,47 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'agent.max_turns': ['أقصى خطوات للوكيل', 'أقصى عدد لجولات الأدوات قبل توقف التشغيل.'],
       vault: ['كلمات المرور وتسجيلات الدخول', 'بيانات الاعتماد التي يمكن لوكيل المتصفح استخدامها.']
     }
+  },
+  pl: {
+    groups: {
+      responses: 'Odpowiedzi',
+      memory: 'Pamięć',
+      longChats: 'Długie czaty',
+      project: 'Projekt',
+      execution: 'Wykonywanie'
+    },
+    summaries: {
+      model: 'Okno kontekstu, subagenci i konfiguracje wielu modeli',
+      chat: 'Załączniki i strefa czasowa',
+      memory: 'Budżety i dostrajanie kompresji',
+      workspace: 'Wykrywanie repozytoriów, środowisko powłoki i limity plików',
+      limits: 'Ponowienia, limity czasu i limity danych wyjściowych',
+      safety: 'Limity czasu, listy dozwolonych i odzyskiwanie',
+      browser: 'Profil przeglądarki i dostęp do sieci prywatnej',
+      providers: 'Niestandardowe punkty końcowe i zmienne środowiskowe',
+      tools: 'Klucze API i punkty końcowe usług, które wywołują niektóre zestawy narzędzi'
+    },
+    rows: {
+      'display.personality': ['Osobowość', 'Domyślny styl nowych czatów. Ton nadal możesz zmieniać w dowolnym czacie.'],
+      'display.show_reasoning': ['Pokaż rozumowanie', 'Jak wygląda myślenie modelu, gdy je udostępnia.'],
+      'memory.memory_enabled': ['Pamięć trwała', 'Zapisuj trwałe wspomnienia, które pomagają w przyszłych czatach.'],
+      'memory.user_profile_enabled': ['Profil użytkownika', 'Przechowuj zwięzły profil twoich preferencji.'],
+      'memory.provider': ['Dostawca pamięci', 'Gdzie przechowywane są wspomnienia.'],
+      'context.engine': ['Silnik kontekstu', 'Co utrzymuje długie czaty w kontekście modelu.'],
+      'compression.enabled': ['Automatyczna kompresja', 'Podsumowuj starszy kontekst, gdy czat staje się długi.'],
+      'stt.enabled': ['Mowa na tekst', 'Zamieniaj wiadomości głosowe na tekst.'],
+      'stt.provider': ['Dostawca rozpoznawania mowy', 'Transkrybuje to, co mówisz.'],
+      'voice.auto_tts': ['Czytaj odpowiedzi na głos', 'Automatycznie odczytuj odpowiedzi tego agenta.'],
+      'tts.provider': ['Dostawca syntezy mowy', 'Zamienia odpowiedzi na mowę.'],
+      'terminal.cwd': ['Katalog roboczy', 'Domyślny folder pracy narzędzi i terminala tego agenta.'],
+      'code_execution.mode': ['Tryb wykonywania kodu', 'Jak ściśle kod pozostaje w bieżącym projekcie.'],
+      'terminal.backend': ['Backend wykonywania', 'Gdzie działają polecenia terminala.'],
+      'agent.max_turns': [
+        'Maksymalna liczba kroków agenta',
+        'Maksymalna liczba tur wywołań narzędzi przed zatrzymaniem uruchomienia.'
+      ],
+      vault: ['Hasła i logowania', 'Dane logowania, z których może korzystać agent przeglądarki.']
+    }
   }
 }
 

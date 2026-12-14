@@ -149,7 +149,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Sur cet agent',
       onAgentDesc: 'La copie de chaque plugin pour cet agent. En retirer un n’affecte pas les autres agents.',
       inApp: 'Dans l’application',
-      inAppDesc: 'Les plugins de bureau valent pour tous les agents à la fois. Activé ou retiré ici, le changement s’applique à tous.'
+      inAppDesc:
+        'Les plugins de bureau valent pour tous les agents à la fois. Activé ou retiré ici, le changement s’applique à tous.'
     }
   },
   de: {
@@ -198,7 +199,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Bei diesem Agenten',
       onAgentDesc: 'Die Kopie jedes Plugins für diesen Agenten. Entfernen betrifft keine anderen Agenten.',
       inApp: 'Läuft in der App',
-      inAppDesc: 'Desktop-Plugins gelten für alle Agenten zugleich. Was hier umgeschaltet oder entfernt wird, gilt für alle.'
+      inAppDesc:
+        'Desktop-Plugins gelten für alle Agenten zugleich. Was hier umgeschaltet oder entfernt wird, gilt für alle.'
     }
   },
   es: {
@@ -247,7 +249,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'En este agente',
       onAgentDesc: 'La copia de cada plugin para este agente. Quitar uno no afecta a otros agentes.',
       inApp: 'Se ejecutan en la app',
-      inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
+      inAppDesc:
+        'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
   ja: {
@@ -296,7 +299,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'このエージェント',
       onAgentDesc: '各プラグインのこのエージェント用コピー。削除しても他のエージェントには影響しません。',
       inApp: 'アプリで動作',
-      inAppDesc: 'デスクトッププラグインはすべてのエージェントに共通です。ここでの切り替えや削除はすべてに反映されます。'
+      inAppDesc:
+        'デスクトッププラグインはすべてのエージェントに共通です。ここでの切り替えや削除はすべてに反映されます。'
     }
   },
   zh: {
@@ -441,7 +445,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'У этого агента',
       onAgentDesc: 'Копия каждого плагина для этого агента. Удаление здесь не затронет других агентов.',
       inApp: 'Работают в приложении',
-      inAppDesc: 'Плагины рабочего стола действуют для всех агентов сразу. Переключение или удаление здесь затрагивает всех.'
+      inAppDesc:
+        'Плагины рабочего стола действуют для всех агентов сразу. Переключение или удаление здесь затрагивает всех.'
     }
   },
   ar: {
@@ -491,6 +496,52 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgentDesc: 'نسخة هذا الوكيل من كل إضافة. إزالة إحداها هنا لا تؤثر في الوكلاء الآخرين.',
       inApp: 'تعمل في التطبيق',
       inAppDesc: 'تعمل إضافات سطح المكتب لكل الوكلاء معًا. التبديل أو الإزالة من هنا يؤثر على الجميع.'
+    }
+  },
+  pl: {
+    showAll: count => `Pokaż wszystko (${count})`,
+    moreTools: count => `+${count} więcej`,
+    less: 'Mniej',
+    notAdded: 'Nie dodano do tego agenta',
+    notAddedDesc: 'W katalogu, jeszcze nie u tego agenta.',
+    tools: {
+      summary: (toolsets, tools) =>
+        `Zestawy narzędzi: ${toolsets} · narzędzia: ${tools}. Wyłącz te, których ten agent nie powinien używać.`,
+      bannerTitle: 'Więcej zestawów narzędzi w katalogu',
+      bannerBody: 'Wyszukiwanie, multimedia, sterowanie pulpitem i więcej. Wszystko wbudowane.',
+      onDesc: 'Zestaw narzędzi włącza lub wyłącza wszystkie swoje narzędzia naraz.',
+      offDesc: (shown, total) => `Pokazano ${shown} z ${total}. Włącz jeden, aby dać temu agentowi jego narzędzia.`,
+      otherKeys: 'Inne'
+    },
+    skills: {
+      summary: count => `Włączone dla tego agenta: ${count}. Wyłącz te, których nie powinien używać.`,
+      bannerTitle: 'Daj temu agentowi nową wiedzę',
+      bannerBody: count => `${count} gotowych umiejętności — dodasz jednym kliknięciem.`,
+      browse: 'Przeglądaj katalog umiejętności',
+      builtIn: 'Wbudowane',
+      builtInDesc: (shown, total) => `Dostępne u każdego agenta. Pokazano ${shown} z ${total}.`,
+      added: 'Dodano z katalogu',
+      addedDesc: 'Zainstalowano tylko dla tego agenta. Usunięcie jednej umiejętności nie wpływa na innych agentów.'
+    },
+    connectors: {
+      bannerTitle: 'Wprowadź swoje aplikacje do czatu',
+      bannerBody: 'Zaloguj się raz, używaj w każdym agencie.',
+      browse: 'Połącz aplikacje i dodaj serwery MCP',
+      connected: 'Połączone aplikacje',
+      connectedDesc: 'Zalogowano raz dla wszystkich agentów. Wyłącz te, których ten agent nie powinien używać.',
+      servers: 'Serwery MCP',
+      serversDesc: 'Zainstalowany tylko dla tego agenta, z własnym adresem serwera i argumentami.',
+      addServer: 'Dodaj serwer MCP'
+    },
+    plugins: {
+      bannerTitle: 'Rozszerz Hermesa o wtyczki',
+      bannerBody: count => `Wtyczki od Nous i społeczności: ${count}.`,
+      browse: 'Przeglądaj katalog wtyczek',
+      onAgent: 'U tego agenta',
+      onAgentDesc: 'Kopia każdej wtyczki dla tego agenta. Usunięcie jej tutaj nie wpływa na innych agentów.',
+      inApp: 'Działa w aplikacji',
+      inAppDesc:
+        'Wtyczki desktopowe działają dla wszystkich agentów naraz. Przełączenie lub usunięcie ich tutaj dotyczy ich wszystkich.'
     }
   }
 }

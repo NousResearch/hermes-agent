@@ -1,0 +1,1558 @@
+# hermes-lang-pl — Polish TUI catalog (ui-tui/src/i18n/en.ts). Function-valued entries use positional {0}, {1}, … placeholders.
+# Flat dotted keys; every key from locales/_keys.tui.json. Function-valued en entries use
+# positional {0}, {1} placeholders.
+
+billing.autoReload.aDifferentCard: "inna karta"
+billing.autoReload.agreeAndTurnOn: "Zgadzam się i włączam"
+billing.autoReload.authorization: "Potwierdzając, upoważniasz Nous Research do obciążania {0} za każdym razem, gdy saldo spadnie poniżej progu. Możesz to wyłączyć w dowolnej chwili tutaj lub na portalu."
+billing.autoReload.cardOnFile: "Zapisana karta: {0}"
+billing.autoReload.description: "Automatycznie dodawaj środki, gdy saldo jest niskie."
+billing.autoReload.distinctCardWarning: "⚠ Automatyczne doładowanie obciąża {0} — nie Twoją zapisaną kartę."
+billing.autoReload.hint: "↑/↓ ruch · Tab zmiana pola · Enter dalej/potwierdź · Esc wstecz"
+billing.autoReload.manageCardOnPortal: "Użyj zapisanej karty — zarządzaj na portalu"
+billing.autoReload.noCardManageOnPortal: "🔴 Brak zapisanej karty — zarządzaj rozliczeniami na portalu."
+billing.autoReload.reloadToError: "Doładuj do: {0}"
+billing.autoReload.reloadToLabel: "Doładuj saldo do:"
+billing.autoReload.reloadToMustExceedThreshold: "Kwota docelowa doładowania musi być większa niż próg."
+billing.autoReload.thresholdError: "Próg: {0}"
+billing.autoReload.thresholdLabel: "Gdy saldo spadnie poniżej:"
+billing.autoReload.title: "Automatyczne doładowanie"
+billing.autoReload.turnOff: "Wyłącz"
+billing.autoReload.turnedOff: "✅ Automatyczne doładowanie wyłączone."
+billing.autoReload.turnedOn: "✅ Automatyczne doładowanie włączone: poniżej {0} → doładuj do {1}."
+billing.autoReload.yourCard: "Twoja karta"
+billing.buy.addCardOnPortal: "Dodaj kartę na portalu"
+billing.buy.addCardOnce: "Dodaj kartę raz na stronie rozliczeń portalu — potem możesz doładowywać saldo bezpośrednio z terminala."
+billing.buy.addCardThenCheckAgain: "Dodaj kartę na stronie rozliczeń, a następnie wróć i wybierz „sprawdź ponownie”."
+billing.buy.cardFound: "✓ Znaleziono kartę: {0} — wybierz kwotę."
+billing.buy.checkAgain: "Dodałem — sprawdź ponownie"
+billing.buy.checkingForCard: "Sprawdzanie karty…"
+billing.buy.customAmount: "Własna kwota…"
+billing.buy.enterCustomAmount: "Podaj własną kwotę:"
+billing.buy.hint: "↑/↓ wybór · 1-{0} szybki wybór · Enter potwierdź · Esc wstecz"
+billing.buy.invalidAmount: "Nieprawidłowa kwota."
+billing.buy.invalidPreset: "Nieprawidłowa opcja."
+billing.buy.noSavedCardLine: "Brak zapisanej karty."
+billing.buy.portalLinkFailed: "Nie można utworzyć linku do portalu — czy portal jest skonfigurowany?"
+billing.buy.refreshFailed: "Nie można odświeżyć stanu rozliczeń — spróbuj ponownie za chwilę."
+billing.buy.stillNoCard: "Nadal brak zapisanej karty — dokończ jej dodawanie na portalu, a potem sprawdź ponownie."
+billing.buy.title: "Dodaj środki"
+billing.buy.typingHint: "Enter potwierdź · Esc wstecz"
+billing.common.back: "Wstecz"
+billing.common.cancel: "Anuluj"
+billing.common.invalid: "nieprawidłowe"
+billing.common.manageOnPortal: "Zarządzaj na portalu"
+billing.common.noSavedCard: "Brak zapisanej karty"
+billing.common.payment: "Płatność: {0}"
+billing.confirm.authorization: "Potwierdzając, zezwalasz Nous Research na obciążenie Twojej karty."
+billing.confirm.hint: "↑/↓ wybór · Enter potwierdź · Y/N szybko · Esc wstecz"
+billing.confirm.payNow: "Zapłać {0} teraz"
+billing.confirm.portalCardCharged: "Obciążona zostanie karta zapisana na portalu."
+billing.confirm.title: "Potwierdź zakup"
+billing.confirm.total: "Razem: {0}"
+billing.limit.hint: "↑/↓ wybór · 1-{0} szybki wybór · Enter potwierdź · Esc wstecz"
+billing.limit.noCapVisible: "Brak widocznego limitu miesięcznego (zarządzany na portalu)."
+billing.limit.readOnly: "Limit miesięczny ustawia się na portalu — tutaj tylko do odczytu."
+billing.limit.title: "Miesięczny limit wydatków"
+billing.limit.usage: "Wykorzystano {0} z {1} w tym miesiącu"
+billing.limit.usageDefaultCeiling: "Wykorzystano {0} z {1} w tym miesiącu (domyślny pułap)"
+billing.overview.addFunds: "Dodaj środki"
+billing.overview.autoReload: "Automatyczne doładowanie"
+billing.overview.autoReloadOff: "Automatyczne doładowanie: wył."
+billing.overview.autoReloadOn: "Automatyczne doładowanie: wł. (poniżej {0} → {1})"
+billing.overview.card: "Karta: {0}"
+billing.overview.hint: "↑/↓ wybór · 1-{0} szybki wybór · Enter potwierdź · Esc zamknij"
+billing.overview.monthlyLimit: "Limit miesięczny"
+billing.overview.needsBillingPermissions: "Działania rozliczeniowe wymagają osoby z uprawnieniami rozliczeniowymi (właściciel, administrator lub administrator finansowy)."
+billing.overview.noCardHint: "Brak zapisanej karty — „Dodaj środki” przeprowadzi Cię przez jej dodanie."
+billing.overview.org: "Organizacja: {0}"
+billing.overview.remoteSpendingOff: "Zdalne wydatki są wyłączone dla tej organizacji — administrator rozliczeń może je włączyć na stronie Hermes Agent w portalu."
+billing.overview.title: "Doładowanie · saldo {0}"
+billing.stepUp.allow: "Zezwól na zdalne wydatki"
+billing.stepUp.allowedResuming: "✓ Zdalne wydatki dozwolone — wznawianie zakupu."
+billing.stepUp.approveInPage: "Zatwierdź na stronie, która właśnie się otworzyła."
+billing.stepUp.declined: "Nie pobrano opłaty. Uruchom /topup, gdy zechcesz zezwolić na zdalne wydatki."
+billing.stepUp.escCancel: "Esc anuluj"
+billing.stepUp.grantedHint: "Enter wznów · Esc anuluj"
+billing.stepUp.grantedTitle: "Zdalne wydatki dozwolone"
+billing.stepUp.heldHere: "Twoje doładowanie {0} czeka tutaj i zostanie wznowione, gdy skończysz."
+billing.stepUp.notAllowed: "! Nie udało się włączyć zdalnych wydatków — musi to zatwierdzić osoba z uprawnieniami rozliczeniowymi (właściciel, administrator lub administrator finansowy). Twoja karta nie została obciążona."
+billing.stepUp.notNow: "Nie teraz"
+billing.stepUp.openingBrowser: "Otwieranie przeglądarki, aby zezwolić na zdalne wydatki…"
+billing.stepUp.pressEnterToResume: "Naciśnij Enter, aby wznowić"
+billing.stepUp.promptBody: "Aby płacić z tego terminala, zezwól jednorazowo na zdalne wydatki."
+billing.stepUp.promptDetail: "Otworzy się przeglądarka do autoryzacji, a potem Twoje doładowanie {0} będzie kontynuowane tutaj."
+billing.stepUp.promptHint: "↑/↓ wybór · Enter potwierdź · Y/N szybko · Esc anuluj"
+billing.stepUp.promptTitle: "Jednorazowa konfiguracja"
+billing.stepUp.readyToFinish: "Twoje doładowanie {0} jest gotowe do dokończenia."
+billing.stepUp.resuming: "Wznawianie doładowania {0}…"
+billing.stepUp.stillNeedsApproval: "! Zdalne wydatki nadal wymagają zatwierdzenia — uruchom /topup, aby spróbować ponownie. Twoja karta nie została obciążona."
+billing.stepUp.title: "Zezwól na zdalne wydatki"
+billing.stepUp.waitingForBrowser: "Oczekiwanie na przeglądarkę…"
+
+chatBits.branding.availableSkills: "Dostępne umiejętności"
+chatBits.branding.availableTools: "Dostępne narzędzia"
+chatBits.branding.charsSuffix: "— {0} zn."
+chatBits.branding.commitsBehindOne: "! {0} commit w tyle"
+chatBits.branding.commitsBehindOther: "! commitów w tyle: {0}"
+chatBits.branding.configured: "skonfigurowano"
+chatBits.branding.connected: "połączono"
+chatBits.branding.connecting: "łączenie"
+chatBits.branding.disabled: "wyłączono"
+chatBits.branding.failed: "niepowodzenie"
+chatBits.branding.helpHint: "/help — lista poleceń"
+chatBits.branding.inCategoriesOne: "w {0} kategorii"
+chatBits.branding.inCategoriesOther: "w {0} kategoriach"
+chatBits.branding.lazy: "(leniwie)"
+chatBits.branding.mcpServers: "Serwery MCP"
+chatBits.branding.mcpSummary: "{0} MCP"
+chatBits.branding.moreCategories: "(i jeszcze {0} kategorii…)"
+chatBits.branding.moreToolsets: "(i jeszcze {0} zestawów narzędzi…)"
+chatBits.branding.noSystemPrompt: "Nie załadowano promptu systemowego."
+chatBits.branding.runPrefix: " - uruchom "
+chatBits.branding.scanningSkills: "skanowanie umiejętności"
+chatBits.branding.sessionLabel: "Sesja: "
+chatBits.branding.skillsSummary: "{0} umiejętności"
+chatBits.branding.systemPrompt: "Prompt systemowy"
+chatBits.branding.tagFull: "Nous Research · Posłaniec Cyfrowych Bogów"
+chatBits.branding.tagMid: "Posłaniec Cyfrowych Bogów"
+chatBits.branding.toUpdate: " aby zaktualizować"
+chatBits.branding.toolsOne: "{0} narzędzie"
+chatBits.branding.toolsOther: "{0} narz."
+chatBits.branding.toolsSummary: "{0} narz."
+chatBits.entry.dumpFailed: "(niepowodzenie)"
+chatBits.entry.exitingOom: "hermes-tui: zamykanie, aby uniknąć OOM; uruchom ponownie, aby przywrócić"
+chatBits.entry.heapClimbing: "hermes-tui: sterta szybko rośnie ({0}) — duży wynik narzędzia lub długa sesja może obciążać pamięć"
+chatBits.entry.memoryDump: "hermes-tui: pamięć {0} ({1}) — automatyczny zrzut sterty → {2}"
+chatBits.entry.noTty: "hermes-tui: brak TTY"
+chatBits.messageLine.chars: "{0} zn."
+chatBits.messageLine.emptyToolResult: "(pusty wynik narzędzia)"
+chatBits.messageLine.longMessage: "[długa wiadomość]"
+chatBits.messageLine.response: "Odpowiedź"
+chatBits.messageLine.systemMessage: "(wiadomość systemowa)"
+chatBits.queued.editing: " · edycja {0} · Ctrl+X usuń · Esc anuluj"
+chatBits.queued.header: "w kolejce ({0})"
+chatBits.queued.more: "…i jeszcze {0}"
+chatBits.thinking.activity: "Aktywność"
+chatBits.thinking.agentsHint: "(/agents)"
+chatBits.thinking.agentsToMonitor: "(/agents — monitoruj)"
+chatBits.thinking.analyzingToolOutput: "analiza wyniku narzędzia…"
+chatBits.thinking.approxTokens: "~{0} tok."
+chatBits.thinking.approxTotal: "~{0} łącznie"
+chatBits.thinking.argsHeader: "Argumenty:"
+chatBits.thinking.drafting: "redagowanie..."
+chatBits.thinking.progress: "Postęp"
+chatBits.thinking.spawnTree: "Drzewo podagentów"
+chatBits.thinking.spawned: "Uruchomiono"
+chatBits.thinking.spawnedSuffix: "d{0} · łącznie {1}"
+chatBits.thinking.statusQueued: "w kolejce"
+chatBits.thinking.statusRunning: "działa"
+chatBits.thinking.subagentFallback: "Podagent {0}"
+chatBits.thinking.subtreeTools: "+{0} narz. pod"
+chatBits.thinking.thinking: "Myślenie"
+chatBits.thinking.tokShort: "{0} tok"
+chatBits.thinking.toolCalls: "Wywołania narzędzi"
+chatBits.thinking.toolsOne: "{0} narzędzie"
+chatBits.thinking.toolsOther: "{0} narz."
+chatBits.todo.incompleteOne: "· niedokończone · {0} nadal oczekuje"
+chatBits.todo.incompleteOther: "· niedokończone · {0} nadal oczekujących/in_progress"
+chatBits.todo.title: "Zadania"
+
+common.cancel: "anuluj"
+common.no: "nie"
+common.unknown: "nieznane"
+common.yes: "tak"
+
+composer.interruptHint: "Ctrl+C aby przerwać…"
+composer.placeholders.ask: "Zapytaj o cokolwiek…"
+composer.placeholders.config: "Spróbuj: „jak działa loader konfiguracji?”"
+composer.placeholders.explain: "Spróbuj: „wyjaśnij ten kod”"
+composer.placeholders.help: "Wpisz „/help”, aby zobaczyć polecenia"
+composer.placeholders.lint: "Spróbuj: „napraw błędy lintera”"
+composer.placeholders.refactor: "Spróbuj: „zrefaktoryzuj moduł auth”"
+composer.placeholders.test: "Spróbuj: „napisz test dla…”"
+
+connection.authorized.continue: "Kontynuuj"
+connection.authorized.hint: "Enter lub Esc kontynuuj"
+connection.authorized.title: "Autoryzowano. Narzędzia niedostępne."
+connection.failure.expired: "Link wygasł."
+connection.failure.failed: "To nie zadziałało."
+connection.field.required: "{0} jest wymagane."
+connection.field.set: "Ustawiono"
+connection.header.moreToAnswer: "Po tym pozostanie jeszcze {0} do odpowiedzi."
+connection.hint.browser: "Enter otwórz w przeglądarce · Esc pomiń · Ctrl+C zatrzymaj turę"
+connection.hint.finishing: "Esc zamknij · Ctrl+C zatrzymaj turę"
+connection.hint.form: "↑/↓ lub Tab ruch · ←/→ wybór · Enter potwierdź · Esc pomiń · Ctrl+C zatrzymaj turę"
+connection.hint.retry: "←/→ wybór · Enter potwierdź · Esc pomiń · Ctrl+C zatrzymaj turę"
+connection.hint.working: "Esc pomiń · Ctrl+C zatrzymaj turę"
+connection.notice.answerNotDelivered: "Ta odpowiedź nie dotarła do Hermes. Spróbuj ponownie."
+connection.notice.browserDidNotOpen: "Przeglądarka się nie otworzyła. Skopiuj link powyżej."
+connection.notice.restartFailed: "Hermes nie mógł uruchomić tego ponownie. Spróbuj ponownie."
+connection.selector.skip: "Pomiń"
+connection.selector.tryAgain: "Spróbuj ponownie"
+connection.status.finishing: "Kończenie…"
+connection.status.pending: "Oczekiwanie…"
+connection.status.working: "Praca…"
+connection.verb.authorize: "Autoryzuj"
+connection.verb.connect: "Połącz"
+connection.verb.enable: "Włącz"
+connection.verb.install: "Zainstaluj"
+connection.verb.reconnect: "Połącz ponownie"
+
+content.faces.face01: "(｡•́︿•̀｡)"
+content.faces.face02: "(◔_◔)"
+content.faces.face03: "(¬‿¬)"
+content.faces.face04: "( •_•)>⌐■-■"
+content.faces.face05: "(⌐■_■)"
+content.faces.face06: "(´･_･`)"
+content.faces.face07: "◉_◉"
+content.faces.face08: "(°ロ°)"
+content.faces.face09: "( ˘⌣˘)♡"
+content.faces.face10: "ヽ(>∀<☆)☆"
+content.faces.face11: "٩(๑❛ᴗ❛๑)۶"
+content.faces.face12: "(⊙_⊙)"
+content.faces.face13: "(¬_¬)"
+content.faces.face14: "( ͡° ͜ʖ ͡°)"
+content.faces.face15: "ಠ_ಠ"
+content.fortunes.fortune01: "od jasności dzieli cię jeden czysty refaktor"
+content.fortunes.fortune02: "mała zmiana nazwy dziś zapobiega wielkiemu błędowi jutro"
+content.fortunes.fortune03: "twój następny opis commita będzie nieskazitelny"
+content.fortunes.fortune04: "przypadek brzegowy, który ignorujesz, masz już rozwiązany w głowie"
+content.fortunes.fortune05: "minimalny diff, maksymalny spokój"
+content.fortunes.fortune06: "dziś sprzyja odważnym usunięciom, nie nowym abstrakcjom"
+content.fortunes.fortune07: "właściwa funkcja pomocnicza już jest w twoim kodzie"
+content.fortunes.fortune08: "wdrożysz, zanim dogoni cię nadmierne rozmyślanie"
+content.fortunes.fortune09: "testy właśnie mają uratować twoje przyszłe ja"
+content.fortunes.fortune10: "twoja intuicja słusznie nie ufa tej jednej gałęzi"
+content.legendaryFortunes.legendary01: "legendarny drop: poprawka w jednej linii, za pierwszym razem"
+content.legendaryFortunes.legendary02: "legendarny drop: każdy niestabilny test przechodzi czysto"
+content.legendaryFortunes.legendary03: "legendarny drop: twój diff sam się tłumaczy"
+content.setup.actions: "Działania"
+content.setup.exitRow: "wyjdź i uruchom `hermes setup` ręcznie"
+content.setup.footer: "W panelu domyślny model profilu ustawia strona Modele; w aplikacji Desktop to Ustawienia -> Modele."
+content.setup.intro: "Hermes potrzebuje dostawcy modelu, zanim TUI będzie mogło rozpocząć sesję."
+content.setup.modelRow: "wybierz model (wymaga sesji — najpierw dodaj dostawcę)"
+content.setup.setupRow: "uruchom kreator pierwszej konfiguracji tutaj (dodaje dostawcę)"
+content.setup.title: "Wymagana konfiguracja"
+content.verbs.browser: "przegląda"
+content.verbs.clarify: "pyta"
+content.verbs.create_file: "tworzy"
+content.verbs.delegate_task: "deleguje"
+content.verbs.delete_file: "usuwa"
+content.verbs.execute_code: "wykonuje"
+content.verbs.image_generate: "generuje"
+content.verbs.list_files: "listuje"
+content.verbs.memory: "zapamiętuje"
+content.verbs.patch: "poprawia"
+content.verbs.read_file: "czyta"
+content.verbs.run_command: "uruchamia"
+content.verbs.search_code: "szuka"
+content.verbs.search_files: "szuka"
+content.verbs.terminal: "terminal"
+content.verbs.web_extract: "wyodrębnia"
+content.verbs.web_search: "szuka"
+content.verbs.write_file: "zapisuje"
+
+gatewayMsg.agents.workingNudge: "podagenty pracują · /agents, aby obserwować na żywo"
+gatewayMsg.billing.enterCode: "Jeśli pojawi się prośba, wpisz kod: {0}"
+gatewayMsg.billing.openLinkRemoteSpending: "💳 Otwórz ten link, aby zezwolić na zdalne wydatki (Remote Spending):"
+gatewayMsg.clarify.timedOut: "przekroczono limit czasu"
+gatewayMsg.error.unknown: "nieznany błąd"
+gatewayMsg.goal.complete: "✓ cel ukończony"
+gatewayMsg.goal.continuing: "↻ cel kontynuowany"
+gatewayMsg.goal.paused: "⏸ cel wstrzymany"
+gatewayMsg.moa.aggregating: "MoA: agregowanie…"
+gatewayMsg.moa.refs: "MoA: odniesienia {0}/{1}"
+gatewayMsg.protocol.noise: "szum protokołu: {0}"
+gatewayMsg.protocol.noiseDetected: "wykryto szum protokołu · /logs, aby sprawdzić"
+gatewayMsg.startup.commandCatalogUnavailable: "katalog poleceń niedostępny: {0}"
+gatewayMsg.startup.imageAttachFailed: "nie udało się dołączyć obrazu przy starcie: {0}"
+gatewayMsg.startup.querySkipped: "pominięto zapytanie startowe: brak aktywnej sesji"
+gatewayMsg.status.forgingSession: "tworzenie sesji…"
+gatewayMsg.status.protocolWarning: "ostrzeżenie protokołu"
+gatewayMsg.status.recoveringSession: "odzyskiwanie sesji…"
+gatewayMsg.status.resumingMostRecent: "wznawianie najnowszej…"
+gatewayMsg.voice.noSpeechLimit: "głos: 3 razy nie wykryto mowy, tryb ciągły zatrzymany"
+gatewayMsg.voice.stopPhrase: "głos: fraza zakończenia — rozmowa głosowa zakończona"
+gatewayMsg.wake.failed: "wybudzenie: {0}"
+gatewayMsg.wake.otherProfile: "fraza wybudzania dla profilu '{0}' — uruchom: hermes -p {0} --tui"
+
+help.commands.clear: "rozpocznij nową sesję"
+help.commands.copy: "kopiuj zaznaczenie lub ostatnią wiadomość asystenta"
+help.commands.details: "steruj poziomem szczegółów zapisu"
+help.commands.help: "pełna lista poleceń i skrótów"
+help.commands.quit: "zakończ hermes"
+help.commands.resume: "przełącz aktywne lub wznów wcześniejsze sesje"
+help.commonCommands: "Częste polecenia"
+help.hotkeys: "Skróty klawiszowe"
+help.quickHelp: "? szybka pomoc"
+help.quickHelpTail: "  ·  wpisz /help, aby zobaczyć pełny panel  ·  backspace, aby zamknąć"
+
+hints.applyCompletion: "zastosuj uzupełnienie"
+hints.arrows: "uzupełnienia / edycja kolejki / historia"
+hints.collapseAgents: "zwiń / przywróć podgląd agentów na żywo"
+hints.continuation: "kontynuacja wielowierszowa (awaryjnie)"
+hints.copySelection: "kopiuj zaznaczenie"
+hints.copySelectionForwarded: "kopiuj zaznaczenie, gdy terminal przekaże skrót"
+hints.ctrlC: "kopiuj zaznaczenie / wyczyść szkic / przerwij / wyjdź"
+hints.ctrlCMac: "wyczyść szkic / przerwij / wyjdź"
+hints.deleteWord: "usuń słowo"
+hints.discardDraft: "odrzuć szkic (przywołaj przez ↑)"
+hints.exit: "wyjdź"
+hints.expandAgents: "rozwiń agentów na żywo (zachowuje szkic)"
+hints.homeEnd: "początek / koniec wiersza"
+hints.interpolate: "wstaw wynik polecenia shell w treść (np. \"gałąź: {!git branch --show-current}\")"
+hints.jumpWord: "skocz o słowo"
+hints.killLine: "usuń do początku / końca wiersza (powtórz, by objąć kolejne wiersze)"
+hints.lineStartEnd: "początek / koniec wiersza"
+hints.modelPicker: "otwórz wybór modelu (zachowuje szkic; w trakcie strumienia dotyczy następnej tury)"
+hints.newline: "wstaw nowy wiersz"
+hints.openEditor: "otwórz $EDITOR (Alt+G awaryjnie dla VSCode/Cursor)"
+hints.paste: "wklej tekst; /paste dołącza obraz ze schowka"
+hints.redraw: "odrysuj / odśwież ekran"
+hints.sessionSwitcher: "otwórz przełącznik sesji na żywo (podczas edycji usuwa wiadomość z kolejki)"
+hints.shell: "uruchom polecenie shell (np. !ls, !git status)"
+hints.undoRedo: "cofnij / przywróć zmiany w polu wejścia"
+
+hubs.agentControls.loadingTranscript: "Wczytywanie zapisu na żywo…"
+hubs.agentControls.notQueued: "Nie dodano do kolejki: podagent zakończył pracę lub nie przyjmuje już wskazówek."
+hubs.agentControls.notQueuedError: "Nie dodano do kolejki: {0}"
+hubs.agentControls.queued: "W kolejce dla podagenta — zostanie zastosowane na następnej granicy narzędzia."
+hubs.agentControls.queueing: "Dodawanie do kolejki…"
+hubs.agentControls.steerHint: "Enter do kolejki · Esc wstecz · szkic w głównym polu jest zachowany"
+hubs.agentControls.steerIntro: "Wskazówka trafi do kolejki na następnej granicy narzędzia; bieżąca praca nie zostanie przerwana."
+hubs.agentControls.steerTitle: "Skieruj {0}"
+hubs.agentControls.transcriptRefreshFailed: "Nie można odświeżyć zapisu na żywo."
+hubs.agentControls.transcriptTitle: "Zapis na żywo"
+hubs.agentControls.transcriptUnavailable: "Zapis na żywo niedostępny; podagent mógł zakończyć pracę. Postęp i wynik pozostają poniżej."
+hubs.agentControls.truncatedPrefix: "[ostatnie 16 KiB]"
+hubs.agents.caps: "limity d{0}/{1}"
+hubs.agents.detail.apiCalls: "wywołania API"
+hubs.agents.detail.depth: "głębokość"
+hubs.agents.detail.elapsed: "czas"
+hubs.agents.detail.filesMore: "…+{0} więcej"
+hubs.agents.detail.iteration: "iteracja"
+hubs.agents.detail.model: "model"
+hubs.agents.detail.reasoningSuffix: " · rozumowanie: {0}"
+hubs.agents.detail.subtree: "poddrzewo"
+hubs.agents.detail.subtreeTokens: "tokeny poddrzewa"
+hubs.agents.detail.subtreeValueOne: "{0} agent · d{1} · ⚡{2}"
+hubs.agents.detail.subtreeValueOther: "agentów: {0} · d{1} · ⚡{2}"
+hubs.agents.detail.tokens: "tokeny"
+hubs.agents.detail.tokensValue: "{0} wej. · {1} wyj."
+hubs.agents.detail.tools: "narzędzia"
+hubs.agents.detail.toolsValue: "{0} (poddrzewo {1})"
+hubs.agents.detail.toolsets: "zestawy narzędzi"
+hubs.agents.diff.agents: "agenty"
+hubs.agents.diff.baseline: "A · bazowy"
+hubs.agents.diff.candidate: "B · kandydat"
+hubs.agents.diff.delta: "Δ"
+hubs.agents.diff.depth: "głębokość"
+hubs.agents.diff.duration: "czas trwania"
+hubs.agents.diff.subtitle: "bazowy vs kandydat · esc/q zamknij"
+hubs.agents.diff.title: "Porównanie odtworzeń"
+hubs.agents.diff.tokens: "tokeny"
+hubs.agents.diff.tools: "narzędzia"
+hubs.agents.empty: "Brak podagentów w tej turze. Wywołaj delegate_task, aby zapełnić drzewo."
+hubs.agents.filter.all: "wszystkie"
+hubs.agents.filter.failed: "nieudane"
+hubs.agents.filter.leaf: "liście"
+hubs.agents.filter.running: "działające"
+hubs.agents.flash.killFailed: "zatrzymanie nie powiodło się: {0}"
+hubs.agents.flash.killing: "zatrzymywanie {0}"
+hubs.agents.flash.killingSubtreeOne: "zatrzymywanie poddrzewa · {0} węzeł"
+hubs.agents.flash.killingSubtreeOther: "zatrzymywanie poddrzewa · węzłów: {0}"
+hubs.agents.flash.liveTurn: "tura na żywo"
+hubs.agents.flash.notFound: "nie znaleziono: {0}"
+hubs.agents.flash.pauseFailed: "wstrzymanie nie powiodło się"
+hubs.agents.flash.replay: "odtwarzanie · {0}/{1}"
+hubs.agents.flash.replayLocked: "tryb odtwarzania — sterowanie wyłączone"
+hubs.agents.flash.spawningPaused: "uruchamianie wstrzymane"
+hubs.agents.flash.spawningResumed: "uruchamianie wznowione"
+hubs.agents.flash.turnFinished: "tura zakończona · przeglądaj swobodnie · q zamknij"
+hubs.agents.hint.controls: " · e skieruj · t śledź · x zatrzymaj · X poddrzewo · p {0}"
+hubs.agents.hint.controlsLocked: " · sterowanie zablokowane"
+hubs.agents.hint.detail: "↑↓/jk przewijaj · PgUp/PgDn strona · g/G góra/dół · Esc/← do listy{0} · q zamknij"
+hubs.agents.hint.footerLive: "Enter/t śledź · d szczegóły · e skieruj · x zatrzymaj · Esc wstecz"
+hubs.agents.hint.footerReplay: "Enter/d szczegóły · e skieruj · x zatrzymaj · Esc wstecz"
+hubs.agents.hint.history: " · [ / ] historia {0}/{1}"
+hubs.agents.hint.list: "↑↓/jk ruch · g/G góra/dół · {0}{1} · s sortuj:{2} · f filtr:{3}{4} · q zamknij"
+hubs.agents.hint.listNavLive: "Enter śledź · d/→ szczegóły"
+hubs.agents.hint.listNavReplay: "Enter/→ szczegóły"
+hubs.agents.hint.pause: "wstrzymaj"
+hubs.agents.hint.resume: "wznów"
+hubs.agents.inheritModel: "dziedziczony"
+hubs.agents.processes: "Procesy"
+hubs.agents.section.budget: "Budżet"
+hubs.agents.section.files: "Pliki"
+hubs.agents.section.output: "Wynik"
+hubs.agents.section.progress: "Postęp"
+hubs.agents.section.summary: "Podsumowanie"
+hubs.agents.section.toolCalls: "Wywołania narzędzi"
+hubs.agents.sort.depthFirst: "kolejność uruchomienia"
+hubs.agents.sort.durationDesc: "najwolniejsze"
+hubs.agents.sort.status: "status"
+hubs.agents.sort.toolsDesc: "najbardziej zajęte"
+hubs.agents.status.completed: "ukończone"
+hubs.agents.status.error: "błąd"
+hubs.agents.status.failed: "nieudane"
+hubs.agents.status.interrupted: "przerwane"
+hubs.agents.status.queued: "w kolejce"
+hubs.agents.status.running: "działa"
+hubs.agents.status.timeout: "limit czasu"
+hubs.agents.subagentFallback: "podagent"
+hubs.agents.timeline: "Oś czasu"
+hubs.agents.title.finishedAt: " · zakończono {0}"
+hubs.agents.title.lastTurn: "Ostatnia tura"
+hubs.agents.title.pausedSuffix: " · ⏸ wstrzymano"
+hubs.agents.title.replay: "Odtwarzanie {0}/{1}"
+hubs.agents.title.spawnTree: "Drzewo uruchomień"
+hubs.agentsPanel.collapsedHint: " · Ctrl+T rozwiń · Ctrl+R przywróć"
+hubs.agentsPanel.done: "gotowe: {0}"
+hubs.agentsPanel.expandedHint: " · Ctrl+T rozwiń · Ctrl+R zwiń"
+hubs.agentsPanel.liveAgents: "agentów na żywo: {0}"
+hubs.agentsPanel.moreHidden: " · +{0} więcej"
+hubs.agentsPanel.processes: "Procesy"
+hubs.agentsPanel.procs: "procesów: {0}"
+hubs.agentsPanel.procsDone: "gotowe: {0}"
+hubs.agentsPanel.running: "działa: {0}"
+hubs.list.errorLine: "błąd: {0}"
+hubs.list.moreAbove: " ↑ {0} więcej"
+hubs.list.moreBelow: " ↓ {0} więcej"
+hubs.plugins.allScope: "wszystkie wtyczki: {0}"
+hubs.plugins.bundledSuffix: " · +{0} wbudowanych (Tab)"
+hubs.plugins.bundledTag: " [wbudowana]"
+hubs.plugins.empty: "brak zainstalowanych wtyczek"
+hubs.plugins.hintClose: "Esc/q zamknij"
+hubs.plugins.hintList: "↑/↓ wybierz · Enter/Spacja przełącz · Tab użytkownika/wszystkie · 1-9,0 szybki wybór · Esc/q zamknij"
+hubs.plugins.installHint: "instalacja: hermes plugins install owner/repo"
+hubs.plugins.loading: "wczytywanie wtyczek…"
+hubs.plugins.status.disabled: "wyłączona"
+hubs.plugins.status.notEnabled: "niewłączona"
+hubs.plugins.title: "Centrum wtyczek"
+hubs.plugins.updating: "aktualizowanie…"
+hubs.plugins.userScope: "wtyczki użytkownika: {0}"
+hubs.skills.categoryRow: "{0} · umiejętności: {1}"
+hubs.skills.emptyCategory: "brak umiejętności w tej kategorii"
+hubs.skills.hintActions: "i sprawdź ponownie · x zainstaluj ponownie · Enter/Esc wstecz · q zamknij"
+hubs.skills.hintCancel: "Esc/q anuluj"
+hubs.skills.hintCategory: "↑/↓ wybierz · Enter otwórz · 1-9,0 szybki wybór · Esc/q anuluj"
+hubs.skills.hintSkill: "↑/↓ wybierz · Enter otwórz · 1-9,0 szybki wybór · Esc wstecz · q zamknij"
+hubs.skills.hintSkillEmpty: "Esc wstecz · q zamknij"
+hubs.skills.installing: "instalowanie…"
+hubs.skills.loading: "wczytywanie umiejętności…"
+hubs.skills.loadingOne: "wczytywanie…"
+hubs.skills.pathLine: "ścieżka: {0}"
+hubs.skills.selectCategory: "wybierz kategorię"
+hubs.skills.skillCount: "umiejętności: {0}"
+hubs.skills.title: "Skills Hub"
+
+journey.closeHint: "Esc/q zamknij"
+journey.confirmDelete: "usunąć {0}? y/N"
+journey.empty: "Jeszcze nic nie nauczono — wyuczone umiejętności i wspomnienia będą pojawiać się tutaj w miarę korzystania z Hermes."
+journey.error: "błąd: {0}"
+journey.hint.close: "q zamknij"
+journey.hint.delete: "d usuń"
+journey.hint.edit: "e edytuj"
+journey.hint.item: "↑↓/jk przewijaj · PgUp/PgDn strona · e edytuj · d usuń · Esc/← wstecz · q zamknij"
+journey.hint.move: "↑↓/jk ruch"
+journey.hint.open: "Enter/→ otwórz"
+journey.hint.topBottom: "g/G góra/dół"
+journey.loading: "składanie mapy nauki…"
+journey.noDetail: "Nie zapisano jeszcze dodatkowych szczegółów."
+journey.notice.cannotEdit: "nie można edytować"
+journey.notice.noChanges: "brak zmian"
+journey.slice.memoriesOne: "{0} wspomnienie"
+journey.slice.memoriesOther: "wspomnień: {0}"
+journey.slice.skillsOne: "{0} umiejętność"
+journey.slice.skillsOther: "umiejętności: {0}"
+journey.subtitle: "wyuczone umiejętności i wspomnienia w czasie"
+journey.title: "Podróż"
+
+libText.agentRows.agent: "agent"
+libText.agentRows.resultReady: "wynik gotowy"
+libText.agentRows.starting: "Uruchamianie…"
+libText.attachments.imageToken: "[[ Obraz {0} ]]"
+libText.billingDialog.dismiss: "Zamknij"
+libText.billingDialog.nousDetail: "Saldo środków Nous zostało wyczerpane — doładuj konto, aby kontynuować."
+libText.billingDialog.nousTitle: "Brak środków Nous"
+libText.billingDialog.openBillingPage: "Otwórz stronę rozliczeń"
+libText.billingDialog.providerDetail: "{0} zgłasza wyczerpanie środków lub limitu rozliczeniowego."
+libText.billingDialog.providerTitle: "Brak środków · {0}"
+libText.billingDialog.switchProvider: "Zmień dostawcę"
+libText.billingDialog.topUp: "Doładuj"
+libText.billingDialog.yourProvider: "twój dostawca"
+libText.completion.unavailable: "uzupełnianie niedostępne"
+libText.completion.unavailableMeta: "niedostępne"
+libText.gateway.attachUrlChanged: "zmienił się adres URL podłączenia gateway"
+libText.gateway.closed: "gateway zamknięty"
+libText.gateway.error: "błąd gateway: {0}"
+libText.gateway.exited: "gateway zakończył działanie"
+libText.gateway.exitedWithCode: "gateway zakończył działanie ({0})"
+libText.gateway.restarting: "gateway uruchamia się ponownie"
+libText.gateway.websocketClosed: "websocket gateway zamknięty"
+libText.gateway.websocketClosedDuringConnect: "websocket gateway zamknięty ({0}) podczas łączenia"
+libText.gateway.websocketClosedWithCode: "websocket gateway zamknięty ({0})"
+libText.gateway.websocketConnectionFailed: "połączenie websocket z gateway nie powiodło się"
+libText.gateway.websocketStartupFailed: "uruchomienie websocket gateway nie powiodło się"
+libText.gateway.websocketUnavailable: "websocket gateway niedostępny"
+libText.messages.backgroundAgentWorkFinished: "praca agenta w tle zakończona"
+libText.messages.backgroundAgentsFinishedOne: "{0} agent w tle zakończył pracę"
+libText.messages.backgroundAgentsFinishedOther: "agentów w tle zakończyło pracę: {0}"
+libText.messages.backgroundProcessFinished: "proces w tle zakończony"
+libText.messages.longMessage: "{0} [długa wiadomość]"
+libText.messages.messageFallback: "(wiadomość)"
+libText.messages.modelChanged: "zmieniono model"
+libText.messages.personalityChanged: "zmieniono osobowość"
+libText.messages.resumedInterruptedTurn: "wznowiono przerwaną turę"
+libText.subagentTree.agentsOne: "{0} agent"
+libText.subagentTree.agentsOther: "agentów: {0}"
+libText.subagentTree.tokens: "{0} tok"
+libText.subagentTree.toolsOne: "{0} narzędzie"
+libText.subagentTree.toolsOther: "narzędzi: {0}"
+libText.terminalParity.appleTerminal: "Wykryto Apple Terminal · użyj /paste jako obejścia dla schowka zawierającego tylko obraz, a jeśli Cmd+←/→/⌫ jest przepisywane, spróbuj Ctrl+A / Ctrl+E / Ctrl+U"
+libText.terminalParity.ideSetup: "Wykryto terminal {0} · uruchom /terminal-setup, aby uzyskać najlepszą obsługę Cmd+Enter / cofania"
+libText.terminalParity.remote: "Wykryto sesję SSH · schowek tekstowy może działać przez OSC52, ale schowek z obrazami i lokalne ścieżki zrzutów ekranu nadal zależą od maszyny, na której działa Hermes"
+libText.terminalParity.tmux: "Wykryto tmux · kopiowanie/wklejanie ze schowka używa passthrough, gdy jest dostępny; allow-passthrough poprawia niezawodność OSC52"
+libText.terminalSetup.addedOne: "Dodano {0} skrót klawiszowy terminala {1}"
+libText.terminalSetup.addedOther: "Dodano skróty klawiszowe terminala {1}: {0}"
+libText.terminalSetup.alreadyConfigured: "Skróty klawiszowe terminala {0} są już skonfigurowane."
+libText.terminalSetup.configureFailed: "Nie udało się skonfigurować skrótów terminala {0}: {1}"
+libText.terminalSetup.conflicts: "Istniejące skróty klawiszowe terminala kolidowałyby w {0}: {1}"
+libText.terminalSetup.keybindingsNotArray: "Plik keybindings.json ({0}) nie jest tablicą JSON: {1}"
+libText.terminalSetup.migratedOne: "zmigrowano {0} starszy skrót do kodowania CSI u"
+libText.terminalSetup.migratedOther: "zmigrowano starsze skróty do kodowania CSI u: {0}"
+libText.terminalSetup.mustRunLocally: "Konfigurację terminala {0} należy uruchomić na lokalnej maszynie, a nie w sesji SSH."
+libText.terminalSetup.noSupportedIde: "Nie wykryto obsługiwanego terminala IDE. Obsługiwane: VS Code, Cursor, Windsurf."
+libText.terminalSetup.readFailed: "Nie udało się odczytać skrótów klawiszowych {0}: {1}"
+libText.terminalSetup.settingsPathUnknown: "Nie można ustalić ścieżki ustawień {0} na tej platformie."
+libText.terminalSetup.summaryIn: "{0} w {1}"
+libText.text.argsLabel: "Argumenty"
+libText.text.clarifyAnswered: "✓ {0} → {1}"
+libText.text.clarifyHead: "pytanie {0}"
+libText.text.clarifyUnanswered: "· {0} (brak odpowiedzi)"
+libText.text.errorLabel: "Błąd"
+libText.text.omittedChars: "[{0}; pominięto znaków: {1}]"
+libText.text.omittedLinesChars: "[{0}; pominięto wierszy: {1} / znaków: {2}]"
+libText.text.pasteLinesChip: "[wierszy: {0}]"
+libText.text.resultLabel: "Wynik"
+libText.text.showingLiveTail: "podgląd końcówki na żywo"
+
+pickers.common.error: "błąd: {0}"
+pickers.common.filter: "filtr: {0}"
+pickers.common.invalidResponse: "nieprawidłowa odpowiedź: {0}"
+pickers.common.moreAbove: " ↑ jeszcze {0}"
+pickers.common.moreBelow: " ↓ jeszcze {0}"
+pickers.common.typeToFilter: "pisz, aby filtrować"
+pickers.model.disconnect.disconnecting: "rozłączanie…"
+pickers.model.disconnect.hint: "y/Enter potwierdź · n/Esc anuluj"
+pickers.model.disconnect.reauthLater: "Możesz uwierzytelnić się ponownie później, wybierając go jeszcze raz."
+pickers.model.disconnect.removesCredentials: "Spowoduje to usunięcie zapisanych danych uwierzytelniających dla {0}."
+pickers.model.disconnect.title: "Rozłączyć {0}?"
+pickers.model.effort.hint: "↑/↓ wybierz · Enter przełącz · Esc wstecz · q zamknij"
+pickers.model.effort.subtitle: "{0} · zastosowane przy przełączeniu (ten sam zakres) · Esc wstecz"
+pickers.model.effort.title: "Wysiłek rozumowania (krok 3/3)"
+pickers.model.escQCancelHint: "Esc/q anuluj"
+pickers.model.failedToSaveKey: "nie udało się zapisać klucza"
+pickers.model.key.empty: "(pusty)"
+pickers.model.key.hint: "Enter zapisz · Ctrl+U wyczyść · Esc wstecz"
+pickers.model.key.pasteBelow: "Wklej poniżej swój klucz API (zapis do ~/.hermes/.env)"
+pickers.model.key.saving: "zapisywanie…"
+pickers.model.key.title: "Konfiguracja {0}"
+pickers.model.loading: "ładowanie modeli…"
+pickers.model.modelStage.emptyHint: "Esc wstecz · q zamknij"
+pickers.model.modelStage.hint: "↑/↓ wybierz · Enter dalej · Esc wyczyść/wstecz · q zamknij"
+pickers.model.modelStage.noMatches: "żaden model nie pasuje do filtra"
+pickers.model.modelStage.noneListed: "brak modeli na liście tego dostawcy"
+pickers.model.modelStage.subtitle: "{0} · Esc wstecz"
+pickers.model.modelStage.title: "Wybierz model (krok 2/3)"
+pickers.model.modelStage.unknownProvider: "(nieznany dostawca)"
+pickers.model.noProviders: "brak dostępnych dostawców"
+pickers.model.pasteKeyToActivate: "wklej {0}, aby aktywować"
+pickers.model.persist.label: "zapis: {0}"
+pickers.model.persist.onlySuffix: " tylko"
+pickers.model.persist.scopeGlobal: "globalnie"
+pickers.model.persist.scopeSession: "sesja"
+pickers.model.persist.toggleHint: " · ^g przełącz"
+pickers.model.provider.current: "Bieżący: {0}"
+pickers.model.provider.filterHint: "pisz, aby filtrować · ↑/↓ wybierz"
+pickers.model.provider.hint: "↑/↓ wybierz · Enter zatwierdź · ^d rozłącz · Esc wyczyść/wstecz · q zamknij"
+pickers.model.provider.modelCountOne: "{0} model"
+pickers.model.provider.modelCountOther: "modeli: {0}"
+pickers.model.provider.needsSetup: "(wymaga konfiguracji)"
+pickers.model.provider.noKey: "(brak klucza)"
+pickers.model.provider.noMatches: "żaden dostawca nie pasuje"
+pickers.model.provider.subtitle: "Pełne identyfikatory modeli w następnym kroku · Enter, aby kontynuować"
+pickers.model.provider.title: "Wybierz dostawcę (krok 1/3)"
+pickers.model.provider.unknown: "(nieznany)"
+pickers.model.provider.warning: "ostrzeżenie: {0}"
+pickers.model.reasoning.keepCurrent: "Zachowaj bieżący wysiłek"
+pickers.model.reasoning.none: "brak (wyłącz rozumowanie)"
+pickers.model.runHermesModelToConfigure: "uruchom `hermes model`, aby skonfigurować"
+pickers.pet.adopting: "adoptowanie…"
+pickers.pet.escCancelHint: "Esc anuluj"
+pickers.pet.hint: "↑/↓ wybierz · Enter adoptuj · pisz, aby filtrować · Esc anuluj"
+pickers.pet.loading: "ładowanie zwierzaków…"
+pickers.pet.noMatches: "żaden zwierzak nie pasuje do \"{0}\""
+pickers.pet.noneAvailable: "brak dostępnych zwierzaków"
+pickers.pet.officialTag: " · oficjalny"
+pickers.pet.petCountOne: "{0} zwierzak"
+pickers.pet.petCountOther: "zwierzaków: {0}"
+pickers.pet.title: "Zwierzaki"
+pickers.session.age.daysAgo: "{0} dn. temu"
+pickers.session.age.today: "dzisiaj"
+pickers.session.age.yesterday: "wczoraj"
+pickers.session.counts: "{0} aktywnych · {1} do wznowienia"
+pickers.session.currentOrDefault: "bieżąca/domyślna"
+pickers.session.draftModel: "model: {0}"
+pickers.session.errors.alreadyClosed: "sesja została już zamknięta"
+pickers.session.errors.couldNotLoadResumable: "nie można wczytać sesji do wznowienia"
+pickers.session.hint.close: " zamknij"
+pickers.session.hint.delete: " usuń"
+pickers.session.hint.model: " model"
+pickers.session.hint.move: " przenieś · "
+pickers.session.hint.new: " nowa · "
+pickers.session.hint.newRowLabel: "Nowy wiersz:"
+pickers.session.hint.refresh: " odśwież · "
+pickers.session.hint.resumableLabel: "Do wznowienia:"
+pickers.session.hint.resume: " wznów · "
+pickers.session.hint.sessionRowLabel: "Wiersz sesji:"
+pickers.session.hint.start: " uruchom · "
+pickers.session.hint.switch: " przełącz · "
+pickers.session.hint.typePrompt: " wpisz prompt · "
+pickers.session.liveSessionsOne: "{0} aktywna sesja"
+pickers.session.liveSessionsOther: "aktywnych sesji: {0}"
+pickers.session.loading: "ładowanie sesji…"
+pickers.session.modelUnknown: "model?"
+pickers.session.newRowMarker: "+nowa"
+pickers.session.noOtherSessions: "brak innych sesji — naciśnij Enter na +nowa, aby rozpocząć"
+pickers.session.promptLabel: "prompt › "
+pickers.session.row.closing: "zamykanie…"
+pickers.session.row.current: "bieżąca"
+pickers.session.row.deleting: "usuwanie…"
+pickers.session.row.draft: "✎ szkic"
+pickers.session.row.messageCount: "{0} wiad."
+pickers.session.row.new: "nowa"
+pickers.session.row.pressDAgain: "naciśnij d ponownie, aby usunąć"
+pickers.session.row.startNew: "Rozpocznij nową aktywną sesję"
+pickers.session.row.untitled: "(bez tytułu)"
+pickers.session.selectNewPrefix: "Wybierz "
+pickers.session.selectNewSuffix: " aby wpisać prompt"
+pickers.session.status.idle: "bezczynna"
+pickers.session.status.starting: "uruchamianie"
+pickers.session.status.waiting: "oczekuje"
+pickers.session.status.working: "pracuje"
+pickers.session.title: "Sesje"
+
+prompt.approval.always: "Zezwalaj zawsze"
+prompt.approval.deny: "Odrzuć"
+prompt.approval.once: "Zezwól jednorazowo"
+prompt.approval.session: "Zezwól na tę sesję"
+prompt.approval.title: "⚠ wymagane zatwierdzenie"
+prompt.clarify.confirmAndContinue: "potwierdź i kontynuuj"
+prompt.clarify.lockAnswer: "zatwierdź odpowiedź"
+prompt.clarify.other: "Inne (wpisz własną odpowiedź)"
+prompt.clarify.skipped: "(pominięto)"
+prompt.clarify.typingHint: "Enter wyślij · Esc {0} ·"
+prompt.confirm.cancel: "Nie"
+prompt.confirm.confirm: "Tak"
+prompt.confirm.hint: "↑/↓ wybierz · Enter potwierdź · Y/N szybki wybór · Esc anuluj"
+
+rpc.requestFailed: "żądanie nie powiodło się"
+
+secure.secret.forEnvVar: "dla {0}"
+secure.sudo.title: "wymagane hasło sudo"
+secure.vault.unlockHint: "hasło główne · ukryte · trafia wyłącznie do CLI menedżera · Esc pozostawia zablokowane"
+secure.vault.unlockTitle: "Odblokuj {0} na tę sesję"
+
+session.approval.approved: "zatwierdzono ({0})"
+session.approval.denied: "odrzucono"
+session.common.invalidResponse: "nieprawidłowa odpowiedź: {0}"
+session.handoff.exitedWithCode: "hermes {0} zakończył działanie z kodem {1}"
+session.handoff.launchError: "błąd uruchamiania hermes: {0}"
+session.handoff.launching: "uruchamianie `hermes {0}`…"
+session.handoff.stillNoProvider: "nadal nie skonfigurowano dostawcy"
+session.input.dashboardNewSession: "rozpoczynanie nowego czatu pulpitu..."
+session.input.failedToOpenEditor: "nie udało się otworzyć edytora"
+session.input.failedToOpenEditorWith: "nie udało się otworzyć edytora: {0}"
+session.input.secretCancelled: "wprowadzanie sekretu anulowane"
+session.input.sudoCancelled: "sudo anulowane"
+session.input.vaultStaysLocked: "{0} pozostaje zablokowany"
+session.input.voiceError: "błąd głosu: {0}"
+session.input.voiceModeOff: "głos: tryb wyłączony — włącz przez /voice on"
+session.input.voiceStillTranscribing: "głos: transkrypcja wciąż trwa; spróbuj ponownie za chwilę"
+session.input.yoloNeedsSession: "yolo wymaga aktywnej sesji"
+session.input.yoloOff: "yolo wyłączone"
+session.input.yoloOn: "yolo włączone"
+session.input.yoloToggleFailed: "nie udało się przełączyć yolo"
+session.lifecycle.failedToSetTitle: "nie udało się ustawić tytułu sesji: {0}"
+session.lifecycle.interruptBeforeSwitch: "przerwij bieżącą turę, zanim spróbujesz {0}"
+session.lifecycle.newLiveSessionStarted: "rozpoczęto nową aktywną sesję"
+session.lifecycle.sessionTitleSet: "ustawiono tytuł sesji: {0}"
+session.lifecycle.switchSessions: "przełączyć sesję"
+session.lifecycle.titleQueuedSuffix: " (w kolejce do czasu inicjalizacji sesji)"
+session.main.clarifyQuestionsOne: "{0} pytanie"
+session.main.clarifyQuestionsOther: "pytań: {0}"
+session.main.failedToStartLiveSession: "nie udało się rozpocząć nowej aktywnej sesji"
+session.main.invalidModelSwitchResponse: "nieprawidłowa odpowiedź: zmiana modelu"
+session.main.modelSwitched: "model → {0}"
+session.main.skipped: "(pominięto)"
+session.main.voiceOff: "głos wyłączony"
+session.main.voiceOn: "głos włączony"
+session.main.voiceRec: "● NAGR"
+session.main.voiceStt: "◉ STT"
+session.main.voiceTtsSuffix: " [tts]"
+session.main.widgetFailedToLoad: "nie udało się wczytać widżetu {0}: {1}"
+session.main.widgetLive: "widżet /{0} jest aktywny — wpisz /{0}, aby otworzyć"
+session.main.widgetRemoved: "widżet /{0} usunięty (plik skasowany)"
+session.request.dangerousCommand: "niebezpieczne polecenie"
+session.status.approvalNeeded: "wymagane zatwierdzenie"
+session.status.closingSession: "zamykanie sesji…"
+session.status.interrupting: "przerywanie…"
+session.status.reconnecting: "ponowne łączenie…"
+session.status.restarting: "ponowne uruchamianie…"
+session.status.resuming: "wznawianie…"
+session.status.secretInputNeeded: "wymagane wprowadzenie sekretu"
+session.status.setupRequired: "wymagana konfiguracja"
+session.status.setupRunning: "trwa konfiguracja…"
+session.status.startingAgent: "uruchamianie agenta…"
+session.status.stopped: "zatrzymano"
+session.status.sudoPasswordNeeded: "wymagane hasło sudo"
+session.status.switchingSession: "przełączanie sesji…"
+session.status.unlockVault: "odblokuj {0}"
+session.status.waitingForInput: "oczekiwanie na dane wejściowe…"
+session.turn.interrupted: "przerwano"
+
+slashCmd.core.battery.state: "wskaźnik baterii {0}"
+slashCmd.core.battery.statusLive: "wskaźnik baterii {0} — obecnie {1} {2}%"
+slashCmd.core.battery.statusNoBattery: "wskaźnik baterii {0} — nie wykryto baterii na tej maszynie"
+slashCmd.core.battery.usage: "użycie: /battery [on|off|status]"
+slashCmd.core.clear.cancelLabel: "Nie, kontynuuj"
+slashCmd.core.clear.confirmClear: "Tak, wyczyść sesję"
+slashCmd.core.clear.confirmNew: "Tak, rozpocznij nową sesję"
+slashCmd.core.clear.detail: "To kończy bieżącą rozmowę i czyści transkrypt."
+slashCmd.core.clear.forgingSession: "tworzenie sesji…"
+slashCmd.core.clear.newSessionStarted: "rozpoczęto nową sesję"
+slashCmd.core.clear.switchSessions: "przełącz sesje"
+slashCmd.core.clear.titleClear: "Wyczyścić bieżącą sesję?"
+slashCmd.core.clear.titleNew: "Rozpocząć nową sesję?"
+slashCmd.core.copy.clipboardFailed: "kopiowanie do schowka nie powiodło się — spróbuj HERMES_TUI_FORCE_OSC52=1, aby wymusić sekwencję escape"
+slashCmd.core.copy.copied: "skopiowano do schowka"
+slashCmd.core.copy.copiedCharsOne: "skopiowano {0} znak"
+slashCmd.core.copy.copiedCharsOther: "skopiowano znaków: {0}"
+slashCmd.core.copy.failed: "kopiowanie nie powiodło się: {0}"
+slashCmd.core.copy.nothingToCopy: "nie ma nic do skopiowania — najpierw rozpocznij rozmowę"
+slashCmd.core.copy.sentOsc52: "wysłano sekwencję kopiowania OSC52 (wymaga wsparcia terminala)"
+slashCmd.core.copy.usage: "użycie: /copy [number]"
+slashCmd.core.density.state: "gęstość {0}"
+slashCmd.core.density.usage: "użycie: /density [on|off|toggle]"
+slashCmd.core.details.current: "szczegóły: {0}{1}"
+slashCmd.core.details.reset: "zresetowano"
+slashCmd.core.details.section: "szczegóły {0}: {1}"
+slashCmd.core.details.sectionUsage: "użycie: /details <section> [hidden|collapsed|expanded|reset]"
+slashCmd.core.details.usage: "użycie: /details [hidden|collapsed|expanded|cycle]  lub  /details <section> [hidden|collapsed|expanded|reset]"
+slashCmd.core.focus.disabled: "widok skupienia wyłączony"
+slashCmd.core.focus.enabled: "widok skupienia włączony — tylko Twój prompt i końcowa odpowiedź"
+slashCmd.core.focus.statusOff: "widok skupienia wył."
+slashCmd.core.focus.statusOn: "widok skupienia wł. — tylko Twój prompt i końcowa odpowiedź"
+slashCmd.core.focus.usage: "użycie: /focus [on|off|status]"
+slashCmd.core.fortune.usage: "użycie: /fortune [random|daily]"
+slashCmd.core.help.detailsGlobal: "ustaw globalny tryb widoczności szczegółów agenta"
+slashCmd.core.help.detailsSection: "nadpisz jedną sekcję (thinking/tools/subagents/activity)"
+slashCmd.core.help.dialogTest: "otwórz przykładową nakładkę dialogu z symulowanym tłem"
+slashCmd.core.help.fortune: "pokaż losową lub dzienną lokalną sentencję"
+slashCmd.core.help.gridTest: "otwórz interaktywne demo siatki widżetów"
+slashCmd.core.help.skillCommandsAvailable: "dostępnych poleceń umiejętności: {0} — /skills, aby przeglądać"
+slashCmd.core.help.tuiSection: "TUI"
+slashCmd.core.history.empty: "(pusto)"
+slashCmd.core.history.hermesTag: "Hermes #{0}"
+slashCmd.core.history.noConversation: "brak rozmowy"
+slashCmd.core.history.pageTitle: "Historia"
+slashCmd.core.history.toolCallsOne: "({0} wywołanie narzędzia)"
+slashCmd.core.history.toolCallsOther: "(wywołań narzędzi: {0})"
+slashCmd.core.history.youTag: "Ty #{0}"
+slashCmd.core.logs.none: "brak logów gateway"
+slashCmd.core.logs.pageTitle: "Logi"
+slashCmd.core.mouse.tracking: "śledzenie myszy {0}"
+slashCmd.core.mouse.usage: "użycie: /mouse [on|off|toggle|wheel|buttons|all]"
+slashCmd.core.paste.usage: "użycie: /paste"
+slashCmd.core.prompt.editorFailed: "edytor nie powiódł się: {0}"
+slashCmd.core.queue.countOne: "{0} wiadomość w kolejce"
+slashCmd.core.queue.countOther: "wiadomości w kolejce: {0}"
+slashCmd.core.queue.queued: "w kolejce: \"{0}\""
+slashCmd.core.quit.dashboardDisabled: "wyjście jest wyłączone w hostowanym czacie panelu — użyj /new, aby rozpocząć nową sesję"
+slashCmd.core.redraw.done: "interfejs odrysowany"
+slashCmd.core.retry.nothing: "nie ma czego powtórzyć"
+slashCmd.core.save.failed: "zapis nie powiódł się"
+slashCmd.core.save.noActiveSession: "brak aktywnej sesji — nie ma czego zapisać"
+slashCmd.core.save.noConversation: "brak rozmowy"
+slashCmd.core.save.saved: "rozmowa zapisana w: {0}"
+slashCmd.core.status.empty: "(brak statusu)"
+slashCmd.core.status.noActiveSession: "brak aktywnej sesji"
+slashCmd.core.status.pageTitle: "Status"
+slashCmd.core.statusbar.state: "pasek stanu {0}"
+slashCmd.core.statusbar.usage: "użycie: /statusbar [on|off|top|bottom|toggle]"
+slashCmd.core.steer.noActiveTurnQueued: "brak aktywnej tury — dodano do kolejki na następną: \"{0}\""
+slashCmd.core.steer.queued: "sterowanie w kolejce — dotrze po następnym wywołaniu narzędzia: \"{0}\""
+slashCmd.core.steer.rejected: "sterowanie odrzucone — brak aktywnej tury, dodano do kolejki na następną turę"
+slashCmd.core.steer.usage: "użycie: /steer <prompt>"
+slashCmd.core.terminalSetup.failed: "konfiguracja terminala nie powiodła się: {0}"
+slashCmd.core.terminalSetup.restartIde: "uruchom ponownie terminal IDE, aby nowe skróty klawiszowe zaczęły działać"
+slashCmd.core.terminalSetup.usage: "użycie: /terminal-setup [auto|vscode|cursor|windsurf]"
+slashCmd.core.title.current: "tytuł: {0}"
+slashCmd.core.title.noActiveSession: "brak aktywnej sesji"
+slashCmd.core.title.none: "nie ustawiono tytułu"
+slashCmd.core.title.queuedSuffix: " (w kolejce do czasu inicjalizacji sesji)"
+slashCmd.core.title.set: "tytuł sesji ustawiony: {0}{1}"
+slashCmd.core.title.usage: "użycie: /title <tytuł Twojej sesji>"
+slashCmd.core.undo.nothing: "nie ma nic do cofnięcia"
+slashCmd.core.undo.undidOne: "cofnięto {0} wiadomość"
+slashCmd.core.undo.undidOther: "cofnięto wiadomości: {0}"
+slashCmd.core.update.dashboardDisabled: "aktualizacja jest wyłączona w hostowanym czacie panelu — środowisko hostowane jest zarządzane osobno"
+slashCmd.core.update.exiting: "zamykanie TUI, aby uruchomić aktualizację..."
+slashCmd.debug.heapdump.diagPath: "diagnostyka: {0}"
+slashCmd.debug.heapdump.failed: "heapdump nie powiódł się: {0}"
+slashCmd.debug.heapdump.heapPath: "heapdump: {0}"
+slashCmd.debug.heapdump.unknownError: "nieznany błąd"
+slashCmd.debug.heapdump.writing: "zapisywanie zrzutu sterty (sterta {0} · rss {1})…"
+slashCmd.debug.mem.arrayBuffers: "bufory tablic"
+slashCmd.debug.mem.external: "zewnętrzna"
+slashCmd.debug.mem.heapTotal: "sterta łącznie"
+slashCmd.debug.mem.heapUsed: "sterta użyta"
+slashCmd.debug.mem.panelTitle: "Pamięć"
+slashCmd.debug.mem.rss: "rss"
+slashCmd.debug.mem.seconds: "{0}s"
+slashCmd.debug.mem.uptime: "czas działania"
+slashCmd.debug.themeInfo.dark: "ciemny"
+slashCmd.debug.themeInfo.detectedMode: "wykryty tryb"
+slashCmd.debug.themeInfo.light: "jasny"
+slashCmd.debug.themeInfo.noReply: "(brak odpowiedzi)"
+slashCmd.debug.themeInfo.osc11Background: "tło OSC-11"
+slashCmd.debug.themeInfo.panelTitle: "Motyw"
+slashCmd.debug.themeInfo.unset: "(nieustawione)"
+slashCmd.debug.widgetsReload.loaded: "wczytano: {0}"
+slashCmd.debug.widgetsReload.none: "nie znaleziono widżetów użytkownika"
+slashCmd.debug.widgetsReload.summary: "widżety — {0}"
+slashCmd.ops.agents.paused: "delegowanie · wstrzymane"
+slashCmd.ops.agents.resumed: "delegowanie · wznowione"
+slashCmd.ops.agents.stateActive: "aktywne"
+slashCmd.ops.agents.statePaused: "wstrzymane"
+slashCmd.ops.agents.status: "delegowanie · {0} · limity d{1}/{2}"
+slashCmd.ops.browser.checking: "sprawdzanie zdalnego debugowania przeglądarki z rodziny Chromium pod {0}..."
+slashCmd.ops.browser.connected: "przeglądarka połączona: {0}"
+slashCmd.ops.browser.connectedLive: "Przeglądarka połączona z działającą przeglądarką z rodziny Chromium przez CDP"
+slashCmd.ops.browser.disconnected: "przeglądarka odłączona"
+slashCmd.ops.browser.endpoint: "Punkt końcowy: {0}"
+slashCmd.ops.browser.nextCallUsesEndpoint: "następne wywołanie narzędzia przeglądarki użyje tego punktu końcowego CDP"
+slashCmd.ops.browser.notConnected: "przeglądarka niepołączona (spróbuj /browser connect <url> lub ustaw browser.cdp_url w config.yaml)"
+slashCmd.ops.browser.urlUnavailable: "(url niedostępny)"
+slashCmd.ops.browser.usage: "użycie: /browser [connect|disconnect|status] [url] · na stałe: ustaw browser.cdp_url w config.yaml"
+slashCmd.ops.reloadEnv.reloadedOne: "przeładowano .env ({0} zmienna zaktualizowana)"
+slashCmd.ops.reloadEnv.reloadedOther: "przeładowano .env (zaktualizowanych zmiennych: {0})"
+slashCmd.ops.reloadMcp.complete: "przeładowanie zakończone"
+slashCmd.ops.reloadMcp.confirmRequired: "/reload-mcp wymaga potwierdzenia"
+slashCmd.ops.reloadMcp.reloaded: "serwery MCP przeładowane"
+slashCmd.ops.reloadMcp.reloadedAlways: "serwery MCP przeładowane · kolejne /reload-mcp będą działać bez potwierdzenia"
+slashCmd.ops.reloadSkills.pageTitle: "Przeładuj umiejętności"
+slashCmd.ops.reloadSkills.reloaded: "umiejętności przeładowane"
+slashCmd.ops.replay.archivedTitle: "Zarchiwizowane drzewa podagentów"
+slashCmd.ops.replay.indexOutOfRange: "replay: indeks poza zakresem 1..{0} · użyj /replay list dla dysku"
+slashCmd.ops.replay.noneOnDisk: "brak zarchiwizowanych drzew podagentów na dysku dla tej sesji"
+slashCmd.ops.replay.noneThisSession: "brak ukończonych drzew podagentów w tej sesji · spróbuj /replay list"
+slashCmd.ops.replay.snapshotEmpty: "migawka pusta lub nieczytelna"
+slashCmd.ops.replay.subagentsLabel: "podagentów: {0}"
+slashCmd.ops.replay.usageLoad: "użycie: /replay load <path>"
+slashCmd.ops.replayDiff.unresolved: "replay-diff: nie można rozwiązać indeksów · historia ma wpisów: {0}"
+slashCmd.ops.replayDiff.usage: "użycie: /replay-diff <a> <b>  (np. /replay-diff 1 2 dla dwóch ostatnich)"
+slashCmd.ops.rollback.diffTitle: "Różnice przywracania"
+slashCmd.ops.rollback.failed: "przywracanie nie powiodło się: {0}"
+slashCmd.ops.rollback.listTitle: "Punkty kontrolne przywracania"
+slashCmd.ops.rollback.noChanges: "brak zmian od tego punktu kontrolnego"
+slashCmd.ops.rollback.noMetadata: "(brak metadanych)"
+slashCmd.ops.rollback.noSession: "brak aktywnej sesji — nie ma czego przywracać"
+slashCmd.ops.rollback.noneFound: "nie znaleziono punktów kontrolnych"
+slashCmd.ops.rollback.notEnabled: "punkty kontrolne nie są włączone"
+slashCmd.ops.rollback.restored: "przywracanie odtworzyło {0}: {1}"
+slashCmd.ops.rollback.restoredDetail: "przywrócono"
+slashCmd.ops.rollback.unknownError: "nieznany błąd"
+slashCmd.ops.rollback.usageDiff: "użycie: /rollback diff <checkpoint>"
+slashCmd.ops.rollback.workspaceTarget: "obszar roboczy"
+slashCmd.ops.skills.browseMore: "/skills browse {0}, aby zobaczyć więcej"
+slashCmd.ops.skills.browseTitle: "Przeglądaj umiejętności"
+slashCmd.ops.skills.browseTitlePage: "Przeglądaj umiejętności — s. {0}"
+slashCmd.ops.skills.fetching: "pobieranie umiejętności społeczności (skanuje 6 źródeł, może potrwać ~15 s)…"
+slashCmd.ops.skills.inspectTitle: "Umiejętność"
+slashCmd.ops.skills.installFailed: "instalacja nie powiodła się"
+slashCmd.ops.skills.installed: "zainstalowano {0}"
+slashCmd.ops.skills.installing: "instalowanie {0}…"
+slashCmd.ops.skills.listTitle: "Umiejętności"
+slashCmd.ops.skills.noResults: "brak wyników dla: {0}"
+slashCmd.ops.skills.noneOnPage: "brak umiejętności na stronie {0}"
+slashCmd.ops.skills.noneOnPageWithTotal: "brak umiejętności na stronie {0} (łącznie {1})"
+slashCmd.ops.skills.pageOf: "strona {0} z {1}"
+slashCmd.ops.skills.rowCategory: "Kategoria"
+slashCmd.ops.skills.rowName: "Nazwa"
+slashCmd.ops.skills.rowPath: "Ścieżka"
+slashCmd.ops.skills.searchTitle: "Szukaj: {0}"
+slashCmd.ops.skills.skillsTotal: "umiejętności łącznie: {0}"
+slashCmd.ops.skills.unknownSkill: "nieznana umiejętność: {0}"
+slashCmd.ops.skills.usageBrowse: "użycie: /skills browse [page]  (page musi być liczbą dodatnią)"
+slashCmd.ops.skills.usageInspect: "użycie: /skills inspect <name>"
+slashCmd.ops.skills.usageInstall: "użycie: /skills install <name or url>"
+slashCmd.ops.skills.usageSearch: "użycie: /skills search <query>"
+slashCmd.ops.slashWorker.pluginsNoOutput: "/plugins: brak wyjścia"
+slashCmd.ops.slashWorker.pluginsTitle: "Wtyczki"
+slashCmd.ops.slashWorker.skillsNoOutput: "/skills: brak wyjścia"
+slashCmd.ops.slashWorker.skillsTitle: "Umiejętności"
+slashCmd.ops.slashWorker.toolsNoOutput: "/tools: brak wyjścia"
+slashCmd.ops.slashWorker.toolsTitle: "Narzędzia"
+slashCmd.ops.slashWorker.warning: "ostrzeżenie: {0}"
+slashCmd.ops.stop.stoppedOne: "zatrzymano {0} proces w tle"
+slashCmd.ops.stop.stoppedOther: "zatrzymano procesów w tle: {0}"
+slashCmd.ops.tools.builtinExample: "wbudowany zestaw narzędzi: /tools {0} web"
+slashCmd.ops.tools.disabled: "wyłączono: {0}"
+slashCmd.ops.tools.enabled: "włączono: {0}"
+slashCmd.ops.tools.mcpExample: "narzędzie MCP: /tools {0} github:create_issue"
+slashCmd.ops.tools.missingServers: "brakujące serwery MCP: {0}"
+slashCmd.ops.tools.sessionReset: "sesja zresetowana. nowa konfiguracja narzędzi jest aktywna."
+slashCmd.ops.tools.unknownToolsets: "nieznane zestawy narzędzi: {0}"
+slashCmd.ops.tools.usage: "użycie: /tools {0} <name> [name ...]"
+slashCmd.session.bg.started: "bg {0} uruchomiono"
+slashCmd.session.bg.usage: "/bg <prompt>"
+slashCmd.session.branch.branched: "rozgałęziono → {0}"
+slashCmd.session.btw.answering: "btw {0} — odpowiadam na podstawie migawki rozmowy"
+slashCmd.session.btw.usage: "/btw <pytanie>"
+slashCmd.session.busy.mode: "tryb wprowadzania podczas pracy: {0}"
+slashCmd.session.busy.usage: "użycie: /busy [queue|steer|interrupt|status]"
+slashCmd.session.compress.compressedOne: "skompresowano {0} wiadomość"
+slashCmd.session.compress.compressedOther: "skompresowano wiadomości: {0}"
+slashCmd.session.compress.nothing: "nie ma nic do skompresowania"
+slashCmd.session.compress.tokSuffix: " · {0} tok"
+slashCmd.session.fast.mode: "tryb szybki: {0}"
+slashCmd.session.fast.usage: "użycie: /fast [normal|fast|status|on|off|toggle]"
+slashCmd.session.indicator.current: "wskaźnik: {0}"
+slashCmd.session.indicator.switched: "wskaźnik → {0}"
+slashCmd.session.indicator.usage: "użycie: /indicator [{0}]"
+slashCmd.session.model.cancel: "Anuluj"
+slashCmd.session.model.expensiveDetail: "Ten model ma nietypowo wysokie znane ceny."
+slashCmd.session.model.expensiveTitle: "Wybór drogiego modelu"
+slashCmd.session.model.invalidResponse: "błąd: nieprawidłowa odpowiedź: przełączenie modelu"
+slashCmd.session.model.switchAnyway: "Przełącz mimo to"
+slashCmd.session.model.switched: "model → {0}"
+slashCmd.session.model.switchedDeferred: "model → {0} (zacznie obowiązywać od następnej tury)"
+slashCmd.session.personality.changed: "osobowość: {0}"
+slashCmd.session.personality.changedCleared: "osobowość: {0} · zapis rozmowy wyczyszczony"
+slashCmd.session.personality.defaultValue: "domyślna"
+slashCmd.session.pet.noOutput: "/pet: brak wyniku"
+slashCmd.session.pet.warning: "ostrzeżenie: {0}\n{1}"
+slashCmd.session.reasoning.current: "rozumowanie: {0}"
+slashCmd.session.reasoning.currentWithDisplay: "rozumowanie: {0} · wyświetlanie {1}"
+slashCmd.session.sessions.busyGuardAction: "przełączyć sesje"
+slashCmd.session.skin.current: "skin: {0}"
+slashCmd.session.skin.defaultValue: "domyślny"
+slashCmd.session.skin.switched: "skin → {0}"
+slashCmd.session.theme.current: "motyw: {0}"
+slashCmd.session.theme.switched: "motyw → {0}"
+slashCmd.session.theme.usage: "użycie: /theme [auto|light|dark]"
+slashCmd.session.usage.balanceTitle: "Saldo"
+slashCmd.session.usage.compressions: "Kompresje: {0}"
+slashCmd.session.usage.context: "Kontekst: {0} / {1} ({2}%)"
+slashCmd.session.usage.cta: "Uruchom /subscription, aby zmienić plan · /topup, aby doładować saldo"
+slashCmd.session.usage.freeNote: "> Free · tylko darmowe modele. Uruchom /subscription, aby uzyskać dostęp do modeli płatnych."
+slashCmd.session.usage.freePlan: "Free"
+slashCmd.session.usage.lowBalanceFallback: "poniżej 5 $"
+slashCmd.session.usage.lowNote: "! Niskie saldo · pozostało {0}. Uruchom /topup lub /subscription."
+slashCmd.session.usage.noCalls: "brak wywołań API"
+slashCmd.session.usage.nousBalanceTitle: "Saldo Nous"
+slashCmd.session.usage.plan: "Plan: {0}"
+slashCmd.session.usage.planRenews: "Plan: {0} · odnowienie {1}"
+slashCmd.session.usage.rowApiCalls: "Wywołania API"
+slashCmd.session.usage.rowInputTokens: "Tokeny wejściowe"
+slashCmd.session.usage.rowModel: "Model"
+slashCmd.session.usage.rowOutputTokens: "Tokeny wyjściowe"
+slashCmd.session.usage.rowTotalTokens: "Tokeny łącznie"
+slashCmd.session.usage.usageTitle: "Zużycie"
+slashCmd.session.verbose.current: "szczegółowość: {0}"
+slashCmd.session.voice.disabled: "Tryb głosowy wyłączony."
+slashCmd.session.voice.enabled: "Tryb głosowy włączony"
+slashCmd.session.voice.enabledWithTts: "Tryb głosowy włączony (TTS włączone)"
+slashCmd.session.voice.off: "WYŁ."
+slashCmd.session.voice.offHint: "  /voice off  aby wyłączyć tryb głosowy"
+slashCmd.session.voice.on: "WŁ."
+slashCmd.session.voice.recordHint: "  {0} aby rozpocząć/zatrzymać nagrywanie"
+slashCmd.session.voice.requirements: "  Wymagania:"
+slashCmd.session.voice.statusMode: "  Tryb:            {0}"
+slashCmd.session.voice.statusRecordKey: "  Klawisz nagryw.: {0}"
+slashCmd.session.voice.statusTitle: "Stan trybu głosowego"
+slashCmd.session.voice.statusTts: "  TTS:             {0}"
+slashCmd.session.voice.ttsDisabled: "TTS głosu wyłączone."
+slashCmd.session.voice.ttsEnabled: "TTS głosu włączone."
+slashCmd.session.voice.ttsHint: "  /voice tts  aby przełączyć odpowiedzi głosowe"
+slashCmd.session.yolo.off: "yolo wył."
+slashCmd.session.yolo.on: "yolo wł."
+slashCmd.setup.setup.done: "konfiguracja zakończona — uruchamianie sesji…"
+slashCmd.subscription.billingUnreachable: "Nie można połączyć się z usługą rozliczeń — sprawdź połączenie i spróbuj ponownie."
+slashCmd.subscription.manageUrlFailed: "Nie można utworzyć adresu URL zarządzania — czy portal jest skonfigurowany?"
+slashCmd.subscription.notLoggedIn: "Nie zalogowano do Nous Portal — uruchom /portal, aby się zalogować, a potem /subscription."
+slashCmd.subscription.openBrowserFailedManage: "Nie można otworzyć przeglądarki — otwórz stronę subskrypcji ręcznie pod adresem {0}"
+slashCmd.subscription.openBrowserFailedPortal: "Nie można otworzyć przeglądarki — odwiedź {0}, aby dokończyć."
+slashCmd.subscription.openingManage: "Otwieram stronę subskrypcji w przeglądarce — dokończ tam, a potem ponownie uruchom /subscription."
+slashCmd.subscription.openingPortal: "Otwieram portal w przeglądarce — dokończ tam, a potem ponownie uruchom /subscription."
+slashCmd.topup.charge.authenticationRequired: "🔴 Twój bank wymaga weryfikacji (3DS). Dokończ ją w portalu, aby sfinalizować zakup."
+slashCmd.topup.charge.cardDeclined: "🔴 Karta została odrzucona. Spróbuj użyć innej karty w portalu."
+slashCmd.topup.charge.couldNotCheck: "🔴 Nie można sprawdzić obciążenia: {0}"
+slashCmd.topup.charge.couldNotCheckFallback: "błąd"
+slashCmd.topup.charge.creditsFallback: "Środki"
+slashCmd.topup.charge.failedReason: "🔴 Obciążenie nie powiodło się ({0})."
+slashCmd.topup.charge.paymentMethodExpired: "🔴 Twoja karta wygasła. Zaktualizuj ją w portalu."
+slashCmd.topup.charge.settled: "✅ Dodano {0}."
+slashCmd.topup.charge.submitted: "💳 Obciążenie przesłane — potwierdzanie rozliczenia…"
+slashCmd.topup.charge.timedOut: "🟡 Po 5 minutach nadal w toku — to przekroczenie limitu czasu, nie błąd. Sprawdź wkrótce /topup lub portal."
+slashCmd.topup.charge.unconfirmed: "🟡 Wynik ostatniego obciążenia jest niepotwierdzony — sprawdź saldo/historię, zanim spróbujesz ponownie."
+slashCmd.topup.error.autoTopUpDisabledFailures: "Automatyczne doładowanie zostało wyłączone po wielokrotnych nieudanych obciążeniach. Rozwiąż problem z kartą, a potem włącz je ponownie w /topup → Auto-reload."
+slashCmd.topup.error.consentRequired: "Ta operacja wymaga jednorazowego potwierdzenia karty i wyrażenia zgody w portalu, zanim będzie można ją wykonać."
+slashCmd.topup.error.generic: "🔴 {0}"
+slashCmd.topup.error.genericFallback: "Żądanie rozliczeniowe nie powiodło się."
+slashCmd.topup.error.idempotencyConflict: "🔴 Ten klucz obciążenia został już użyty dla innej kwoty. Rozpocznij nowe doładowanie."
+slashCmd.topup.error.insufficientScope: "To wymaga zezwolenia na Remote Spending. Rozpocznij doładowanie, aby je włączyć, a potem spróbuj ponownie."
+slashCmd.topup.error.monthlyCapExceeded: "🔴 Osiągnięto miesięczny limit wydatków."
+slashCmd.topup.error.monthlyCapExceededRemaining: "🔴 Osiągnięto miesięczny limit wydatków — pozostało ${0} zapasu."
+slashCmd.topup.error.noPaymentMethod: "💳 Brak zapisanej karty do obciążeń z terminala. Skonfiguruj ją w portalu (jednorazowe zakupy środków nie zapisują karty do ponownego użycia)."
+slashCmd.topup.error.orgAccessDenied: "Ten token nie jest powiązany z organizacją, którą możesz zarządzać. Zaloguj się do właściwej organizacji lub zarządzaj tym w portalu."
+slashCmd.topup.error.portal: "Portal: {0}"
+slashCmd.topup.error.rateLimited: "🟡 Zbyt wiele obciążeń w tej chwili{0}. To nie jest błąd płatności."
+slashCmd.topup.error.remoteSpendingDisabled: "Zdalne wydatki są wyłączone dla tego konta — administrator rozliczeń może je włączyć na stronie Hermes Agent w portalu."
+slashCmd.topup.error.retryIn: " (spróbuj ponownie za ok. {0} min)"
+slashCmd.topup.error.revokedByAdmin: "Administrator zatrzymał zdalne wydatki dla tego terminala."
+slashCmd.topup.error.revokedByYou: "Zatrzymano zdalne wydatki dla tego terminala z Twojej strony."
+slashCmd.topup.error.revokedReconnect: "{0} Połącz ponownie, aby przywrócić — uruchom /portal, aby ponownie autoryzować ten terminal."
+slashCmd.topup.error.roleRequired: "Dodanie środków wymaga osoby z uprawnieniami rozliczeniowymi (właściciel, administrator lub administrator finansowy) — albo zarządzaj tym w portalu."
+slashCmd.topup.error.sessionRevoked: "Twoja sesja została wylogowana. Uruchom /portal, aby zalogować się ponownie."
+slashCmd.topup.error.stripeUnavailable: "🟡 Stripe ma obecnie problemy — spróbuj ponownie za chwilę{0}."
+slashCmd.topup.error.upgradeCapExceeded: "🔴 Osiągnięto dzienny limit zmian planu (5 na organizację) — spróbuj ponownie jutro lub zarządzaj tym w portalu."
+slashCmd.topup.notLoggedIn: "💳 Nie zalogowano do Nous Portal — uruchom /portal, aby się zalogować, a potem /topup."
+slashCmd.topup.openingPortal: "Otwieram portal: {0}"
+slashCmd.topup.validate.invalid: "Podaj kwotę w dolarach, np. 100 (maks. 2 miejsca po przecinku)."
+slashCmd.topup.validate.maximum: "Maksimum to ${0}."
+slashCmd.topup.validate.minimum: "Minimum to ${0}."
+slashCmd.topup.validate.notPositive: "Kwota musi być większa niż $0."
+slashCmd.wake.disabledInConfig: "wyłączone w konfiguracji"
+slashCmd.wake.enabledInConfig: "włączone w konfiguracji"
+slashCmd.wake.forPhrase: "dla „{0}”"
+slashCmd.wake.listenerOff: "wake: nasłuch wyłączony{0}"
+slashCmd.wake.listening: "wake: nasłuchuję{0}"
+slashCmd.wake.micSilent: "⚠ mikrofon przekazuje tylko ciszę"
+slashCmd.wake.notOwnerStop: "ta powierzchnia nie jest właścicielem nasłuchu"
+slashCmd.wake.notRunning: "nie działa"
+slashCmd.wake.notStarted: "wake: nie uruchomiono — {0}"
+slashCmd.wake.nothingToStop: "wake: nie ma czego zatrzymać — {0}{1}"
+slashCmd.wake.off: "wake: wył.{0} · /wake on, aby uzbroić"
+slashCmd.wake.offOwnedBy: "wake: wył. tutaj · nasłuch należy do {0}{1}"
+slashCmd.wake.ownedBy: "należy do {0}"
+slashCmd.wake.reason.disabled: "wyłączone (konfiguracja wake_word.enabled)"
+slashCmd.wake.reason.disabledForSurface: "ograniczone do innej powierzchni (konfiguracja wake_word.surface)"
+slashCmd.wake.reason.notOwner: "nasłuch należy do innej powierzchni"
+slashCmd.wake.reason.owned: "nasłuch należy do innej powierzchni"
+slashCmd.wake.reason.unavailable: "niedostępne"
+slashCmd.wake.reason.unknown: "nieznane"
+slashCmd.wake.unavailable: "wake: niedostępne"
+slashCmd.wake.usage: "użycie: /wake [on|off|status]"
+slashCmd.wake.withHint: "{0} — {1}"
+
+status.bgTasks: "{0} w tle"
+status.compacting: "kompresja"
+status.compressions: "kmp {0}"
+status.devCredits: " (środki dev)"
+status.fast: "szybki"
+status.mcpReloaded: "MCP przeładowano po zmianie konfiguracji"
+status.paused: "⏸ wstrzymano"
+status.ready: "gotowy"
+status.resumesWhenSubagentFinishes: "↩ wznowi się po zakończeniu podagenta"
+status.resumesWhenSubagentsFinish: "↩ wznowi się po zakończeniu {0} podagentów"
+status.running: "pracuje…"
+status.sessionCount: "{0} sesji"
+status.summoning: "przywoływanie hermesa…"
+
+subscription.confirm.blockedFallback: "Tej zmiany nie można wykonać tutaj — zarządzaj nią na portalu."
+subscription.confirm.cancelBody: "Anuluj {0} — plan pozostaje aktywny do {1}, a potem nie zostanie odnowiony."
+subscription.confirm.cancelKeepCredits: "Zachowujesz pozostałe środki na ten okres. Możesz wznowić plan przed jego końcem."
+subscription.confirm.cardCharged: "Karta {0} — przypisana do subskrypcji — zostanie obciążona."
+subscription.confirm.cardChargedGeneric: "Karta przypisana do subskrypcji zostanie obciążona."
+subscription.confirm.chargedNow: "Zostaniesz teraz obciążony kwotą {0} (proporcjonalnie)."
+subscription.confirm.chargedProrated: "Zostaniesz teraz obciążony kwotą proporcjonalną."
+subscription.confirm.chipChargedNow: "obciążenie teraz"
+subscription.confirm.chipScheduled: "zaplanowano · nie dziś"
+subscription.confirm.creditsDelta: "Zmiana miesięcznych środków: {0}."
+subscription.confirm.hint: "↑/↓ wybór · Enter potwierdź · Esc wstecz"
+subscription.confirm.noOp: "Masz już plan {0} — nie ma nic do zmiany."
+subscription.confirm.payAndUpgrade: "Zapłać {0} i ulepsz teraz"
+subscription.confirm.scheduleChangeTo: "Zaplanuj zmianę na {0}"
+subscription.confirm.scheduledBody: "Zmiana na {0} — wejdzie w życie {1}. Bez opłaty teraz; do tego czasu zachowujesz obecny plan."
+subscription.confirm.titleCancellation: "Potwierdź anulowanie"
+subscription.confirm.titleChange: "Potwierdź zmianę planu"
+subscription.confirm.upgradeNowProrated: "Ulepsz teraz (opłata proporcjonalna)"
+subscription.confirm.upgradeTo: "Ulepsz do {0}."
+subscription.confirm.working: "Pracuję…"
+subscription.overview.cancelSubscription: "Anuluj subskrypcję"
+subscription.overview.changePlan: "Zmień plan"
+subscription.overview.creditsPerMonth: " · ${0} środków/mies."
+subscription.overview.freeNudge: "Płatne modele wymagają subskrypcji. Rozpocznij ją, aby z nich korzystać."
+subscription.overview.hint: "↑/↓ wybór · Enter potwierdź · Esc zamknij"
+subscription.overview.keepPlanUndo: "Zachowaj {0} (cofnij tę zmianę)"
+subscription.overview.keepUntilThen: "Do tego czasu zachowujesz {0} (i jego środki)."
+subscription.overview.lowNudge: "Niskie saldo · pozostało {0}. Doładuj lub ulepsz plan, zanim praca zostanie przerwana w trakcie."
+subscription.overview.lowNudgeAmountFallback: "mniej niż $5"
+subscription.overview.noPortalUrl: "🔴 Brak adresu URL portalu — zarządzaj subskrypcją na portalu Nous."
+subscription.overview.org: "Organizacja: {0}"
+subscription.overview.scheduledChange: "⏳ Zaplanowana zmiana"
+subscription.overview.startSubscription: "Rozpocznij subskrypcję"
+subscription.overview.tierRow: "{0} · {1}/mies."
+subscription.picker.current: "Obecnie: {0}. Wybierz plan, aby zobaczyć skutki przed potwierdzeniem."
+subscription.picker.downgrade: "obniżenie"
+subscription.picker.hint: "↑/↓ wybór · Enter podgląd · Esc wstecz"
+subscription.picker.noOtherPlans: "Obecnie nie ma innych planów, na które można się przełączyć."
+subscription.picker.tierRow: "{0} · {1}/mies. · {2}"
+subscription.picker.title: "Zmień plan"
+subscription.picker.upgrade: "ulepszenie"
+subscription.result.alreadyOn: "Masz już plan {0}."
+subscription.result.cancellationScheduled: "Zaplanowano — plan pozostaje aktywny do końca okresu rozliczeniowego, a potem zostanie anulowany. Dziś nic się nie zmienia."
+subscription.result.cardDeclinedTryDifferent: "Karta została odrzucona — spróbuj innej karty na portalu."
+subscription.result.changeScheduled: "Zaplanowano — plan nie zmienia się dziś. Zachowujesz obecny plan do końca okresu rozliczeniowego, a potem nastąpi przełączenie."
+subscription.result.couldNotPreview: "Nie można wyświetlić podglądu tej zmiany."
+subscription.result.genericError: "Coś poszło nie tak. Spróbuj ponownie lub zarządzaj na portalu."
+subscription.result.paymentFailed: "Karta została odrzucona. Zaktualizuj metodę płatności na portalu i spróbuj ponownie."
+subscription.result.requiresAction: "To ulepszenie wymaga dodatkowej weryfikacji (3DS). Dokończ ją na portalu."
+subscription.result.resumed: "Oczekująca zmiana została cofnięta — pozostajesz na obecnym planie."
+subscription.result.scopeStillDenied: "Zdalne wydatki nadal nie są aktywne dla tego terminala — autoryzacja nie zadziałała. Spróbuj ponownie lub wykonaj tę zmianę na portalu."
+subscription.result.upgradeUnconfirmed: "Nie udało się potwierdzić ulepszenia — karta mogła zostać obciążona lub nie. Uruchom ponownie /subscription, aby sprawdzić plan, zanim spróbujesz jeszcze raz."
+subscription.result.upgraded: "Ulepszono do {0}. Nowe miesięczne środki pojawią się za chwilę."
+subscription.result.verifyCard: "Zweryfikuj kartę na portalu, aby dokończyć to ulepszenie."
+subscription.resultScreen.hint: "↑/↓ wybór · Enter · Esc zamknij"
+subscription.resultScreen.openPortalToFinish: "Otwórz portal, aby dokończyć"
+subscription.resultScreen.rerunHint: "W każdej chwili uruchom ponownie /subscription, aby to sprawdzić."
+subscription.resultScreen.stillApplying: "Ulepszenie powiodło się i jest jeszcze wprowadzane — odśwież za chwilę."
+subscription.resultScreen.titleApplying: "Wprowadzanie…"
+subscription.resultScreen.titleDone: "Gotowe"
+subscription.resultScreen.titleFailed: "Nie udało się ukończyć"
+subscription.resultScreen.titleStillApplying: "Nadal wprowadzane"
+subscription.shared.back: "Wstecz"
+subscription.shared.cancel: "Anuluj"
+subscription.shared.close: "Zamknij"
+subscription.shared.freePlan: "Free"
+subscription.shared.manageOnPortal: "Zarządzaj na portalu"
+subscription.shared.periodEndFallback: "końca okresu rozliczeniowego"
+subscription.shared.theSelectedPlan: "wybrany plan"
+subscription.shared.thisPlan: "ten plan"
+subscription.shared.yourNewPlan: "twój nowy plan"
+subscription.shared.yourPlan: "twój plan"
+subscription.status.cancels: "anulowanie"
+subscription.status.freePlan: "Plan: Free · tylko darmowe modele"
+subscription.status.left: " · pozostało {0}"
+subscription.status.plan: "Plan: {0}"
+subscription.status.renews: " · odnowienie {0}"
+subscription.status.transition: " → {0}"
+subscription.status.viewOnly: " · tylko podgląd"
+subscription.stepUp.allow: "Zezwól na zdalne wydatki"
+subscription.stepUp.continue: "Kontynuuj"
+subscription.stepUp.continueChange: "Kontynuuj zmianę"
+subscription.stepUp.granted: "Zdalne wydatki zostały dozwolone. Kontynuuj, aby dokończyć zmianę."
+subscription.stepUp.hint: "↑/↓ wybór · Enter · Esc wstecz"
+subscription.stepUp.hintWaiting: "Oczekiwanie na zatwierdzenie… · Esc anuluje"
+subscription.stepUp.hintWorking: "Pracuję…"
+subscription.stepUp.promptBody: "Zmiana planu wymaga zezwolenia na zdalne wydatki dla tego terminala. Zezwól tutaj, a potem kontynuuj."
+subscription.stepUp.promptNote: "Osoba z uprawnieniami rozliczeniowymi (właściciel, administrator lub administrator finansowy) zatwierdza to jednorazowo w przeglądarce."
+subscription.stepUp.resuming: "Wprowadzanie zmiany…"
+subscription.stepUp.title: "Zdalne wydatki"
+subscription.stepUp.waiting: "Otwieram przeglądarkę do zatwierdzenia… dokończ tam i wróć — nic nie zostanie pobrane, dopóki nie kontynuujesz."
+subscription.stepUpDenial.notAllowed: "Nie zezwolono na zdalne wydatki — musi to zatwierdzić osoba z uprawnieniami rozliczeniowymi (właściciel, administrator lub administrator finansowy). Możesz też wykonać tę zmianę na portalu."
+subscription.stepUpDenial.rateLimited: "Za dużo prób — odczekaj chwilę i spróbuj ponownie."
+subscription.stepUpDenial.remoteSpendingRevoked: "Zdalne wydatki zostały wstrzymane dla tego terminala — połącz ponownie z portalu i spróbuj jeszcze raz."
+subscription.stepUpDenial.sessionRevoked: "Sesja wygasła — uruchom /portal, aby zalogować się ponownie, a potem powtórz zmianę."
+subscription.team.body: "Ten terminal jest połączony z {0}. Zespoły korzystają ze wspólnego salda · użyj /topup, aby dodać środki."
+subscription.team.hint: "Enter/Esc zamknij"
+subscription.team.orgFallback: "organizacją zespołową"
+subscription.team.personalNote: "Subskrypcje osobiste są przypisane do konta osobistego."
+subscription.team.title: "Subskrypcja zespołowa"
+
+userMessages.backend.connectionLost: "Utracono połączenie z Hermes — ponowne łączenie i otwieranie czatu…"
+userMessages.backend.connectionLostActivity: "utracono połączenie · ponowne łączenie…"
+userMessages.backend.gaveUpActivity: "Hermes zatrzymany · szczegóły: /logs"
+userMessages.backend.gaveUpLogs: "Wpisz /logs, aby zobaczyć pełny dziennik, lub /quit i uruchom `hermes doctor`, aby sprawdzić instalację."
+userMessages.backend.gaveUpReconnect: "Hermes nadal próbuje połączyć się ponownie w tle i otworzy ten czat, gdy się uda; jeśli nie, wpisz /resume."
+userMessages.backend.gaveUpTitle: "Hermes zatrzymał się i nie udało się go uruchomić ponownie. Czat został zapisany."
+userMessages.backend.gaveUpTitleWithCode: "Hermes zatrzymał się (kod wyjścia {0}) i nie udało się go uruchomić ponownie. Czat został zapisany."
+userMessages.backend.reconnecting: "ponowna próba za {0} s"
+userMessages.backend.reconnectingAttempt: "ponowna próba za {0} s (próba {1})"
+userMessages.backend.restarting: "Hermes nieoczekiwanie się zatrzymał — ponowne uruchamianie i otwieranie czatu (odpowiedź w trakcie została utracona)."
+userMessages.backend.restartingActivity: "Hermes nieoczekiwanie się zatrzymał · ponowne uruchamianie…"
+userMessages.backend.slowStart: "Uruchamianie Hermes trwa dłużej niż zwykle. Nadal czekam… Jeśli połączenie nie nastąpi: /logs pokazuje ostatnie dane wyjściowe backendu; /quit i uruchom `hermes doctor`."
+userMessages.backend.slowStartStatus: "nadal się uruchamia…"
+userMessages.backend.stderrProblem: "Coś poszło nie tak wewnątrz Hermes · szczegóły: /logs"
+userMessages.backend.stderrProblemNamed: "Coś poszło nie tak wewnątrz Hermes ({0}) · szczegóły: /logs"
+userMessages.credential.currentProvider: "bieżącego dostawcy"
+userMessages.credential.missingKey: "Nie ustawiono klucza API dla {0}, więc wiadomości nie będą działać. Wpisz /model, wybierz {0} i wklej klucz (lub uruchom /setup)."
+userMessages.details: "Szczegóły: {0}"
+userMessages.promptTimeout.secret: "Zamknięto monit o sekret: brak odpowiedzi w wyznaczonym czasie, więc krok, który go wymagał, został pominięty. Wyślij prośbę ponownie, gdy będziesz gotowy go wprowadzić."
+userMessages.promptTimeout.sudo: "Zamknięto monit o hasło: brak odpowiedzi w wyznaczonym czasie, więc polecenie zostało pominięte. Wyślij prośbę ponownie, gdy będziesz gotowy je wprowadzić."
+userMessages.promptTimeout.vaultCode: "Zamknięto monit o kod weryfikacyjny: brak odpowiedzi w wyznaczonym czasie, więc logowanie zostało pominięte. Wyślij prośbę ponownie, gdy będziesz mieć kod."
+userMessages.promptTimeout.vaultSaveLogin: "Zamknięto monit o zapisanie danych logowania: brak odpowiedzi w wyznaczonym czasie, więc nic nie zapisano. Wyślij prośbę ponownie, gdy będziesz gotowy."
+userMessages.promptTimeout.vaultUnlockPrompt: "Zamknięto monit o odblokowanie: brak odpowiedzi w wyznaczonym czasie, więc menedżer haseł pozostał zablokowany. Wyślij prośbę ponownie, gdy będziesz gotowy go odblokować."
+userMessages.rpc.notConnected: "Hermes nie jest teraz połączony, więc nie wysłano tej wiadomości. Połączenie zostanie przywrócone automatycznie; odczekaj chwilę i spróbuj ponownie lub wpisz /logs, jeśli problem się powtarza."
+userMessages.rpc.sessionNotFound: "Ten czat nie jest już powiązany z backendem (był bezczynny lub backend został uruchomiony ponownie). Historia jest zapisana: wpisz /resume, aby go otworzyć."
+userMessages.rpc.slashCrashed: "/{0} nie zakończyło się: pomocnik polecenia uległ awarii. Spróbuj ponownie; wpisz /logs, aby zobaczyć ślad błędu."
+userMessages.rpc.slashTimedOut: "/{0} nie zakończyło się: pomocnik polecenia przekroczył limit czasu. Spróbuj ponownie; jeśli problem się powtarza, wpisz /logs i zgłoś ostatnie linie."
+userMessages.rpc.timedOut: "Hermes nie odpowiedział w ciągu {0} s. Spróbuj ponownie; jeśli problem się powtarza, wpisz /logs i zgłoś ostatnie linie."
+userMessages.rpc.versionSkew: "Interfejs terminala i backend Hermes są niezsynchronizowane (różne wersje). Uruchom /update albo wyjdź i uruchom `hermes update`, a potem ponownie włącz TUI."
+userMessages.skills.noneInstalled: "Nie zainstalowano jeszcze żadnych umiejętności. Wpisz /skills browse, aby przejrzeć katalog, lub /skills install <name>."
+userMessages.turn.code.auth.hint: "Popraw klucz przez /model, a potem /retry."
+userMessages.turn.code.auth.title: "Dostawca modelu odrzucił klucz API"
+userMessages.turn.code.authPermanent.hint: "Popraw klucz przez /model, a potem /retry."
+userMessages.turn.code.authPermanent.title: "Dostawca modelu odrzucił klucz API"
+userMessages.turn.code.billing.hint: "Doładuj konto lub przełącz się przez /model."
+userMessages.turn.code.billing.title: "Dostawca modelu zgłasza brak środków"
+userMessages.turn.code.billingUnverified.hint: "Doładuj konto lub przełącz się przez /model."
+userMessages.turn.code.billingUnverified.title: "Dostawca modelu zgłasza brak środków"
+userMessages.turn.code.contentPolicyBlocked.hint: "Przeformułuj i wyślij ponownie."
+userMessages.turn.code.contentPolicyBlocked.title: "Dostawca modelu odrzucił to żądanie (zasady treści)"
+userMessages.turn.code.contextOverflow.hint: "Uruchom /compress, a potem /retry."
+userMessages.turn.code.contextOverflow.title: "Rozmowa jest za długa dla tego modelu"
+userMessages.turn.code.formatError.hint: "Spróbuj /retry; jeśli problem się powtarza, przełącz się przez /model."
+userMessages.turn.code.formatError.hintNoRetry: "Wybierz inny model przez /model; jeśli problem się powtarza, przełącz się przez /model."
+userMessages.turn.code.formatError.title: "Dostawca modelu odrzucił format żądania"
+userMessages.turn.code.modelNotFound.hint: "Wybierz inny model przez /model."
+userMessages.turn.code.modelNotFound.title: "Dostawca modelu nie zna tego modelu"
+userMessages.turn.code.overloaded.hint: "Odczekaj chwilę, a potem /retry."
+userMessages.turn.code.overloaded.title: "Dostawca modelu jest przeciążony"
+userMessages.turn.code.payloadTooLarge.hint: "Uruchom /compress, a potem /retry."
+userMessages.turn.code.payloadTooLarge.title: "Żądanie było za duże dla tego modelu"
+userMessages.turn.code.providerPolicyBlocked.hint: "Przełącz się przez /model."
+userMessages.turn.code.providerPolicyBlocked.title: "Dostawca modelu odrzucił to żądanie (zasady konta)"
+userMessages.turn.code.rateLimit.hint: "Odczekaj chwilę, a potem /retry."
+userMessages.turn.code.rateLimit.title: "Dostawca modelu ogranicza liczbę żądań"
+userMessages.turn.code.serverError.hint: "Odczekaj chwilę, a potem /retry."
+userMessages.turn.code.serverError.title: "Dostawca modelu zgłosił błąd wewnętrzny"
+userMessages.turn.code.sslCertVerification.hint: "Sprawdź certyfikat punktu końcowego, a potem /retry."
+userMessages.turn.code.sslCertVerification.title: "Nie można zweryfikować połączenia z dostawcą modelu (TLS)"
+userMessages.turn.code.timeout.hint: "Spróbuj /retry; jeśli problem się powtarza, przełącz się przez /model."
+userMessages.turn.code.timeout.hintNoRetry: "Wybierz inny model przez /model; jeśli problem się powtarza, przełącz się przez /model."
+userMessages.turn.code.timeout.title: "Dostawca modelu nie odpowiedział na czas"
+userMessages.turn.code.upstreamBlocked.hint: "Ustaw User-Agent w extra_headers dostawcy lub przełącz się przez /model."
+userMessages.turn.code.upstreamBlocked.title: "Zapora/CDN przed dostawcą modelu zablokowała żądanie"
+userMessages.turn.code.upstreamRateLimit.hint: "Odczekaj chwilę, a potem /retry."
+userMessages.turn.code.upstreamRateLimit.title: "Dostawca modelu ogranicza liczbę żądań"
+userMessages.turn.fallback.hint: "Wyślij /retry lub przełącz się przez /model."
+userMessages.turn.fallback.hintNoRetry: "Wybierz inny model przez /model lub przełącz się przez /model."
+userMessages.turn.fallback.title: "Żądanie nie powiodło się"
+userMessages.turn.layer.auth.hint: "Popraw je przez /model, a potem /retry."
+userMessages.turn.layer.auth.title: "Dostawca modelu odrzucił dane uwierzytelniające"
+userMessages.turn.layer.billing.hint: "Doładuj konto lub przełącz się przez /model."
+userMessages.turn.layer.billing.title: "Dostawca modelu zgłasza brak środków"
+userMessages.turn.layer.disk.hint: "Zwolnij trochę miejsca, a potem /retry."
+userMessages.turn.layer.disk.title: "Dysk jest pełny, więc Hermes nie mógł zapisać tury"
+userMessages.turn.layer.endpoint.hint: "Sprawdź, czy punkt końcowy działa, a potem /retry."
+userMessages.turn.layer.endpoint.title: "Twój własny punkt końcowy modelu nie odpowiedział"
+userMessages.turn.layer.gateway.hint: "Wyślij /retry; wpisz /logs, aby zobaczyć ślad błędu."
+userMessages.turn.layer.gateway.hintNoRetry: "Wybierz inny model przez /model; wpisz /logs, aby zobaczyć ślad błędu."
+userMessages.turn.layer.gateway.title: "Hermes napotkał błąd wewnętrzny podczas wykonywania tej tury"
+userMessages.turn.layer.provider.hint: "Wyślij /retry lub przełącz się przez /model."
+userMessages.turn.layer.provider.hintNoRetry: "Wybierz inny model przez /model lub przełącz się przez /model."
+userMessages.turn.layer.provider.title: "Dostawca modelu zwrócił błąd"
+userMessages.turn.layer.streaming.hint: "Wyślij /retry."
+userMessages.turn.layer.streaming.hintNoRetry: "Wybierz inny model przez /model."
+userMessages.turn.layer.streaming.title: "Połączenie z dostawcą modelu zerwało się w trakcie odpowiedzi"
+userMessages.turn.notAnswered: "{0}. Twoja wiadomość nie otrzymała odpowiedzi."
+userMessages.turn.withProvider: "{0} ({1})"
+billing:
+  keepGoing:
+    body: Korzystaj z kredytów po wyczerpaniu limitu w pakiecie.
+    offLine: 'Praca na kredytach: wyłączona (Hermes czeka na odnowienie limitu)'
+    offNote: 'Wył.: Hermes czeka na odnowienie limitu.'
+    onLine: 'Praca na kredytach: włączona (po wyczerpaniu limitu w pakiecie)'
+    rowTurnOff: 'Praca na kredytach: wyłącz'
+    rowTurnOn: 'Praca na kredytach: włącz'
+    title: Kontynuować pracę na kredytach?
+    turnOn: Włącz
+    turnedOff: ✅ Praca na kredytach wyłączona. Hermes czeka na odnowienie limitu.
+    turnedOn: ✅ Praca na kredytach włączona. Kredyty będą używane po wyczerpaniu limitu w pakiecie.
+canonical:
+  controls:
+    compressed: ✓ Zapis rozmowy skompresowany
+    compressedStale: Skompresowany zapis rozmowy jest nieaktualny; otwórz sesję ponownie
+    identityUnavailable: Brak tożsamości wykonawczej sesji; połącz ponownie przed edycją
+    launchToolsets: 'Zestawy narzędzi ustalone przy uruchomieniu sesji: {0}'
+    modelUsage: 'Użycie: /model <model> [--provider <provider>] [--session]'
+    notAvailable: /{0} nie jest jeszcze dostępne na współdzielonym gatewayu
+    retryUnsupported: '/retry: ponawianie nie obsługuje multimediów ani nieznanych elementów treści'
+    unsupportedModelOption: 'Nieobsługiwana opcja modelu kanonicznego: {0}'
+  images:
+    noOwnerPath: Przesyłanie obrazu nie zwróciło ścieżki właściciela
+    notFound: 'Nie znaleziono obrazu: {0}'
+    tooLarge: Obraz przekracza limit przesyłania 20 MiB
+    unsupported: 'Nieobsługiwany obraz: oczekiwano danych w formacie PNG, JPEG, GIF lub WebP'
+  launch:
+    invalidToolProgress: 'Nieprawidłowa wartość HERMES_TUI_TOOL_PROGRESS: {0}'
+    noSourcePolicy: Gateway nie obsługuje zasad sesji {0}; zaktualizuj lub uruchom ponownie gateway
+    noTuiPolicy: Gateway nie obsługuje zasad sesji TUI; zaktualizuj lub uruchom ponownie gateway
+    unsupportedOptions: 'Gateway nie obsługuje opcji uruchamiania TUI: {0}'
+    unsupportedSessionOptions: 'Gateway nie obsługuje tych opcji sesji: {0}'
+  queue:
+    clipboardImageFailed: 'Nie udało się użyć obrazu ze schowka: {0}'
+    discardFailed: 'Nie udało się odrzucić: {0}'
+    imagesNotRestored: 'Nie dołączono ponownie obrazów z edytowanego promptu ({0}): szkic się zmienił'
+    invalidRecord: 'Nieprawidłowy wpis oczekującej wiadomości: {0}'
+    journalCleanupFailed: 'Wiadomość dostarczona; nie udało się wyczyścić dziennika: {0}'
+    lostRow: '[Wstrzymano: utracono przy restarcie · ↑ wybierz, Ctrl+X odrzuć] {0}'
+    notSavedDraftKept: 'Nie zapisano wiadomości: {0} — zachowano szkic'
+    notSavedOrderNotRestored: 'Nie zapisano wiadomości: {0} — zachowano kolejkę, ale nie udało się przywrócić zapisanej kolejności'
+    notSavedQueueKept: 'Nie zapisano wiadomości: {0} — zachowano kolejkę'
+    pasteNotApplied: 'Pominięto wklejenie: szkic, do którego wklejano, już nie istnieje'
+    serverRow: '[{0}] {1}'
+    statusInputNotSaved: Nie zapisano wiadomości
+    unconfirmedPrefix: '[Brak potwierdzenia · Alt+K ponów] '
+    unknownExecution: Nieznany stan wykonania — użyj Ctrl+X, aby odrzucić przed ponowieniem
+  submit:
+    admissionNotConfirmed: Nie potwierdzono przyjęcia — wiadomość zachowana; użyj Alt+K, aby ponowić z tą samą tożsamością
+    busyTextOnly: W trakcie pracy można wysłać tylko korektę tekstową — obraz zachowano; wyślij go przez /queue
+    correction: 'Korekta: {0}'
+    correctionRejected: Korekta odrzucona — wiadomość zachowana
+    deliveryNotResent: Brak potwierdzenia dostarczenia — sprawdź sesję przed wysłaniem nowej wiadomości; zachowanej wiadomości nie wysłano ponownie
+    executionUnconfirmed: 'Nie potwierdzono stanu wykonania: {0}'
+    imageNotSubmitted: 'Nie wysłano obrazu: {0} — wiadomość zachowana'
+    inputRetained: 'Wiadomość zachowana: {0} — Alt+K ponawia to samo zgłoszenie'
+    interruptFailed: 'Nie udało się przerwać: {0}'
+    legacyDelivery: Trwałe przyjmowanie wiadomości niedostępne w tej sesji — wysyłanie w starszym trybie
+    legacyUnconfirmed: Brak potwierdzenia dostarczenia w starszym trybie — wiadomość zachowana; sprawdź sesję przed wysłaniem nowej
+    legacyUnconfirmedWith: 'Brak potwierdzenia dostarczenia w starszym trybie: {0} — wiadomość zachowana; sprawdź sesję przed wysłaniem nowej'
+    startupQuerySwitched: 'Pominięto zapytanie startowe: zmieniła się aktywna sesja'
+    statusAdmissionUnconfirmed: Brak potwierdzenia przyjęcia
+    statusDeliveryUnconfirmed: Brak potwierdzenia dostarczenia
+    statusImageNotSubmitted: Nie wysłano obrazu
+chatBits:
+  messageLine:
+    pasteSection: 'Wklejony tekst #{0}'
+    pasteSectionHideHint: 'Wiersze: {0} · kliknij lub użyj Ctrl+P, aby ukryć'
+    pasteSectionShowHint: 'Wiersze: {0} · kliknij lub użyj Ctrl+P, aby pokazać'
+composer:
+  pasteCollapseHint: Edycja wklejonego tekstu · Ctrl+P zwiń
+  pasteExpandHint: Ctrl+P rozwiń wklejony tekst do odczytu / edycji
+connection:
+  header:
+    account: '{0} · {1}'
+  launch:
+    connectsTo: 'Łączy się z: {0}'
+    env: 'Zmienne środowiskowe: {0}'
+    previously: 'Poprzednio: {0}'
+    runs: 'Uruchamia: {0}'
+    scrollHint: ({0}-{1}/{2} · PgUp/PgDn)
+    workingDir: 'Katalog roboczy: {0}'
+  namedAccount: Hermes nadał temu kontu {0} nazwę „{1}”. Możesz ją zmienić w dowolnej chwili.
+  verb:
+    disable: Wyłącz
+    remove: Usuń
+    update: Aktualizuj
+connectors:
+  add:
+    name: Nadaj nazwę nowemu kontu {0}
+    nameHint: Enter połącz · Esc anuluj
+    noApps: Brak konektorów do dodania.
+    pickApp: Do której aplikacji dodać konto?
+    pickHint: ↑/↓ zaznacz · Enter wybierz · Esc anuluj
+  empty: Nie ma jeszcze kont konektorów. Naciśnij a, aby dodać konto.
+  hint: r zmień nazwę · a dodaj · c połącz ponownie · x usuń · Tab wycofane · Esc/q zamknij
+  hintHealthy: r zmień nazwę · a dodaj · x usuń · Tab wycofane · Esc/q zamknij
+  link:
+    hint: Enter otwórz w przeglądarce · Esc przerwij oczekiwanie
+    reconnectTitle: Połącz ponownie konto {0} „{1}”
+    title: Połącz konto {0} „{1}”
+    waiting: Oczekiwanie na zakończenie w przeglądarce…
+    starting: Uruchamianie…
+  loading: Ładowanie kont…
+  notice:
+    connected: Połączono konto {0} „{1}”.
+    nameInvalid: 'Użyj 1-32 znaków: małych liter, cyfr lub -. Zacznij od litery lub cyfry.'
+    nameTaken: Ta nazwa jest już zajęta.
+    notConnected: Nie udało się połączyć z {0}. Spróbuj ponownie.
+    removed: Usunięto konto {0} „{1}”.
+    renamed: Zmieniono nazwę na „{1}” ({0}).
+    retiredNoReconnect: Nie można ponownie połączyć wycofanego konta. Dodaj inne konto.
+    stopped: Przerwano oczekiwanie. Link nadal działa, dopóki nie wygaśnie.
+    waitEnded: 'Przerwano oczekiwanie: link wygasł. Stan konta sprawdzisz na liście.'
+    browserDidNotOpen: Przeglądarka się nie otworzyła. Skopiuj link powyżej.
+  remove:
+    confirm: Usunąć konto {0} „{1}”? Hermes zostanie z niego wylogowany.
+  rename:
+    hint: Enter zapisz · Esc anuluj
+    title: Zmień nazwę konta {0} „{1}”
+  retiredFolded: 'Wycofane konta: {0} (Tab: pokaż)'
+  retiredShown: 'Widoczne wycofane konta: {0} (Tab: ukryj)'
+  status:
+    expired: Wygasło
+    inactive: Nieaktywne
+    pending: Oczekuje
+    retired: Wycofane
+    revoked: Unieważnione
+    active: aktywne
+    failed: niepowodzenie
+  title: Konta konektorów
+  unnamedTag: (Bez nazwy)
+  errorLine: 'błąd: {0}'
+hints:
+  pasteExpand: Rozwiń lub zwiń wklejkę (gdy w edytorze ich brak, dotyczy wysłanych)
+  rewindPicker: Gdy edytor jest pusty i nic nie trwa, naciśnij Esc dwa razy, by wybrać wcześniejszy prompt do edycji (/rewind)
+libText:
+  billingDialog:
+    limitCreditsAdd: Lub doładuj saldo poleceniem /billing topup.
+    limitCreditsBoth: Lub doładuj saldo i włącz opcję „Kontynuuj” w /billing topup.
+    limitCreditsUse: Lub włącz opcję „Kontynuuj” w /billing topup, by korzystać z salda.
+    limitOpenTopup: Otwórz /billing topup
+    limitSwitchTo: Przełącz na {0}
+    limitTitle: Osiągnięto limit
+  text:
+    clarifyReason: ({0})
+pickers:
+  model:
+    plan:
+      basis: 1× = cena modelu {0}
+      limitNames:
+        day: Dzienny
+        month: Miesięczny
+        top_tier: Miesięczny dla dużych modeli
+        week: Tygodniowy
+      limitReached: 'Osiągnięto limit: {0}'
+      limitThenCredits: Płatne modele korzystają teraz z salda (płatność za zużycie)
+      limitThenCreditsLarge: Duże modele korzystają teraz z salda (płatność za zużycie)
+      limitThenWait: Do tego czasu tylko darmowe modele
+      limitThenWaitLarge: Do tego czasu duże modele są niedostępne
+      resetsIn: Reset za {0}
+      sectionOther: Inne modele
+      sectionRecommended: Polecane
+      free: Free
+  session:
+    errors:
+      notAttached: Ten widok nie jest połączony z tą sesją — niczego nie zamknięto
+prompt:
+  approval:
+    pageEnd: 'Wiersze {0}–{1} z {2} (koniec) · v: wróć na początek'
+    pageMore: 'Wiersze {0}–{1} z {2} · v: zobacz resztę przed wyborem'
+    tell: Nie, powiedz Hermesowi, co ma zrobić zamiast tego
+    tellHint: 'Wpisz, co Hermes ma zrobić zamiast tego · Enter: odrzuć i wyślij · Esc: wróć'
+  clarify:
+    hint: '↑/↓: wybierz · Enter: {0} · Tab/Shift+Tab: zmień pytanie · Esc/Ctrl+C: anuluj'
+    toggle: 'Space: przełącz'
+  rewind:
+    browse: 'Historia rozmowy · ↑↓/jk: przewiń · ←→/hl: prompty · ↵: edytuj · f: rozgałęź · Esc: wróć'
+    pending: '↺ Edycja promptu {0} — Enter: cofnij do tego miejsca i wyślij · Esc Esc: anuluj'
+    prime: Naciśnij Esc ponownie, by edytować poprzednią wiadomość
+secure:
+  vault:
+    codeHint: 'Kod trafia tylko na stronę · model go nie widzi · Esc: pomiń'
+    codeTitle: Kod weryfikacyjny dla {0}
+    saveIdentifierHint: 'E-mail lub nazwa użytkownika · potem hasło · Esc lub puste pole: pomiń zapis'
+    savePasswordHint: Ukryte · szyfrowane na tym komputerze dla {0} · model go nie widzi
+    savePasswordTitle: Hasło dla {0}
+    saveTitle: Zapisz dane logowania do {0}
+session:
+  common:
+    interpolationFailed: 'Nie wysłano: nie udało się wykonać {!…} ({0}) — zachowano wpisany tekst'
+  input:
+    codeSkipped: Pominięto kod weryfikacyjny dla {0}
+    loginNotSaved: Nie zapisano danych logowania do {0}
+  lifecycle:
+    backgroundFinished: 'Sesja „{0}” w tle zakończyła turę · Ctrl+X: przełącz'
+    backgroundWaiting: 'Sesja „{0}” w tle czeka na odpowiedź · Ctrl+X: przełącz'
+  status:
+    saveLogin: Zapisz dane logowania do {0}
+    verificationCode: Kod weryfikacyjny dla {0}
+slash:
+  retired: Polecenie `/{0}` zastąpiono przez `/{1}`.
+slashCmd:
+  core:
+    busy:
+      compressing: Sesja zajęta — trwa /compress. Po zakończeniu uruchom /{0}.
+      replying: Sesja zajęta — Hermes nadal odpowiada. Przerwij odpowiedź (przycisk „Zatrzymaj” lub Ctrl+C w terminalu), a potem uruchom /{0}.
+    clear:
+      previousKeptRunning: 'Rozpoczęto nową sesję · poprzednia działa w tle (Ctrl+X: przełącz)'
+    help:
+      connectors: Zarządzaj kontami konektorów (zmień nazwę, dodaj konto, połącz ponownie, usuń)
+    queue:
+      alreadyStarted: Pozycja {0} jest już wykonywana w wysłanej wersji.
+      clearedOne: 'Usunięto z kolejki: {0}.'
+      clearedOther: 'Usunięto z kolejki: {0}.'
+      empty: Kolejka jest pusta.
+      gatewayFifo: Gateway wykonuje prompty w kolejności wysłania. Zamiast przenosić pozycję, edytuj ją lub usuń.
+      moveOutOfRange: 'Pozycja docelowa poza zakresem. Pozycji w kolejce: {0}'
+      moved: Przeniesiono pozycję {0} na miejsce {1}.
+      notFound: 'Brak pozycji {0}. Pozycji w kolejce: {1}'
+      pendingHeader: 'Kolejka (oczekuje: {0}):'
+      removed: 'Usunięto pozycję {0}: {1}'
+      updated: 'Zaktualizowano pozycję {0}: {1}'
+      usage: 'Użycie: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear'
+      usageAdd: 'Użycie: /queue add <prompt>'
+      usageEdit: 'Użycie: /queue edit <number> <new prompt>'
+      usageMove: 'Użycie: /queue move <from> <to>'
+      usageRemove: 'Użycie: /queue rm <number>'
+    rewind:
+      cancelled: ↺ Anulowano cofanie. Niczego nie usunięto.
+      done: 'Cofnięto do promptu {0} (usunięte wiadomości: {1})'
+      editNotSent: '↺ Nie wysłano zmian: sesja zmieniła się przed cofnięciem, więc niczego nie usunięto (↑: przywołaj tekst)'
+      editNotSentUnknown: '↺ Nie wysłano zmian: sesja zmieniła się w trakcie cofania, które mogło się wykonać. Sprawdź tę sesję (↑: przywołaj tekst)'
+      forked: Utworzono odgałęzienie sprzed promptu {0} — edytuj prompt i naciśnij Enter, by wysłać
+      imagesKeptAsNotes: 'Nie dołączono ponownie obrazów ({0}): brak dostępu do plików gatewaya na tym komputerze. W tekście pozostawiono wzmianki o obrazach.'
+      noPrevious: Brak wcześniejszej wiadomości do edycji.
+      nothing: Nie ma do czego się cofnąć
+      unsupported: Polecenie /rewind wymaga współdzielonego gatewaya (hermes serve)
+    save:
+      legacyRefused: 'Nie zapisano: ten gateway nie obsługuje /save export (starsza wersja lub sidecar bez kontroli nad sesją). Nie może zapisać kopii z ukrytymi danymi, z własną nazwą ani w formacie md/html. Połącz się z gatewayem obsługującym sesję lub zaktualizuj go. Samo /save zapisze surowy JSON na hoście gatewaya.'
+      savedOnHost: 'Zapisano rozmowę jako surowy JSON na hoście gatewaya: {0}'
+  ops:
+    pluginsUpdate:
+      current: = Już aktualne
+      failed: ✗ Niepowodzenie
+      needsReview: '! Do sprawdzenia'
+      none: Brak aktualizacji wtyczek.
+      review: Sprawdź je w terminalu poleceniem `hermes plugins update <name>`.
+      running: Sprawdzanie aktualizacji zainstalowanych wtyczek…
+      skipped: 'Pominięto {0}: {1}'
+      title: 'Aktualizacje wtyczek:'
+      updated: ✓ Zaktualizowano
+    reloadEnv:
+      usage: 'Użycie: /reload [mcp [now|always]|skills]'
+    rollback:
+      failedDeletes: '⚠️ Nie udało się usunąć (pozostawiono): {0}'
+      keptOversize: '↷ Pozostawiono (za duże na punkt kontrolny, brak kopii do przywrócenia): {0}'
+      keptUserEdits: '↷ Zachowano ręczne zmiany: {0}. Użyj /rollback <N> --all, by cofnąć także te zmiany.'
+      morePaths: ' (+{0} więcej)'
+  session:
+    model:
+      confirmStale: 'Nie przełączono modelu: sesja zmieniła się przed zatwierdzeniem. Uruchom /model ponownie.'
+      confirmTitle: Potwierdź przełączenie na model {0}
+      deferredRefused: Nie udało się przełączyć na model {0} ({1}); pozostaje bieżący model
+    usage:
+      cacheCold: 'Pamięć podręczna promptu: nieaktywna (przy następnej wiadomości cały prompt zostanie przetworzony od nowa)'
+      cacheLive: 'Pamięć podręczna promptu: aktywna, pozostało {0}'
+  topup:
+    billingUsage: 'Użycie: /billing [topup|upgrade]'
+  wake:
+    notSavedInConfig: 'Nie udało się zapisać ustawienia: {0}'
+    reason:
+      disabledElsewhere: Wyłączono w innym interfejsie
+status:
+  cacheCold: ○ nieaktywna
+  cacheLive: ● aktywna
+userMessages:
+  rpc:
+    launchCredentialsChanged: 'Nie wykonano operacji: klucz API użyty do rozpoczęcia czatu zmieniono lub usunięto. Czat nie zmienia klucza automatycznie. Wpisz /new, aby rozpocząć nowy czat z bieżącym kluczem.'
+    methodUnavailable: 'Nie wykonano operacji: ten backend Hermesa nie udostępnia metody {0}.'
+    sessionHasChildren: Nie usunięto czatu, bo usunęłoby to też jego sesje podrzędne (np. sesje podagentów).
+    sessionReadOnly: 'Wiadomość nie została przetworzona: Hermes może wyświetlić historię tego czatu, ale nie może go kontynuować. Rozpocznij nowy czat poleceniem /new.'
+    shellBackendRefused: 'Nie wykonano polecenia: polecenia z ! działają na hoście gateway, a backend terminala tej sesji to {0}. Poproś agenta o wykonanie polecenia — jego terminal działa w {0}.'
+    shellBackendRefusedUnnamed: 'Nie wykonano polecenia: polecenia z ! działają na hoście gateway, a terminal tej sesji nie działa lokalnie. Poproś agenta o wykonanie polecenia.'
+  turn:
+    code:
+      dataPolicyDenied:
+        hint: Użyj /model, aby wybrać model, który nie trenuje na Twoich danych, lub /new, aby rozpocząć nowy czat.
+        title: Ten model może trenować na Twoich danych, a czat zawiera wynik z połączonej aplikacji
+      localRuntimeUnavailable:
+        hint: Spróbuj ponownie poleceniem /retry, gdy serwer ruszy, lub zmień model poleceniem /model.
+        hintNoRetry: Uruchom lokalny serwer modeli (w aplikacji Hermes Desktop lub przez `hermes model` → Modele lokalne) albo zmień model poleceniem /model.
+        title: Lokalny serwer modeli nie działa

@@ -322,5 +322,37 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       performance: 'كان بطيئًا أو به أخطاء',
       other: 'سبب آخر'
     }
+  },
+  pl: {
+    chatCount: (count: number) => `Czaty: ${count}`,
+    chatCountAtLeast: (count: number) => `Czaty: ${count}+`,
+    chats: 'Czaty',
+    clearSearchToCollapse: 'Wyczyść pole wyszukiwania, aby zwinąć listę czatów',
+    description:
+      'Korzystaj z nowej nawigacji, panelu bocznego i układu czatu. Wyłącz tę opcję, aby przywrócić klasyczny interfejs.',
+    feedbackPlaceholder: 'Wybierz powód',
+    feedbackReasons: {
+      hard_to_navigate: 'Trudniej było się poruszać po interfejsie',
+      missing_chats: 'Nie udało mi się znaleźć moich czatów',
+      missing_features: 'Brakowało mi potrzebnej funkcji',
+      other: 'Inny powód',
+      performance: 'Interfejs działał wolno lub pojawiały się błędy',
+      prefer_classic: 'Wolę klasyczny interfejs'
+    },
+    feedbackThanks: 'Dziękujemy za opinię.',
+    feedbackTitle: 'Dlaczego wracasz do klasycznego interfejsu? (opcjonalnie)',
+    hideChats: 'Ukryj czaty',
+    hidePanel: 'Ukryj panel',
+    library: 'Biblioteka',
+    noChats: 'Nie ma jeszcze czatów',
+    settings: 'Ustawienia agenta',
+    showAllChats: (count: number) => `Pokaż wszystkie (${count})`,
+    showChats: 'Pokaż czaty',
+    showFewerChats: 'Pokaż mniej',
+    showPanel: 'Pokaż panel',
+    switchBackToClassic: 'Wróć do klasycznego interfejsu',
+    title: 'Nowy wygląd interfejsu',
+    agents: 'Agenci',
+    showMoreChats: 'Pokaż więcej'
   }
 }

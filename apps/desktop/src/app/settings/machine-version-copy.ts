@@ -37,6 +37,35 @@ export interface MachineVersionCopy {
   updateAllUnknown: string
 }
 
+const pl: MachineVersionCopy = {
+  version: version => `v${version}`,
+  checking: 'Sprawdzanie wersji…',
+  unknown: 'Nieznana wersja',
+  upToDate: 'Aktualne',
+  updateAvailable: 'Dostępna aktualizacja',
+  updateAvailableMove: (from, to) => `Dostępna aktualizacja (v${from} → v${to})`,
+  cloudManaged: 'Aktualizowane przez Hermes Cloud',
+  update: 'Aktualizuj',
+  updating: 'Aktualizowanie…',
+  confirmTitle: machine => `Zaktualizować ${machine}?`,
+  confirmDesc:
+    'Hermes zaktualizuje się i uruchomi ponownie na tej maszynie. Czaty na niej działające zatrzymają się do czasu jej powrotu.',
+  started: 'Rozpoczęto aktualizację',
+  failed: 'Nie udało się zaktualizować tej maszyny',
+  machineAvailable: machine => `${machine}: dostępna aktualizacja`,
+  machineAvailableBody: (from, to) => `Obecnie wersja v${from}. Aktualizacja zainstaluje v${to}.`,
+  machinesAvailable: count => `Aktualizacje dla maszyn: ${count}`,
+  machinesTitle: 'Maszyny',
+  thisWindow: 'To okno',
+  updateAll: 'Aktualizuj wszystko',
+  updateAllTitle: 'Zaktualizować maszyny, które nie są aktualne?',
+  updateAllConfirm: count => `Zaktualizuj maszyny: ${count}`,
+  updateAllDesc:
+    'Hermes aktualizuje i ponownie uruchamia maszyny, które nie są aktualne. Czaty na nich działające zatrzymają się do czasu ich powrotu.',
+  updateAllNothing: 'Wszystkie maszyny są aktualne.',
+  updateAllUnknown: 'Nie udało się sprawdzić, więc pozostawiono bez zmian'
+}
+
 const en: MachineVersionCopy = {
   version: version => `v${version}`,
   checking: 'Checking version…',
@@ -289,7 +318,7 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

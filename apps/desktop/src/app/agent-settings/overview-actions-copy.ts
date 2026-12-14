@@ -85,6 +85,15 @@ const copy = {
     openInNewWindow: 'فتح الوكيل في نافذة جديدة',
     copyPath: 'نسخ مسار مجلد الوكيل',
     defaultUnavailable: 'تعيين وكيل افتراضي غير متاح لهذا الجهاز في هذا التطبيق.'
+  },
+  pl: {
+    disconnectedTitle: '{name} jest rozłączony',
+    disconnectedHelp: 'Wiadomości wysłane tam nie dotrą do tego agenta, dopóki nie połączysz się ponownie.',
+    duplicate: 'Duplikuj agenta',
+    setDefault: 'Ustaw jako domyślnego agenta',
+    openInNewWindow: 'Otwórz agenta w nowym oknie',
+    copyPath: 'Kopiuj ścieżkę folderu agenta',
+    defaultUnavailable: 'Ustawienie domyślnego agenta jest niedostępne dla tej maszyny w tej aplikacji.'
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 

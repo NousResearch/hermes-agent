@@ -26,6 +26,29 @@ export interface ChatItemsCopy {
   close: string
 }
 
+const pl: ChatItemsCopy = {
+  pane: 'Pozycje',
+  tabs: {
+    all: 'Wszystkie',
+    artifacts: 'Biblioteka',
+    files: 'Pliki',
+    web: 'Sieć'
+  },
+  tabsLabel: 'Pozycje czatu',
+  seeAll: section => `Pokaż wszystko: ${section}`,
+  seeAllShort: 'Zobacz wszystko',
+  artifactsIntro:
+    'Strony, grafiki i długi kod powstałe w tym czacie. Nowa wersja tego samego elementu pozostaje na jednej karcie.',
+  madeForYou: 'Zrobione dla Ciebie',
+  allItems: 'Wszystkie pozycje',
+  itemsButton: count => `Pozycje: ${count}`,
+  emptyTitle: 'Nic tu jeszcze nie ma',
+  emptyDescription: 'Strony, pliki i linki, które agent utworzy lub znajdzie w tym czacie, pojawiają się tutaj.',
+  noChat: 'Otwórz czat, aby zobaczyć, co powstało.',
+  version: version => `wersja ${version}`,
+  close: 'Zamknij'
+}
+
 const en: ChatItemsCopy = {
   pane: 'Items',
   tabs: { all: 'All', artifacts: 'Library', files: 'Files', web: 'Web' },
@@ -185,7 +208,7 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const chatItemsCopy = redesignCopy('chatItems', COPY)
 

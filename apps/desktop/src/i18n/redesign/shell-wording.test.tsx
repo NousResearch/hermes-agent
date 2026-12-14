@@ -36,7 +36,9 @@ describe('per-shell wording', () => {
     const classic = resolveTranslations('en', 'classic').connectorsPage
     const redesign = resolveTranslations('en', 'redesign').connectorsPage
 
-    expect(classic.dialog.disconnectBody).toBe('Hermes stops acting as this account. You can connect again at any time.')
+    expect(classic.dialog.disconnectBody).toBe(
+      'Hermes stops acting as this account. You can connect again at any time.'
+    )
     expect(classic.accounts.removeBody).toBe('Hermes stops acting as this account. Your other accounts stay connected.')
     expect(redesign.dialog.disconnectBody).toMatch(/for all agents using the same Nous account/)
     expect(redesign.accounts.removeBody).toMatch(/for all agents using the same Nous account/)
@@ -54,9 +56,9 @@ describe('per-shell wording', () => {
     expect(resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
 
     // A pack-only language starts from English, so it reads the English redesign.
-    registerAppLocale('pl', { translations: { 'common.save': 'Zapisz' } })
-    expect(resolveTranslations('pl', 'redesign').sidebar.sessions).toBe('Chats')
-    expect(resolveTranslations('pl', 'classic').sidebar.sessions).toBe('Sessions')
+    registerAppLocale('cs', { translations: { 'common.save': 'Uložit' } })
+    expect(resolveTranslations('cs', 'redesign').sidebar.sessions).toBe('Chats')
+    expect(resolveTranslations('cs', 'classic').sidebar.sessions).toBe('Sessions')
   })
 
   it('lets a registered pack win over both shells', () => {

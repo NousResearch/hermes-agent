@@ -23,8 +23,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       title: 'Add section',
       name: 'Section name',
       create: 'Create section',
-      helper:
-        "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+      helper: "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
     }
   },
   fr: {
@@ -118,6 +117,17 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       name: 'اسم القسم',
       create: 'إنشاء قسم',
       helper: 'نظّم الوكلاء تحت عنوان مثل العملاء. بعد إنشائه، استخدم قائمة الوكيل لنقله إلى هنا.'
+    }
+  },
+  pl: {
+    addSection: 'Dodaj sekcję',
+    importAgent: 'Importuj agenta z pliku…',
+    createAgent: 'Utwórz agenta',
+    sectionDialog: {
+      title: 'Dodaj sekcję',
+      name: 'Nazwa sekcji',
+      create: 'Utwórz sekcję',
+      helper: 'Porządkuj agentów pod nagłówkiem, np. Klienci. Po utworzeniu użyj menu agenta, aby go tu przenieść.'
     }
   }
 }

@@ -34,6 +34,55 @@ export interface DesignSystemCopy {
   stillToUnifyIntro: string
 }
 
+const pl: DesignSystemCopy = {
+  title: 'System projektowy',
+  description:
+    'Tokeny i prymitywy, z których zbudowany jest redesign, zaczerpnięte z kodu, który je dostarcza. Figma wyznacza kierunek; ta strona, tokeny i DESIGN.md są punktem odniesienia.',
+  contents: 'Spis treści',
+  preview: 'Odsłuchaj',
+  previewNote: 'Te zmieniają ustawienie wyglądu.',
+  mode: 'Tryb',
+  light: 'Jasny',
+  dark: 'Ciemny',
+  accent: 'Akcent',
+  tokens: 'Tokeny',
+  tokensIntro:
+    'Wszystkie tokeny w src/app/redesign/tokens, odczytane z CSS. Wartości są rozwiązywane w bieżącym motywie; wybierz nazwę, aby ją skopiować.',
+  tokenCount: count => `Tokeny: ${count}`,
+  families: {
+    raw: 'Prymitywy',
+    color: 'Kolor',
+    type: 'Typ',
+    space: 'Przestrzeń i układ',
+    shape: 'Kształt',
+    motion: 'Ruch',
+    layers: 'Warstwy',
+    bridge: 'Bridge',
+    sidebar: 'Panel boczny czatu',
+    tailwind: 'Klasy pomocnicze'
+  },
+  copyName: name => `Kopiuj ${name}`,
+  components: 'Komponenty',
+  componentsIntro:
+    'Prymitywy w src/components/ui oraz ramka strony, renderowane na żywo w swoich wariantach i stanach.',
+  groups: {
+    actions: 'Akcje',
+    inputs: 'Pola',
+    overlays: 'Nakładki',
+    feedback: 'Informacje zwrotne',
+    layout: 'Układ',
+    text: 'Tekst',
+    icons: 'Ikony'
+  },
+  notShown: 'Niewyświetlane',
+  notShownIntro: 'Pliki w src/components/ui, których ta strona nie renderuje, i dlaczego.',
+  contentSystem: 'System treści',
+  contentSystemIntro:
+    'Jak sekcja, jej wiersze, komunikat i wiersz zużycia dzielą jedną krawędź tekstu, jedną rodzinę i dwa rozmiary.',
+  stillToUnify: 'Nadal do ujednolicenia',
+  stillToUnifyIntro: 'Gdzie implementacja wciąż odbiega od języka projektu; listę prowadzi DESIGN.md.'
+}
+
 const en: DesignSystemCopy = {
   title: 'Design system',
   description:
@@ -272,8 +321,7 @@ const ja: DesignSystemCopy = {
   notShown: '表示していないもの',
   notShownIntro: 'このページで描画していない src/components/ui のファイルとその理由。',
   contentSystem: 'コンテンツシステム',
-  contentSystemIntro:
-    'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
+  contentSystemIntro: 'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
   stillToUnify: '統一が残っている箇所',
   stillToUnifyIntro: '実装がまだ言語と異なる箇所です。一覧は DESIGN.md が管理しています。'
 }
@@ -459,13 +507,12 @@ const ar: DesignSystemCopy = {
   notShown: 'غير معروضة',
   notShownIntro: 'ملفات src/components/ui التي لا تعرضها هذه الصفحة، وسبب ذلك.',
   contentSystem: 'نظام المحتوى',
-  contentSystemIntro:
-    'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
+  contentSystemIntro: 'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
   stillToUnify: 'ما زال بحاجة إلى توحيد',
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pl }
 
 export const designSystemCopy = redesignCopy('designSystem', COPY)
 

@@ -93,6 +93,15 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
     about: 'حول والتحديثات',
     agentSettings: 'إعدادات الوكيل',
     agentSettingsDescription: 'النموذج والأمان والذاكرة والمزيد، لكل وكيل'
+  },
+  pl: {
+    accountPlan: 'Konto i plan',
+    models: 'Modele',
+    gateways: 'Maszyny',
+    sessions: 'Czaty i historia',
+    about: 'Informacje i aktualizacje',
+    agentSettings: 'Ustawienia agenta',
+    agentSettingsDescription: 'Model, bezpieczeństwo, pamięć i więcej — dla każdego agenta'
   }
 }
 

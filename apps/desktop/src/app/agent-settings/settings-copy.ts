@@ -438,6 +438,55 @@ const copy = {
       workspace: 'مكان عمل هذا الوكيل وكيفية تشغيل شفرته.',
       limits: 'مكان تنفيذ أوامر هذا الوكيل وحدود كل تشغيل.'
     }
+  },
+  pl: {
+    general: 'Ogólne',
+    access: 'Dostęp',
+    runtime: 'Środowisko uruchomieniowe',
+    limits: 'Środowisko uruchomieniowe i limity',
+    browser: 'Przeglądarka i logowania',
+    providers: 'Dostawcy i klucze',
+    safety: 'Bezpieczeństwo i zatwierdzenia',
+    invalid: 'To ustawienie nie należy do tego agenta. Wybierz sekcję poniżej.',
+    soulDescription: 'Zwykły tekst lub Markdown. Zmiany dotyczą nowych czatów.',
+    characters: 'Postacie',
+    voiceGroups: {
+      conversation: 'Rozmowa',
+      listening: 'Słuchanie',
+      speaking: 'Mówienie'
+    },
+    voiceAdvancedDescription: 'Nagrywanie, transkrypcja i opcje dostawcy',
+    sttNotReady: provider =>
+      `${provider} nie jest jeszcze gotowy dla tego agenta. Wejście głosowe nie działa, dopóki nie ukończysz konfiguracji poniżej.`,
+    sttAutomatic: provider => `Automatycznie: ${provider}`,
+    sttAutomaticNone: 'Automatycznie: nic nie jest gotowe',
+    sttAutomaticOff: 'Automatycznie (rozpoznawanie mowy jest wyłączone)',
+    sttNotInPlan: 'Brak w twoim planie',
+    sttNothingReady:
+      'Żaden dostawca rozpoznawania mowy nie może jeszcze działać dla tego agenta. Wejście głosowe nie działa, dopóki nie skonfigurujesz jednego: lokalnego Whispera poniżej lub innego dostawcy.',
+    sttOrApiKey: 'Albo użyj klucza API:',
+    sttNotEntitled: 'Twój plan Nous nie obejmuje rozpoznawania mowy. Zmień plan lub wybierz innego dostawcę.',
+    sttViewPlans: 'Zobacz plany',
+    voiceModeDescription:
+      'Są dwa rodzaje rozmów głosowych. Głos na żywo (GPT-Live, Grok Voice, Gemini Live) rozmawia z tobą w czasie rzeczywistym i przekazuje realne zadania agentowi; wymaga zalogowania do ChatGPT lub xAI albo klucza API od OpenAI, xAI lub Gemini (klucz API OpenAI kosztuje 0,05 USD za minutę warstwy głosowej). Czat głosowy (nie na żywo) słyszy cię, pozwala agentowi odpowiedzieć, a następnie odczytuje odpowiedź na głos, korzystając z ustawień rozpoznawania mowy i syntezy mowy poniżej.',
+    descriptions: {
+      general: 'Nazwa, kolor i miejsce działania tego agenta.',
+      instructions: 'Prompt systemowy i persona tego agenta. Każdy nowy czat zaczyna się od niej.',
+      model: 'Jakie modele wykorzystuje ten agent i co się dzieje, gdy któryś zawiedzie.',
+      chat: 'Jak ten agent rozmawia z tobą i co robi z tym, co mu wysyłasz.',
+      memory: 'Co ten agent pamięta między czatami i jak radzi sobie z długimi rozmowami.',
+      voice: 'Jak ten agent słucha i odpowiada głosem.',
+      tools: 'Wyłącz narzędzia, których ten agent nie powinien używać.',
+      skills: 'Wybierz umiejętności, z których ten agent może korzystać.',
+      plugins: 'Wtyczki zainstalowane dla tego agenta.',
+      messaging: 'Kanały, w których możesz rozmawiać z tym agentem poza Hermesem.',
+      schedules: 'Zadania, które ten agent wykonuje według harmonogramu, i gdzie wysyła wyniki.',
+      safety: 'Kiedy ten agent pyta najpierw i do czego ma wgląd oraz dostęp.',
+      browser: 'Zapisane logowania, z których ten agent może korzystać, oraz zachowanie jego przeglądarki.',
+      providers: 'Konta i klucze, których ten agent używa do łączenia się z modelami.',
+      workspace: 'Gdzie pracuje ten agent i jak uruchamiany jest jego kod.',
+      limits: 'Gdzie uruchamiane są polecenia tego agenta i jak daleko może zajść jedno uruchomienie.'
+    }
   }
 } satisfies Record<BundledLocale, EditorCopy>
 
@@ -450,7 +499,8 @@ const duplicate = {
   zh: '复制',
   'zh-hant': '複製',
   ru: 'Дублировать',
-  ar: 'تكرار'
+  ar: 'تكرار',
+  pl: 'Duplikuj'
 } satisfies Record<BundledLocale, string>
 
 interface GeneralCopy {
@@ -661,6 +711,27 @@ const general = {
     defaultAgent: 'الوكيل الافتراضي',
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
     isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
+  },
+  pl: {
+    identity: 'Tożsamość',
+    nameDescription: 'Wyświetlana na liście agentów i w nagłówkach czatów.',
+    profile: 'Pliki',
+    folder: 'Folder agenta',
+    folderDescription: 'Gdzie znajdują się konfiguracja tego agenta, SOUL.md i pamięć.',
+    manage: 'Zarządzaj',
+    duplicateDescription: 'Utwórz nowego agenta na podstawie kopii tego.',
+    deleteTitle: 'Usuń agenta',
+    deleteDescription: 'Trwale usuwa tego agenta i jego ustawienia.',
+    color: 'Kolor',
+    colorDescription: 'Nadaje temu agentowi kolor na liście.',
+    colorSwatch: 'Kolor',
+    envKeys: 'Klucze środowiska',
+    envKeysDescription: 'Zmienne i klucze API w pliku .env tego agenta.',
+    editKeys: 'Edytuj klucze',
+    defaultAgent: 'Domyślny agent',
+    defaultAgentDescription: 'Używany w nowych czatach, gdy nie wybierzesz agenta.',
+    isDefaultAgentDescription:
+      'Używany w nowych czatach, gdy nie wybierzesz agenta. Aby to zmienić, ustaw innego agenta jako domyślnego.'
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 

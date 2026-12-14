@@ -12,7 +12,8 @@ const copy = {
   zh: ['置顶常用聊天。', '将聊天拖到此处即可置顶。'],
   'zh-hant': ['釘選常用聊天。', '將聊天拖到此處即可釘選。'],
   ru: ['Закрепите нужные чаты.', 'Перетащите чат сюда, чтобы закрепить.'],
-  ar: ['ثبّت محادثاتك المفضلة.', 'أسقط محادثة هنا لتثبيتها.']
+  ar: ['ثبّت محادثاتك المفضلة.', 'أسقط محادثة هنا لتثبيتها.'],
+  pl: ['Przypnij swoje ulubione czaty.', 'Przeciągnij czat tutaj, aby go przypiąć.']
 } satisfies Record<BundledLocale, [string, string]>
 
 export const pinnedEmptyCopy = redesignCopy('pinnedEmpty', copy)
@@ -25,8 +26,13 @@ export function PortalPinnedEmpty() {
 
   return (
     <div className="portal-pinned-empty" data-slot="pinned-empty">
-      <span aria-hidden className="portal-pinned-empty-icon"><Codicon name="pinned" size={16} /></span>
-      <div><p>{title}</p><p className="text-(--ui-text-tertiary)">{hint}</p></div>
+      <span aria-hidden className="portal-pinned-empty-icon">
+        <Codicon name="pinned" size={16} />
+      </span>
+      <div>
+        <p>{title}</p>
+        <p className="text-(--ui-text-tertiary)">{hint}</p>
+      </div>
     </div>
   )
 }

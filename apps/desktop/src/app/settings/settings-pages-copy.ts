@@ -434,8 +434,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     },
     intro: {
       account: 'Nous アカウント：プラン、クレジット、支払い。サインインしたどのデバイスでも同じです。',
-      gateways:
-        'エージェントが動く場所と、Hermes が接続できるマシン。エージェントは接続したマシンから検出されます。',
+      gateways: 'エージェントが動く場所と、Hermes が接続できるマシン。エージェントは接続したマシンから検出されます。',
       sessions: 'すべてのエージェントのチャット履歴と、新しいチャットの開始場所。',
       about: 'このアプリとマシンのバージョン情報。'
     },
@@ -669,7 +668,8 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     },
     intro: {
       account: 'Ваш аккаунт Nous: тариф, кредиты и оплата. Одинаков на всех устройствах, где вы вошли.',
-      gateways: 'Где работают ваши агенты и какие компьютеры доступны Hermes. Агенты обнаруживаются на подключённых вами компьютерах.',
+      gateways:
+        'Где работают ваши агенты и какие компьютеры доступны Hermes. Агенты обнаруживаются на подключённых вами компьютерах.',
       sessions: 'История чатов и место, где начинаются новые чаты, для всех агентов.',
       about: 'Версии этого приложения и ваших компьютеров.'
     },
@@ -809,6 +809,103 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       export: 'تصدير',
       import: 'استيراد',
       reset: 'إعادة الضبط…'
+    }
+  },
+  pl: {
+    archive: 'Archiwizuj',
+    newSessions: 'Nowe czaty',
+    hostIntro: {
+      notifications: {
+        browser: 'Powiadomienia z tej przeglądarki, gdy Hermes cię potrzebuje, a karta jest w tle.',
+        device: 'Powiadomienia z tego komputera, gdy Hermes cię potrzebuje, a aplikacja jest w tle.'
+      },
+      keybinds: {
+        browser: 'Skróty klawiszowe dla tej przeglądarki. Kliknij skrót, aby go zmienić.',
+        device: 'Skróty klawiszowe dla tego komputera. Kliknij skrót, aby go zmienić.'
+      }
+    },
+    savedHere: {
+      browser: 'Zapisano w tej przeglądarce',
+      device: 'Zapisano na tym komputerze'
+    },
+    archiveChats: {
+      period: 'Archiwizuj po',
+      off: 'Nigdy',
+      afterDays: days => `Po ${days} dni`,
+      archived: 'Zarchiwizowane czaty',
+      archivedDesc: 'Przywróć czaty z archiwum lub usuń je trwale.',
+      view: 'Pokaż archiwum',
+      hide: 'Ukryj archiwum'
+    },
+    intro: {
+      account: 'Twoje konto Nous: plan, kredyty i płatność. Tak samo na każdym urządzeniu, na którym się zalogujesz.',
+      gateways:
+        'Gdzie działają twoi agenci i do jakich komputerów dociera Hermes. Agenci są wykrywani na podstawie podłączonych komputerów.',
+      sessions: 'Historia czatów i miejsce rozpoczęcia nowych czatów — dla wszystkich agentów.',
+      about: 'Szczegóły wersji tej aplikacji i twoich komputerów.'
+    },
+    gateway: {
+      connectionMode: 'Tryb połączenia',
+      thisHost: 'Ten komputer',
+      saved: 'Zapisane połączenia',
+      savedDesc: 'Każdy komputer z Hermes, do którego ta aplikacja ma dostęp.',
+      manage: 'Zarządzaj',
+      advancedDesc: 'Zdalne aktualizacje, uruchamianie i diagnostyka',
+      agents: count => `Agenci: ${count}`
+    },
+    about: {
+      whatsNew: 'Co nowego',
+      checkForUpdates: 'Sprawdź aktualizacje',
+      detailsDesc: 'Szczegóły kompilacji, środowiska i instalacji'
+    },
+    keybinds: {
+      bindings: 'Przypisania klawiszy',
+      all: 'Wszystkie skróty',
+      allDesc: 'Pełna, edytowalna lista skrótów klawiszowych.',
+      reset: 'Resetuj skróty do domyślnych'
+    },
+    notifications: {
+      advancedDesc: 'Rzadsze powiadomienia',
+      browserAlerts: 'Powiadomienia przeglądarki',
+      completionSound: 'Dźwięk zakończenia'
+    },
+    account: {
+      planCredits: 'Plan i kredyty'
+    },
+    schedules: {
+      scheduled: 'Zaplanowano',
+      scheduledDesc: 'Każde uruchomienie zaczyna od nowa i publikuje tam, gdzie wybierzesz.'
+    },
+    model: {
+      fallbacks: 'Modele zapasowe',
+      fallbacksDesc:
+        'Zapasowe pary dostawca–model, wypróbowywane po kolei, gdy główny model zawiedzie lub osiągnie limit.'
+    },
+    providers: {
+      addKey: 'Dodaj klucz'
+    },
+    messaging: {
+      channels: 'Kanały',
+      channelsDesc: 'Wiadomości wysłane tutaj trafiają do tego agenta.',
+      addChannel: 'Dodaj kanał',
+      manage: 'Zarządzaj',
+      reconnect: 'Połącz ponownie'
+    },
+    vault: {
+      credentials: 'Zapisane dane logowania',
+      credentialsDesc: 'Loginy, karty i adresy, przechowywane zaszyfrowane. Model nigdy nie widzi hasła.',
+      managers: 'Menedżery haseł',
+      managersDesc: 'Odblokuj raz na sesję, aby agent mógł z nich korzystać.',
+      offline: 'Hermes jest offline. Zapisane dane logowania pojawią się po ponownym połączeniu.'
+    },
+    configuration: {
+      title: 'Konfiguracja',
+      exportDesc: 'Pobierz ustawienia tego agenta jako plik JSON.',
+      importDesc: 'Zastąp ustawienia wcześniej wyeksportowanym plikiem JSON.',
+      resetDesc: 'Przywróć wszystkie ustawienia do domyślnych wartości Hermes. Tej operacji nie można cofnąć.',
+      export: 'Eksportuj',
+      import: 'Importuj',
+      reset: 'Resetuj…'
     }
   }
 }

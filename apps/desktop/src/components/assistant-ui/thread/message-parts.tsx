@@ -495,6 +495,27 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
 
 const SNIPPET_MAX_CHARS = 160
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+// At most `max` UTF-16 units from one end, cut between graphemes: a plain slice can split a
+// surrogate pair (an emoji, a rare CJK character) and leave a lone half in the snippet.
+function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string {
+  const parts = Array.from(graphemes.segment(text), part => part.segment)
+  let length = 0
+  let count = 0
+
+  for (const part of end === 'head' ? parts : parts.toReversed()) {
+    if (length + part.length > max) {
+      break
+    }
+
+    length += part.length
+    count += 1
+  }
+
+  return end === 'head' ? parts.slice(0, count).join('') : parts.slice(parts.length - count).join('')
+}
+
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
  *  moves as tokens stream instead of freezing on that paragraph's first words. */
@@ -516,11 +537,11 @@ export function reasoningSnippet(text: string, live: boolean): string {
   }
 
   if (!live) {
-    return `${line.slice(0, SNIPPET_MAX_CHARS)}…`
+    return `${clipGraphemes(line, SNIPPET_MAX_CHARS, 'head')}…`
   }
 
   // Start the tail on a word boundary when one is near, never mid-word.
-  const tail = line.slice(-SNIPPET_MAX_CHARS)
+  const tail = clipGraphemes(line, SNIPPET_MAX_CHARS, 'tail')
   const boundary = tail.search(/\s\S/)
 
   return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`

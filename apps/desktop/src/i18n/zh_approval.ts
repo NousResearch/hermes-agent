@@ -33,6 +33,21 @@ export const zhApproval: Partial<ApprovalCopy> = {
     alwaysTitle: '始终允许此网站？',
     alwaysDescription: '该网站将加入此档案的允许网站。Hermes 在任何对话中都不会再询问。'
   },
+  spoken: {
+    asksCommand: who => `${who} 请求运行命令`,
+    asksAccess: who => `${who} 请求访问文件夹`,
+    asksNetwork: who => `${who} 请求访问网站`,
+    position: (index, total) => `第 ${index} 个，共 ${total} 个`,
+    needed: card => `需要批准：${card}`,
+    runLasts: run => `“${run}”仅允许这一次。`,
+    allowLasts: (allow, until) => `“${allow}”：${until}。`,
+    approvedOnce: target => `已批准一次：${target}`,
+    allowed: target => `已允许：${target}`,
+    allowedSession: target => `本会话已允许：${target}`,
+    alwaysAllowed: target => `始终允许：${target}`,
+    rejected: target => `已拒绝：${target}`,
+    denied: target => `已拒绝：${target}`
+  },
   device: {
     badge: '你的电脑',
     badgeHint: '此操作在你的电脑上运行，而不是在智能体的机器上。'

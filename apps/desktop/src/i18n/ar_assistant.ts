@@ -362,6 +362,21 @@ export const arAssistant = {
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
+      spoken: {
+        asksCommand: who => `${who} يطلب تشغيل أمر`,
+        asksAccess: who => `${who} يطلب الوصول إلى مجلد`,
+        asksNetwork: who => `${who} يطلب الوصول إلى موقع`,
+        position: (index, total) => `${index} من ${total}`,
+        needed: card => `الموافقة مطلوبة: ${card}`,
+        runLasts: run => `«${run}» يسمح بذلك هذه المرة فقط.`,
+        allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+        approvedOnce: target => `تمت الموافقة مرة واحدة: ${target}`,
+        allowed: target => `تم السماح: ${target}`,
+        allowedSession: target => `تم السماح لهذه الجلسة: ${target}`,
+        alwaysAllowed: target => `مسموح دائمًا: ${target}`,
+        rejected: target => `تم الرفض: ${target}`,
+        denied: target => `تم الرفض: ${target}`
+      },
       device: {
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.'

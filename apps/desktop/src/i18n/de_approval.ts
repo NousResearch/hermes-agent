@@ -41,6 +41,21 @@ export const deApproval: Partial<ApprovalCopy> = {
     alwaysDescription:
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
   },
+  spoken: {
+    asksCommand: who => `${who} möchte einen Befehl ausführen`,
+    asksAccess: who => `${who} bittet um Zugriff auf einen Ordner`,
+    asksNetwork: who => `${who} bittet um Zugriff auf eine Website`,
+    position: (index, total) => `${index} von ${total}`,
+    needed: card => `Genehmigung erforderlich: ${card}`,
+    runLasts: run => `${run} erlaubt es nur dieses eine Mal.`,
+    allowLasts: (allow, until) => `${allow}: ${until}.`,
+    approvedOnce: target => `Einmal genehmigt: ${target}`,
+    allowed: target => `Erlaubt: ${target}`,
+    allowedSession: target => `Für diese Sitzung erlaubt: ${target}`,
+    alwaysAllowed: target => `Immer erlaubt: ${target}`,
+    rejected: target => `Abgelehnt: ${target}`,
+    denied: target => `Verweigert: ${target}`
+  },
   device: {
     badge: 'Dein Computer',
     badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.'

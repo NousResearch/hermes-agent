@@ -10,6 +10,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState
@@ -32,13 +33,17 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from '@/components/ui/input'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Loader2 } from '@/lib/icons'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
+import { $profiles } from '@/store/profile'
 import {
   accessTarget,
   answerApproval,
@@ -51,17 +56,79 @@ import {
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import { $sessions } from '@/store/session'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
+import {
+  type ApprovalAnnouncer,
+  ApprovalAnnouncerContext,
+  approvalCardLabel,
+  type ApprovalChoice,
+  approvalOutcome,
+  handApprovalFocusOn
+} from './approval-a11y'
 import { isApprovalActivity } from './approval-activity'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 
-type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
 // A deny reason is one short line for the agent.
 const DENY_REASON_MAX = 500
 export const ApprovalPlacementContext = createContext<'inline' | 'floating'>('inline')
+
+/** The agent that owns this chat, by the name the chat shows once there is more than one agent. */
+function useApprovalRequester(): string {
+  const storedId = useStore(useSessionView().$storedId)
+  const profiles = useStore($profiles)
+  const roster = useStore($fleetRoster)
+  const sessions = useStore($sessions)
+  const activeConnectionId = useStore($activeConnectionId)
+
+  return useMemo(() => {
+    const agent =
+      storedId && chatAgentCount(profiles, roster) > 1
+        ? resolveChatAgent({ activeConnectionId, profiles, roster, sessionId: storedId, sessions })
+        : null
+
+    return agent?.title || 'Hermes'
+  }, [activeConnectionId, profiles, roster, sessions, storedId])
+}
+
+// Requests already announced as waiting, by session: a remount (tab switch, replay) never repeats one.
+const announcedApprovals = new Map<string, Set<string>>()
+
+/** One polite live region per conversation: a card arriving and the final answer are each spoken once. */
+function useApprovalAnnouncer(sessionId: string | null, requests: ApprovalRequest[]) {
+  const { t } = useI18n()
+  const copy = t.assistant.approval
+  const requester = useApprovalRequester()
+  const [spoken, setSpoken] = useState({ seq: 0, text: '' })
+  const announce = useCallback((text: string) => setSpoken(prev => ({ seq: prev.seq + 1, text })), [])
+
+  useEffect(() => {
+    if (!sessionId) {
+      return
+    }
+
+    const seen = announcedApprovals.get(sessionId) ?? new Set<string>()
+    const keys = new Set(requests.map(request => request.requestId ?? 'legacy'))
+    const fresh = requests.find(request => !seen.has(request.requestId ?? 'legacy'))
+
+    if (keys.size) {
+      announcedApprovals.set(sessionId, keys)
+    } else {
+      announcedApprovals.delete(sessionId)
+    }
+
+    if (fresh) {
+      announce(copy.spoken.needed(approvalCardLabel(fresh, requester, copy)))
+    }
+  }, [announce, copy, requester, requests, sessionId])
+
+  const value = useMemo<ApprovalAnnouncer>(() => ({ announce, requester }), [announce, requester])
+
+  return { spoken, value }
+}
 
 // One transcript-owned host for the session. Execution rows never mount,
 // register or re-home this queue, including the first delayed tool.start.
@@ -72,26 +139,35 @@ export const PendingApprovalStack: FC = () => {
   const requests = useStore(useMemo(() => sessionApprovalRequests(sessionId), [sessionId]))
   const total = useStore(useMemo(() => sessionApprovalStackSize(sessionId), [sessionId]))
   const reduced = useReducedMotion()
+  const { spoken, value } = useApprovalAnnouncer(sessionId, requests)
 
   return (
-    <motion.section
-      animate={{ paddingBlock: requests.length ? 8 : 0 }}
-      aria-label={t.assistant.approval.jumpToApproval}
-      className={cn(
-        'min-w-0',
-        placement === 'floating' ? 'sticky bottom-4 z-10 mt-auto w-full max-w-xl self-center' : 'w-full max-w-xl'
-      )}
-      data-approval-placement={placement}
-      data-approval-stack=""
-      data-session-id={sessionId ?? undefined}
-      data-slot="tool-approval-stack"
-      initial={false}
-      transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
-    >
-      {/* The run summary explains a command approval; a folder or site card is not about the turn's tools. */}
-      <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isCommandApproval)} />
-      <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
-    </motion.section>
+    <ApprovalAnnouncerContext value={value}>
+      <motion.section
+        animate={{ paddingBlock: requests.length ? 8 : 0 }}
+        // Named (and so a landmark) only while something waits: an empty "Approval needed" region in every
+        // chat's landmark list sends a screen reader user looking for a card that is not there.
+        aria-label={requests.length ? t.assistant.approval.jumpToApproval : undefined}
+        className={cn(
+          'min-w-0',
+          placement === 'floating' ? 'sticky bottom-4 z-10 mt-auto w-full max-w-xl self-center' : 'w-full max-w-xl'
+        )}
+        data-approval-placement={placement}
+        data-approval-stack=""
+        data-session-id={sessionId ?? undefined}
+        data-slot="tool-approval-stack"
+        initial={false}
+        transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
+      >
+        {/* The run summary explains a command approval; a folder or site card is not about the turn's tools. */}
+        <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isCommandApproval)} />
+        <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
+        {/* Always mounted, so a change is announced rather than a freshly mounted region read or skipped. */}
+        <p aria-atomic="true" aria-live="polite" className="sr-only" data-slot="tool-approval-announcer" role="status">
+          {spoken.text && <span key={spoken.seq}>{spoken.text}</span>}
+        </p>
+      </motion.section>
+    </ApprovalAnnouncerContext>
   )
 }
 
@@ -216,6 +292,7 @@ export function ApprovalQueue({
   floating?: boolean
 }) {
   const { t } = useI18n()
+  const { announce } = useContext(ApprovalAnnouncerContext)
 
   return (
     <CardStack
@@ -224,6 +301,7 @@ export function ApprovalQueue({
       onSwipe={(request, _side, action) => {
         void action
           .depart(() => sendApproval(request, 'deny'))
+          .then(() => announce(approvalOutcome(request, 'deny', t.assistant.approval)))
           .catch(error => {
             releaseApprovalKey()
             notifyError(error, t.assistant.approval.sendFailed)
@@ -259,14 +337,14 @@ interface ApprovalCardProps {
 const NAME_STYLE = { whiteSpace: 'pre-wrap' } as const
 
 /** The folder or site a folder / site card names, plus its risk line. */
-function ApprovalTargetLines({ request }: { request: ApprovalRequest }) {
+function ApprovalTargetLines({ id, request }: { id?: string; request: ApprovalRequest }) {
   const { t } = useI18n()
   const copy = t.assistant.approval
   const access = accessTarget(request)
   const network = networkTarget(request)
 
   return (
-    <div className="grid gap-0.5 px-2.5 py-2 text-xs leading-relaxed" data-slot="tool-approval-target">
+    <div className="grid gap-0.5 px-2.5 py-2 text-xs leading-relaxed" data-slot="tool-approval-target" id={id}>
       {access ? (
         <p className="m-0 min-w-0 [overflow-wrap:anywhere]">
           <span className="font-mono text-(--ui-text-primary)" style={NAME_STYLE}>
@@ -309,6 +387,7 @@ const ApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }
 function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) {
   const { t } = useI18n()
   const copy = t.assistant.approval
+  const { announce } = useContext(ApprovalAnnouncerContext)
   const gateway = useStore($gateway)
   const [submitting, setSubmitting] = useState<ApprovalChoice | null>(null)
   const submittingRef = useRef(false)
@@ -361,10 +440,16 @@ function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) 
 
       submittingRef.current = true
       setSubmitting(choice)
+      // The card leaves with the answer; hold its stack to find the next card or this chat's composer.
+      const stackHost = cardRef.current?.closest<HTMLElement>('[data-approval-stack]') ?? null
 
       try {
         await stack.depart(() => sendApproval(request, choice, reason))
-        restoreFocusOrigin()
+        announce(approvalOutcome(request, choice, copy))
+
+        if (!restoreFocusOrigin()) {
+          handApprovalFocusOn(cardRef.current, stackHost)
+        }
       } catch (error) {
         releaseApprovalKey()
         notifyError(error, copy.sendFailed)
@@ -372,10 +457,74 @@ function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) 
         setSubmitting(null)
       }
     },
-    [copy.gatewayDisconnected, copy.sendFailed, gateway, request, restoreFocusOrigin, stack]
+    [announce, copy, gateway, request, restoreFocusOrigin, stack]
   )
 
   return { cardRef, rememberFocusOrigin, respond, restoreFocusOrigin, submitting }
+}
+
+/** The card's spoken name and description: who asks, for what, which one of how many. */
+function useApprovalCardSpeech(request: ApprovalRequest, position: number, total: number) {
+  const { t } = useI18n()
+  const copy = t.assistant.approval
+  const { requester } = useContext(ApprovalAnnouncerContext)
+  const label = approvalCardLabel(request, requester, copy)
+
+  return {
+    detailsId: useId(),
+    durationId: useId(),
+    label: total > 1 ? `${label} · ${copy.spoken.position(position, total)}` : label
+  }
+}
+
+/** Focus lands here when the card before it was answered from the keyboard. */
+const CARD_FOCUS_CLASS = 'rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+
+/** The card's visible kind line. The card's own name already says it (and "2 of 3") in words. */
+function ApprovalCardHeading({
+  icon,
+  position,
+  title,
+  total
+}: {
+  icon: string
+  position: number
+  title: string
+  total: number
+}) {
+  return (
+    <div aria-hidden="true" className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
+      <Codicon name={icon} size="0.875rem" />
+      <span>{title}</span>
+      {total > 1 && (
+        <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
+          {position} / {total}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** An answer's label; while it is being sent the spinner shows and the label stays spoken. */
+function AnswerLabel({ busy, label, shortcut = false }: { busy: boolean; label: string; shortcut?: boolean }) {
+  return (
+    <>
+      {busy ? (
+        <>
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          <span className="sr-only">{label}</span>
+        </>
+      ) : (
+        label
+      )}
+      {/* The Enter hint is drawn, not part of the button's name. */}
+      {shortcut && (
+        <span aria-hidden="true" className="opacity-60">
+          ↵
+        </span>
+      )}
+    </>
+  )
 }
 
 /** A sandbox asking for a folder (`access`) or a site (`network`). Allow lasts
@@ -386,6 +535,7 @@ const AccessApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, s
   const copy = t.assistant.approval
   const kindCopy = request.kind === 'network' ? copy.network : copy.access
   const { cardRef, rememberFocusOrigin, respond, restoreFocusOrigin, submitting } = useApprovalResponder(request, stack)
+  const speech = useApprovalCardSpeech(request, position, total)
   const [confirmAlways, setConfirmAlways] = useState(false)
   const [denying, setDenying] = useState(false)
   const denyButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -406,25 +556,29 @@ const AccessApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, s
 
   return (
     <article
+      aria-describedby={`${speech.detailsId} ${speech.durationId}`}
       aria-hidden={!present || undefined}
-      className="min-w-0"
+      aria-label={speech.label}
+      className={cn('min-w-0', CARD_FOCUS_CLASS)}
       data-approval-kind={request.kind}
       data-request-id={request.requestId}
       data-slot="tool-approval-card"
       inert={!present}
       onPointerDownCapture={rememberFocusOrigin}
       ref={cardRef}
+      role="group"
+      tabIndex={-1}
     >
-      <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
-        <Codicon name={request.kind === 'network' ? 'globe' : 'folder'} size="0.875rem" />
-        <span>{kindCopy.title}</span>
-        {total > 1 && (
-          <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
-            {position} / {total}
-          </span>
-        )}
-      </div>
-      <ApprovalTargetLines request={request} />
+      <ApprovalCardHeading
+        icon={request.kind === 'network' ? 'globe' : 'folder'}
+        position={position}
+        title={kindCopy.title}
+        total={total}
+      />
+      <ApprovalTargetLines id={speech.detailsId} request={request} />
+      <p className="sr-only" id={speech.durationId}>
+        {copy.spoken.allowLasts(copy.allow, copy.allowHint)}
+      </p>
       {denying ? (
         <DenyReasonForm
           busy={busy}
@@ -458,7 +612,7 @@ const AccessApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, s
               not allow a folder or a site. Enter on the focused button still presses it. */}
           <Tip label={copy.allowHint}>
             <Button disabled={busy} onClick={() => void respond('once')} size="sm">
-              {submitting === 'once' ? <Loader2 className="size-3 animate-spin" /> : copy.allow}
+              <AnswerLabel busy={submitting === 'once'} label={copy.allow} />
             </Button>
           </Tip>
         </div>
@@ -551,8 +705,7 @@ function DenyReasonForm({
         {t.common.cancel}
       </Button>
       <Button data-approval-run="" disabled={busy} size="sm" type="submit">
-        {submitting ? <Loader2 className="size-3 animate-spin" /> : copy.deny}
-        <span className="opacity-60">↵</span>
+        <AnswerLabel busy={submitting} label={copy.deny} shortcut />
       </Button>
     </form>
   )
@@ -562,6 +715,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
   const { t } = useI18n()
   const copy = t.assistant.approval
   const { cardRef, rememberFocusOrigin, respond, submitting } = useApprovalResponder(request, stack)
+  const speech = useApprovalCardSpeech(request, position, total)
   // "Always allow" persists the pattern to ~/.hermes/config.yaml permanently, so
   // it goes through a confirm step rather than firing straight from the menu.
   const [confirmAlways, setConfirmAlways] = useState(false)
@@ -589,38 +743,51 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
 
   return (
     <article
+      aria-describedby={`${speech.detailsId} ${speech.durationId}`}
       aria-hidden={!present || undefined}
-      className="min-w-0"
+      aria-label={speech.label}
+      className={cn('min-w-0', CARD_FOCUS_CLASS)}
       data-request-id={request.requestId}
       data-slot="tool-approval-card"
       inert={!present}
       onPointerDownCapture={rememberFocusOrigin}
       ref={cardRef}
+      role="group"
+      tabIndex={-1}
     >
-      <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
-        <Codicon name="terminal" size="0.875rem" />
-        <span>{showsDescription ? copy.commandDetails : copy.command}</span>
-        {total > 1 && (
-          <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
-            {position} / {total}
-          </span>
-        )}
-      </div>
+      <ApprovalCardHeading
+        icon="terminal"
+        position={position}
+        title={showsDescription ? copy.commandDetails : copy.command}
+        total={total}
+      />
       {details.length > 0 && (
-        <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">
+        <pre
+          className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)"
+          id={speech.detailsId}
+        >
           {details}
         </pre>
       )}
+      <p className="sr-only" id={speech.durationId}>
+        {copy.spoken.runLasts(copy.run)}
+      </p>
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
-          {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.reject}
+          <AnswerLabel busy={submitting === 'deny'} label={copy.reject} />
         </Button>
         {hasMoreOptions && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={copy.moreOptions} disabled={busy} size="sm" variant="secondary">
+              {/* The spoken name starts with the visible words, so "click Always allow" still finds it. */}
+              <Button
+                aria-label={`${copy.alwaysAllowMenu} ${copy.moreOptions}`}
+                disabled={busy}
+                size="sm"
+                variant="secondary"
+              >
                 {copy.alwaysAllowMenu}
-                <ChevronDown className="size-3" />
+                <ChevronDown aria-hidden="true" className="size-3" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
@@ -646,8 +813,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
           </DropdownMenu>
         )}
         <Button data-approval-run="" disabled={busy} onClick={() => void respond('once')} size="sm">
-          {submitting === 'once' ? <Loader2 className="size-3 animate-spin" /> : copy.run}
-          <span className="opacity-60">↵</span>
+          <AnswerLabel busy={submitting === 'once'} label={copy.run} shortcut />
         </Button>
       </div>
 

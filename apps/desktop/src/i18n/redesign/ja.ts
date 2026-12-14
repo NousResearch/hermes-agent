@@ -682,6 +682,9 @@ export const jaRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'マシンに接続されていません',
       allowSession: 'このチャットで許可',
+      spoken: {
+        allowedSession: target => `このチャットで許可: ${target}`
+      },
       alwaysDescription: pattern =>
         `これにより "${pattern}" パターンが永続的な許可リスト (~/.hermes/config.yaml) に追加されます。エージェントはこのチャットや将来のチャットで、このようなコマンドについて再度尋ねません。`
     },

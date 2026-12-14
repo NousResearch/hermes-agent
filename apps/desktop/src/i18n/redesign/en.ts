@@ -911,7 +911,10 @@ export const enRedesign: RedesignOverlay = {
         'Approval timed out — the command was not run. Ask the agent to try again, or raise the limit in Settings → Safety → Approval timeout.',
       alwaysDescription: pattern =>
         `This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). The agent won’t ask again for commands like this — in this chat or any future one.`,
-      allowSession: 'Allow for this chat'
+      allowSession: 'Allow for this chat',
+      spoken: {
+        allowedSession: target => `Allowed for this chat: ${target}`
+      }
     },
     themePicker: {
       basicDetail: 'For talking to your agent.'

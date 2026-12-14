@@ -40,6 +40,21 @@ export const enApproval: ApprovalCopy = {
     alwaysTitle: 'Always allow this site?',
     alwaysDescription: 'The site is added to this profile’s allowed sites. Hermes won’t ask again for it in any chat.'
   },
+  spoken: {
+    asksCommand: who => `${who} asks to run a command`,
+    asksAccess: who => `${who} asks for folder access`,
+    asksNetwork: who => `${who} asks for website access`,
+    position: (index, total) => `${index} of ${total}`,
+    needed: card => `Approval needed: ${card}`,
+    runLasts: run => `${run} allows it this time only.`,
+    allowLasts: (allow, until) => `${allow}: ${until}.`,
+    approvedOnce: target => `Approved once: ${target}`,
+    allowed: target => `Allowed: ${target}`,
+    allowedSession: target => `Allowed for this session: ${target}`,
+    alwaysAllowed: target => `Always allowed: ${target}`,
+    rejected: target => `Rejected: ${target}`,
+    denied: target => `Denied: ${target}`
+  },
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.'

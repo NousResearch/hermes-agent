@@ -366,6 +366,21 @@ export const zhHantAssistant = {
         alwaysTitle: '一律允許此網站？',
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
+      spoken: {
+        asksCommand: who => `${who} 要求執行指令`,
+        asksAccess: who => `${who} 要求存取資料夾`,
+        asksNetwork: who => `${who} 要求存取網站`,
+        position: (index, total) => `第 ${index} 個，共 ${total} 個`,
+        needed: card => `需要核准：${card}`,
+        runLasts: run => `「${run}」僅允許這一次。`,
+        allowLasts: (allow, until) => `「${allow}」：${until}。`,
+        approvedOnce: target => `已核准一次：${target}`,
+        allowed: target => `已允許：${target}`,
+        allowedSession: target => `本工作階段已允許：${target}`,
+        alwaysAllowed: target => `一律允許：${target}`,
+        rejected: target => `已拒絕：${target}`,
+        denied: target => `已拒絕：${target}`
+      },
       device: {
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。'

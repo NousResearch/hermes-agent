@@ -47,7 +47,7 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
 type Selection =
   | { kind: 'signin' }
-  | { kind: 'agents'; org?: string; reuse?: boolean }
+  | { kind: 'agents'; org?: string }
   | { kind: 'confirm'; agent: DesktopCloudAgent }
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void }
@@ -180,15 +180,17 @@ function useCloudAgents(
     [onError, onSignedOut]
   )
 
+  const invalidate = useCallback(() => {
+    generation.current++
+  }, [])
+
   useEffect(() => {
-    if (selection?.kind === 'agents' && !selection.reuse) {
+    if (selection?.kind === 'agents') {
       void discover(selection.org)
     }
 
-    return () => {
-      generation.current++
-    }
-  }, [discover, selection])
+    return invalidate
+  }, [discover, invalidate, selection])
 
   return { agents, discover, org, orgs }
 }
@@ -292,7 +294,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={() => setSelection({ kind: 'agents', reuse: true })}
+          onCancel={backToAgents}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),

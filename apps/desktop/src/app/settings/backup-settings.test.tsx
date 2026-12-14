@@ -132,11 +132,41 @@ describe('Transfer to Hermes Cloud', () => {
         await late.promise.catch(() => undefined)
       })
       expect(screen.getByRole('button', { name: 'Replace Agent Two' })).toBeTruthy()
-      if (stage === 'confirmation') {
-        expect(discoverCloudAgents).toHaveBeenCalledOnce()
+      expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
+    }
+  )
+
+  it.each(['Cancel', 'Start again'])(
+    'refreshes an interrupted list after %s and a quick confirmation',
+    async action => {
+      const refresh = Promise.withResolvers<DesktopCloudDiscoverResult>()
+      const updated = { ...team, agents: [{ ...AGENT, name: 'Updated' }] }
+      vi.mocked(discoverCloudAgents)
+        .mockResolvedValueOnce(team)
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValue(updated)
+      if (action === 'Cancel') {
+        mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
       } else {
-        expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
+        mocks.transferAgent.mockResolvedValueOnce({
+          gatewayDown: false,
+          messagingOff: [],
+          routinesPaused: 0,
+          undoArchive: '/first.zip'
+        })
       }
+      renderPage()
+      await startTransfer()
+      fireEvent.click(await screen.findByRole('button', { name: action }))
+      await waitFor(() => expect(discoverCloudAgents).toHaveBeenCalledTimes(2))
+      fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
+      await act(async () => {
+        refresh.resolve(updated)
+      })
+      expect(screen.getByRole('button', { name: 'Replace Agent One' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(await screen.findByRole('button', { name: /Updated/ }, { timeout: 1000 })).toBeTruthy()
+      expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
     }
   )
 

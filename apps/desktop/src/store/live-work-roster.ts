@@ -1,7 +1,8 @@
 import { atom } from 'nanostores'
 
+import { $heldBackgroundByStoredId } from './durable-status-holds'
 import { lineageAliases } from './session'
-import type { SubagentStatus } from './subagents'
+import { $subagentsBySession, type SubagentStatus } from './subagents'
 
 // App-wide answer to "which conversations still have work running outside
 // their turn?" from the backend's `subagent.roster` read. The event-fed stores
@@ -48,11 +49,17 @@ export const $liveWorkRoster = atom<LiveWorkRoster>({})
  *  colliding id's count or task label from another source. */
 export const $liveWorkRosterRoutes = atom<LiveWorkRosterRoutes>({})
 
-// Newest event-fed / held timestamp seen by any live-work consumer. While
-// `prev.at > lastLiveWorkEventAt`, no stale event-fed row can be waiting for a
-// newer roster `at` watermark to prove idle, so identical idle polls can skip
+// Single store-level tracker for the newest event-fed / held live-work timestamp.
+// While `prev.at > lastLiveWorkEventAt`, no stale event-fed row can be waiting for
+// a newer roster `at` watermark to prove idle, so identical idle polls can skip
 // mutating `$liveWorkRoster`.
 let lastLiveWorkEventAt = -Infinity
+
+function recordLiveWorkEvent(at: number) {
+  if (Number.isFinite(at) && at > lastLiveWorkEventAt) {
+    lastLiveWorkEventAt = at
+  }
+}
 
 $liveWorkRoster.listen(roster => {
   if (Object.keys(roster).length === 0) {
@@ -60,11 +67,25 @@ $liveWorkRoster.listen(roster => {
   }
 })
 
-export function noteLiveWorkEvent(at: number) {
-  if (Number.isFinite(at) && at > lastLiveWorkEventAt) {
-    lastLiveWorkEventAt = at
+$subagentsBySession.listen((bySession, previous) => {
+  for (const [runtimeId, items] of Object.entries(bySession)) {
+    if (items === previous[runtimeId] || items.length === 0) {
+      continue
+    }
+
+    recordLiveWorkEvent(Math.max(...items.map(item => item.updatedAt || 0)))
   }
-}
+})
+
+$heldBackgroundByStoredId.listen((holds, previous) => {
+  for (const [storedId, held] of Object.entries(holds)) {
+    if (held === previous[storedId]) {
+      continue
+    }
+
+    recordLiveWorkEvent(held.heardAt)
+  }
+})
 
 function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) {
@@ -448,8 +469,6 @@ export function rosterSaysIdle(
 
 /** Record `at` for every alias, keeping the freshest stamp per alias. */
 export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly string[], at: number) {
-  noteLiveWorkEvent(at)
-
   for (const alias of aliases) {
     eventFedAt.set(alias, Math.max(at, eventFedAt.get(alias) ?? -Infinity))
   }

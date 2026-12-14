@@ -5,7 +5,6 @@ import {
   $liveWorkRosterRoutes,
   hasAmbiguousRosterRoute,
   noteEventFed,
-  noteLiveWorkEvent,
   rosterLiveEntries,
   rosterSaysIdle,
   sessionsWithHydratedProjects
@@ -138,16 +137,6 @@ function mergeRosterSummary(
     }
   }
 }
-
-$subagentsBySession.listen((bySession, previous) => {
-  for (const [runtimeId, items] of Object.entries(bySession)) {
-    if (items === previous[runtimeId] || items.length === 0) {
-      continue
-    }
-
-    noteLiveWorkEvent(Math.max(...items.map(item => item.updatedAt || 0)))
-  }
-})
 
 let cachedSummaries: Readonly<Record<string, SessionSubagentSummary>> = {}
 

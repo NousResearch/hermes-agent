@@ -37,8 +37,8 @@ describe('F7: SubagentSection 1s timer visibility and collapse gating', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-13T12:00:00Z'))
-    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
     $gateway.set({ request: vi.fn(async () => ({ worktrees: [] })) } as never)
     $gatewayState.set('open')
     $subagentsBySession.set({})
@@ -103,6 +103,6 @@ describe('F7: SubagentSection 1s timer visibility and collapse gating', () => {
       await vi.advanceTimersByTimeAsync(5_000)
     })
 
-    expect(document.querySelector('[data-slot="activity-timer"]')?.textContent).toBe('15s')
+    expect(window.document.querySelector('[data-slot="activity-timer"]')?.textContent).toBe('15s')
   })
 })

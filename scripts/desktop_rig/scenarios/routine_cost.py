@@ -1,9 +1,9 @@
 """What a routine costs: the schedule preview, the run history's Usage column and Settings ▸ Usage.
 
-Needs routines with history in each leg's home, seeded after ``up`` (synthetic data only; the job
-ids go in through the environment):
+Needs routines with history in each leg's home, seeded after ``up`` (synthetic data only; each
+leg's job ids go in through the environment, keyed by leg name):
 
-    ROUTINE_COST_JOBS='{"inbox_big": "...", "inbox_small": "...", "watcher": "..."}' \\
+    ROUTINE_COST_JOBS='{"head": {"inbox_big": "...", "inbox_small": "...", "watcher": "..."}, "main": {...}}' \\
     just desktop-rig shoot scripts/desktop_rig/scenarios/routine_cost.py \\
         --expect "head.sheet_big_has_checks=True" --expect "head.usage_rows=4"
 
@@ -15,7 +15,8 @@ import json
 import os
 import time
 
-JOBS = json.loads(os.environ.get("ROUTINE_COST_JOBS", "{}"))
+JOBS_BY_LEG = json.loads(os.environ.get("ROUTINE_COST_JOBS", "{}"))
+JOBS: dict = {}
 
 STORE = "(async () => {{ const s = await import('/src/app/routines/routines-store.ts'); {body}; return true }})()"
 
@@ -46,6 +47,8 @@ def _sheet(leg, job: str, label: str) -> None:
 
 
 def run(leg):
+    JOBS.clear()
+    JOBS.update(JOBS_BY_LEG[leg.name])
     leg.switch_machine(None)
     leg.goto("/cron")
     leg.dismiss_first_run()

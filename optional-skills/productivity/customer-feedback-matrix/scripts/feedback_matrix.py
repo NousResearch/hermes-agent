@@ -267,7 +267,7 @@ def _evidence_line(e: dict) -> str:
 
 
 def render_markdown(matrix: dict) -> str:
-    version = "shareable (confidential accounts aliased)" if matrix["shareable"] else "internal"
+    version = "shareable, confidential accounts aliased" if matrix["shareable"] else "internal"
     out = [
         f"# Customer feedback review matrix ({version})",
         "",

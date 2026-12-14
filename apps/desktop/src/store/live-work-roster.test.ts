@@ -280,4 +280,21 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
       off()
     }
   })
+
+  it('publishes identical active snapshots so missing-detail consumers can retry after transient failures', () => {
+    setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 1_000, ['s1'])
+
+    const mutations = vi.fn()
+    const off = $liveWorkRoster.listen(mutations)
+
+    try {
+      setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 11_000, ['s1'])
+      setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 21_000, ['s1'])
+
+      expect(mutations).toHaveBeenCalledTimes(2)
+      expect($liveWorkRoster.get().primary?.at).toBe(21_000)
+    } finally {
+      off()
+    }
+  })
 })

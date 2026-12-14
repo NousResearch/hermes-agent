@@ -3,12 +3,13 @@
 import logging
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from speech.transcription import audio, cloud, command, local, streaming, transcriber
+from speech.transcription import audio, chunking, cloud, command, local, streaming, transcriber
 
 PRIVATE = "private transcript from backend"
 CLIP = "personal-recording"
@@ -247,3 +248,84 @@ def test_local_whisper_success_log_waits_for_finalization(monkeypatch, caplog, w
     else:
         assert result == {"success": True, "transcript": "recognized speech", "provider": "local"}
         assert CLIP in caplog.text and "Transcribed" in caplog.text
+
+
+@pytest.mark.parametrize("provider", ["groq", "openai", "deepinfra"])
+def test_sdk_success_log_failure_keeps_error_envelope(tmp_path, monkeypatch, caplog, provider):
+    clip = tmp_path / (CLIP + ".wav")
+    clip.write_bytes(b"audio")
+    client = Mock()
+    client.audio.transcriptions.create.return_value = "recognized speech"
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+    monkeypatch.setattr(transcriber, "_load_stt_config", dict)
+    monkeypatch.setattr(transcriber, "_resolve_provider_key", lambda *_: "unused")
+    monkeypatch.setattr(transcriber, "_resolve_stt_language", lambda *_: None)
+
+    def reject_success(record):
+        if record.levelno == logging.INFO and record.getMessage().startswith("Transcribed"):
+            raise RuntimeError(PRIVATE)
+        return True
+
+    cloud.logger.addFilter(reject_success)
+    try:
+        with caplog.at_level(logging.INFO):
+            if provider == "groq":
+                result = cloud._transcribe_groq(str(clip), "whisper-large-v3")
+            else:
+                result = cloud._transcribe_openai(
+                    str(clip), "whisper-1", api_key="unused", provider_label=provider)
+    finally:
+        cloud.logger.removeFilter(reject_success)
+    assert not result["success"] and result["error"] == "Transcription failed: " + PRIVATE
+    client.close.assert_called_once_with()
+    assert client.audio.transcriptions.create.call_args.kwargs["file"].closed
+    assert CLIP not in caplog.text and PRIVATE not in caplog.text
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_oversized_recording_name_stays_private_after_failed_close(tmp_path, monkeypatch, caplog, split):
+    clip = tmp_path / (CLIP + ".wav")
+    with clip.open("wb") as stream:
+        stream.truncate(26 * 1024**2)
+    before = clip.stat()
+    client = Mock()
+    client.audio.transcriptions.create.return_value = "recognized speech"
+    client.close.side_effect = ([None] if split else []) + [RuntimeError(PRIVATE)]
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+    monkeypatch.setattr(transcriber, "_load_stt_config", lambda: {"cloud_trim_silence": False})
+    monkeypatch.setattr(transcriber, "_action_provider", lambda *_: "groq")
+    monkeypatch.setattr(transcriber, "_resolve_provider_key", lambda *_: "unused")
+    monkeypatch.setattr(transcriber, "_resolve_stt_language", lambda *_: "en")
+    monkeypatch.setattr("hermes_cli.plugins.has_hook", lambda *_: False)
+    monkeypatch.setattr(audio, "_find_ffmpeg_binary", lambda: "ffmpeg")
+    monkeypatch.setattr(chunking, "_find_ffmpeg_binary", lambda: "ffmpeg")
+    monkeypatch.setattr(chunking, "_probe_audio_duration", lambda *_: 600.0)
+    monkeypatch.setattr(chunking, "_silence_midpoints", lambda *_: [])
+
+    def encode(_ffmpeg, _source, output, **kwargs):
+        with open(output, "wb") as stream:
+            stream.truncate((26 if split else 2) * 1024**2)
+
+    def parts(_ffmpeg, _source, directory, cuts):
+        result = [Path(directory) / f"part{index:03}.m4a" for index in range(len(cuts) + 1)]
+        for path in result:
+            path.write_bytes(b"part")
+        return [str(path) for path in result]
+
+    monkeypatch.setattr(audio, "_run_ffmpeg_stt_encode", encode)
+    monkeypatch.setattr(chunking, "_split", parts)
+    with caplog.at_level(logging.INFO):
+        result = transcriber.transcribe_audio(str(clip))
+    assert not result["success"]
+    prefix = "Segment 2/2 failed: " if split else ""
+    assert result["error"] == prefix + "Transcription failed: " + PRIVATE
+    assert client.close.call_count == client.audio.transcriptions.create.call_count == 1 + int(split)
+    for call in client.audio.transcriptions.create.call_args_list:
+        upload = call.kwargs["file"]
+        assert upload.closed and not Path(upload.name).parent.exists()
+    after = clip.stat()
+    assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
+        before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns)
+    assert CLIP not in caplog.text and str(clip) not in caplog.text and PRIVATE not in caplog.text

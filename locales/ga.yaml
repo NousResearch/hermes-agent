@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp cealaithe. Tá uirlisí MCP gan athrú."
     always_followup: "ℹ️ Rithfear glaonna `/reload mcp` amach anseo gan dearbhú. Athchumasaigh trí `approvals.mcp_reload_confirm: true` a shocrú in config.yaml."
+    always_save_failed: "⚠️ Níorbh fhéidir an rogha sin a shábháil, mar sin fiafróidh `/reload mcp` arís an chéad uair eile. Chun é a chiúnú go buan, socraigh `approvals.mcp_reload_confirm: false` in config.yaml."
     confirm_prompt: "⚠️ **Dearbhaigh /reload mcp**\n\nAthlódáil freastalaithe MCP a athchruthaíonn an tacar uirlisí don seisiún seo agus **cuireann sé taisce leid an tsoláthraí ar neamhní** — seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís. Ar shamhlacha le comhthéacs fada nó réasúnaíocht ard, is féidir leis seo a bheith costasach.\n\nRoghnaigh:\n• **Approve Once** — athlódáil anois\n• **Always Approve** — athlódáil anois agus an leid seo a chiúnú go buan\n• **Cancel** — fág uirlisí MCP gan athrú\n\n_Cúltaca téacs: freagair `/approve`, `/always`, nó `/cancel`._"
     header: "🔄 **Freastalaithe MCP Athlódáilte**\n"
     reconnected: "♻️ Athcheanglaithe: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Níl aon fhreastalaí MCP ceangailte."
     tools_available: "\n🔧 {tools} uirlis(í) ar fáil ó {servers} freastalaí(thí)"
     failed: "❌ Theip ar athlódáil MCP: {error}"
+    not_connected: "⚠️ Níor cheangail: {names}"
   reload_skills:
     header: "🔄 **Scileanna Athlódáilte**\n"
     no_new: "Níor braitheadh aon scil nua."

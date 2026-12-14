@@ -94,7 +94,7 @@ async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
 
     monkeypatch.setattr(transport, "_safe_send_many", observed_send)
     # Keep another producer's buffered token in this exact captured send batch.
-    monkeypatch.setattr(transport, "_arm_token_flush", lambda: None)
+    monkeypatch.setattr(transport, "_arm_token_flush", lambda _delay: None)
     buffered = _event("buffered", "other-session")
     reply = {"jsonrpc": "2.0", "id": "private-reply", "result": {"ok": True}}
     notice = _event("resume-required")

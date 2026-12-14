@@ -767,3 +767,20 @@ def latest_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
             clean,
         ).fetchall()
     return {row["job_id"]: dict(row) for row in rows}
+
+
+def attach_listed_execution_details(jobs: list[dict[str, Any]]) -> None:
+    """Add execution and delivery details to in-memory job listings."""
+    from cron.delivery_outcome import reconcile_listed_delivery
+
+    ids = [job.get("id", "") for job in jobs]
+    try:
+        latest, live = latest_executions(ids), live_executions(ids)
+    except Exception:
+        logger.debug("Could not read execution details for the cron job list", exc_info=True)
+        latest, live = {}, {}
+    for job in jobs:
+        job_id = job.get("id", "")
+        job["latest_execution"] = latest.get(job_id)
+        job["live_execution"] = live.get(job_id)
+        reconcile_listed_delivery(job)

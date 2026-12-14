@@ -15,6 +15,7 @@ idempotent and never rewrites a later run's status.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,32 @@ def settled_outcome(execution_id: str) -> Optional[str]:
     """The ledger outcome a drain already reached for *execution_id* (None while queued)."""
     terminal = _terminal(execution_id)
     return terminal[0] if terminal else None
+
+
+def reconcile_listed_delivery(job: dict) -> None:
+    """Show a terminal delivery on a listing snapshot when both ledgers agree."""
+    if job.get("last_status") != "delivery_queued":
+        return
+    execution = job.get("latest_execution") or {}
+    completions = job.get("canonical_completions") or []
+    if not completions or execution.get("id") != completions[-1] or execution.get("status") != "completed":
+        return
+    ledger_outcome = execution.get("delivery_outcome")
+    if ledger_outcome not in _LEDGER_OUTCOME.values():
+        return
+    try:
+        terminal = _terminal(execution["id"])
+    except (OSError, sqlite3.Error):
+        logger.debug("Could not read cron delivery %s while listing jobs", execution["id"], exc_info=True)
+        return
+    if terminal is None or terminal[0] != ledger_outcome:
+        return
+
+    from cron.jobs_error_text import sanitize_persisted_error
+
+    outcome, delivery_error = terminal
+    job["last_status"] = "delivery_failed" if outcome == "failed" else "ok"
+    job["last_delivery_error"] = sanitize_persisted_error(delivery_error)
 
 
 def _due_delivery_incident(job: dict, *, has_lane: bool) -> Optional[str]:

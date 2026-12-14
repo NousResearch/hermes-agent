@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestProfile } from '@/api/client'
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 
 import { VoiceLiveSession } from './voice-live'
 
@@ -188,6 +188,21 @@ describe('GPT-Live release on Nous credits', () => {
     setApiRequestProfile(null)
 
     expect(rig.releases()).toEqual([expect.objectContaining({ profile: 'work' })])
+  })
+
+  it('releases on the gateway the call was created on, even after a gateway switch', async () => {
+    setApiRequestConnection('remote-a')
+    const rig = install({ release_id: 'olg_5', session: { id: 'olg_5' } })
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({ onClosed, onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    setApiRequestConnection('remote-b')
+    session.close()
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalled())
+    setApiRequestConnection(null)
+
+    expect(rig.releases()).toEqual([expect.objectContaining({ connectionId: 'remote-a' })])
   })
 
   it('releases the gateway session when the call drops without a hang-up', async () => {

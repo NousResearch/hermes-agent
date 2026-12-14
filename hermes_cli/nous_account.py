@@ -430,10 +430,11 @@ def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPo
 
 
 def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
-    """The account as this machine already knows it: the last cached snapshot (any age), else the
-    stored token's own claims while it is unexpired. Never refreshes the login, never fetches; None
-    when neither answers. For readiness reads (voice status) that must not touch the credential."""
-    if cached := cached_nous_portal_account_info(any_age=True):
+    """The account as this machine already knows it. Never refreshes the login, never fetches; None
+    when nothing answers. For readiness reads (voice status) that must not touch the credential.
+    Order: a snapshot inside the cache TTL, then the live token's claims, then the last snapshot of
+    any age, so a top-up a refreshed token already carries is not hidden by an older cached denial."""
+    if cached := cached_nous_portal_account_info():
         return cached
     try:
         from hermes_cli.auth import get_provider_auth_state
@@ -441,10 +442,11 @@ def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
 
         state = get_provider_auth_state("nous") or {}
         token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
-        return _info_from_valid_jwt(token, state, _portal_base_url(state), 0) if _nonblank(token) else None
+        from_token = _info_from_valid_jwt(token, state, _portal_base_url(state), 0) if _nonblank(token) else None
     except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "unknown"
         logging.getLogger(__name__).debug("Local Nous account info unreadable", exc_info=True)
-        return None
+        from_token = None
+    return from_token or cached_nous_portal_account_info(any_age=True)
 
 
 def nous_login_refreshable() -> bool:

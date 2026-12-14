@@ -42,7 +42,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -115,8 +114,6 @@ _releases_lock = threading.Lock()
 # Releases being sent right now: a second one for the same id waits for the first's outcome.
 _releasing: set[str] = set()
 # Close attempts per release, and the pauses between them (the gateway's close is idempotent).
-_RELEASE_ATTEMPTS = 3
-_RELEASE_BACKOFF_S = (0.5, 1.5)
 
 
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
@@ -358,37 +355,33 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
 
 
 def _close_on_gateway(base_url: str, release_id: str) -> dict[str, Any]:
-    """``POST {base}/live/sessions/{id}/close`` (idempotent on the gateway), up to
-    ``_RELEASE_ATTEMPTS`` times. ``released``: the gateway confirmed the close; ``retry``: it could
-    not be confirmed (network, 5xx, 429, no token) and the session is still open."""
+    """One ``POST {base}/live/sessions/{id}/close`` (idempotent on the gateway). ``released``: the
+    gateway confirmed the close; ``retry``: it could not be confirmed (network, 5xx, 429, no token)
+    and the session is still open. The caller (the Desktop's release loop) owns the retries, so a
+    release request answers within one gateway timeout and never outlives the caller's wait."""
     url = f"{base_url}/live/sessions/{quote(release_id, safe='')}/close"
-    for attempt in range(_RELEASE_ATTEMPTS):
-        if attempt:
-            time.sleep(_RELEASE_BACKOFF_S[attempt - 1])
-        token = managed_tool_gateway.read_nous_access_token()
-        if not token:
-            logger.warning("GPT-Live: no Nous token to close session %s (attempt %d)", release_id, attempt + 1)
-            continue
-        req = urllib.request.Request(url, data=b"{}", method="POST",
-                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-        try:
-            with open_credentialed_url(req, timeout=20) as resp:
-                raw = resp.read(65536).decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:  # the gateway no longer knows it: already settled
-                return {"released": False, "retry": False}
-            logger.warning("GPT-Live: the Nous gateway refused to close %s (%s, attempt %d)", release_id, exc.code,
-                           attempt + 1)
-            continue
-        except (urllib.error.URLError, OSError) as exc:
-            logger.warning("GPT-Live: the Nous gateway did not close %s (%s, attempt %d)", release_id, exc, attempt + 1)
-            continue
-        try:
-            usage = json.loads(raw or "{}").get("usage")
-        except (ValueError, AttributeError):
-            usage = None
-        return {"released": True, "retry": False, "usage": usage if isinstance(usage, dict) else {}}
-    return {"released": False, "retry": True}
+    token = managed_tool_gateway.read_nous_access_token()
+    if not token:
+        logger.warning("GPT-Live: no Nous token to close session %s", release_id)
+        return {"released": False, "retry": True}
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        with open_credentialed_url(req, timeout=20) as resp:
+            raw = resp.read(65536).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:  # the gateway no longer knows it: already settled
+            return {"released": False, "retry": False}
+        logger.warning("GPT-Live: the Nous gateway refused to close %s (%s)", release_id, exc.code)
+        return {"released": False, "retry": True}
+    except (urllib.error.URLError, OSError) as exc:
+        logger.warning("GPT-Live: the Nous gateway did not close %s (%s)", release_id, exc)
+        return {"released": False, "retry": True}
+    try:
+        usage = json.loads(raw or "{}").get("usage")
+    except (ValueError, AttributeError):
+        usage = None
+    return {"released": True, "retry": False, "usage": usage if isinstance(usage, dict) else {}}
 
 
 def release_session(release_id: str) -> dict[str, Any]:

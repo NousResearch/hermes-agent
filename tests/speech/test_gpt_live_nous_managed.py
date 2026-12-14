@@ -303,30 +303,32 @@ def _open_nous_call(creds, monkeypatch):
     return create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
 
 
-def test_a_transient_close_failure_is_retried_within_one_release(creds, gateway, monkeypatch):
+def test_one_release_request_is_one_close_attempt_and_the_caller_retries(creds, gateway, monkeypatch):
+    """The Desktop owns the retries: a release request makes one gateway attempt, so it answers
+    within one gateway timeout and a caller's retry never races an attempt still running."""
     release_id = _open_nous_call(creds, monkeypatch)
-    gateway.close_answers.extend([503, 0])
+    gateway.close_answers.append(503)
 
-    released = release_live_session("gpt-live", release_id)
+    first = release_live_session("gpt-live", release_id)
+    second = release_live_session("gpt-live", release_id)
 
-    assert released["released"] is True
-    assert len(_closes(gateway)) == 3
+    assert first == {"released": False, "retry": True}
+    assert second["released"] is True
+    assert len(_closes(gateway)) == 2
 
 
 def test_a_close_the_gateway_never_confirmed_keeps_the_session_for_a_later_retry(creds, gateway, monkeypatch):
     """Billing stops exactly only at a close the gateway confirmed: until then the backend keeps the
-    session (bounded attempts per release), says the caller should retry, and a later release
-    reaches the gateway again."""
+    session, says the caller should retry, and a later release reaches the gateway again."""
     release_id = _open_nous_call(creds, monkeypatch)
-    gateway.close_answers.extend([503, 503, 0])
+    gateway.close_answers.extend([503, 429])
 
     first = release_live_session("gpt-live", release_id)
-    attempts = len(_closes(gateway))
     second = release_live_session("gpt-live", release_id)
+    third = release_live_session("gpt-live", release_id)
 
-    assert first == {"released": False, "retry": True}
-    assert attempts == 3
-    assert second["released"] is True
+    assert first == second == {"released": False, "retry": True}
+    assert third["released"] is True
     assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
 
 

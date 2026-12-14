@@ -215,4 +215,31 @@ describe('GPT-Live release on Nous credits', () => {
     expect(onClosed).toHaveBeenCalled()
     expect(rig.releases()).toEqual([])
   })
+
+  it('after hang-up, only session.closed is heard: late transcripts and errors are dropped', async () => {
+    const rig = install({ session: { id: 'live_own_key' } })
+    const onClosed = vi.fn()
+    const onError = vi.fn()
+    const onTranscript = vi.fn()
+    const session = new VoiceLiveSession({ onClosed, onDelegation: () => undefined, onError, onTranscript })
+    await session.start([])
+    rig.open()
+    const deliver = (event: Record<string, unknown>) => rig.channel.message?.({ data: JSON.stringify(event) })
+    const words = { delta: 'book a table', end_ms: 900, start_ms: 100, type: 'session.input_transcript.delta' }
+    const error = { error: { code: 'server_error', message: 'stale' }, type: 'error' }
+
+    deliver(words)
+    expect(onTranscript).toHaveBeenCalledTimes(1)
+
+    session.close()
+    deliver(words)
+    deliver(error)
+    deliver({ delta: 'goodbye', type: 'session.output_transcript.delta' })
+
+    expect(onTranscript).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+
+    deliver({ reason: 'client_closed', type: 'session.closed', usage: { seconds: 4 } })
+    expect(onClosed).toHaveBeenCalledWith('client_closed', 4)
+  })
 })

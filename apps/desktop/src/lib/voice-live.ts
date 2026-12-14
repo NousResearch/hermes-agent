@@ -813,6 +813,12 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return
     }
 
+    // Hung up: only the server's close still matters. A transcript or error the channel delivers
+    // while the call winds down belongs to a call the user already left.
+    if (this.hangingUp && event.type !== 'session.closed') {
+      return
+    }
+
     switch (event.type) {
       case 'session.started':
         this.handleStarted(event.session?.id)

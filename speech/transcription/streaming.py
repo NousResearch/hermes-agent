@@ -568,6 +568,6 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
         else:
             session = _plugin_session(provider, language, prompt, on_partial)
     except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
-        logger.warning("Live STT session for %s could not open (%s)", provider, type(exc).__name__)
+        logger.warning("Live STT session for %s could not initialize (%s)", provider, type(exc).__name__)
         return None
     return session.start() if session is not None else None

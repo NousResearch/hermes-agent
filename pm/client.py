@@ -400,8 +400,11 @@ def ensure_tools_for_sync() -> None:
     from pm.registry import tool_roots
 
     install_before_lock()
-    for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
-        ensure(name, explicit=True)
+    # The installed facts already bind the target and artifact hashes. A changed
+    # pin still takes the full verified download and publication path.
+    with one_worker():
+        for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
+            ensure(name, explicit=True, verify=False)
     problems = activate(allow_incomplete=True)
     if problems:
         raise RuntimeError(f"tools not on PATH before venv sync: {'; '.join(problems)}")

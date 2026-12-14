@@ -15,10 +15,15 @@ def cmd_images(args: argparse.Namespace) -> int:
         return 1
 
 
+def _shown(path) -> str:
+    from hermes_constants import display_hermes_home, get_hermes_home
+    return f"{display_hermes_home()}/{path.relative_to(get_hermes_home()).as_posix()}"
+
+
 def _save(args: argparse.Namespace) -> int:
     from agent.image_references import save_reference
     ref = save_reference(args.path, args.name, replace=args.replace)
-    print(f"✓ Saved '{ref.name}' ({ref.bytes} bytes) to {ref.path}")
+    print(f"✓ Saved '{ref.name}' ({ref.bytes} bytes) to {_shown(ref.path)}")
     print(f"  Attach it in a chat by typing @ref:{ref.name}. Only this profile can use it.")
     print(f"  Remove it with: hermes images remove {ref.name}")
     return 0
@@ -28,7 +33,7 @@ def _list(_args: argparse.Namespace) -> int:
     from agent.image_references import library_dir, list_references
     refs = list_references()
     if not refs:
-        print(f"No saved image references in this profile ({library_dir()}).")
+        print(f"No saved image references in this profile ({_shown(library_dir())}).")
         print("Save one with: hermes images save <path> --name <name>")
         return 0
     width = max(len(ref.name) for ref in refs)

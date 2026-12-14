@@ -1,0 +1,45 @@
+name: hush
+title: "Hush Privacy Firewall"
+repo: https://github.com/branttorious/hermes-plugin-hush
+sha: da78a9a6393dbae15c8117130a2bed18d0626c87
+description: >-
+  Local privacy firewall, memory-only alias sessions, opt-in selective rehydration, and batch
+  PII/secret auditor for Hermes Agent. Blocks or redacts sensitive PII and secrets in user prompts
+  and tool/terminal outputs using deterministic session-scoped placeholders ([EMAIL_1], [SECRET_1],
+  [CARD_1]) with zero third-party runtime dependencies. Disclosure: runs 100% locally in-process
+  with zero network calls and zero disk writes; hush_audit reads local files only under paths
+  explicitly provided by the user (respecting .gitignore and Hermes file safety checks); alias
+  mappings stay strictly in RAM and auto-wipe on session finalize, reset, delete, or idle timeout;
+  selective alias rehydration (rehydrate_enabled) is opt-in and disabled by default.
+maintainer: branttorious
+tier: community
+category: tools
+version: "0.1.3"
+docs_url: https://github.com/branttorious/hermes-plugin-hush/blob/da78a9a6393dbae15c8117130a2bed18d0626c87/README.md
+image: https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/01-prompt-block.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/02-tool-redaction.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/03-prompt-redact.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/05-exfil-guard.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/06-selective-rehydration.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da78a9a6393dbae15c8117130a2bed18d0626c87/docs/images/07-fail-closed.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - hush_audit
+    - hush_scan_text
+    - hush_session
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - transform_terminal_output
+    - transform_tool_result
+    - on_session_finalize
+    - on_session_reset
+    - on_session_delete
+  provides_middleware:
+    - llm_request
+    - tool_request
+  requires_env: []

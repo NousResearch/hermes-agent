@@ -211,12 +211,15 @@ async def test_send_returns_failure_when_disconnected_or_ws_errors():
 
     cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     adapter = SimplexAdapter(cfg)
-    assert (await adapter.send("contact-42", "hi")).success is False
+    disconnected = await adapter.send("contact-42", "hi")
+    assert disconnected.success is False
+    assert disconnected.retryable is True
 
     adapter._ws = AsyncMock()
     adapter._ws.send.side_effect = OSError("broken pipe")
     result = await adapter.send("contact-42", "hi")
     assert result.success is False
+    assert result.retryable is True
     assert "broken pipe" in (result.error or "")
 
 
@@ -227,37 +230,49 @@ async def test_send_surfaces_chat_cmd_error_and_handles_timeout_or_no_items():
     cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     adapter = SimplexAdapter(cfg)
     adapter._send_reply_timeout = 0.02
-
-    async def reply_with_cmd_error(raw_payload):
-        payload = json.loads(raw_payload)
-        await adapter._handle_event(
-            {
-                "corrId": payload["corrId"],
-                "resp": {
-                    "type": "chatCmdError",
-                    "chatError": {"errorType": {"errorStore": {"type": "largeMsg"}}},
-                },
-            }
-        )
-
     adapter._ws = AsyncMock()
-    adapter._ws.send.side_effect = reply_with_cmd_error
+
+    async def reply_with(resp):
+        async def _cb(raw_payload):
+            payload = json.loads(raw_payload)
+            await adapter._handle_event({"corrId": payload["corrId"], "resp": resp})
+
+        return _cb
+
+    # Real SimpleX ErrorStore shape: chatError.storeError (not errorType.errorStore)
+    adapter._ws.send.side_effect = await reply_with({
+        "type": "chatCmdError",
+        "chatError": {"type": "errorStore", "storeError": {"type": "largeMsg"}},
+    })
     err_result = await adapter.send("contact-42", "oversized")
     assert err_result.success is False
+    assert err_result.retryable is False
     assert "errorStore.largeMsg" in (err_result.error or "")
+
+    # Real SimpleX ErrorAgent shape
+    adapter._ws.send.side_effect = await reply_with({
+        "type": "chatCmdError",
+        "chatError": {"type": "errorAgent", "agentError": {"type": "CMD"}},
+    })
+    agent_err = await adapter.send("contact-42", "agent fail")
+    assert agent_err.success is False
+    assert "errorAgent.CMD" in (agent_err.error or "")
+
+    # Real SimpleX Error (ChatErrorType) shape
+    adapter._ws.send.side_effect = await reply_with({
+        "type": "chatCmdError",
+        "chatError": {"type": "error", "errorType": {"type": "fileNotApproved", "fileId": 22}},
+    })
+    type_err = await adapter.send("contact-42", "file fail")
+    assert type_err.success is False
+    assert "fileNotApproved" in (type_err.error or "")
 
     adapter._ws.send.side_effect = None
     timeout_result = await adapter.send("contact-42", "no reply")
     assert timeout_result.success is True
     assert timeout_result.message_id is None
 
-    async def reply_without_items(raw_payload):
-        payload = json.loads(raw_payload)
-        await adapter._handle_event(
-            {"corrId": payload["corrId"], "resp": {"type": "ok"}}
-        )
-
-    adapter._ws.send.side_effect = reply_without_items
+    adapter._ws.send.side_effect = await reply_with({"type": "ok"})
     no_items_result = await adapter.send("contact-42", "ok reply")
     assert no_items_result.success is True
     assert no_items_result.message_id is None
@@ -269,6 +284,11 @@ async def test_send_items_returns_item_id_and_surfaces_chat_cmd_error():
 
     cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     adapter = SimplexAdapter(cfg)
+
+    disconnected = await adapter._send_items("contact-42", [{"msgContent": {"type": "text", "text": "x"}}], "err")
+    assert disconnected.success is False
+    assert disconnected.retryable is True
+
     adapter._ws = AsyncMock()
 
     async def reply_with_id(raw_payload):
@@ -301,6 +321,46 @@ async def test_send_items_returns_item_id_and_surfaces_chat_cmd_error():
     bad = await adapter._send_items("contact-42", [{"msgContent": {"type": "text", "text": "x"}}], "err")
     assert bad.success is False
     assert "noChat" in (bad.error or "")
+
+
+@pytest.mark.asyncio
+async def test_send_text_and_media_returns_last_message_id_and_cancellation_cleans_pending():
+    import asyncio
+    from unittest.mock import patch
+    from gateway.config import PlatformConfig
+    from gateway.platforms.base import SendResult
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    adapter._ws = AsyncMock()
+
+    async def reply_with_text_id(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {
+                    "type": "newChatItems",
+                    "chatItems": [{"chatItem": {"meta": {"itemId": 100}}}],
+                },
+            }
+        )
+
+    adapter._ws.send.side_effect = reply_with_text_id
+    with patch.object(adapter, "send_document", return_value=SendResult(success=True, message_id="200")):
+        res = await adapter.send("contact-42", "hello MEDIA:/tmp/doc.pdf")
+    assert res.success is True
+    assert res.message_id == "200"
+
+    # Cancelling an in-flight command must still pop its pending_responses entry.
+    adapter._ws.send.side_effect = None
+    task = asyncio.create_task(adapter._send_command_checked("/contacts", timeout=5.0))
+    await asyncio.sleep(0)
+    assert len(adapter._pending_responses) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert adapter._pending_responses == {}
 
 
 @pytest.mark.parametrize(("mode", "color"), [

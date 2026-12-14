@@ -86,17 +86,17 @@ def _chat_cmd_error(resp: Optional[dict]) -> Optional[str]:
     if body.get("type") != "chatCmdError":
         return None
     chat_err = body.get("chatError")
-    if isinstance(chat_err, dict):
-        err_type = chat_err.get("errorType")
-        if isinstance(err_type, dict):
-            store_err = err_type.get("errorStore")
-            if isinstance(store_err, dict) and store_err.get("type"):
-                return f"errorStore.{store_err['type']}"
-            if err_type.get("type"):
-                return str(err_type["type"])
-        if chat_err.get("type"):
-            return str(chat_err["type"])
-    return "chatCmdError"
+    if not isinstance(chat_err, dict):
+        return "chatCmdError"
+    for field, prefix in (
+        ("storeError", "errorStore."),
+        ("agentError", "errorAgent."),
+        ("errorType", ""),
+    ):
+        detail = chat_err.get(field)
+        if isinstance(detail, dict) and detail.get("type"):
+            return f"{prefix}{detail['type']}"
+    return str(chat_err["type"]) if chat_err.get("type") else "chatCmdError"
 
 
 def _parse_comma_list(value: str) -> list[str]:
@@ -721,21 +721,23 @@ class SimplexAdapter(BasePlatformAdapter):
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self._pending_responses[corr_id] = fut
         try:
-            await ws.send(json.dumps({"corrId": corr_id, "cmd": command}))
-        except Exception as e:
+            try:
+                await ws.send(json.dumps({"corrId": corr_id, "cmd": command}))
+            except Exception as e:
+                logger.warning("SimpleX: WS send error: %s", e, exc_info=True)
+                return None, f"SimpleX: WS send error: {e}"
+            try:
+                return await asyncio.wait_for(fut, timeout=timeout), None
+            except TimeoutError:
+                logger.warning("SimpleX: command timed out: %s", command[:50])
+                return None, None
+            except Exception as e:
+                logger.warning(
+                    "SimpleX: command failed: %s: %s", command[:50], e, exc_info=True
+                )
+                return None, f"SimpleX: command failed: {e}"
+        finally:
             self._pending_responses.pop(corr_id, None)
-            logger.warning("SimpleX: WS send error: %s", e)
-            return None, f"SimpleX: WS send error: {e}"
-        try:
-            return await asyncio.wait_for(fut, timeout=timeout), None
-        except TimeoutError:
-            logger.warning("SimpleX: command timed out: %s", command[:50])
-            self._pending_responses.pop(corr_id, None)
-            return None, None
-        except Exception as e:
-            logger.warning("SimpleX: command failed: %s — %s", command[:50], e)
-            self._pending_responses.pop(corr_id, None)
-            return None, f"SimpleX: command failed: {e}"
 
     async def _send_command(self, command: str, timeout: float = 30.0) -> Optional[dict]:
         resp, _ = await self._send_command_checked(command, timeout=timeout)
@@ -748,7 +750,9 @@ class SimplexAdapter(BasePlatformAdapter):
 
     async def _send_items(self, chat_id: str, items: list, error: str) -> SendResult:
         """Send a structured ``/_send`` payload and await the reply."""
-        result = await self._send_command(_send_cmd(chat_id, items))
+        result, transport_err = await self._send_command_checked(_send_cmd(chat_id, items))
+        if transport_err is not None:
+            return SendResult(success=False, error=transport_err, retryable=True)
         if result is None:
             return SendResult(success=False, error=error)
         if err_text := _chat_cmd_error(result):
@@ -771,7 +775,7 @@ class SimplexAdapter(BasePlatformAdapter):
                 cmd_str, timeout=self._send_reply_timeout
             )
             if transport_err is not None:
-                return SendResult(success=False, error=transport_err)
+                return SendResult(success=False, error=transport_err, retryable=True)
             if result is not None:
                 if err_text := _chat_cmd_error(result):
                     return SendResult(success=False, error=f"SimpleX: {err_text}")
@@ -783,7 +787,7 @@ class SimplexAdapter(BasePlatformAdapter):
                 media_result = await self.send_document(chat_id, path)
             if not media_result.success:
                 return media_result
-            if media_result.message_id and not last_message_id:
+            if media_result.message_id:
                 last_message_id = media_result.message_id
         return SendResult(success=True, message_id=last_message_id)
 

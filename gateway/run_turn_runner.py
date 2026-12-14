@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.media_input import voice_note_turn
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from gateway.config import Platform
@@ -1158,7 +1159,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
         from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
-        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
+        media = consume_native_media(self._runner, ctx.session_key or "")
+        self._voice_note = media.pop("voice", None)
+        if media:
             return native_media_run_content(self, ctx.message, native_imgs, media)
         if not native_imgs:
             return ctx.message
@@ -1232,7 +1235,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             captured = execution_result.get()
             before = (getattr(agent, 'session_prompt_tokens', 0) or 0,
                       getattr(agent, 'session_completion_tokens', 0) or 0)
-            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
+            with (notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""),
+                  voice_note_turn(agent, getattr(self, "_voice_note", None))):
                 from gateway.response_filters import silence_allowed
                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
                 # marker that follows a written reply on that reply, before transform/persistence.

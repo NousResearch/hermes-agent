@@ -1621,7 +1621,12 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     generic loop retries the same user turn."""
     # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
     # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    from agent.media_input import VoiceNote
     user_input = s.user_message
+    note = getattr(agent, "_voice_note", None)
+    if isinstance(note, VoiceNote):
+        user_input = note.for_request(agent, [{"role": "user", "content": user_input}])[0]["content"]
+        note.remember_fallback(agent, s.messages)
     if isinstance(user_input, str) and s._spoken_reply_note:
         user_input = f"{user_input}\n\n{s._spoken_reply_note}"
     codex_result = agent._run_codex_app_server_turn(

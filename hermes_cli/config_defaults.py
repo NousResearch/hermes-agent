@@ -257,7 +257,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # native when the model takes it (supports_vision/supports_audio or its catalog; an explicit
         # auxiliary.vision backend keeps images on text), else text; "native" = always attach;
         # "text" = images pre-analyzed by vision_analyze, audio/video left as a path note for a tool.
-        # Voice notes keep going through STT; vision_analyze stays a tool regardless.
+        "native_voice_notes": False,  # Send voice notes instead of STT only on confirmed audio routes.
         "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort

@@ -162,3 +162,20 @@ def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
                                 _should_review_memory=False, turn_id=1)
         conversation_loop._codex_app_server_turn(agent, state)
     assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]
+
+def test_voice_note_rechecked_after_switch_to_app_server():
+    from agent.conversation_loop import _codex_app_server_turn
+    from agent.media_input import VOICE_NOTE_MARKER, VoiceNote, voice_note_turn
+
+    sent = []
+    def run(**kw):
+        sent.append(kw["user_message"])
+        return {"completed": True, "final_response": "ok"}
+
+    agent = SimpleNamespace(_run_codex_app_server_turn=run, api_mode="codex_app_server")
+    marker = VOICE_NOTE_MARKER
+    state = SimpleNamespace(user_message=marker, original_user_message=marker, _spoken_reply_note="",
+                            messages=[], effective_task_id="voice", _should_review_memory=False, turn_id=1)
+    with voice_note_turn(agent, VoiceNote([], lambda: "spoken request")):
+        _codex_app_server_turn(agent, state)
+    assert sent == ["spoken request"]

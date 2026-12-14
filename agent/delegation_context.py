@@ -33,9 +33,9 @@ def delegated_child_context(session_id: str | None = None) -> Iterator[None]:
     entered without an id must restore the parent's session ContextVar (child
     construction calls ``set_current_session_id``). The outermost entry also records the
     session that started the delegation tree (``initiating_session_id``)."""
-    from gateway.session_context import get_session_env, scoped_current_session_id  # lazy: it calls is_delegated_child_context()
+    from gateway.session_context import bound_session_env, scoped_current_session_id  # lazy: it calls is_delegated_child_context()
 
-    root = _DELEGATION_ROOT_SESSION.get() or get_session_env("HERMES_SESSION_ID", "")
+    root = _DELEGATION_ROOT_SESSION.get() or bound_session_env("HERMES_SESSION_ID")
     token = _DELEGATED_CHILD_CONTEXT.set(True)
     root_token = _DELEGATION_ROOT_SESSION.set(root)
     try:
@@ -49,10 +49,11 @@ def delegated_child_context(session_id: str | None = None) -> Iterator[None]:
 def initiating_session_id() -> str:
     """The session whose turn started the work running here: the delegation tree's top-level
     session inside a ``delegate_task`` child at any depth, else the current session. Attribution
-    only (one budget or usage total per tree); ``""`` outside any session."""
-    from gateway.session_context import get_session_env
+    only (one budget or usage total per tree); ``""`` when this context bound no session (never
+    the process-wide id another session left behind)."""
+    from gateway.session_context import bound_session_env
 
-    return _DELEGATION_ROOT_SESSION.get() or get_session_env("HERMES_SESSION_ID", "")
+    return _DELEGATION_ROOT_SESSION.get() or bound_session_env("HERMES_SESSION_ID")
 
 
 def is_delegated_child_context() -> bool:

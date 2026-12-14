@@ -22,3 +22,20 @@ def test_every_depth_of_a_delegation_tree_reports_its_top_level_session():
         # A second top-level session in the same process is never charged to the first tree.
         with scoped_current_session_id("other"), delegated_child_context("other-child"):
             assert initiating_session_id() == "other"
+
+
+def test_a_context_with_no_bound_session_never_borrows_the_process_session_id(monkeypatch):
+    """Outside a turn (a gateway hook before dispatch) the process-wide id is another chat's."""
+    import contextvars
+
+    from agent.delegation_context import delegated_child_context
+    from hermes_cli.plugin_session import initiating_session_id
+
+    monkeypatch.setenv("HERMES_SESSION_ID", "stale-other-chat")
+
+    def unbound():
+        outside = initiating_session_id()
+        with delegated_child_context("orphan-child"):
+            return outside, initiating_session_id()
+
+    assert contextvars.Context().run(unbound) == ("", "orphan-child")

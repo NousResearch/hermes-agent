@@ -111,6 +111,20 @@ def test_multipart_answer_puts_each_part_then_completes_with_their_etags(net, pn
     assert json.loads(done.content) == {"parts": [{"partNumber": n, "etag": f'"etag-{n}"'} for n in range(1, count + 1)]}
 
 
+@pytest.mark.parametrize("multipart", [
+    "yes",  # not an object: must not fall back to a single PUT
+    {"part_size_bytes": 40, "part_urls": ["https://v3b.fal.media/p/1"], "complete_url": "https://v3b.fal.media/c"},  # too few parts
+    {"part_size_bytes": 40, "part_urls": [], "complete_url": "https://v3b.fal.media/c"},
+    {"part_size_bytes": 0, "part_urls": ["https://v3b.fal.media/p/1"], "complete_url": "https://v3b.fal.media/c"},
+])
+def test_malformed_multipart_answer_is_refused_before_any_put(net, png, multipart):
+    fake = net({("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x",
+                                                           "multipart": multipart})})
+    with pytest.raises(ValueError, match="multipart upload answer|upload answer was malformed"):
+        prepare_fal_image_inputs([str(png)], managed_token="t")
+    assert [r.method for r in fake.requests] == ["POST"]
+
+
 def test_gateway_refusal_surfaces_its_message_and_nothing_is_put(net, png):
     fake = net({("POST", ROUTE): httpx.Response(403, json={"error": {
         "code": "FREE_CREDITS_TOOL_NOT_COVERED",

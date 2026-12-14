@@ -2699,7 +2699,7 @@ export const jaOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live: Nous か ChatGPT にサインインするか、OpenAI API キーを追加してください',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
     voiceEngineNotInNous: 'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
-    voiceAccessDescription: 'ライブ音声はサブスクリプションのサインインかご自身の API キーで動作します。両方ある場合はサブスクリプションを先に使い、プランの音声枠を使い切ると API キーに切り替わります。',
+    voiceAccessDescription: 'ライブ音声は Nous アカウント（GPT-Live）、サブスクリプションのサインイン、またはご自身の API キーで動作します。Nous にサインイン済みなら GPT-Live は Nous を先に使い、そうでなければサブスクリプションを先に使い、プランの音声枠を使い切ると API キーが引き継ぎます。',
     voiceAccessUse: engine => `${engine} の接続方法`,
     voiceAccessAuto: 'サブスクリプション優先、次に API キー',
     voiceAccessAutoNous: 'Nous 優先、次にサブスクリプション、次に API キー',

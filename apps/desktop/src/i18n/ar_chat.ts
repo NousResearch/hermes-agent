@@ -38,7 +38,7 @@ export const arChat = {
     voiceEngineLiveNeedsKey: 'GPT-Live: سجّل الدخول إلى Nous أو ChatGPT، أو أضف مفتاح OpenAI API',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: أضف مفتاح Gemini API',
     voiceEngineNotInNous: 'يعمل GPT-Live عبر حسابك في Nous (وصول مدفوع) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI؛ وتعمل الأصوات المباشرة الأخرى عبر حسابك الخاص في xAI أو Google أو ElevenLabs. يعمل تحويل الكلام إلى نص + صوت Hermes مع Nous.',
-    voiceAccessDescription: 'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو عبر مفتاح API الخاص بك. عند توفر الاثنين يُستخدم الاشتراك أولاً، ثم يتولى مفتاح API عندما تنفد حصة الصوت في الخطة.',
+    voiceAccessDescription: 'تعمل الأصوات المباشرة عبر حسابك في Nous (GPT-Live) أو تسجيل الدخول إلى اشتراكك أو مفتاح API الخاص بك. عند تسجيل الدخول إلى Nous يستخدمه GPT-Live أولاً؛ وإلا يُستخدم الاشتراك أولاً ثم يتولى مفتاح API عند نفاد حصة الصوت في الخطة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,
     voiceAccessAuto: 'الاشتراك أولاً، ثم مفتاح API',
     voiceAccessAutoNous: 'Nous أولاً، ثم الاشتراك، ثم مفتاح API',

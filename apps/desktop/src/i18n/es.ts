@@ -4100,7 +4100,7 @@ export const esOverrides = {
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: añade una clave API de Gemini',
     voiceEngineNotInNous: 'GPT-Live usa tu cuenta de Nous (acceso de pago), tu sesión de ChatGPT o una clave de OpenAI; las demás voces en vivo usan tu propia cuenta de xAI, Google o ElevenLabs. La transcripción + la voz de Hermes funcionan con Nous.',
-    voiceAccessDescription: 'Las voces en vivo usan tu suscripción o tu propia clave API. Con ambas, primero va la suscripción y la clave API toma el relevo cuando se agota el cupo de voz del plan.',
+    voiceAccessDescription: 'Las voces en vivo usan tu cuenta de Nous (GPT-Live), tu suscripción o tu propia clave API. Con sesión en Nous, GPT-Live la usa primero; si no, primero va la suscripción y la clave API toma el relevo cuando se agota el cupo de voz del plan.',
     voiceAccessUse: engine => `${engine} usa`,
     voiceAccessAuto: 'Primero suscripción, luego clave API',
     voiceAccessAutoNous: 'Primero Nous, luego suscripción, luego clave API',

@@ -5417,10 +5417,15 @@ export interface CronCancelResult {
 export interface InboxListParams {
   profile?: string | null
   limit?: number
+  before?: string | null
+  filter?: 'all' | 'unread' | 'needs_review'
 }
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  needs_review_count: number
+  retained_count: number
+  next_cursor: string | null
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5431,6 +5436,10 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  archived: boolean
+  reviewed: boolean
+  review_revision: number
+  needs_review: boolean
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -5440,6 +5449,18 @@ export interface InboxReadParams {
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+}
+export interface InboxReviewParams {
+  profile?: string | null
+  session_id: string
+  reviewed: boolean
+  revision: number
+}
+export interface InboxReviewResult {
+  session_id: string
+  reviewed: boolean
+  revision: number
+  applied: boolean
 }
 export interface KanbanRunParams {
   board: string
@@ -7738,10 +7759,12 @@ export interface CanonicalRpcMethods {
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
-  /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
+  /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first, one page at a time (before = the previous page's next_cursor). */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
+  /** Mark a finished Inbox item Reviewed, or reopen it as Needs review; separate from read. */
+  'inbox.review': { params: InboxReviewParams; result: InboxReviewResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
@@ -7832,6 +7855,7 @@ export const CANONICAL_RPC_METHODS = [
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
+  'inbox.review',
   'kanban.run',
   'profiles.list',
   'prompt.cancel',

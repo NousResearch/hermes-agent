@@ -732,7 +732,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_id
 -- predicate: the planner walks only the keyed rows instead of scanning sessions, and a compressed root
 -- (end_reason='compression') drops out here as well as in the query. The predicate expression must
 -- stay byte-identical to _sql_json_extract('model_config', '$.cron_inbox') in
--- recent_model_config_key_ids, or SQLite cannot use the index. model_config and end_reason are
+-- recent_model_config_key_rows, or SQLite cannot use the index. model_config and end_reason are
 -- reconciled onto legacy DBs, so this index lives here rather than in SCHEMA_SQL.
 CREATE INDEX IF NOT EXISTS idx_sessions_model_config_key_live
     ON sessions(started_at DESC)

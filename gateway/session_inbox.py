@@ -1,8 +1,19 @@
 """The Inbox (``cron/inbox.py``) on the canonical gateway: list, mark-read, and continuing an item.
 
-``inbox.list`` / ``inbox.read`` read and write the owning profile's store only, like every session
-method; read state is the session's own ``last_read_at`` watermark, so a second client (the mobile app)
-sees the same unread items.
+``inbox.list`` / ``inbox.read`` / ``inbox.review`` read and write the owning profile's store only, like
+every session method; read state is the session's own ``last_read_at`` watermark, so a second client (the
+mobile app) sees the same unread items.
+
+Reviewing is a decision separate from reading: opening a result marks it read, while ``Reviewed`` /
+``Reopen`` set ``REVIEW`` (``{reviewed, revision, at}``) beside the marker. Each write names the revision
+it was decided on, so a duplicate tap or a stale client's reopen is reported (``applied: false``) instead
+of undoing a newer decision, and a result filed again keeps its decision (the marker is rewritten, the
+review key is not).
+
+The listing reads every kept result (``RETAINED_MAX``) in ONE indexed query, so the unread and
+needs-review counts cover all of them, not a newest window, and an old unread result is reached by the
+``unread`` filter or by walking ``before`` cursors (``started_at`` + run id, a total order: a result
+filed mid-walk lands above the cursor and never repeats a row).
 
 Continuing: a message typed into a FINISHED inbox run is no longer refused ``cron_session_read_only``.
 On that first continuation the run's frozen cron policy is re-resolved ONCE as a fresh interactive
@@ -19,6 +30,8 @@ toolset and hint by adding its label here and in ``gateway.session_policy.SURFAC
 """
 import asyncio
 import json
+import threading
+import time
 from dataclasses import asdict, replace
 from functools import partial
 
@@ -31,12 +44,21 @@ from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 # Creation labels whose clients may continue an inbox item (``SURFACES`` key -> continues).
 CONTINUE_SOURCES = frozenset({'gui'})
 LIST_LIMIT, LIST_MAX = 50, 200
+# The kept results a listing reads and counts: one indexed walk over the marked rows, newest first.
+RETAINED_MAX = 2000
 # Stamped once an item was continued: its open row is then a chat, not a run still executing.
 CONTINUED = 'cron_inbox_continued'
+# The review decision beside the marker: ``{reviewed, revision, at}``.
+REVIEW = 'cron_inbox_review'
+FILTERS = {'all': lambda item: True, 'unread': lambda item: item['unread'],
+           'needs_review': lambda item: item['needs_review']}
+# One gateway owns a home (multiplex-only), so a process lock makes a review's read-check-write atomic.
+_REVIEW_LOCK = threading.Lock()
 
 
 def handlers(connection):
-    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection)}
+    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection),
+            'inbox.review': partial(review, connection)}
 
 
 def continuing_surface(actor, transport):
@@ -57,32 +79,64 @@ def continuing_surface(actor, transport):
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 
-def _item(store, session_id):
-    record = store.sessions.get(session_id)
-    if record is None or not isinstance(marker := (record.model_config or {}).get(INBOX_MARKER), dict):
+def _row_item(row):
+    """The Inbox item of a kept marked row (``KeyedSessionRow``), or None when the marker is malformed."""
+    config = row.model_config or {}
+    if not isinstance(marker := config.get(INBOX_MARKER), dict):
         return None
-    summary = store.sessions.summary(session_id, compact_rows=True)
     # Unread means a result not yet seen. A continued item is the user's own chat now: its turns move
     # the watermark's activity past the read time, which must not re-badge the Inbox; only an explicit
     # mark-unread (``set_read(False)`` writes the 0 watermark) does.
-    continued = bool((record.model_config or {}).get(CONTINUED))
-    unread = record.last_read_at == 0 if continued else bool(summary is not None and summary.unread)
-    return {'session_id': str(session_id), 'job_id': str(marker.get('job_id') or ''),
+    continued = bool(config.get(CONTINUED))
+    if continued:
+        unread = row.last_read_at == 0
+    else:
+        unread = row.last_read_at is not None and row.last_active > row.last_read_at
+    decision = config.get(REVIEW) if isinstance(config.get(REVIEW), dict) else {}
+    running = row.ended_at is None and not continued
+    reviewed = bool(decision.get('reviewed'))
+    return {'session_id': str(row.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
-            'unread': unread, 'running': record.ended_at is None and not continued}
+            'unread': unread, 'running': running, 'archived': row.archived, 'reviewed': reviewed,
+            'review_revision': int(decision.get('revision') or 0), 'needs_review': not running and not reviewed}
 
 
-def _list(store, limit):
-    # One bounded query returns the newest LIST_MAX live marked ids (the partial index
-    # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
-    # session, and a compressed root never appears: its continuation child carries the marker). Reading
-    # an item costs two more queries, so only the newest LIST_MAX are read; the unread badge counts that
-    # window. The page is its newest *limit* by delivery time.
-    ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
-    items = [item for sid in ids if (item := _item(store, sid)) is not None]
-    items.sort(key=lambda item: item['delivered_at'], reverse=True)
-    return {'items': items[:limit], 'unread_count': sum(item['unread'] for item in items)}
+def _cursor(row):
+    return f'{row.started_at!r}:{row.session_id}'
+
+
+def _parse_cursor(cursor):
+    started, sep, session_id = str(cursor).partition(':')
+    try:
+        if not sep or not session_id:
+            raise ValueError(cursor)
+        return float(started), session_id
+    except ValueError:
+        raise AuthorityRefusal('invalid_params', field='before', detail='not a cursor from inbox.list') from None
+
+
+def _kept(store):
+    rows = store.sessions.recent_model_config_key_rows(INBOX_MARKER, RETAINED_MAX)
+    return [(row, item) for row in rows if (item := _row_item(row)) is not None]
+
+
+def _item(store, session_id):
+    return next((item for _row, item in _kept(store) if item['session_id'] == str(session_id)), None)
+
+
+def _list(store, limit, before=None, wanted='all'):
+    """A page of kept results newest first, after *before*, matching *wanted*, and counts over them all."""
+    kept = _kept(store)
+    after = _parse_cursor(before) if before is not None else None
+    matching = [(row, item) for row, item in kept if FILTERS[wanted](item)
+                and (after is None or (row.started_at, str(row.session_id)) < after)]
+    page = matching[:limit]
+    return {'items': [item for _row, item in page],
+            'unread_count': sum(item['unread'] for _row, item in kept),
+            'needs_review_count': sum(item['needs_review'] for _row, item in kept),
+            'retained_count': len(kept),
+            'next_cursor': _cursor(page[-1][0]) if len(matching) > limit else None}
 
 
 async def list_items(connection, ref, params):
@@ -91,7 +145,10 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    wanted, before = params.get('filter') or 'all', params.get('before')
+    if wanted not in FILTERS:
+        raise AuthorityRefusal('invalid_params', field='filter', detail=f'one of {", ".join(FILTERS)}')
+    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit, before, wanted)
 
 
 def _mark(store, session_id, read):
@@ -108,6 +165,35 @@ async def mark_read(connection, ref, params):
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
     return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+
+
+def _review(store, session_id, reviewed, revision):
+    with _REVIEW_LOCK:
+        item = _item(store, session_id)
+        if item is None:
+            raise AuthorityRefusal('not_found')
+        if item['running']:
+            raise AuthorityRefusal('session_busy', field='session_id', detail='a running result cannot be reviewed')
+        current = item['review_revision']
+        # A decision made on an older revision, or one that changes nothing, is reported, never applied:
+        # a duplicate Reviewed or a stale client's Reopen cannot undo a newer decision.
+        if revision != current or reviewed == item['reviewed']:
+            return {'session_id': session_id, 'reviewed': item['reviewed'], 'revision': current, 'applied': False}
+        store.sessions.patch_model_config_at_tip(
+            session_id, {REVIEW: {'reviewed': reviewed, 'revision': current + 1, 'at': time.time()}})
+        return {'session_id': session_id, 'reviewed': reviewed, 'revision': current + 1, 'applied': True}
+
+
+async def review(connection, ref, params):
+    """Mark a finished result Reviewed (or reopen it as Needs review), decided on *revision*."""
+    if 'session:control' not in connection.actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    reviewed, revision = params.get('reviewed'), params.get('revision')
+    if not isinstance(params.get('session_id'), str) or type(reviewed) is not bool \
+            or type(revision) is not int or revision < 0:
+        raise AuthorityRefusal('invalid_params')
+    return await asyncio.to_thread(_review, authority_persistence(connection.authority),
+                                   params['session_id'], reviewed, revision)
 
 
 def _continuable(store, session_id):

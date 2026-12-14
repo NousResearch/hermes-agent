@@ -41,20 +41,29 @@ def session_ids_with_model_config_key(db, key: str) -> list[str]:
     return [row["id"] for row in rows]
 
 
-def recent_model_config_key_ids(db, key: str, limit: int) -> list[str]:
-    """The newest *limit* LIVE sessions whose model_config carries ``key``.
+def recent_model_config_key_rows(db, key: str, limit: int) -> list[dict[str, Any]]:
+    """The newest *limit* LIVE sessions whose model_config carries ``key``, with what a marker-backed
+    listing reads of each (start, end, activity, read watermark, archived, model_config).
 
     "Live" excludes a compressed root: its continuation child holds the conversation and the rotation
     copies the key forward, so the root would otherwise be listed as a second, stale copy of the same
-    item. The bounded form exists because a listing keyed on a JSON marker grows with history: the
-    partial index ``idx_sessions_model_config_key_live`` makes this a walk over the keyed rows only,
-    and ``LIMIT`` keeps the transfer to one page.
+    item. The partial index ``idx_sessions_model_config_key_live`` makes this a walk over the keyed
+    rows only, and the row fields make it the listing's ONE read (no per-row follow-ups). Ties on
+    ``started_at`` order by id so a cursor over the result is total.
     """
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+    from persistence.sqlite.conversation._store.sql_common import _sql_session_last_active
     if limit <= 0:
         return []
     with db._read_ctx() as conn:
         rows = conn.execute(
-            f"SELECT id FROM sessions WHERE {_sql_json_extract('model_config', '$.' + key)} IS NOT NULL "
+            f"SELECT id, started_at, ended_at, last_read_at, archived, model_config, "
+            f"{_sql_session_last_active('sessions')} AS last_active FROM sessions "
+            f"WHERE {_sql_json_extract('model_config', '$.' + key)} IS NOT NULL "
             "AND COALESCE(end_reason, '') != 'compression' "
-            "ORDER BY started_at DESC LIMIT ?", (int(limit),)).fetchall()
-    return [row["id"] for row in rows]
+            "ORDER BY started_at DESC, id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [{'session_id': row['id'], 'started_at': float(row['started_at'] or 0),
+             'ended_at': row['ended_at'], 'last_read_at': row['last_read_at'],
+             'last_active': float(row['last_active'] or row['started_at'] or 0),
+             'archived': bool(row['archived']), 'model_config': _parse_model_config(row['model_config'])}
+            for row in rows]

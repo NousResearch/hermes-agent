@@ -52,6 +52,7 @@ __all__ = [
     "CronRunIdentity",
     "DeclaredScopeIdentity",
     "DeleteManyOutcome",
+    "KeyedSessionRow",
     "LiveListingFacts",
     "LiveListingRow",
     "NewSession",
@@ -624,6 +625,21 @@ class SessionRecencyEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class KeyedSessionRow:
+    """A live session carrying a ``model_config`` key, with what a marker-backed listing reads of it:
+    ``last_active`` is the session list's recency (activity or newest message, else ``started_at``) and
+    ``last_read_at`` the read watermark (``None`` = never tracked = read, ``0`` = unread)."""
+
+    session_id: SessionId
+    started_at: float
+    ended_at: Optional[float]
+    last_active: float
+    last_read_at: Optional[float]
+    archived: bool
+    model_config: Mapping[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
 class CronRunEntry:
     """One run session of a cron job with its job and execution (``None`` for a pre-unified run). ``as_cron_row()`` emits the job-runs row dict: the row's cells, ``cron_execution_id``, ``last_active``, the config markers, ``preview`` and ``cron_job_id``."""
 
@@ -1180,12 +1196,13 @@ class SessionRepository(Protocol):
         """Ids whose ``model_config`` carries ``key``, newest ``started_at`` first."""
         ...
 
-    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
-        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first.
+    def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
+        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest ``started_at``
+        first, ties by id descending (a total order a cursor can walk).
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
-        key forward), so a listing built on this cannot return the same item twice. The bounded form
-        keeps a marker-backed listing from growing with history.
+        key forward), so a listing built on this cannot return the same item twice. Each row carries what
+        the listing needs, so it costs one read however many rows it shows.
         """
         ...
 

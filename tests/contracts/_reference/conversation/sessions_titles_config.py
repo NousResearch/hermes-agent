@@ -17,6 +17,7 @@ from persistence.conversation.sessions import (
     YOLO_KEY,
     ArchiveChange,
     CanonicalTitleLocked,
+    KeyedSessionRow,
     ONBOARDING_RUN_KEY,
     OnboardingAdvance,
     ReplaceSessionConfig,
@@ -314,7 +315,7 @@ class SessionTitlesConfigMixin:
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows)
 
-    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
+    def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
         scope = self._backend.scope
         if limit <= 0:
             return ()
@@ -322,7 +323,11 @@ class SessionTitlesConfigMixin:
                 if row["model_config"].get(key) is not None
                 and (row.get("end_reason") or "") != "compression"]
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
-        return tuple(SessionId(row["session_id"]) for row in rows[:limit])
+        return tuple(KeyedSessionRow(
+            session_id=SessionId(row["session_id"]), started_at=float(row["started_at"] or 0),
+            ended_at=row.get("ended_at"), last_active=float(self._last_active(scope, row) or row["started_at"] or 0),
+            last_read_at=row.get("last_read_at"), archived=bool(row.get("archived")),
+            model_config=copy.deepcopy(row["model_config"])) for row in rows[:limit])
 
     def update_model(
         self,

@@ -1,5 +1,6 @@
 """The Inbox: a finished cron run filed by ``deliver=inbox`` is listed, marked read, and continued once
 as the continuing client's own interactive chat (gateway/session_inbox.py, cron/inbox.py)."""
+import itertools
 import json
 from dataclasses import asdict, replace
 from types import SimpleNamespace
@@ -16,23 +17,29 @@ def _connection(owner, *, desktop_local=True, capabilities=('session:read', 'ses
     return SimpleNamespace(authority=owner, actor=actor, transport=SimpleNamespace(desktop_local=desktop_local))
 
 
-def _filed_run(owner, tmp_path, *, ended=True):
-    """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed."""
+_FIRES = itertools.count()
+
+
+def _filed_run(owner, tmp_path, *, ended=True, fire='fire-1'):
+    """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed; each run
+    starts a second after the previous one, as successive fires do."""
     from cron.inbox import INBOX_MARKER
     from gateway.session_local import commit_local_session
     from gateway.session_policy import build_policy
     from persistence.authority.bindings import local_session_id
-    sid = local_session_id(owner.profile_id, 'cron-owner', 'cron:job-1:fire-1')
-    policy = build_policy({'source': 'cli', 'request_id': 'cron:job-1:fire-1', 'toolsets': [], 'cwd': str(tmp_path)},
+    request_id = f'cron:job-1:{fire}'
+    sid = local_session_id(owner.profile_id, 'cron-owner', request_id)
+    policy = build_policy({'source': 'cli', 'request_id': request_id, 'toolsets': [], 'cwd': str(tmp_path)},
                           {})
     policy = replace(policy, source='cron', platform='cron', request_json=json.dumps(
-        {'cron_job': {'id': 'job-1'}, 'extra_prompt': None, 'request_id': 'cron:job-1:fire-1'}))
+        {'cron_job': {'id': 'job-1'}, 'extra_prompt': None, 'request_id': request_id}))
     route = f'agent:main:local:dm:{sid}'
     origin = {'platform': 'local', 'chat_id': sid, 'user_id': 'cron-owner', 'chat_type': 'dm', 'profile': None}
-    entry = {'session_key': route, 'session_id': sid, 'created_at': '2026-01-01T00:00:00',
+    minute, second = divmod(next(_FIRES), 60)
+    entry = {'session_key': route, 'session_id': sid, 'created_at': f'2026-01-01T00:{minute:02d}:{second:02d}',
              'updated_at': '2026-01-01T00:00:00', 'origin': origin, 'platform': 'local'}
     commit_local_session(owner.persistence, epoch=owner.epoch, receipt={
-        'profile_id': owner.profile_id, 'principal_id': 'cron-owner', 'request_id': 'cron:job-1:fire-1',
+        'profile_id': owner.profile_id, 'principal_id': 'cron-owner', 'request_id': request_id,
         'session_id': sid, 'route': route, 'entry': entry, 'policy': asdict(policy)})
     owner.persistence.sessions.update_system_prompt(sid, 'You are a cron job.\n\nPlatform: cron')
     owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
@@ -52,7 +59,8 @@ async def test_inbox_lists_a_filed_run_unread_and_marks_it_read(owner, tmp_path)
     listed = await list_items(connection, None, {})
     assert listed['unread_count'] == 1
     assert listed['items'] == [{'session_id': sid, 'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
-                                'preview': 'Remember standup', 'unread': True, 'running': False}]
+                                'preview': 'Remember standup', 'unread': True, 'running': False, 'archived': False,
+                                'reviewed': False, 'review_revision': 0, 'needs_review': True}]
 
     assert await mark_read(connection, None, {'session_id': sid}) == {'session_id': sid, 'unread': False}
     assert (await list_items(connection, None, {}))['unread_count'] == 0
@@ -94,18 +102,19 @@ async def test_a_running_item_stays_on_its_cron_policy(owner, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_inbox_list_reads_only_the_newest_window_of_runs(owner, tmp_path, monkeypatch):
-    """The listing cost is bounded: only the newest LIST_MAX marked runs are read, however many exist."""
+async def test_inbox_list_reads_every_kept_result_in_one_query(owner, tmp_path, monkeypatch):
+    """The listing cost is one bounded read however many results are kept: no per-item follow-up reads."""
     from gateway import session_inbox
-    sid = _filed_run(owner, tmp_path)
-    read = []
-    real_item = session_inbox._item
-    monkeypatch.setattr(session_inbox, '_item', lambda store, s: read.append(s) or real_item(store, s))
-    monkeypatch.setattr(session_inbox, 'LIST_MAX', 1)
-    monkeypatch.setattr(owner.persistence.sessions, 'session_ids_with_model_config_key',
-                        lambda key: (sid, 'older-1', 'older-2'))
+    for n in range(3):
+        _filed_run(owner, tmp_path, fire=f'fire-{n}')
+    sessions, reads = owner.persistence.sessions, []
+    real_rows = sessions.recent_model_config_key_rows
+    monkeypatch.setattr(sessions, 'recent_model_config_key_rows', lambda key, limit: reads.append(limit) or real_rows(key, limit))
+    for per_item in ('get', 'summary'):
+        monkeypatch.setattr(sessions, per_item, lambda *a, **k: pytest.fail('per-item read'))
     listed = await session_inbox.list_items(_connection(owner), None, {'limit': 1})
-    assert read == [sid] and [item['session_id'] for item in listed['items']] == [sid]
+    assert reads == [session_inbox.RETAINED_MAX]
+    assert (len(listed['items']), listed['retained_count']) == (1, 3)
 
 
 @pytest.mark.asyncio
@@ -297,3 +306,81 @@ async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, mon
     assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
     assert owner.persistence.sessions.get(child).model_config.get(CONTINUED) is True
     assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config
+
+
+def _ids(listed):
+    return [item['session_id'] for item in listed['items']]
+
+
+@pytest.mark.asyncio
+async def test_an_unread_result_older_than_a_page_stays_counted_and_reachable(owner, tmp_path):
+    """Counts cover every kept result, not a newest window; Unread reaches an old one directly, and a
+    cursor walk is stable while a new result lands mid-walk (no duplicate, nothing skipped)."""
+    from gateway.session_inbox import list_items, mark_read
+    connection = _connection(owner)
+    old = _filed_run(owner, tmp_path, fire='fire-0')
+    for n in range(1, 4):
+        await mark_read(connection, None, {'session_id': _filed_run(owner, tmp_path, fire=f'fire-{n}')})
+    everything = _ids(await list_items(connection, None, {'limit': 200}))
+    assert len(everything) == 4 and old in everything
+
+    first = await list_items(connection, None, {'limit': 1})
+    assert (first['unread_count'], first['retained_count']) == (1, 4)
+    assert _ids(await list_items(connection, None, {'limit': 1, 'filter': 'unread'})) == [old]
+
+    walked, cursor = _ids(first), first['next_cursor']
+    newest = _filed_run(owner, tmp_path, fire='fire-9')
+    while cursor:
+        page = await list_items(connection, None, {'limit': 1, 'before': cursor})
+        walked += _ids(page)
+        cursor = page['next_cursor']
+    assert walked == everything and newest not in walked
+
+
+@pytest.mark.asyncio
+async def test_review_is_its_own_decision_and_a_stale_reopen_cannot_undo_it(owner, tmp_path):
+    """Opening (read) is not reviewing; Reviewed and Reopen are revision-checked so a duplicate or stale
+    write from another client is reported, not applied; a re-filed result keeps its decision."""
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_inbox import list_items, mark_read, review
+    from persistence.core.errors import AuthorityRefusal
+    connection = _connection(owner)
+    sid = _filed_run(owner, tmp_path)
+    await mark_read(connection, None, {'session_id': sid})  # opened on the phone
+    listed = await list_items(connection, None, {})
+    assert listed['items'][0]['reviewed'] is False and listed['needs_review_count'] == 1
+
+    assert await review(connection, None, {'session_id': sid, 'reviewed': True, 'revision': 0}) == {
+        'session_id': sid, 'reviewed': True, 'revision': 1, 'applied': True}
+    for duplicate in (True, False):  # the same tap again, or a reopen from a client that saw revision 0
+        assert await review(connection, None, {'session_id': sid, 'reviewed': duplicate, 'revision': 0}) == {
+            'session_id': sid, 'reviewed': True, 'revision': 1, 'applied': False}
+    listed = await list_items(connection, None, {'filter': 'needs_review'})
+    assert listed['items'] == [] and listed['needs_review_count'] == 0
+
+    owner.persistence.sessions.patch_model_config_at_tip(sid, {INBOX_MARKER: {  # the result filed again
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': 'Remember standup'}})
+    owner.persistence.sessions.set_read(sid, False)
+    assert (await list_items(connection, None, {}))['items'][0]['reviewed'] is True
+
+    assert (await review(connection, None, {'session_id': sid, 'reviewed': False, 'revision': 1}))['applied']
+    assert (await list_items(connection, None, {}))['needs_review_count'] == 1
+
+    running = _filed_run(owner, tmp_path, ended=False, fire='fire-2')
+    with pytest.raises(AuthorityRefusal):
+        await review(connection, None, {'session_id': running, 'reviewed': True, 'revision': 0})
+
+
+@pytest.mark.asyncio
+async def test_an_archived_result_stays_listed_and_restoring_never_double_counts(owner, tmp_path):
+    """Every counted item is a listed, addressable row: archiving keeps an unread result in the Inbox
+    (labelled archived) and restoring it leaves exactly one item and one unread."""
+    from gateway.session_inbox import list_items
+    connection = _connection(owner)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.set_archived(sid, True)
+    listed = await list_items(connection, None, {})
+    assert (_ids(listed), listed['unread_count'], listed['items'][0]['archived']) == ([sid], 1, True)
+    owner.persistence.sessions.set_archived(sid, False)
+    listed = await list_items(connection, None, {})
+    assert (_ids(listed), listed['unread_count'], listed['items'][0]['archived']) == ([sid], 1, False)

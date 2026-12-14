@@ -30,6 +30,7 @@ import { LocalModelsSettings } from './local-models-settings'
 vi.mock('@/hermes', () => ({
   activateLocalModel: vi.fn(),
   deleteLocalModel: vi.fn(),
+  discardLocalDownload: vi.fn(),
   downloadBrowsedModel: vi.fn(),
   downloadLocalModel: vi.fn(),
   ejectLocalModel: vi.fn(),
@@ -432,6 +433,32 @@ describe('LocalModelsSettings', () => {
     const remaining = screen.queryAllByRole('button', { name: /download · 17\.6 GB/i })
     expect(remaining.length).toBe(2)
     expect(remaining.some(b => (b as HTMLButtonElement).disabled)).toBe(true)
+  })
+
+  it('offers an earlier download\'s saved bytes: resume keeps them, start over asks first', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({ ...BASE_STATUS, runtime_installed: true, runtime_backend: 'cuda' })
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [{ ...FITTING_MODEL, saved_bytes: 6.2 * 2 ** 30, saved_label: '6.2 GB' }]
+    })
+    mocked.downloadLocalModel.mockResolvedValue({ job_id: 'resumed' })
+    mocked.discardLocalDownload.mockResolvedValue({ discarded: true })
+    const confirm = vi.spyOn(window, 'confirm')
+    await renderFullPane()
+
+    expect(await screen.findByText('6.2 GB of 17.6 GB already saved from an earlier download')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /download · 17\.6 GB/i })).toBeNull()
+
+    confirm.mockReturnValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }))
+    expect(mocked.discardLocalDownload).not.toHaveBeenCalled()
+
+    confirm.mockReturnValueOnce(true)
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }))
+    await waitFor(() => expect(mocked.discardLocalDownload).toHaveBeenCalledWith(FITTING_MODEL.id, expect.anything()))
+
+    fireEvent.click(screen.getByRole('button', { name: /resume download/i }))
+    await waitFor(() => expect(mocked.downloadLocalModel).toHaveBeenCalledWith(FITTING_MODEL.id, expect.anything()))
+    confirm.mockRestore()
   })
 
   it('surfaces a failed download with the backend message', async () => {

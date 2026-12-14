@@ -73,6 +73,17 @@ export function downloadLocalModel(
   })
 }
 
+// Start a model's download over: drops only the unfinished files an earlier
+// transfer left behind. Finished files and other models stay on disk.
+export function discardLocalDownload(modelId: string, scope?: LocalModelsScope): Promise<{ discarded: boolean }> {
+  return hermesApi<{ discarded: boolean }>({
+    ...(scope ?? profileScoped()),
+    body: { model_id: modelId },
+    method: 'POST',
+    path: '/api/local-models/download/discard'
+  })
+}
+
 export function deleteLocalModel(modelId: string, scope?: LocalModelsScope): Promise<{ ok: boolean }> {
   return hermesApi<{ ok: boolean }>({
     ...(scope ?? profileScoped()),

@@ -37,6 +37,12 @@ export const deLocalModels: TranslationOverride<Translations['settings']['localM
   noRecommendationAction: 'Modelle durchsuchen',
   downloaded: 'Heruntergeladen',
   downloadAction: size => `Download · ${size}`,
+  savedProgress: (saved, total) => `${saved} von ${total} aus einem früheren Download bereits gespeichert`,
+  resumeSavedAction: 'Download fortsetzen',
+  startOverAction: 'Neu beginnen',
+  startOverConfirm: model =>
+    `Den unvollständigen Download von ${model} verwerfen und bei null neu beginnen? Fertige Dateien und andere Modelle bleiben erhalten.`,
+  startOverFailed: model => `Der unvollständige Download von ${model} konnte nicht entfernt werden`,
   downloadProgress: (done, total) => `${done} von ${total} werden heruntergeladen`,
   downloadDoneToast: model => `${model} ist bereit.`,
   installDoneToast: 'Lokale Laufzeit installiert und bereit.',

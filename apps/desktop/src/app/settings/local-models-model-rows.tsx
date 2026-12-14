@@ -2,12 +2,12 @@ import { type ReactElement, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
-import { Check, CheckCircle2, Cpu, Download, Eject, Loader2, Trash2 } from '@/lib/icons'
+import { Check, CheckCircle2, Cpu, Download, Eject, Loader2, RefreshCw, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { runningDownloadFor } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalModelPlacement, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
-import { downloadStatusText, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
+import { downloadStatusText, gbLabel, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
 import {
   activateModel,
   deleteModel,
@@ -15,6 +15,7 @@ import {
   ejectModel,
   isActiveStatus,
   type LocalModelsActionScope,
+  startDownloadOver,
   useLocalModelsActionScope
 } from './local-models-actions'
 import { ListRow, Pill } from './primitives'
@@ -93,6 +94,52 @@ function EjectModelButton({ modelId }: ModelIdProps): ReactElement {
         <Eject />
       </Button>
     </Tip>
+  )
+}
+
+interface SavedDownloadActionsProps {
+  model: LocalCatalogModel
+  disabled: boolean
+}
+
+// After a restart no job remembers an unfinished download, so the row offers
+// what the saved bytes allow: carry on from them, or drop only this model's
+// unfinished files and start again.
+function SavedDownloadActions({ model, disabled }: SavedDownloadActionsProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const [clearing, setClearing] = useState<boolean>(false)
+
+  async function handleStartOver(): Promise<void> {
+    if (!window.confirm(scope.copy.startOverConfirm(model.display_name))) {
+      return
+    }
+
+    setClearing(true)
+
+    try {
+      await startDownloadOver(scope, model)
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-end gap-2">
+      <Button disabled={disabled || clearing} onClick={() => void handleStartOver()} size="sm" variant="ghost">
+        {clearing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+        {scope.copy.startOverAction}
+      </Button>
+
+      <Button
+        disabled={disabled || clearing}
+        onClick={() => void downloadCatalogModel(scope, model)}
+        size="sm"
+        variant="outline"
+      >
+        <Download />
+        {scope.copy.resumeSavedAction}
+      </Button>
+    </div>
   )
 }
 
@@ -179,6 +226,11 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
           </div>
         ) : dJob ? (
           <LocalModelDownloadActions job={dJob} owner={owner} />
+        ) : model.saved_bytes ? (
+          <SavedDownloadActions
+            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
+            model={model}
+          />
         ) : (
           <Button
             disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
@@ -197,6 +249,14 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
             <ProgressBar paused={dJob.status === 'paused'} percent={dJob.percent} />
 
             <p className="text-[0.68rem] text-muted-foreground">{downloadStatusText(dJob, copy)}</p>
+          </div>
+        ) : model.saved_bytes && !model.downloaded ? (
+          <div className="mt-2 grid gap-1">
+            <ProgressBar paused percent={(model.saved_bytes / model.size_bytes) * 100} />
+
+            <p className="text-[0.68rem] text-muted-foreground">
+              {copy.savedProgress(model.saved_label ?? gbLabel(model.saved_bytes), model.size_label)}
+            </p>
           </div>
         ) : undefined
       }

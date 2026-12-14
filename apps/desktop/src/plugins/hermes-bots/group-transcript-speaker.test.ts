@@ -44,16 +44,12 @@ describe('group transcript speaker', () => {
     expect(label(remoteLine, [localDefault, scribe], [], allMeta)).toBe('Homelab')
   })
 
-  it("names a mirrored room's speaker from its seats, never this device's own default", () => {
-    // Another Desktop's room: every seat arrived through the mirror, lines
-    // carry no `source` (pre-stamp writers) or that Desktop's own label.
-    const theirDefault = { name: 'default', connectionId: 'their-laptop', connectionLabel: 'Laptop', installId: 'i-laptop', remoteSource: true, mirrored: true } as RosterRow
+  it("names a mirrored line's speaker by its machine, whatever that Desktop labelled it", () => {
+    // The writer's label for the connection ('Raul laptop') is not ours
+    // ('Laptop'); the install_id both carry is the same machine.
+    const theirDefault = { name: 'default', connectionId: 'their-laptop', connectionLabel: 'Laptop', installId: 'i-laptop', remoteSource: true } as RosterRow
     const relabelled = { from: { kind: 'member' as const, name: 'default', source: 'Raul laptop', gateway: 'i-laptop' } }
 
-    expect(label(localLine, [theirDefault], [localDefault])).toBe('Laptop')
     expect(label(relabelled, [theirDefault], [localDefault])).toBe('Laptop')
-    // A seat placed here that outlived this device's own default proves
-    // nothing about who wrote an older bare line.
-    expect(label(localLine, [homelabDefault], [localDefault])).toBe('Hermes')
   })
 })

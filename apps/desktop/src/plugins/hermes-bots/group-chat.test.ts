@@ -1302,6 +1302,14 @@ describe('sync worker', () => {
     await drain(() => gateways.laptop.revision < 2, 80)
     expect(roomKeys(gateways.laptop.meta)).toEqual([])
     expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
+
+    // Another Desktop re-added a laptop agent meanwhile: that copy is newer
+    // than this Desktop's membership, so it stays.
+    gateways.laptop.meta = { version: 3, rooms: { 'id:mixed': { name: 'Mixed', roomId: 'mixed', revision: 99,
+      members: [{ name: 'coder', installId: 'i-laptop' }], log: [{ at: 9, from: { kind: 'user', name: 'You' }, id: 'm:9', text: 'back' }] } } }
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Solo'] })
+    await drain(() => gateways.laptop.revision < 3, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual(['id:mixed'])
     // The mirror names the machine, so other Desktops can check the room.
     expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.

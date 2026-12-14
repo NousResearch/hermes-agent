@@ -1,11 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { UpdateStatusCard, VersionBundleNotice, VersionHero } from '@/components/update-status'
 import { hasVersionDetailRows, VersionDetails } from '@/components/version-details'
 import type { DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
+import { evaluateExperiments } from '@/lib/experiments'
 import { RefreshCw } from '@/lib/icons'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -58,6 +61,29 @@ export function AboutSettings({ subpage }: AboutSettingsProps = {}): ReactElemen
   return <AppUpdatesSettings includeUninstall={redesign || subpage === undefined} />
 }
 
+function DemoGreeting(): ReactElement | null {
+  const [greeting, setGreeting] = useState<string | null>('')
+  if (isBrowserHostedDesktop()) {
+    return null
+  }
+
+  async function showGreeting(): Promise<void> {
+    setGreeting(null)
+    const key = 'agent-smoke-v1'
+    const variants = await evaluateExperiments([key])
+    setGreeting(variants[key] === 'b' ? 'Greetings from Mount Olympus' : 'Hello from Hermes')
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 py-2 text-sm">
+      <Button loading={greeting === null} onClick={() => void showGreeting()} size="sm" type="button" variant="outline">
+        Show demo greeting
+      </Button>
+      <output>{greeting}</output>
+    </div>
+  )
+}
+
 interface AppUpdatesSettingsProps {
   includeUninstall: boolean
 }
@@ -103,6 +129,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
     <SettingsContent>
       <VersionHero version={version} />
       <div className="mx-auto mt-4 w-full max-w-2xl">
+        <DemoGreeting />
         {!cloudOwned.client && (
           <>
             <SectionHeading icon={RefreshCw} title={t.settings.about.updates} />
@@ -161,6 +188,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
     <SettingsContent>
       <SettingsPageDescription>{pages.intro.about}</SettingsPageDescription>
       <SettingsOverview>
+        <DemoGreeting />
         <VersionBundleNotice version={version} />
         <MachineVersionList
           checkWindowBackend={showBackend}

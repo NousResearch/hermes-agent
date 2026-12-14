@@ -30,6 +30,7 @@ at close (``ttfb_ms``/``ms``/``frames``), never a record per frame.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import re
@@ -200,6 +201,40 @@ def now() -> float:
     explicit opt-out (the helpers no-op on it), not a gate state.
     """
     return time.monotonic()
+
+
+# ── honest clock: one receive stamp, riding the dispatch context (card t_9d1433b7) ──
+#
+# The measured defect (wiki/analyses/hermes-perf-telemetry-honesty-2026-12-13.md): the timer
+# started where the handler STARTED, so a frame that queued 55 s in the socket's serial lane
+# reported ~48 ms. The stamp is taken once at the transport read loop (frame ARRIVAL) and
+# bound here for the duration of one dispatch; seams that close records later — the pool
+# worker writing its own reply (``finish_pool``), the turn cursor built inside the handler
+# (``TurnSegments``) — report from it without threading a parameter through every RPC
+# plumbing. The carrier is the context copy ``asyncio.to_thread`` and the RPC pool already
+# perform (the ``serving_local_desktop`` pattern proved this ride in production).
+
+_RECEIVE_T0: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "hermes_perf_receive_t0", default=None)
+
+
+def bind_receive(t0: float | None) -> contextvars.Token[float | None] | None:
+    """Bind *t0* (a :func:`now` stamp taken at frame receive) for this dispatch context.
+    ``None`` binds nothing and returns ``None``, so callers holding an opted-out stamp
+    stay no-ops."""
+    return None if t0 is None else _RECEIVE_T0.set(t0)
+
+
+def reset_receive(token: contextvars.Token[float | None] | None) -> None:
+    """Undo :func:`bind_receive`; safe to call with the ``None`` token it may return."""
+    if token is not None:
+        _RECEIVE_T0.reset(token)
+
+
+def receive_t0() -> float | None:
+    """The frame-receive stamp bound for this context, or ``None`` (unbound callers fall
+    back to their own construction/submit time)."""
+    return _RECEIVE_T0.get()
 
 
 def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
@@ -411,14 +446,23 @@ def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any,
 
     ``t0_submit`` is the dispatch-time stamp, so ``ms`` covers queue + handler + write — the
     full round trip for exchanges whose reply arrives long after dispatch returned.
+
+    Honest clock (card t_9d1433b7): when the dispatch context carries the frame-receive stamp
+    (the ws read loop bound it), ``ms`` is measured from THERE instead — the reported time
+    then also covers the socket's serial-lane wait before dispatch was reached, which
+    ``t0_submit`` cannot see. ``t0_submit`` stays the fallback for unbound callers (stdio
+    pool legs, contexts that never inherited the binding).
+
     ``params`` is the request's params dict (dispatch passes it from the normalized frame):
     the session-attribution fallback for error responses, which carry no result.
     """
     if t0_submit is None:
         return
+    recv = _RECEIVE_T0.get()
+    t0 = t0_submit if recv is None else recv
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of({"method": method}),
-         conn=_conn_of(transport), ms=(time.monotonic() - t0_submit) * 1000.0,
+         conn=_conn_of(transport), ms=(time.monotonic() - t0) * 1000.0,
          status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers,
          session_id=_session_id_of(params, resp))
 

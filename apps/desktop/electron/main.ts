@@ -7702,6 +7702,15 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     download: async (requestPath: string, context: GatewayFileSaveContext): Promise<GatewayFileSaveResult> => {
       const url: string = joinBackendApiUrl(connection.baseUrl, requestPath)
 
+      // Local token / native-gateway connections, and OAuth connections that
+      // can hand over a bearer token or session cookies, go through the shared
+      // download manager: a segmented (Range) transfer with 4 connections.
+      const managed = await downloadViaDownloadManager(url, context, connection, deps.showSaveDialog)
+
+      if (managed) {
+        return managed
+      }
+
       if (connection.authMode === 'oauth') {
         return requestWithOauthFallback(connection.baseUrl, {
           ensureNativeAccessToken,
@@ -7714,15 +7723,6 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
               request: electronNet.request
             })
         })
-      }
-
-      // Local token / native-gateway connections go through the shared download
-      // manager (segmented Range transfer, 4 connections). OAuth keeps its own
-      // cookie transport; when no plain-header credentials exist, fall through.
-      const managed = await downloadViaDownloadManager(url, context, connection, deps.showSaveDialog)
-
-      if (managed) {
-        return managed
       }
 
       // A canonical local gateway authenticates with its native descriptor

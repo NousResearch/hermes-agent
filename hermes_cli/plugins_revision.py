@@ -31,11 +31,12 @@ _VCS_DIRS = frozenset({".git", ".hg", ".svn"})
 UNTRACKED_SOURCES = frozenset({"bundled", "entrypoint"})
 
 
-def source_digest(root: Any, *, every_file: bool = False) -> str:
+def source_digest(root: Any, *, every_file: bool = False, locales: bool = False) -> str:
     """Digest of the Python sources and manifests under directory ``root`` (path + content, so a
     checkout that rewrites files with the same bytes reads as unchanged); with ``every_file``, of
-    every regular file but VCS metadata (a portable package). The digest of nothing for a path that is
-    not a readable directory. Blocking: reads the files.
+    every regular file but VCS metadata (a portable package); with ``locales``, also of the catalogs
+    in its top-level ``locales/`` (a language pack registers them). The digest of nothing for a path
+    that is not a readable directory. Blocking: reads the files.
 
     Only the directory's own regular files are read. ``root`` itself may be a link (a plugin installed
     as a link to a checkout); a link inside it is never followed, to a file or a directory: what it
@@ -50,7 +51,9 @@ def source_digest(root: Any, *, every_file: bool = False) -> str:
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS
                              and (d not in _VCS_DIRS if every_file else not d.startswith(".")))
         links = [name for name in dirnames if Path(dirpath, name).is_symlink()]
-        sources = sorted(name for name in filenames if every_file or name.endswith(".py") or name in _MANIFESTS)
+        catalogs = locales and Path(dirpath) == base / "locales"
+        sources = sorted(name for name in filenames if every_file or name.endswith(".py") or name in _MANIFESTS
+                         or (catalogs and name.endswith((".yaml", ".yml"))))
         for filename in (*links, *sources):
             path = Path(dirpath, filename)
             try:
@@ -89,7 +92,22 @@ def plugin_revision(loaded: Any) -> str:
 
 def _disk_digest(manifest: Any) -> str:
     path = getattr(manifest, "path", None)
-    return source_digest(path, every_file=bool(getattr(manifest, "portable", False))) if path else ""
+    return source_digest(path, every_file=bool(getattr(manifest, "portable", False)),
+                         locales=bool(getattr(manifest, "provides_locales", None))) if path else ""
+
+
+def _provider_load_state(path: Path) -> dict[str, str]:
+    """A model-provider plugin's row fields: providers/ discovery imports it (the plugin manager only
+    lists it), so its record of the tree it serves is the one compared with the disk."""
+    # Call-time import: providers/ imports hermes_cli.plugins, whose loader imports this module.
+    from providers.plugin_reload import served_tree
+
+    live, disk, error = served_tree(path)
+    if error:
+        return {"load_state": "failed", "load_error": error}
+    if live is None:
+        return {}
+    return {"load_state": "stale" if live != disk else "current", "loaded_digest": live, "disk_digest": disk}
 
 
 def load_state(loaded: Any, disk_version: str) -> dict[str, str]:
@@ -104,7 +122,12 @@ def load_state(loaded: Any, disk_version: str) -> dict[str, str]:
     disk-side choice and reads ``current`` once loaded. Blocking: reads the plugin's files."""
     manifest = getattr(loaded, "manifest", None)
     revision = getattr(loaded, "revision", None)
-    if revision is None or getattr(manifest, "source", "") in UNTRACKED_SOURCES or not getattr(manifest, "path", None):
+    path = getattr(manifest, "path", None)
+    if getattr(manifest, "source", "") in UNTRACKED_SOURCES or not path:
+        return {}
+    if getattr(manifest, "kind", None) == "model-provider":
+        return _provider_load_state(Path(path))
+    if revision is None:
         return {}
     if getattr(loaded, "load_failed", False):
         return {"load_state": "failed", "load_error": str(getattr(loaded, "error", "") or "")}

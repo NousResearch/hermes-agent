@@ -107,6 +107,21 @@ export const normalizeAgentPluginRow = (row: AgentPluginRow): AgentPluginRow => 
   servers: row.servers ?? []
 })
 
+/** What the answering process loaded: a refreshed row that omits them (switched off, not loaded) means none. */
+const LOAD_FIELDS = ['load_state', 'loaded_version', 'loaded_digest', 'disk_digest', 'load_error'] as const
+
+/** Patch a cached row with the backend's refreshed copy. The load fields describe one moment of one
+ *  process, so absent ones are cleared, never kept from the older row. */
+export function mergeRefreshedRow(row: AgentPluginRow, refreshed: AgentPluginRow): AgentPluginRow {
+  const kept: AgentPluginRow = { ...row }
+
+  for (const field of LOAD_FIELDS) {
+    delete kept[field]
+  }
+
+  return { ...kept, ...normalizeAgentPluginRow(refreshed) }
+}
+
 /** A `--ref` pin is a full 40-hex commit SHA; branches and tags are refused server-side. */
 export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
 
@@ -172,9 +187,17 @@ export const isCurrentAgentPluginRequest = (request: GatewayRequest) => request.
 // overwrite the newer scope's list (async results can land out of order).
 let loadGeneration = 0
 
+/** The load generation an action captures before its request, for {@link ownsAgentPluginList}. */
+export const agentPluginLoadGeneration = () => loadGeneration
+
+/** Whether the shared list still belongs to the owner, profile and load an action started under: only
+ *  then may its reply patch rows or refetch (a scope switch mid-action keeps the other profile's view). */
+export const ownsAgentPluginList = (request: GatewayRequest, generation: number, scope: null | string) =>
+  generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey && $agentPluginsProfile.get() === scope
+
 /** Scope a `plugins.manage` payload to a profile. Omitted (null) = the
  *  backend's launch profile — older backends ignore the extra param. */
-const withProfile = (params: Record<string, unknown>, profile?: string | null) =>
+export const withProfile = (params: Record<string, unknown>, profile?: string | null) =>
   profile ? { ...params, profile } : params
 
 /** Fetch the backend plugin list, optionally scoped to another profile's
@@ -327,9 +350,7 @@ export async function toggleAgentPlugin(
 
     // Patch only a list loaded for the profile this toggle targeted.
     if (refreshed && $agentPluginsProfile.get() === scope) {
-      const snapshot = normalizeAgentPluginRow(refreshed)
-
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
+      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? mergeRefreshedRow(row, refreshed) : row)))
     } else {
       await loadAgentPlugins(request, profile)
     }
@@ -339,56 +360,6 @@ export async function toggleAgentPlugin(
     notifyError(e, failMessage)
 
     return { ok: false, restartRequired: false, restartPending: false }
-  } finally {
-    if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
-      $agentPluginBusy.set(null)
-    }
-  }
-}
-
-export interface AgentPluginReloadResult {
-  ok: boolean
-  /** The refreshed row's `load_state`, read by the backend after the load: `current` is the verified case. */
-  loadState?: AgentPluginLoadState | null
-  loadError?: string | null
-}
-
-/** Load a plugin's files as they are on disk now (`plugins.manage reload`): no reinstall, no restart.
- *  Patches the row from the reply, so the badge clears only when the backend reads the new code back. */
-export async function reloadAgentPlugin(
-  request: GatewayRequest,
-  key: string,
-  failMessage: string,
-  profile?: string | null
-): Promise<AgentPluginReloadResult> {
-  $agentPluginBusy.set(key)
-  const generation = loadGeneration
-  const scope = profile ?? null
-
-  try {
-    const result = await request<ToggleReply>('plugins.manage', withProfile({ action: 'reload', key }, profile))
-
-    if (!result?.ok) {
-      throw new Error(failMessage)
-    }
-
-    const refreshed = result.plugin ? normalizeAgentPluginRow(result.plugin) : null
-    const ownsList =
-      generation === loadGeneration &&
-      $agentPluginsOwnerKey.get() === request.ownerKey &&
-      $agentPluginsProfile.get() === scope
-
-    if (ownsList && refreshed) {
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...refreshed } : row)))
-    } else if (ownsList) {
-      await loadAgentPlugins(request, profile)
-    }
-
-    return { ok: true, loadState: refreshed?.load_state, loadError: refreshed?.load_error }
-  } catch (e) {
-    notifyError(e, failMessage)
-
-    return { ok: false }
   } finally {
     if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
       $agentPluginBusy.set(null)
@@ -1006,7 +977,7 @@ export async function saveAgentPluginSettings(
     if (ownsList && result?.plugin) {
       const refreshed = result.plugin
 
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === opts.key ? { ...row, ...refreshed } : row)))
+      $agentPlugins.set($agentPlugins.get().map(row => (row.key === opts.key ? mergeRefreshedRow(row, refreshed) : row)))
     } else if (ownsList) {
       await loadAgentPlugins(request, opts.profile)
     }

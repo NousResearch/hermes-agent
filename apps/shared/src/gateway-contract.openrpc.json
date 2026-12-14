@@ -31926,6 +31926,21 @@
             "default": null,
             "title": "Platforms Restarted"
           },
+          "mcp_restarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Restarted"
+          },
           "activation": {
             "anyOf": [
               {

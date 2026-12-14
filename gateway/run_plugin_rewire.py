@@ -155,7 +155,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             # enabling caller asks for the restart that loads it.
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
-        _reconcile_plugin_mcp_servers(runner, requested)
+        _reconcile_plugin_mcp_servers(runner, requested, frozenset(params.get("restart_mcp") or ()))
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
                 **_settle_platforms(runner, loop, profile_name, before)}
 
@@ -329,12 +329,13 @@ def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Option
 _MCP_CONNECT_WAIT_S = 10.0
 
 
-def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
+def _reconcile_plugin_mcp_servers(runner: Any, home: Path, restart: frozenset[str] = frozenset()) -> None:
     """Connect the MCP servers a just-enabled plugin declares (and drop a disabled one's) now, so the
     next session's tool list has them. The forced re-discovery only registers their configs; until
     this, the housekeeping reconcile connected them up to a minute later, and every session started in
     that window came up without the plugin's tools. Runs under the same profile scope that chore binds,
-    on its own thread so a slow server delays the answer by at most ``_MCP_CONNECT_WAIT_S``."""
+    on its own thread so a slow server delays the answer by at most ``_MCP_CONNECT_WAIT_S``. ``restart``
+    servers reconnect even with unchanged launch inputs: a plugin reloaded from disk changed their code."""
     from gateway.run import _profile_runtime_scope
     from gateway.run_turn import GatewayTurnMixin
 
@@ -342,11 +343,13 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 
     def _reconcile() -> None:
         from tools.mcp.auth import suppress_interactive_oauth
-        from tools.mcp.manager import reconcile_mcp_servers_with_config
+        from tools.mcp.manager import reconcile_mcp_servers_with_config, restart_mcp_servers_with_new_inputs
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():
                 result = reconcile_mcp_servers_with_config()
+                if restart:
+                    restart_mcp_servers_with_new_inputs(set(restart), force=True)
         except Exception:
             logger.warning("MCP reconcile after reload-plugins failed for %s", home, exc_info=True)
             return

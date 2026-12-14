@@ -15,5 +15,9 @@ export const arPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `ما زال ${name} يعمل بشيفرة أقدم بعد إعادة التحميل.`,
   reloadFailed: (name: string) =>
-    `تعذّرت إعادة تحميل ${name}`
+    `تعذّرت إعادة تحميل ${name}`,
+  reloadUnverified: (name: string) =>
+    `${name} لا يعمل بعد إعادة التحميل؛ راجع صفه لمعرفة السبب.`,
+  reloadRestartRequired: (name: string) =>
+    `أُعيد تحميل ${name} هنا. أعد تشغيل Hermes ليسري الكود الجديد في كل مكان.`
 }

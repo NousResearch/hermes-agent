@@ -15,5 +15,9 @@ export const enPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `${name} still runs older code after the reload.`,
   reloadFailed: (name: string) =>
-    `Couldn't reload ${name}`
+    `Couldn't reload ${name}`,
+  reloadUnverified: (name: string) =>
+    `${name} is not running after the reload; check its row for the reason.`,
+  reloadRestartRequired: (name: string) =>
+    `${name} reloaded here. Restart Hermes for the new code to take effect everywhere.`
 }

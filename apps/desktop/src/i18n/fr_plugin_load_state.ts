@@ -15,5 +15,9 @@ export const frPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `${name} exécute toujours un code plus ancien après le rechargement.`,
   reloadFailed: (name: string) =>
-    `Impossible de recharger ${name}`
+    `Impossible de recharger ${name}`,
+  reloadUnverified: (name: string) =>
+    `${name} ne s'exécute pas après le rechargement ; sa ligne en indique la raison.`,
+  reloadRestartRequired: (name: string) =>
+    `${name} a été rechargé ici. Redémarrez Hermes pour que le nouveau code prenne effet partout.`
 }

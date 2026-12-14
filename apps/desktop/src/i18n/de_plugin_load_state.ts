@@ -15,5 +15,9 @@ export const dePluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `${name} führt nach dem Neuladen weiterhin älteren Code aus.`,
   reloadFailed: (name: string) =>
-    `${name} konnte nicht neu geladen werden`
+    `${name} konnte nicht neu geladen werden`,
+  reloadUnverified: (name: string) =>
+    `${name} läuft nach dem Neuladen nicht; den Grund zeigt seine Zeile.`,
+  reloadRestartRequired: (name: string) =>
+    `${name} wurde hier neu geladen. Starte Hermes neu, damit der neue Code überall wirksam wird.`
 }

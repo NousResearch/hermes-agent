@@ -718,12 +718,15 @@ def purge_gateway_profile_identity(home: Path, name: str, *,
     return query_gateway_control(home, "purge-profile-identity", params={"name": name}, timeout=timeout)
 
 
-def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
-                           timeout: float = 30.0) -> Optional[dict[str, Any]]:
+def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None, timeout: float = 30.0,
+                           restart_mcp: frozenset[str] = frozenset()) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
     "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
     verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
-    session; only handlers go live."""
-    params = {"home": str(profile_home or home)}
+    session; only handlers go live. ``restart_mcp``: MCP servers the gateway reconnects although their
+    launch inputs are unchanged (a plugin reloaded from disk changed the code they run)."""
+    params: dict[str, Any] = {"home": str(profile_home or home)}
+    if restart_mcp:
+        params["restart_mcp"] = sorted(restart_mcp)
     return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)

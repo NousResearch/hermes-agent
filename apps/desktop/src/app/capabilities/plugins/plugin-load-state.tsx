@@ -3,7 +3,8 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { AlertTriangle, RefreshCw } from '@/lib/icons'
-import { type AgentPluginRow, type GatewayRequest, reloadAgentPlugin } from '@/store/agent-plugins'
+import { reloadAgentPlugin } from '@/store/agent-plugin-reload'
+import type { AgentPluginRow, GatewayRequest } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 
 import { Pill } from '../../settings/primitives'
@@ -37,7 +38,8 @@ export function pluginLoadView(row: AgentPluginRow | null | undefined): PluginLo
   return { kind: 'none' }
 }
 
-/** Reload, then say what the backend read back: only a `current` row counts as done. */
+/** Reload, then say what the backend read back: only an explicit `current` row counts as done; a row
+ *  with no load state (the reload left the plugin not running) is reported as unverified. */
 export async function runPluginReload(
   request: GatewayRequest,
   row: Pick<AgentPluginRow, 'key' | 'name'>,
@@ -58,6 +60,10 @@ export async function runPluginReload(
     notify({ kind: 'error', message: p.loadFailedTip(row.name, result.loadError ?? '') })
   } else if (result.loadState === 'stale') {
     notify({ kind: 'warning', message: p.reloadStillStale(row.name) })
+  } else if (result.loadState !== 'current') {
+    notify({ kind: 'warning', message: p.reloadUnverified(row.name) })
+  } else if (result.restartRequired) {
+    notify({ kind: 'warning', message: p.reloadRestartRequired(row.name) })
   } else {
     notify({ kind: 'success', message: p.reloaded(row.name) })
   }

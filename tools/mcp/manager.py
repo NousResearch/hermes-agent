@@ -745,11 +745,12 @@ def mcp_servers_awaiting_connect() -> list[str]:
 _RESTART_LOCK = threading.Lock()
 
 
-def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
+def restart_mcp_servers_with_new_inputs(names: set[str], *, force: bool = False) -> list[str]:
     """Reconnect each live server in *names* whose resolved launch inputs (stdio command/env/cwd,
     HTTP url/headers) no longer hash to what it connected with, e.g. after a plugin settings form
     saved a new ``${VAR}`` its ``env`` passes through. A server whose inputs did not change keeps
-    its connection. Returns the names restarted.
+    its connection, unless *force*: the code it runs changed under the same inputs (a plugin
+    reloaded from disk). Returns the names restarted.
 
     Serialized: a second save waits for the first reconnect, then compares against what THAT one
     connected with, so a newer key is never lost to an older in-flight start. A connection this
@@ -768,12 +769,14 @@ def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
                 recorded = getattr(server, "_resolved_identity", None)
                 if config is None or recorded is None or not mcp_server_enabled(config):
                     continue
-                if _registration._adopter_identity_digest(name, _config._interpolate_env_vars(config)) != recorded:
+                if force or _registration._adopter_identity_digest(
+                        name, _config._interpolate_env_vars(config)) != recorded:
                     (owned if key == _server_key(name, scope, current=False) else borrowed).append((name, key))
         if not owned and not borrowed:
             return []
         changed = sorted(name for name, _key in owned + borrowed)
-        logger.info("MCP server(s) %s: launch inputs changed; reconnecting", ", ".join(changed))
+        logger.info("MCP server(s) %s: %s; reconnecting", ", ".join(changed),
+                    "code reloaded" if force else "launch inputs changed")
         if owned:
             _lifecycle.shutdown_mcp_servers(scope=scope, names={name for name, _key in owned})
         for _name, key in borrowed:

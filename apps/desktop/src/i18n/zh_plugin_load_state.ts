@@ -15,5 +15,9 @@ export const zhPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `重新加载后，${name} 仍在运行旧代码。`,
   reloadFailed: (name: string) =>
-    `无法重新加载 ${name}`
+    `无法重新加载 ${name}`,
+  reloadUnverified: (name: string) =>
+    `重新加载后 ${name} 未在运行；请查看其所在行了解原因。`,
+  reloadRestartRequired: (name: string) =>
+    `${name} 已在此处重新加载。请重启 Hermes，使新代码在所有地方生效。`
 }

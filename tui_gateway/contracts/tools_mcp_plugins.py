@@ -932,6 +932,8 @@ class PluginsManageResult(Result):
     gateway_reloaded: bool | None = None
     # Platforms whose adapter the running gateway rebuilt from the plugin's updated code.
     platforms_restarted: list[str] | None = None
+    # ``reload`` → the plugin's MCP servers this process reconnected so they run the reloaded code.
+    mcp_restarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None

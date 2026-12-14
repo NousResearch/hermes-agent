@@ -15,5 +15,9 @@ export const jaPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `再読み込み後も ${name} は古いコードを実行しています。`,
   reloadFailed: (name: string) =>
-    `${name} を再読み込みできませんでした`
+    `${name} を再読み込みできませんでした`,
+  reloadUnverified: (name: string) =>
+    `再読み込み後、${name} は実行されていません。理由は行を確認してください。`,
+  reloadRestartRequired: (name: string) =>
+    `${name} はここで再読み込みされました。新しいコードをすべての場所で有効にするには Hermes を再起動してください。`
 }

@@ -182,6 +182,18 @@ def tree_fingerprint(plugin_dir: Path) -> str:
     return hashlib.sha1("\n".join(entries).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
+def served_tree(plugin_dir: Path) -> tuple[str | None, str, str]:
+    """What the bound home serves for user provider plugin *plugin_dir* against its disk now:
+    ``(fingerprint of the tree it imported, or None before any import; fingerprint on disk; the error
+    its last import raised, "" if none)``. A failed import keeps the previous tree serving. Reads only:
+    the next lookup's scan is what imports a changed tree."""
+    import providers as P
+
+    layer, _home, key = P._bound_home_layer()
+    live = layer.trees.get(P._user_module_name(plugin_dir, key))
+    return (live[0] if live else None), tree_fingerprint(plugin_dir), layer.errors.get(plugin_dir.name, "")
+
+
 def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     """Import *plugin_dir* into the layer being scanned unless that exact tree is already live there; an
     updated tree replaces the live one only once it imported completely.

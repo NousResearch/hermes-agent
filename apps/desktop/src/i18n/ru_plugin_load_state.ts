@@ -15,5 +15,9 @@ export const ruPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `${name} после перезагрузки по-прежнему выполняет старый код.`,
   reloadFailed: (name: string) =>
-    `Не удалось перезагрузить ${name}`
+    `Не удалось перезагрузить ${name}`,
+  reloadUnverified: (name: string) =>
+    `${name} не запущен после перезагрузки; причина указана в его строке.`,
+  reloadRestartRequired: (name: string) =>
+    `${name} перезагружен здесь. Перезапустите Hermes, чтобы новый код заработал везде.`
 }

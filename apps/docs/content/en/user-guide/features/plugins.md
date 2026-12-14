@@ -542,7 +542,10 @@ A plugin's files can change under a running agent without any update: a
 `git pull` in a linked checkout, a same-version commit, or an edit in place.
 The agent keeps running the code it imported. Every installed plugin row
 (Desktop and TUI `plugins.manage list`) compares the code the backend loaded
-with the files on disk now, by version and a digest of the plugin's sources:
+with the files on disk now, by version and a digest of the plugin's sources
+(Python files and manifests; every file of a portable package; the `locales/`
+catalogs of a language pack). A model-provider plugin is compared with the
+tree its provider registration imported:
 
 | Row shows | Meaning |
 |---|---|
@@ -553,11 +556,17 @@ with the files on disk now, by version and a digest of the plugin's sources:
 **Reload from disk** loads the plugin as it is on disk, with no download,
 reinstall or restart: the same activation an update runs after it moves the
 files (MCP servers and skills reach open chats now, Python tools load in new
-sessions). The warning clears only when the backend reads the new code back;
-a reload that fails shows **Failed to load** instead. A reload is refused,
-changing nothing, while an update of the same plugin runs, and while
-`hermes update` has replaced Hermes's own code under the running process
-(restart that process instead).
+sessions). The plugin's own MCP servers are restarted, here and in the running
+gateway, since a connected server keeps running the code it started with.
+Stale bytecode is dropped first, so an edit that keeps a file's size and
+timestamp still loads. The warning clears only when the backend reads the new
+code back; a reload that fails shows **Failed to load** instead, and one that
+leaves the plugin not running says so rather than reporting success. When no
+running gateway took the reload, the notice asks for a Hermes restart. A
+reload re-reads every installed plugin, so it is refused, changing nothing,
+while an update of any installed plugin runs, and while `hermes update` has
+replaced Hermes's own code under the running process (restart that process
+instead).
 A plugin held with `--ref` is a choice about which commit is on disk, so it is
 never flagged once it runs that commit. Bundled and pip-installed plugins are
 not compared: they load new code when their process restarts.

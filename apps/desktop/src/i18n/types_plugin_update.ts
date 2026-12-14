@@ -45,6 +45,8 @@ export interface PluginLoadStateTranslations {
   reloadFromDiskTip: string
   reloaded: (name: string) => string
   reloadStillStale: (name: string) => string
+  reloadUnverified: (name: string) => string
+  reloadRestartRequired: (name: string) => string
   reloadFailed: (name: string) => string
 }
 

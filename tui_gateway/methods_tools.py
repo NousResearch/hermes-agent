@@ -1841,16 +1841,17 @@ def _plugins_reload(rid, params):
     whose ``load_state`` says whether the reload took; a refusal changes nothing (4021)."""
     ident = (params.get("key") or params.get("name") or "").strip()
     if not ident:
-        return _err(rid, 4019, "plugins.reload requires a 'key' or 'name'")
+        return _err(rid, 4019, "plugins.reload requires a 'key' or 'name'")  # ty: ignore[unresolved-reference]  # rebound from server.py
     _ensure_plugin_activation_listener()
     result = _tools_mod("hermes_cli.plugins_activation").reload_from_disk(ident)
     if not result.get("ok"):
-        return _err(rid, 4021, result.get("error") or "reload failed")
+        return _err(rid, 4021, result.get("error") or "reload failed")  # ty: ignore[unresolved-reference]  # rebound from server.py
     key = result["name"]
     row = next((r for r in _plugin_rows() if r["key"] == key), None)
     payload = {"ok": True, "name": key, "plugin": row, "restart_required": bool(result.get("restart_required")),
-               **{k: result[k] for k in ("gateway_reloaded", "platforms_restarted", "activation") if k in result}}
-    return _ok(rid, _with_activation(payload, key))
+               **{k: result[k] for k in ("gateway_reloaded", "platforms_restarted", "activation", "mcp_restarted")
+                  if k in result}}
+    return _ok(rid, _with_activation(payload, key))  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _plugins_remove(rid, params):

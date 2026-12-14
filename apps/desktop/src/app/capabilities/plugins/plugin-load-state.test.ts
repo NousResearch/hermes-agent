@@ -7,7 +7,8 @@ import {
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
   type AgentPluginRow,
-  type GatewayRequest
+  type GatewayRequest,
+  mergeRefreshedRow
 } from '@/store/agent-plugins'
 import { $notifications } from '@/store/notifications'
 
@@ -67,5 +68,23 @@ describe('runPluginReload', () => {
 
     expect(pluginLoadView($agentPlugins.get()[0])).toEqual({ kind: 'failed', error: 'RuntimeError: bad build' })
     expect($notifications.get().at(-1)?.message).toBe(p.loadFailedTip('probe', 'RuntimeError: bad build'))
+  })
+
+  it('never reads a row without load state as success, and says when the gateway still owes a restart', async () => {
+    // Switched off: the backend's refreshed row carries no load fields, so the old warning goes with them.
+    const { load_state: _s, loaded_version: _v, loaded_digest: _l, disk_digest: _d, ...plain } = staleRow
+    expect(pluginLoadView(mergeRefreshedRow(staleRow, { ...plain, status: 'disabled' }))).toEqual({ kind: 'none' })
+
+    $agentPlugins.set([staleRow])
+    $agentPluginsProfile.set(null)
+    const notRunning = vi.fn(async () => ({ ok: true, name: 'probe', plugin: plain })) as unknown as GatewayRequest
+    await runPluginReload(notRunning, staleRow, null, p)
+    expect($notifications.get().at(-1)?.message).toBe(p.reloadUnverified('probe'))
+
+    $notifications.set([])
+    const reloaded = { ...staleRow, load_state: 'current' }
+    const noGateway = vi.fn(async () => ({ ok: true, plugin: reloaded, restart_required: true })) as unknown as GatewayRequest
+    await runPluginReload(noGateway, staleRow, null, p)
+    expect($notifications.get().at(-1)?.message).toBe(p.reloadRestartRequired('probe'))
   })
 })

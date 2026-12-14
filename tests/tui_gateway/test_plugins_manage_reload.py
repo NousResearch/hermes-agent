@@ -9,12 +9,18 @@ loaded and on-disk revisions, and ``plugins.manage reload`` loads the files as t
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import py_compile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
+import providers
+
 from hermes_cli.plugins import get_plugin_manager
+from hermes_cli.plugins_auto_update import plugin_update_lock
 from tui_gateway import server
 
 _CODE = '''
@@ -67,7 +73,12 @@ def test_same_version_change_reads_stale_until_reload_and_a_held_pin_stays_curre
     loaded = _row("edited")
     assert loaded["load_state"] == "current" and loaded["loaded_digest"] == loaded["disk_digest"]
 
+    source = _write_plugin("edited", "old") / "__init__.py"
+    stamp = source.stat().st_mtime_ns
+    # Bytecode a later import would trust: same size and timestamp as the edit below.
+    py_compile.compile(str(source), cfile=importlib.util.cache_from_source(str(source)))
     _write_plugin("edited", "new")  # a same-version commit lands in place: version 1.0.0 both times
+    os.utime(source, ns=(stamp, stamp))
 
     stale = _row("edited")
     assert _answer("edited") == "old"  # the process still runs the old code...
@@ -97,7 +108,49 @@ def test_reload_refusals_change_nothing_and_a_failed_load_reads_failed():
     assert _row("edited")["load_state"] == "stale" and _answer("edited") == "old"
     assert "error" in _manage(action="reload", key="no-such-plugin")
 
+    other = _write_plugin("other", "old")
+    held, release = threading.Event(), threading.Event()
+
+    def _update_other() -> None:  # another process's update of a plugin the reload would also re-read
+        with plugin_update_lock(other):
+            held.set()
+            release.wait(10)
+
+    updater = threading.Thread(target=_update_other)
+    updater.start()
+    try:
+        assert held.wait(10)
+        busy = _manage(action="reload", key="edited")
+    finally:
+        release.set()
+        updater.join()
+    assert "error" in busy and "other" in busy["error"]["message"] and _answer("edited") == "old"
+
     _write_plugin("edited", "broken", prelude='raise RuntimeError("bad build")')
     with patch("gateway.control_socket.reload_gateway_plugins", return_value=None):
         reply = _manage(action="reload", key="edited")["result"]
     assert reply["plugin"]["load_state"] == "failed" and "bad build" in reply["plugin"]["load_error"]
+
+
+def test_language_packs_and_model_providers_read_stale_after_a_same_version_edit():
+    pack = Path(os.environ["HERMES_HOME"]) / "plugins" / "pack"
+    (pack / "locales").mkdir(parents=True)
+    (pack / "plugin.yaml").write_text("name: pack\nversion: 1.0.0\nprovides_locales: [xx]\n", encoding="utf-8")
+    (pack / "locales" / "xx.yaml").write_text("greeting: one\n", encoding="utf-8")
+    provider = Path(os.environ["HERMES_HOME"]) / "plugins" / "acme-provider"
+    provider.mkdir(parents=True)
+    (provider / "plugin.yaml").write_text("name: acme-provider\nversion: 1.0.0\nkind: model-provider\n",
+                                          encoding="utf-8")
+    (provider / "__init__.py").write_text("ANSWER = 1\n", encoding="utf-8")
+    _enable("pack", "acme-provider")
+    get_plugin_manager().discover_and_load(force=True)
+    providers.refresh_bound_home()  # providers/ discovery imports model-provider plugins
+    assert _row("pack")["load_state"] == _row("acme-provider")["load_state"] == "current"
+
+    (pack / "locales" / "xx.yaml").write_text("greeting: two\n", encoding="utf-8")
+    (provider / "__init__.py").write_text("ANSWER = 22\n", encoding="utf-8")
+
+    assert _row("pack")["load_state"] == _row("acme-provider")["load_state"] == "stale"
+    with patch("gateway.control_socket.reload_gateway_plugins", return_value=None):
+        for key in ("pack", "acme-provider"):
+            assert _manage(action="reload", key=key)["result"]["plugin"]["load_state"] == "current"

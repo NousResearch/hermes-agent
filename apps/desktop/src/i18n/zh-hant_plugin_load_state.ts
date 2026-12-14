@@ -15,5 +15,9 @@ export const zhHantPluginLoadState: PluginLoadStateTranslations = {
   reloadStillStale: (name: string) =>
     `重新載入後，${name} 仍在執行舊程式碼。`,
   reloadFailed: (name: string) =>
-    `無法重新載入 ${name}`
+    `無法重新載入 ${name}`,
+  reloadUnverified: (name: string) =>
+    `重新載入後 ${name} 未在執行；請查看其所在列了解原因。`,
+  reloadRestartRequired: (name: string) =>
+    `${name} 已在此處重新載入。請重新啟動 Hermes，使新程式碼在所有地方生效。`
 }

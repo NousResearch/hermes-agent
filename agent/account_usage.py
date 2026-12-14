@@ -902,7 +902,7 @@ def fetch_account_usage(
             # good snapshot stays cached — a windowless snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
-            note_rate_limited(provider, limited.retry_after_s, identity_id=identity_id, base_url=base_url)
+            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id, base_url=base_url)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the

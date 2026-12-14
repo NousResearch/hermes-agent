@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 Plan dosyası bağlandı: {path} (revizyon {revision}). Her ilerleme kontrolü onu yeniden okur ve dosya hatırlanan her şeyden önce gelir; kaybolursa hedef duraklar ve tahmin etmek yerine size sorar."
     plan_cleared: "✓ Plan dosyasının bağlantısı kaldırıldı."
     plan_none: "Bağlı plan dosyası yok."
+    plan_missing: "⏸ Bağlı plan {path} kullanılamıyor ({problem}); hedef bellekten çalışmak yerine duraklatılmış kalıyor. Plan şimdi nerede? Geri yükleyin ya da yeni konumunu /goal planfile <path> ile bağlayın (veya /goal planfile clear), ardından /goal resume."
   help:
     header: "📖 **Hermes Komutları**\n"
     skill_header: "\n⚡ **Skill Komutları** ({count} aktif):"

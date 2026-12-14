@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 Planlêer gekoppel: {path} (hersiening {revision}). Elke vorderingskontrole lees dit weer en die lêer weeg swaarder as enigiets wat onthou is; as dit verdwyn, pouseer die doel en vra jou eerder as om te raai."
     plan_cleared: "✓ Planlêer ontkoppel."
     plan_none: "Geen planlêer gekoppel nie."
+    plan_missing: "⏸ Die gekoppelde plan {path} is nie beskikbaar nie ({problem}), dus bly die doelwit gepouseer eerder as om uit die geheue te werk. Waar is die plan nou? Herstel dit, of koppel sy nuwe ligging met /goal planfile <path> (of /goal planfile clear), en dan /goal resume."
   help:
     header: "📖 **Hermes-opdragte**\n"
     skill_header: "\n⚡ **Vaardigheidsopdragte** ({count} aktief):"

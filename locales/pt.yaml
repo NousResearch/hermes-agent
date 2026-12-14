@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 Arquivo de plano vinculado: {path} (revisão {revision}). Cada verificação de progresso o relê e o arquivo prevalece sobre o que foi lembrado; se ele sumir, o objetivo pausa e pergunta a você em vez de adivinhar."
     plan_cleared: "✓ Arquivo de plano desvinculado."
     plan_none: "Nenhum arquivo de plano vinculado."
+    plan_missing: "⏸ O plano vinculado {path} está indisponível ({problem}), então a meta continua pausada em vez de trabalhar de memória. Onde está o plano agora? Restaure-o ou vincule o novo local com /goal planfile <path> (ou /goal planfile clear) e depois /goal resume."
   help:
     header: "📖 **Comandos do Hermes**\n"
     skill_header: "\n⚡ **Comandos de skill** ({count} ativos):"

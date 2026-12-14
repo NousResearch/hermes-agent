@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 計画ファイルをリンクしました: {path}（リビジョン {revision}）。進捗確認のたびに読み直し、記憶よりもファイルの内容を優先します。ファイルが見つからない場合は推測せず、目標を一時停止してあなたに確認します。"
     plan_cleared: "✓ 計画ファイルのリンクを解除しました。"
     plan_none: "リンクされた計画ファイルはありません。"
+    plan_missing: "⏸ リンクされた計画 {path} を利用できません（{problem}）。記憶に頼って進めず、目標は一時停止のままです。計画は今どこにありますか？ 復元するか、/goal planfile <path> で新しい場所をリンクして（または /goal planfile clear）、/goal resume を実行してください。"
   help:
     header: "📖 **Hermes コマンド**\n"
     skill_header: "\n⚡ **スキルコマンド** ({count} 件アクティブ):"

@@ -223,6 +223,7 @@ gateway:
     plan_linked: "📋 Tervfájl csatolva: {path} ({revision} változat). Minden előrehaladás-ellenőrzés újraolvassa, és a fájl felülír minden emlékezett adatot; ha eltűnik, a cél szünetel, és rákérdez ahelyett, hogy találgatna."
     plan_cleared: "✓ Tervfájl leválasztva."
     plan_none: "Nincs csatolt tervfájl."
+    plan_missing: "⏸ A csatolt terv ({path}) nem érhető el ({problem}), ezért a cél szüneteltetve marad, ahelyett hogy emlékezetből dolgozna. Hol van most a terv? Állítsd vissza, vagy csatold az új helyét a /goal planfile <path> paranccsal (vagy /goal planfile clear), majd /goal resume."
   help:
     header: "📖 **Hermes parancsok**\n"
     skill_header: "\n⚡ **Készségparancsok** ({count} aktív):"

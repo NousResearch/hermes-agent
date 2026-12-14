@@ -37,13 +37,18 @@ def test_each_progress_check_reads_the_plans_current_revision(tmp_path, monkeypa
 def test_a_missing_plan_pauses_the_goal_and_asks_instead_of_guessing(tmp_path, monkeypatch):
     mgr, plan = _goal_with_plan(tmp_path, monkeypatch, "plan-missing-sid")
     plan.unlink()
-    with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "more to do", False, None, False)):
-        decision = mgr.evaluate_after_turn("Logged today's run.")
-    assert decision["should_continue"] is False
-    assert decision["status"] == "paused"
-    assert str(plan) in decision["message"]
-    assert "not rebuild it from memory" in decision["message"]
+    # Even a judge that calls the goal done cannot complete it while its plan is gone.
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "week logged", False, None, False)):
+        decision = mgr.evaluate_after_turn("Step 4: checked this week's plan and logged progress.")
+    assert (decision["status"], decision["should_continue"]) == ("paused", False)
+    assert str(plan) in decision["message"] and "not rebuild it from memory" in decision["message"]
 
-    # Resuming with the file still gone tells the agent to ask, not reconstruct.
+    # Resuming with the file still gone starts no turn: the user is asked for the plan instead.
     resumed = dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
-    assert "Do not reconstruct it" in resumed.prompt and "ask the user" in resumed.prompt
+    assert resumed.prompt is None and str(plan) in resumed.output
+    assert GoalManager(session_id="plan-missing-sid").state.status == "paused"
+
+    # Once the plan is back, resume continues from its current revision.
+    plan.write_text("Tuesday: rest day (sore calf)\n", encoding="utf-8")
+    resumed = dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
+    assert resumed.prompt and str(plan) in resumed.prompt and "unavailable" not in resumed.prompt

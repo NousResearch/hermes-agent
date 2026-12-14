@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 계획 파일 연결됨: {path} (리비전 {revision}). 진행 상황을 확인할 때마다 다시 읽으며, 기억된 내용보다 파일이 우선합니다. 파일이 사라지면 추측하지 않고 목표를 일시 중지한 뒤 물어봅니다."
     plan_cleared: "✓ 계획 파일 연결을 해제했습니다."
     plan_none: "연결된 계획 파일이 없습니다."
+    plan_missing: "⏸ 연결된 계획 {path}을(를) 사용할 수 없어({problem}) 기억에 의존하지 않고 목표를 일시 중지된 상태로 둡니다. 계획은 지금 어디에 있나요? 복원하거나 /goal planfile <path>로 새 위치를 연결한 뒤(또는 /goal planfile clear) /goal resume을 실행하세요."
   help:
     header: "📖 **Hermes 명령**\n"
     skill_header: "\n⚡ **스킬 명령** ({count}개 활성):"

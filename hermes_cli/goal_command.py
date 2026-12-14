@@ -56,6 +56,14 @@ def _resume(mgr, arg, render):
     if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
         return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
                                         max=_MAX_CONTINUE_TURNS), error=True)
+    plan = mgr.state.plan if mgr.has_goal() else None
+    if plan and (problem := plan_file.read_revision(plan.path)[1]):
+        # No turn starts against a plan the agent cannot read: ask the user for it instead.
+        return GoalCommandResult(render(
+            "gateway.goal.plan_missing", "⏸ The linked plan {path} is unavailable ({problem}), so the goal stays "
+            "paused rather than working from memory. Where is the plan now? Restore it, or link its new location "
+            "with /goal planfile <path> (or /goal planfile clear), then /goal resume.",
+            path=plan.path, problem=problem), error=True)
     state = mgr.resume(max_turns=turns)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))

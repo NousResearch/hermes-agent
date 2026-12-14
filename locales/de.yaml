@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 Plandatei verknüpft: {path} (Revision {revision}). Jede Fortschrittsprüfung liest sie neu, und die Datei hat Vorrang vor allem Erinnerten; fehlt sie, pausiert das Ziel und fragt dich, statt zu raten."
     plan_cleared: "✓ Plandatei entfernt."
     plan_none: "Keine Plandatei verknüpft."
+    plan_missing: "⏸ Der verknüpfte Plan {path} ist nicht verfügbar ({problem}), daher bleibt das Ziel pausiert, statt aus dem Gedächtnis zu arbeiten. Wo ist der Plan jetzt? Stelle ihn wieder her oder verknüpfe seinen neuen Ort mit /goal planfile <path> (oder /goal planfile clear), dann /goal resume."
   help:
     header: "📖 **Hermes-Befehle**\n"
     skill_header: "\n⚡ **Skill-Befehle** ({count} aktiv):"

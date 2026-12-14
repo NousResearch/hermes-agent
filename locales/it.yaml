@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 File del piano collegato: {path} (revisione {revision}). Ogni verifica dei progressi lo rilegge e il file prevale su quanto ricordato; se manca, l'obiettivo si mette in pausa e ti chiede invece di indovinare."
     plan_cleared: "✓ File del piano scollegato."
     plan_none: "Nessun file del piano collegato."
+    plan_missing: "⏸ Il piano collegato {path} non è disponibile ({problem}), quindi l'obiettivo resta in pausa invece di lavorare a memoria. Dov'è ora il piano? Ripristinalo o collega la nuova posizione con /goal planfile <path> (oppure /goal planfile clear), poi /goal resume."
   help:
     header: "📖 **Comandi Hermes**\n"
     skill_header: "\n⚡ **Comandi skill** ({count} attivi):"

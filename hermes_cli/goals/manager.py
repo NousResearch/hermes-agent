@@ -1845,6 +1845,16 @@ class GoalManager:
         state.turns_used += 1
         state.last_turn_at = time.time()
 
+        # A linked plan that cannot be read stops the loop before gates or the judge: nothing may be
+        # judged done, or continued, against a plan the agent can no longer check.
+        if state.plan and (problem := read_revision(state.plan.path)[1]):
+            return self._pause_decision(
+                f"linked plan unavailable: {state.plan.path} ({problem})", "continue", problem,
+                f"⏸ Goal paused — the linked plan {state.plan.path} is unavailable ({problem}). I will not "
+                "rebuild it from memory. Where is the plan now? Restore it, or link its new location with "
+                "/goal planfile <path>, then /goal resume.",
+            )
+
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).
         gate_decision = self._check_gates()
@@ -1909,12 +1919,6 @@ class GoalManager:
                 + _JUDGE_CONFIG_HINT.format(provider="openrouter", model="google/gemini-3-flash-preview"),
             )
 
-        if state.plan and (problem := read_revision(state.plan.path)[1]):
-            return self._pause_decision(
-                f"linked plan unavailable: {state.plan.path} ({problem})", "continue", reason,
-                f"⏸ Goal paused — the linked plan {state.plan.path} is unavailable ({problem}). I will not "
-                "rebuild it from memory: restore it or /goal planfile <path>, then /goal resume.",
-            )
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "continue", reason)
 

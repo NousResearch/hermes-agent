@@ -223,6 +223,7 @@ gateway:
     plan_linked: "📋 Plan file linked: {path} (revision {revision}). Every progress check re-reads it and the file wins over anything remembered; if it goes missing the goal pauses and asks you instead of guessing."
     plan_cleared: "✓ Plan file unlinked."
     plan_none: "No plan file linked."
+    plan_missing: "⏸ The linked plan {path} is unavailable ({problem}), so the goal stays paused rather than working from memory. Where is the plan now? Restore it, or link its new location with /goal planfile <path> (or /goal planfile clear), then /goal resume."
   help:
     header: "📖 **Hermes Commands**\n"
     skill_header: "\n⚡ **Skill Commands** ({count} active):"

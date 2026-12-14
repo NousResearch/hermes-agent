@@ -246,6 +246,7 @@ gateway:
     plan_linked: "📋 Fichier de plan lié : {path} (révision {revision}). Chaque point d'avancement le relit et le fichier prime sur tout souvenir ; s'il disparaît, l'objectif se met en pause et vous demande au lieu de deviner."
     plan_cleared: "✓ Fichier de plan délié."
     plan_none: "Aucun fichier de plan lié."
+    plan_missing: "⏸ Le plan lié {path} est indisponible ({problem}) : l'objectif reste en pause plutôt que de travailler de mémoire. Où se trouve le plan maintenant ? Restaurez-le, ou liez son nouvel emplacement avec /goal planfile <path> (ou /goal planfile clear), puis /goal resume."
   help:
     header: "📖 **Commandes Hermes**\n"
     skill_header: "\n⚡ **Commandes de skill** ({count} actives) :"

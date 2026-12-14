@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 Comhad pleana nasctha: {path} (leagan {revision}). Léitear arís é ag gach seiceáil dul chun cinn agus is ag an gcomhad atá an t-údarás thar aon rud a cuimhníodh; má imíonn sé, cuirtear an sprioc ar sos agus fiafraítear díot in áit buille faoi thuairim."
     plan_cleared: "✓ Comhad pleana dínasctha."
     plan_none: "Níl aon chomhad pleana nasctha."
+    plan_missing: "⏸ Níl an plean nasctha {path} ar fáil ({problem}), mar sin fanann an sprioc ar sos seachas oibriú ón gcuimhne. Cá bhfuil an plean anois? Athchóirigh é, nó nasc a shuíomh nua le /goal planfile <path> (nó /goal planfile clear), ansin /goal resume."
   help:
     header: "📖 **Orduithe Hermes**\n"
     skill_header: "\n⚡ **Orduithe Scileanna** ({count} gníomhach):"

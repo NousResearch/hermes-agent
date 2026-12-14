@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 已連結計畫檔案：{path}（修訂 {revision}）。每次檢查進度都會重新讀取，檔案內容優先於任何記憶；若檔案遺失，目標會暫停並詢問你，而不是猜測。"
     plan_cleared: "✓ 已取消連結計畫檔案。"
     plan_none: "未連結計畫檔案。"
+    plan_missing: "⏸ 連結的計畫 {path} 無法使用（{problem}），因此目標保持暫停，而不是憑記憶繼續。計畫現在在哪裡？請還原它，或用 /goal planfile <path> 連結新位置（或 /goal planfile clear），然後執行 /goal resume。"
   help:
     header: "📖 **Hermes 指令**\n"
     skill_header: "\n⚡ **技能指令**（{count} 個作用中）："

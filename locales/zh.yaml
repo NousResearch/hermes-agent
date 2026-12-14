@@ -220,6 +220,7 @@ gateway:
     plan_linked: "📋 已关联计划文件：{path}（修订 {revision}）。每次检查进度都会重新读取它，文件内容优先于任何记忆；如果文件丢失，目标会暂停并询问你，而不是猜测。"
     plan_cleared: "✓ 已取消关联计划文件。"
     plan_none: "未关联计划文件。"
+    plan_missing: "⏸ 关联的计划 {path} 不可用（{problem}），因此目标保持暂停，而不是凭记忆继续。计划现在在哪里？请恢复它，或用 /goal planfile <path> 关联新位置（或 /goal planfile clear），然后执行 /goal resume。"
   help:
     header: "📖 **Hermes 命令**\n"
     skill_header: "\n⚡ **技能命令**（{count} 个活跃）："

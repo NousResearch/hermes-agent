@@ -16,7 +16,7 @@ from hermes_cli import model_switch
 # Module isolation: _import_cli() wipes tools.* / cli / run_agent from
 # sys.modules so it can re-import cli fresh.  Without cleanup the wiped
 # modules leak into subsequent tests, breaking
-# mock patches that target "tools.file_tools._get_file_ops" etc.
+# mock patches that target "tools.builtin.files.tool._get_file_ops" etc.
 # ---------------------------------------------------------------------------
 
 def _reset_modules(prefixes: tuple[str, ...]):
@@ -286,7 +286,8 @@ def test_runtime_resolution_failure_is_not_sticky(monkeypatch):
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _runtime_resolve)
     monkeypatch.setattr("hermes_cli.runtime_provider.format_runtime_provider_error", lambda exc: str(exc))
-    monkeypatch.setattr("run_agent.AIAgent", _DummyAgent)
+    monkeypatch.setattr("hermes_cli.gateway_agent.GatewayAgent", _DummyAgent)
+    monkeypatch.setattr("hermes_cli.gateway_session_store.session_store", lambda: None)  # no live gateway
 
     shell = cli.HermesCLI(model="gpt-5", compact=True, max_turns=1)
 

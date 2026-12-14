@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -79,14 +80,14 @@ def test_genuine_external_worker_crash_is_recovered_unknown(
 
 @pytest.mark.platforms("linux")
 def test_restart_safe_gateway_child_fails_closed_when_required(monkeypatch):
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-service")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
 
     with pytest.raises(RuntimeError, match="systemd-run --user --scope is unavailable"):
-        process_registry.restart_safe_gateway_child_argv(
+        systemd_scope.restart_safe_gateway_child_argv(
             ["python", "worker.py"],
             unit_suffix="cron-job-1",
             require_restart_safe_scope=True,
@@ -97,17 +98,17 @@ def test_restart_safe_gateway_child_fails_closed_when_required(monkeypatch):
 def test_restart_safe_gateway_child_degrades_without_scope(monkeypatch, caplog):
     """Managed gateway + no user bus degrades to a mode distinct from the
     in-process passthrough, and warns once per process, not per dispatch."""
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-service")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
-    monkeypatch.setattr(process_registry, "_scope_degraded_warned", False)
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", False)
 
     command = ["python", "worker.py"]
-    with caplog.at_level("WARNING", logger=process_registry.logger.name):
+    with caplog.at_level("WARNING", logger=systemd_scope.logger.name):
         for _ in range(2):
-            dispatch = process_registry.restart_safe_gateway_child_argv(
+            dispatch = systemd_scope.restart_safe_gateway_child_argv(
                 command, unit_suffix="cron-job-1", require_restart_safe_scope=False
             )
     assert dispatch.mode == "degraded"
@@ -117,12 +118,12 @@ def test_restart_safe_gateway_child_degrades_without_scope(monkeypatch, caplog):
 
 
 def test_restart_safe_gateway_child_is_unchanged_outside_managed_gateway(monkeypatch):
-    from tools import process_registry
+    from gateway import systemd_scope
 
     command = ["python", "worker.py"]
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: False)
 
-    dispatch = process_registry.restart_safe_gateway_child_argv(
+    dispatch = systemd_scope.restart_safe_gateway_child_argv(
         command, unit_suffix="cron-job-1", require_restart_safe_scope=False
     )
     assert dispatch.mode == "in_process"
@@ -291,13 +292,13 @@ def test_scoped_wrapper_exit_without_user_bus_names_the_cause_and_invalidates_pr
     after the user bus vanished; the wrapper exits 1 with no child. The job error must name the
     missing bus (not a bare exit code) and the cached verdict must flip so the next fire re-probes."""
     from cron import scheduler
-    import tools.process_registry as pr
-    from tools.process_registry import GatewayChildDispatch
+    from gateway import systemd_scope
+    from gateway.systemd_scope import GatewayChildDispatch
 
     job = {"id": "job-bus", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, **_: GatewayChildDispatch("scoped", ["systemd-run", "--", *command]),
     )
     monkeypatch.setattr(scheduler, "mark_execution_handoff_pending",
@@ -311,13 +312,13 @@ def test_scoped_wrapper_exit_without_user_bus_names_the_cause_and_invalidates_pr
 
     monkeypatch.setattr(scheduler.subprocess, "Popen", lambda *a, **k: DeadWrapper())
     # Bus gone: systemd_user_bus_env derives nothing.
-    monkeypatch.setattr(pr, "systemd_user_bus_env", lambda base_env=None: dict(base_env or {}))
-    monkeypatch.setattr(pr, "_SYSTEMD_SCOPE_AVAILABLE", True)
-    monkeypatch.setattr(pr, "_SYSTEMD_SCOPE_PROBED_AT", pr.time.monotonic())
+    monkeypatch.setattr(systemd_scope, "systemd_user_bus_env", lambda base_env=None: dict(base_env or {}))
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", True)
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_PROBED_AT", systemd_scope.time.monotonic())
 
     with pytest.raises(RuntimeError, match="user D-Bus session .* disappeared"):
         scheduler._launch_external_cron_worker(job)
-    assert pr._SYSTEMD_SCOPE_AVAILABLE is False
+    assert systemd_scope._SYSTEMD_SCOPE_AVAILABLE is False
 
 
 def test_launch_external_worker_treats_a_routed_fire_as_multiplexed(tmp_path, monkeypatch):
@@ -330,7 +331,7 @@ def test_launch_external_worker_treats_a_routed_fire_as_multiplexed(tmp_path, mo
     import hermes_constants
     from agent import secret_scope
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     launch = tmp_path / "launch"
     routed = tmp_path / "routed"
@@ -342,7 +343,7 @@ def test_launch_external_worker_treats_a_routed_fire_as_multiplexed(tmp_path, mo
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: routed)
     monkeypatch.setattr(hermes_constants, "get_process_hermes_home", lambda: launch)
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, *, unit_suffix, require_restart_safe_scope=False: GatewayChildDispatch(
             "scoped", ["scope", "--", *command]),
     )
@@ -366,7 +367,7 @@ def test_launch_external_worker_uses_restart_safe_scope_and_acknowledges(
     tmp_path, monkeypatch
 ):
     from cron import scheduler
-    from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
@@ -375,14 +376,14 @@ def test_launch_external_worker_uses_restart_safe_scope_and_acknowledges(
     )
     register_env_passthrough(["SERVICE_TOKEN"])
     wrapped_commands = []
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     def wrap(command, *, unit_suffix, require_restart_safe_scope=False):
         wrapped_commands.append((command, unit_suffix))
         return GatewayChildDispatch("scoped", ["scope", "--", *command])
 
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv", wrap
+        "gateway.systemd_scope.restart_safe_gateway_child_argv", wrap
     )
 
     spawned, payloads, handoff, get = _stub_external_worker_launch(scheduler, monkeypatch)
@@ -414,12 +415,12 @@ def test_launch_external_worker_honors_ack_within_adoption_grace(
     """A cold worker that acks after 5s but inside the adoption grace is adopted, not abandoned."""
     from cron import scheduler
     from cron.executions import HANDOFF_ADOPTION_GRACE_SECONDS
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     job = {"id": "job-cold", "execution_id": "exec-cold", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, **_kw: GatewayChildDispatch("scoped", ["scope", "--", *command]),
     )
     monkeypatch.setattr(
@@ -480,12 +481,12 @@ def test_worker_dying_before_ack_names_its_stderr_cause(tmp_path, monkeypatch):
     went to DEVNULL (#112729); the dispatch error must carry the worker's own traceback and the
     capture file must not outlive the attempt."""
     from cron import scheduler
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(scheduler, "mark_execution_handoff_pending", lambda execution_id: {"id": execution_id})
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, *, unit_suffix, require_restart_safe_scope=False: GatewayChildDispatch(
             "direct", [sys.executable, "-c", "import cron_module_that_does_not_exist"]),
     )
@@ -577,7 +578,7 @@ def test_launch_external_worker_stays_in_process_outside_managed_gateway(
     monkeypatch,
 ):
     from cron import scheduler
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     command_calls = []
 
@@ -586,7 +587,7 @@ def test_launch_external_worker_stays_in_process_outside_managed_gateway(
         return GatewayChildDispatch("in_process", command)
 
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv", passthrough
+        "gateway.systemd_scope.restart_safe_gateway_child_argv", passthrough
     )
     popen = Mock()
     monkeypatch.setattr(scheduler.subprocess, "Popen", popen)
@@ -606,14 +607,14 @@ def test_launch_external_worker_degrades_by_default_with_real_helper(
     plumbing: the default still Popens the job externally with the #101940
     handoff (never in-process)."""
     from cron import scheduler
-    from tools import process_registry
+    from gateway import systemd_scope
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(scheduler, "load_config_readonly", dict)
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-service")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
     spawned, payloads, handoff, _get = _stub_external_worker_launch(scheduler, monkeypatch)
 
     assert scheduler._launch_external_cron_worker(job) is True
@@ -633,12 +634,12 @@ def test_launch_external_worker_pins_the_gateways_tree_on_pythonpath(
     otherwise kills it with "No module named 'cron'" before the ack. The spawn env carries
     the gateway's own checkout first and keeps the gateway's other PYTHONPATH entries."""
     from cron import scheduler
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, **_: GatewayChildDispatch("degraded", command),
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "user-libs"))
@@ -662,17 +663,17 @@ def test_launch_external_worker_pin_extends_the_sanitized_env_not_os_environ(
     so the pin is skipped there."""
     from cron import scheduler
     import cron.scheduler_worker_env as worker_env_mod
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, **_: GatewayChildDispatch("degraded", command),
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "raw-environ-only"))
     monkeypatch.setattr(
-        "tools.environments.local.build_subprocess_env",
+        "terminal_backends.local.build_subprocess_env",
         lambda **_: {"PATH": os.environ.get("PATH", ""),
                      "PYTHONPATH": str(tmp_path / "kept-by-sanitizer")},
     )
@@ -785,6 +786,7 @@ from pathlib import Path
 import pm.environments
 pm.environments.activate_dependencies = lambda root: None
 import hermes_cli._early_recovery as early_recovery
+import hermes_cli.update_lock as update_lock
 import hermes_cli.venv_sync as venv_sync
 
 payload, ack, record, marker = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
@@ -805,6 +807,7 @@ def relaunch(*args):
 
 os.execv = relaunch
 subprocess.call = relaunch
+update_lock.call_relaunched = relaunch  # the bootstrap's Windows relaunch
 sys.argv = ["cron.scheduler", "--external-worker-file", str(payload), "--ack-file", str(ack)]
 runpy.run_module("cron.scheduler", run_name="__main__", alter_sys=True)
 """
@@ -926,6 +929,112 @@ def test_marked_worker_exits_before_cron_jobs_when_activation_fails():
     result = json.loads(out.strip().splitlines()[-1])
     assert "has no site-packages" in result["error"]
     assert result["jobs"] is False
+
+
+def test_marked_worker_boots_on_committed_generation_when_publication_recovery_fails(
+    tmp_path, monkeypatch
+):
+    """#166016: an unrecoverable publication.json for one profile must not kill cron workers
+    across all profiles; boot warns once, keeps the journal, and leases the committed generation."""
+    import base64
+    from cron import worker_bootstrap
+    from hermes_cli.runtime_state import leases_held
+    import pm.environments
+    import pm.filesystem
+
+    home = tmp_path / "hermes"
+    locked_profile = home / "profiles" / "locked"
+    other_profile = home / "profiles" / "other"
+    locked_profile.mkdir(parents=True)
+    other_profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo_root = Path(worker_bootstrap.__file__).resolve().parent.parent
+    generation = _commit_generation(repo_root, "g1", with_site_packages=True).parent
+
+    locked_config = locked_profile / "config.yaml"
+    locked_config.write_bytes(b"plugins:\n  enabled: [concurrent-edit]\n")
+    journal = pm.environments.install_state_dir(repo_root) / "publication.json"
+    journal.write_text(json.dumps({
+        "config": str(locked_config),
+        "previous": base64.b64encode(b"plugins:\n  enabled: []\n").decode(),
+        "config_after": "0" * 64,
+        "facts_before": pm.filesystem.file_digest(pm.environments.runtime_facts_path(repo_root)),
+    }), encoding="utf-8")
+
+    probe = (
+        "import json, sys\nfrom pathlib import Path\n"
+        "import cron\n"
+        "from pm.environments import activate_dependencies\n"
+        "activate_dependencies(Path(sys.argv[1]))\n"
+        "import _generation_sentinel\n"
+        "print(json.dumps({'sentinel': _generation_sentinel.NAME, 'jobs': 'cron.jobs' in sys.modules}), flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    env = dict(os.environ, HERMES_HOME=str(other_profile), PYTHONPATH=str(repo_root))
+    env[worker_bootstrap.WORKER_MARKER] = "1"
+    stderr_path = tmp_path / "worker.stderr"
+    with stderr_path.open("w", encoding="utf-8") as stderr:
+        child = subprocess.Popen(
+            [sys.executable, "-c", probe, str(repo_root)], cwd=repo_root, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
+        )
+    try:
+        line = child.stdout.readline()
+        assert line, f"worker exited before booting: {stderr_path.read_text(encoding='utf-8')}"
+        result = json.loads(line)
+        assert result == {"sentinel": "g1", "jobs": True}
+        assert leases_held(generation) is True
+    finally:
+        try:
+            child.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise
+    stderr_text = stderr_path.read_text(encoding="utf-8")
+    assert child.returncode == 0, stderr_text
+    assert journal.is_file()
+    assert stderr_text.count("cannot recover dependency publication") == 1
+    assert "hermes pm repair" in stderr_text
+
+
+def test_marked_worker_refuses_boot_when_plugin_publication_left_uncommitted_code(tmp_path, monkeypatch):
+    """#166016 review: when a plugin update swapped its new code in and rollback is blocked by
+    a concurrent metadata edit, boot must refuse rather than load that code against the old
+    committed generation."""
+    import base64
+    from cron import worker_bootstrap
+    import pm.environments
+    import pm.filesystem
+
+    home = tmp_path / "hermes"
+    plugins = home / "profiles" / "locked" / "plugins"
+    (plugins / "example").mkdir(parents=True)
+    (plugins / ".previous-old").mkdir()  # the pre-update tree, moved aside by the swap
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo_root = Path(worker_bootstrap.__file__).resolve().parent.parent
+    _commit_generation(repo_root, "g1", with_site_packages=True)
+    metadata = plugins / ".install-metadata.json"
+    metadata.write_bytes(b'{"example": {"revision": "new"}, "other": {}}')  # concurrent edit
+    journal = pm.environments.install_state_dir(repo_root) / "publication.json"
+    journal.write_text(json.dumps({
+        "kind": "plugin", "target": str(plugins / "example"), "backup": str(plugins / ".previous-old"),
+        "metadata": str(metadata), "target_existed": True,
+        "facts_before": pm.filesystem.file_digest(pm.environments.runtime_facts_path(repo_root)),
+        "metadata_before": base64.b64encode(b"{}").decode(),
+        "metadata_after": base64.b64encode(b'{"example": {"revision": "new"}}').decode(),
+    }), encoding="utf-8")
+
+    probe = ("import sys\nfrom pathlib import Path\n"
+             "from pm.environments import activate_dependencies\n"
+             "activate_dependencies(Path(sys.argv[1]))\n"
+             "print('booted', flush=True)\n")
+    env = dict(os.environ, HERMES_HOME=str(home / "profiles" / "other"), PYTHONPATH=str(repo_root))
+    env[worker_bootstrap.WORKER_MARKER] = "1"
+    result = subprocess.run([sys.executable, "-c", probe, str(repo_root)], cwd=repo_root, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode != 0 and "booted" not in result.stdout, result.stderr
+    assert "plugin metadata changed after publication" in result.stderr
+    assert journal.is_file() and (plugins / ".previous-old").is_dir()
 
 
 def test_shared_run_path_hands_gateway_fire_to_external_worker(monkeypatch):
@@ -1075,12 +1184,12 @@ def test_worker_delivery_queue_is_keyed_by_the_delivering_jobs_own_execution(
     monkeypatch.setattr(
         scheduler,
         "_resolve_delivery_targets",
-        lambda job, for_failure=False: [{"platform": "telegram", "chat_id": "123"}],
+        lambda job, **_kw: [{"platform": "telegram", "chat_id": "123"}],
     )
     monkeypatch.setattr(
         scheduler_delivery,
         "_resolve_delivery_targets",
-        lambda job, for_failure=False: [{"platform": "telegram", "chat_id": "123"}],
+        lambda job, **_kw: [{"platform": "telegram", "chat_id": "123"}],
     )
 
     def _standalone(*_args, **_kwargs):
@@ -1158,9 +1267,9 @@ def test_managed_gateway_restart_preserves_active_worker_and_single_side_effect(
     from cron.jobs import create_job, use_cron_store
     from gateway.config import Platform, PlatformConfig
     from gateway.status import _pid_exists
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    if not process_registry._systemd_run_user_scope_available():
+    if not systemd_scope._systemd_run_user_scope_available():
         pytest.skip("systemd-run --user --scope is unavailable on this host")
 
     home = tmp_path / "profile"
@@ -1235,8 +1344,8 @@ def test_managed_gateway_restart_preserves_active_worker_and_single_side_effect(
         f"os.environ['HERMES_HOME'] = {str(home)!r}\n"
         "os.environ['INVOCATION_ID'] = 'restart-fixture'\n"
         "from cron import scheduler\n"
-        "from tools import process_registry\n"
-        "process_registry._is_supervised_gateway_process = lambda: True\n"
+        "from gateway import systemd_scope\n"
+        "systemd_scope._is_supervised_gateway_process = lambda: True\n"
         f"job = json.loads(pathlib.Path({str(payload)!r}).read_text())\n"
         "if not scheduler.run_one_job(job, adapters=None, loop=None):\n"
         "    raise SystemExit('worker was not isolated')\n"
@@ -1367,3 +1476,53 @@ def test_restart_wait_counts_exclude_only_scoped_workers(tmp_path, monkeypatch):
     keys = {scheduler._inflight_key(job_id) for job_id in jobs}
     assert not keys & scheduler._scope_isolated_job_ids
     assert not keys & set(scheduler._running_worker_pids)
+
+
+@pytest.mark.parametrize(
+    ("job", "dispatch_mode", "expect_restart_safe", "expect_work_log"),
+    [
+        ({"id": "job-agent", "execution_id": "exec-1", "prompt": "check"}, "scoped", False, "work=gateway"),
+        ({"id": "job-script", "execution_id": "exec-1", "script": "s.sh", "no_agent": True}, "scoped", True, "work=worker"),
+        ({"id": "job-script-deg", "execution_id": "exec-1", "script": "s.sh", "no_agent": True}, "degraded", False, "work=worker"),
+    ],
+)
+def test_launch_external_worker_restart_safety_depends_on_where_work_runs(
+    tmp_path, monkeypatch, caplog, job, dispatch_mode, expect_restart_safe, expect_work_log
+):
+    """Regression for #166197: only a scoped no_agent worker executes outside the gateway."""
+    from cron import scheduler
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    monkeypatch.setattr(
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
+        lambda command, **_: GatewayChildDispatch(dispatch_mode, command),
+    )
+    _stub_external_worker_launch(scheduler, monkeypatch)
+    observed = {}
+
+    def capture_mid_run(_process, **_kw):
+        observed["counts"] = scheduler.get_restart_wait_cron_counts()
+        observed["details"] = scheduler.get_running_job_details()
+        observed["marked"] = scheduler.mark_running_jobs_interrupted("shutdown")
+        return True
+
+    monkeypatch.setattr(scheduler, "_wait_for_external_cron_worker_body", capture_mid_run)
+    assert scheduler.try_register_running_job(job["id"])
+    try:
+        with caplog.at_level(logging.INFO, logger="cron.scheduler"):
+            assert scheduler._launch_external_cron_worker(job) is True
+    finally:
+        scheduler.release_running_job(job["id"])
+        scheduler._interrupted_job_ids.discard(scheduler._inflight_key(job["id"]))
+
+    assert observed["counts"] == {
+        "awaitable": 0 if expect_restart_safe else 1,
+        "wedged": 0,
+        "restart_safe": 1 if expect_restart_safe else 0,
+    }
+    assert observed["details"][0]["restart_safe"] is expect_restart_safe
+    assert observed["details"][0]["worker_pid"] == 4321
+    assert observed["marked"] == ([] if expect_restart_safe else [job["id"]])
+    assert expect_work_log in caplog.text

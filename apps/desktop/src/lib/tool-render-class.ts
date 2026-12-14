@@ -25,6 +25,8 @@ export function isFileEditTool(toolName: string): boolean {
 //     render their own markup: a question the user has to answer, an image
 //     they asked for, the several agents a fan-out is running.
 //   - `manage_connections` and `manage_catalog` are consent cards; their controls must stay visible.
+//   - `set_theme` shows a picker card while it waits for the user, then a one-line receipt.
+//   - `setup_beat` is the onboarding chat's card for one beat, then a one-line receipt.
 //
 // Everything else is ephemeral activity — reads, searches, commands — which is
 // what a run summarizes and what the live ticker cycles through.
@@ -34,8 +36,8 @@ const CARD_TOOL_NAMES = [
   'image_generate',
   'manage_catalog',
   'manage_connections',
-  'setup_choose',
-  'start_chat'
+  'set_theme',
+  'setup_beat'
 ] as const
 
 export type CardToolName = (typeof CARD_TOOL_NAMES)[number]
@@ -49,6 +51,23 @@ export const CONNECTION_CARD_KEY = 'manage_connections:card'
 
 export function isCardTool(toolName: string): boolean {
   return isCardToolName(toolName) || toolName === CONNECTION_CARD_KEY || isFileEditTool(toolName)
+}
+
+// Cards a finished turn keeps on screen when its work folds into one line: an
+// image the user asked for, and the cards they answered or set something up
+// through. Everything else (reads, commands, edits, questions, subagents) is the
+// work itself and folds with it; the changed-files card still sums the edits.
+const VISIBLE_WHEN_WORK_FOLDED = new Set<string>([
+  'image_generate',
+  'manage_catalog',
+  'manage_connections',
+  CONNECTION_CARD_KEY,
+  'set_theme',
+  'setup_beat'
+])
+
+export function isVisibleWhenWorkFolded(toolName: string): boolean {
+  return VISIBLE_WHEN_WORK_FOLDED.has(toolName)
 }
 
 // Activity tools that render nothing at all: `todo` parts are hoisted to a

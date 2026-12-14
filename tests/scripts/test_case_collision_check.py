@@ -25,7 +25,7 @@ SCRIPT = REPO_ROOT / "scripts" / "check-case-collisions.py"
 def _git_blob_sha(data: bytes) -> str:
     """The git object hash for a blob with ``data`` as its content."""
     header = f"blob {len(data)}\0".encode("ascii")
-    return hashlib.sha1(header + data).hexdigest()
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 def _run_check(*args, root=None):

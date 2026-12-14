@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import threading
 from pathlib import Path
@@ -97,6 +98,44 @@ def test_kanban_show_text_renders_graph_with_open_connection(kanban_home):
     assert "child task" in output
     assert parent_id in output
     assert "Cannot operate on a closed database" not in output
+
+
+def test_kanban_show_text_renders_legacy_iso_completed_at(kanban_home):
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="legacy stamp")
+        kb.complete_task(conn, task_id, result="ok", force=True)
+        conn.execute("UPDATE tasks SET completed_at = '2026-09-30T14:22:11' WHERE id = ?", (task_id,))
+        conn.commit()
+
+    output = kc.run_slash(f"show {task_id}")
+
+    assert "completed: 2026-09-30 14:22" in " ".join(output.split())
+
+
+def test_show_survives_iso_strings_in_integer_timestamp_columns(kanban_home):
+    """`kanban show` must not crash on ISO-8601 strings written into the
+    INTEGER timestamp columns of tasks / task_runs / task_events by raw SQL
+    outside the mutators (#97455): both output modes stay readable and serve
+    epoch ints instead of raising ``invalid literal for int()``."""
+    iso_utc = "2026-08-28T14:35:22+00:00"
+    iso_z = "2026-08-28T16:58:56.613Z"
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="corrupted card", assignee="alice")
+        assert kb.claim_task(conn, task_id)
+        assert kb.complete_task(conn, task_id, summary="done")
+        conn.execute("UPDATE task_runs SET ended_at = ? WHERE task_id = ?", (iso_utc, task_id))
+        conn.execute("UPDATE tasks SET completed_at = ? WHERE id = ?", (iso_z, task_id))
+        conn.execute("UPDATE task_events SET created_at = ? WHERE task_id = ?", (iso_z, task_id))
+        conn.commit()
+
+    output = kc.run_slash(f"show {task_id}")
+    assert f"Task {task_id}: corrupted card" in output
+    assert "invalid literal" not in output
+
+    payload = json.loads(kc.run_slash(f"show {task_id} --json"))
+    assert payload["task"]["id"] == task_id
+    assert [r["ended_at"] for r in payload["runs"]] == [1787927722]  # iso_utc, not a 0 fallback
+    assert payload["events"] and {e["created_at"] for e in payload["events"]} == {1787936336}  # iso_z
 
 
 def test_kanban_edit_updates_documented_task_fields(kanban_home):
@@ -255,3 +294,30 @@ def test_run_slash_reclaim_running_task(kanban_home):
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# schedule --until (deadline-woken park)
+# ---------------------------------------------------------------------------
+
+def _kanban(argv: list[str]) -> int:
+    parser = kc.build_parser(argparse.ArgumentParser().add_subparsers(dest="_top"))
+    return kc.kanban_command(parser.parse_args(argv))
+
+
+def test_schedule_until_sets_deadline(kanban_home):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="wait", assignee="ops")
+    stamp = "2999-01-01T00:00:00+00:00"
+    assert _kanban(["schedule", tid, "vendor", "--until", stamp]) == 0
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, tid)
+    expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
+    assert (task.status, task.scheduled_until) == ("scheduled", expected)
+
+
+def test_schedule_bogus_until_exits_nonzero(kanban_home, capsys):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="wait", assignee="ops")
+    assert _kanban(["schedule", tid, "--until", "next tuesday"]) != 0
+    assert "unparseable until" in capsys.readouterr().err
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).status == "ready"

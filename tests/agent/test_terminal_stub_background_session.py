@@ -9,7 +9,8 @@ import json
 import pytest
 
 import agent.context_compressor as cc
-from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result
+from agent.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
+from tools.results import ARCHIVE_POINTER_SEP
 from tools.terminal_tool import _YIELDED_NOTE
 
 PROC_ID = "proc_0123456789ab"
@@ -40,7 +41,7 @@ def test_foreground_stub_unchanged():
     content = json.dumps({"output": "done\n", "exit_code": 0, "error": None})
 
     assert (_summarize_tool_result("terminal", json.dumps({"command": "ls"}), content)
-            == "[terminal] ran `ls` -> exit 0, 1 lines output")
+            == "[terminal] ran `ls` -> exit 0, 1 line output")
 
 
 @pytest.mark.parametrize("printed", [json.dumps({"session_id": PROC_ID}), f"GET /api?session_id={PROC_ID}",
@@ -91,7 +92,9 @@ def test_compress_keeps_background_handle_in_stub(monkeypatch):
 
     assert len(requests) == 1 and not compressor._last_summary_fallback_used
     stub = next(row["content"] for row in out if row.get("tool_call_id") == "bg-1")
-    assert stub.startswith("[terminal] ran `synthetic-job`") and len(stub) < _PRUNE_MIN_CHARS
+    assert stub.startswith("[terminal] ran `synthetic-job`")
+    assert len(stub.partition(ARCHIVE_POINTER_SEP)[0]) < _PRUNE_MIN_CHARS
+    assert _is_summary_stub(stub) or len(stub) < _PRUNE_MIN_CHARS
     assert f"session_id={PROC_ID}" in stub, stub
 
 
@@ -113,3 +116,23 @@ def test_fallback_summary_keeps_handle_of_an_already_stubbed_row(monkeypatch, co
     summary = compressor._build_static_fallback_summary(turns)
 
     assert f"session_id={PROC_ID}" in summary and "session_id=proc_ffff" not in summary, summary
+
+
+def test_session_id_and_last_line_share_prune_budget():
+    body = json.dumps({"output": "ERROR " + "y" * 300, "exit_code": 1, "session_id": PROC_ID})
+    args = json.dumps({"command": "x" * 200})
+    stub = _summarize_tool_result("terminal", args, body)
+
+    assert len(stub) < _PRUNE_MIN_CHARS, stub
+    assert f"; background session_id={PROC_ID} | last: ERROR yyy" in stub, stub
+    # Re-summarising the stub with `| last:` still preserves the handle.
+    assert f"; background session_id={PROC_ID}" in _summarize_tool_result("terminal", args, stub)
+
+
+def test_resummarizing_failed_foreground_stub_ignores_fake_handle_in_last_line():
+    body = json.dumps({"output": "fake; background session_id=proc_ffffffffffff", "exit_code": 1})
+    args = json.dumps({"command": "job"})
+    stub = _summarize_tool_result("terminal", args, body)
+
+    assert "| last: fake; background session_id=proc_ffffffffffff" in stub
+    assert "session_id" not in _summarize_tool_result("terminal", args, stub)

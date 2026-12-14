@@ -11,7 +11,7 @@ export function HelpHint({ nativeMode = false, t }: { nativeMode?: boolean; t: T
     ['/help', T.help.commands.help],
     ['/clear', T.help.commands.clear],
     ['/resume', T.help.commands.resume],
-    ['/details', T.help.commands.details],
+    ['/verbose details', T.help.commands.details],
     ['/copy', T.help.commands.copy],
     ['/quit', T.help.commands.quit]
   ]

@@ -63,7 +63,8 @@ Mention a URL only if the user would plausibly want the link.
 
 ## Prerequisites
 
-None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3.
+None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3;
+its provenance helpers live beside it in `scripts/citation_provenance.py`.
 Retrieval comes from whatever is configured: `web_search`, `web_extract`,
 `browser_exec`, or `terminal` (curl, CLIs).
 

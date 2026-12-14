@@ -10,7 +10,7 @@ from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
-from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity
+from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity, TaskConflictError
 from tui_gateway.hosted_room_service import HostedRoomService
 
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
@@ -103,7 +103,6 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         if operation == 'room_children':
             if type(params.get('execution_generation')) is not int or not isinstance(params.get('task_id'), str):
                 raise AuthorityRefusal('permission_denied')
-            from persistence.gateway.hosted_rooms import HostedTaskIdentity, TaskConflictError
             try:
                 identity = HostedTaskIdentity(room_id,params['task_id'],params.get('thread_id'),params.get('turn_id'))
                 stored = self.store.hosted_room_driver.get_task(identity, placement=self.placement)

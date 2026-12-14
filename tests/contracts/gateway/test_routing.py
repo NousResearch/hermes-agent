@@ -658,29 +658,36 @@ def test_prune_never_active_without_artifacts_touches_no_file(backend, scope_a, 
     assert len(list(files.iterdir())) == 3
 
 
-def _arm_activity_before_the_delete(store, monkeypatch) -> None:
-    """Interpose on the ``sessions.delete_many`` the prune performs so a message lands on each target between the candidate read and the delete."""
-    real = store.sessions.delete_many
-
-    def _delete_many(session_ids, **kwargs):
-        for session_id in session_ids:
-            store.messages.append(session_id, _msg("late"))
-        return real(session_ids, **kwargs)
-
-    monkeypatch.setattr(store.sessions, "delete_many", _delete_many)
-
-
-def test_prune_deletes_a_candidate_that_became_active_meanwhile(backend, scope_a, monkeypatch):
+@pytest.mark.parametrize("delegate", [False, True])
+def test_prune_never_active_keeps_a_candidate_that_received_a_message(backend, scope_a, tmp_path, monkeypatch, delegate):
     store_a = backend.open(scope_a)
-    _keyed(backend, scope_a, "gr-snap", "telegram:snap")
-    _keyed(backend, scope_a, "gr-snap-live", "telegram:snap2")
-    store_a.messages.append(SessionId("gr-snap-live"), _msg())
-    _arm_activity_before_the_delete(store_a, monkeypatch)
-    result = store_a.routing.prune_never_active(older_than_days=FRESH, media_root=MEDIA_ROOT)
-    # The delete does not re-check activity (it deletes the candidate list it read); a row active before the call is never a candidate.
-    assert result.sessions_deleted == 1
-    assert store_a.sessions.get(SessionId("gr-snap")) is None
-    assert store_a.sessions.get(SessionId("gr-snap-live")).session_key == "telegram:snap2"
+    sid = SessionId("gr-snap")
+    key = "telegram:snap"
+    lineage = {}
+    if delegate:
+        _keyed(backend, scope_a, "gr-parent", "telegram:parent")
+        lineage = dict(parent_session_id=SessionId("gr-parent"), lineage_kind=SessionLineageKind.DELEGATE)
+    _keyed(backend, scope_a, sid, key, **lineage)
+    _keyed(backend, scope_a, "gr-empty", "telegram:empty")
+    store_a.routing.upsert_routing_entry(key, _entry(key, sid))
+    files = tmp_path / "sessions"
+    _plant_artifacts(files, sid, "gr-empty")
+    real_list = store_a.routing.never_active_keyed_sessions
+
+    def list_then_append(**kwargs):
+        rows = real_list(**kwargs)
+        assert {row.session_id for row in rows} == ({sid, "gr-empty", "gr-parent"} if delegate else {sid, "gr-empty"})
+        store_a.messages.append(sid, _msg("late"))
+        return rows
+
+    monkeypatch.setattr(store_a.routing, "never_active_keyed_sessions", list_then_append)
+    result = store_a.routing.prune_never_active(older_than_days=FRESH, artifacts=SessionArtifacts(files), media_root=MEDIA_ROOT)
+
+    assert [row.content for row in store_a.messages.read_transcript(sid)] == ["late"]
+    assert store_a.sessions.get(sid) is not None
+    assert result == NeverActivePrune(1, 0, 2 if delegate else 1, ("gr-empty",), ("gr-empty",))
+    assert set(store_a.routing.load_routing_entries()) == {key}
+    assert sorted(p.name for p in files.iterdir()) == ["gr-snap.json", "gr-snap.jsonl", "request_dump_gr-snap_1.json"]
 
 
 def test_prune_leaves_the_route_of_a_candidate_gone_meanwhile_to_the_sweep(backend, scope_a, monkeypatch):

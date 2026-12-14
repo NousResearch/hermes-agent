@@ -7,6 +7,7 @@ from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
+from persistence.sqlite.conversation._store.local import owned_lineage_ids
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
@@ -266,6 +267,34 @@ def _in_one_read(holder, read):
 
 # Child ``c`` continues compression-ended ``p`` (same predicate as compression's child lookup).
 _CONTINUATION_EDGE_SQL = "p.end_reason = 'compression'\n" + _non_continuation_child_sql("c.", "p.id")
+
+
+# The routing dry run and transactional delete must agree on what counts as never active.
+_NEVER_ACTIVE_KEYED_WHERE = """
+    s.session_key IS NOT NULL
+    AND s.ended_at IS NULL
+    AND s.title IS NULL
+    AND s.last_activity_at IS NULL
+    AND COALESCE(s.message_count, 0) = 0
+    AND COALESCE(s.tool_call_count, 0) = 0
+    AND COALESCE(s.api_call_count, 0) = 0
+    AND COALESCE(s.input_tokens, 0) = 0
+    AND COALESCE(s.output_tokens, 0) = 0
+    AND COALESCE(s.pinned, 0) = 0
+    AND COALESCE(s.archived, 0) = 0
+    AND s.started_at IS NOT NULL
+    AND s.started_at < ?
+    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+"""
+
+
+def _still_never_active_ids(conn, ids: list[str], cutoff: float) -> set[str]:
+    return {
+        sid for chunk in _id_chunks(ids) for (sid,) in conn.execute(
+            f"SELECT s.id FROM sessions s WHERE s.id IN ({_placeholders(chunk)}) AND {_NEVER_ACTIVE_KEYED_WHERE}",
+            (*chunk, cutoff),
+        ) if owned_lineage_ids(conn, sid) == [sid]
+    }
 
 
 # A pin covers the whole conversation, but a store can hold a pinned segment whose later

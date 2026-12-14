@@ -806,7 +806,7 @@ def _prune_never_active_keyed(store, args):
             outcome.sessions_deleted, outcome.routing_entries_deleted, outcome.sessions_skipped)
     print(f"Deleted {deleted} never-active session(s) and {routing_deleted} stale routing entr(ies).")
     if skipped:
-        print(f"Skipped {skipped} session(s) with a live turn or compression lock.")
+        print(f"Skipped {skipped} session(s) that were no longer eligible or had active work.")
 
 
 def _note_pinned_skipped(store, filters, action):

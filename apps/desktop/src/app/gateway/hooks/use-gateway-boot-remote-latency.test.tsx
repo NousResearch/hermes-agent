@@ -77,6 +77,7 @@ afterEach(() => {
   closeGateways()
   $connection.set(null)
   FakeWebSocket.openDelayMs = 0
+  FakeWebSocket.mode = 'open'
   FakeWebSocket.readyPayload = {}
   vi.useRealTimers()
   ;(globalThis as { WebSocket: unknown }).WebSocket = originalWebSocket
@@ -126,6 +127,59 @@ it('boot starts the config and session-list reads during the WebSocket handshake
   expect($desktopBoot.get().running).toBe(false)
   // Still exactly one read each: nothing is refetched after the dial lands.
   expect(calls).toEqual({ config: [false], sessions: [false] })
+})
+
+it('a config read from a failed boot attempt cannot overwrite the retry that succeeded', async () => {
+  FakeWebSocket.openDelayMs = 0
+  FakeWebSocket.mode = 'fail'
+  const reads: Array<() => void> = []
+  const published: number[] = []
+
+  function Harness() {
+    useGatewayBoot({
+      beforeConnectionSwitch: () => undefined,
+      handleGatewayEvent: () => undefined,
+      handleServerRequest: () => false,
+      onConnectionReady: () => undefined,
+      onGatewayReady: () => undefined,
+      refreshHermesConfig: (_force, shouldPublish) =>
+        new Promise<void>(resolve => {
+          const attempt = reads.length
+          reads.push(() => {
+            if (shouldPublish?.() ?? true) {
+              published.push(attempt)
+            }
+
+            resolve()
+          })
+        }),
+      refreshSessions: async () => undefined
+    })
+
+    return null
+  }
+
+  render(<Harness />)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  // Attempt A's dial failed while its config read is still in flight.
+  expect(reads).toHaveLength(1)
+
+  FakeWebSocket.mode = 'open'
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000)
+  })
+  expect(reads).toHaveLength(2)
+
+  // Retry B's read lands first; A's slow one arrives after it.
+  await act(async () => {
+    reads[1]()
+    reads[0]()
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect($desktopBoot.get().running).toBe(false)
+  expect(published).toEqual([1])
 })
 
 async function bootThenDrop(code?: number) {

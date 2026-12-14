@@ -1,6 +1,7 @@
 /**
  * A newcomer's landing state (Figma 479:4114 → 486:4227 → 486:5035); the starter-idea strip that spec
- * drew under the empty chat's composer is gone (HADESK-65), so nothing shows an idea.
+ * drew under the empty chat's composer is gone (HADESK-65), so nothing shows an idea unasked; the
+ * example tasks ({@link $exampleTasks}) show only once asked for from the tray.
  *
  * - Who: newcomers only ({@link $newcomer}); everyone else's empty chat is unchanged.
  * - {@link $starterIdeas} says whether a newcomer's ideas are still in play: `ideas` until

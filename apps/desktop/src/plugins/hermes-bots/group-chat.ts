@@ -480,6 +480,15 @@ function groupChatSyncMemberKey(member: GroupMember) {
   return botRosterKey(member)
 }
 
+/** Keys of the members this Desktop seated itself (never copied in). */
+function groupChatSeatedHere(members: GroupMember[] | undefined) {
+  return new Set((Array.isArray(members) ? members : []).filter(member => !member?.mirrored).map(groupChatSyncMemberKey))
+}
+
+function mirroredMark(seatedHere: Set<string>, member: GroupMember) {
+  return seatedHere.has(groupChatSyncMemberKey(member)) ? {} : { mirrored: true as const }
+}
+
 /** Merge two bounded projections without treating an absent room/message as
  *  deletion. Rooms are identified by durable room keys (id:<roomId> when the
  *  room carries one), so a rename is a same-key field update — never a
@@ -818,6 +827,8 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       (Array.isArray(existing.members) ? existing.members : []).map(member => [groupChatSyncMemberKey(member), member])
     )
 
+    const seatedHere = groupChatSeatedHere(existing.members)
+
     for (const entry of projected.log) {
       const entryKey = groupChatSyncEntryKey(entry)
 
@@ -842,10 +853,13 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       }
 
       for (const member of Array.isArray(projected.members) ? projected.members : []) {
+        // This Desktop's own seat read back from a mirror (its own publish
+        // included) keeps its trust; any other descriptor is another
+        // Desktop's and is marked so (group-chat-scope.ts).
         members.set(groupChatSyncMemberKey(member), {
           ...member,
           remoteSource: true,
-          mirrored: true
+          ...mirroredMark(seatedHere, member)
         })
       }
     }

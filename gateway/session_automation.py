@@ -416,7 +416,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'cron_wake'})
 
 
 def admission_display(payload):
@@ -666,6 +666,12 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
+    if 'cron_wake' in event.metadata:
+        # A ``wake: turn`` cron job's result (gateway/session_cron.py): a turn in the chat it names,
+        # bounded while nobody watches (gateway/session_completion_notes.py). Only ``True`` is stored.
+        if event.metadata['cron_wake'] is not True:
+            raise AuthorityRefusal('invalid_params')
+        descriptor['cron_wake'] = True
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])

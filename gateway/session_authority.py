@@ -210,6 +210,8 @@ class SessionAuthority:
         # Closed local conversations ``session_retirement`` let go (a restored one may linger here until
         # it is deleted or retired again): their source and frozen policy stay on the local adapter.
         self.retired_local = set()
+        # session -> ``wake: turn`` cron turns run in a row with no viewer (session_completion_notes).
+        self.unattended_cron_wakes = {}
         # Every conversation ``session_retirement`` let go and not yet deleted -> its route: a delete or
         # prune of one not in memory still evicts that route's cached agent.
         self.retired_routes = {}
@@ -476,6 +478,7 @@ class SessionAuthority:
         cancel_orphan_close(self, ref.session_id)
         from agent.subagents.background import allow_for_session
         allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
+        self.unattended_cron_wakes.pop(ref.session_id, None)  # someone looked: cron wakes count afresh
         transport = self.events.get(actor.transport_id)
         if transport is not None:
             if replay_from is not None and not live.event_stream.fanout.contains(transport):

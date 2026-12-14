@@ -444,6 +444,21 @@ By default (`cron.wrap_response: true`), cron deliveries are wrapped with:
 
 The `[SILENT]` prefix in a cron response suppresses delivery entirely — useful for jobs that only need to write to files or perform side effects.
 
+### Local chat wake
+
+A local target (`origin` from a CLI/TUI/Desktop chat, or `local:<chat_id>`) goes through
+`gateway/session_cron.py::deliver_to_local_chat`, which admits the text into the chat's FIFO under
+the `cron` producer. At the head, `gateway/session_completion_notes.py::note_if_unviewed` writes it
+as a note (#143547 CRON-11). A job with `wake: turn` (`normalize_wake` in `cron/jobs_tristate.py`
+stores `"turn"` or nothing) passes `wake_id=<job id>:<execution id>` from
+`session_cron.wake_id_for`; failure notices and runs with no execution id never do. The admission then carries
+`cron_wake` in its `local_automation_v1` descriptor and the report under `WAKE_FRAME`, and
+`_wakes_for_cron` runs it as a turn (`reopen_for_turn` reopens an ended row), except while the
+user's close is still in force (`_closing_now`: dispatch refusal or pending close). The wake id is the
+admission's request id, so a replayed delivery dedupes. Unwatched wakes per chat are counted on
+`SessionAuthority.unattended_cron_wakes`, not on the `LiveSession`, which retires between fires.
+Past `UNATTENDED_WAKE_LIMIT` the result is a note. A viewer or user input resets the count.
+
 ### Session Isolation
 
 Cron deliveries are NOT mirrored into gateway session conversation history. They exist only in the cron job's own session. This prevents message alternation violations in the target chat's conversation.

@@ -9,6 +9,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from hermes_cli.config_store import ConfigStore
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -26,10 +28,15 @@ MAX_CALLS_PER_DISPATCH = 10
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
 
 
+DISABLED_CONNECTORS_KEY = "tools.connectors.disabled_connectors"
+
+
 @dataclass(frozen=True)
 class ConnectorConfig:
 
     enabled: bool = True
+    # Hosted apps this profile (agent) may not see or call, though the account has them connected.
+    disabled_connectors: frozenset[str] = frozenset()
 
     @classmethod
     def from_raw(cls, raw: Any) -> ConnectorConfig:
@@ -37,8 +44,28 @@ class ConnectorConfig:
         if isinstance(raw, bool):
             return cls(enabled=raw)
         if isinstance(raw, dict):
-            return cls(enabled=_coerce_bool(raw.get("enabled"), True))
+            off = raw.get("disabled_connectors")
+            return cls(
+                enabled=_coerce_bool(raw.get("enabled"), True),
+                disabled_connectors=frozenset(
+                    str(slug).strip().lower() for slug in off if str(slug).strip()
+                ) if isinstance(off, list) else frozenset(),
+            )
         return cls()
+
+
+def connector_allowed(connector: Any) -> bool:
+    """Whether the active profile may use this hosted app. The account's connections and the portal
+    policy are shared by every profile; this per-profile list is what scopes an app to some agents."""
+    return str(connector or "").strip().lower() not in load_config().disabled_connectors
+
+
+def set_connector_allowed(connector: str, allowed: bool) -> None:
+    """Turn one hosted app on or off for the active profile only."""
+    slug = connector.strip().lower()
+    off = set(load_config().disabled_connectors)
+    off.discard(slug) if allowed else off.add(slug)
+    ConfigStore.active().set_key(DISABLED_CONNECTORS_KEY, sorted(off))
 
 
 def _coerce_bool(value: Any, fallback: bool) -> bool:

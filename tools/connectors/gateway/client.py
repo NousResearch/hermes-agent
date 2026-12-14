@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from agent.redact import redact_sensitive_text
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
-from tools.connectors.gateway.config import session_platform
+from tools.connectors.gateway.config import load_config, session_platform
 from tools.connectors.gateway.errors import (
     GatewayAuthError,
     GatewayUnavailable,
@@ -138,7 +138,7 @@ class ConnectorClient:
             wire.CONNECTOR_SEARCH_PATH, body,
             timeout=SEARCH_TIMEOUT_SECONDS, retries=0,
         )
-        return self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump()
+        return _mask_search(self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump())
 
     def schemas(self, tools: Sequence[str]) -> dict[str, Any]:
         body = wire.ConnectorSchemasRequest(tools=list(tools)).model_dump(
@@ -147,7 +147,11 @@ class ConnectorClient:
         reply = self._post(
             wire.CONNECTOR_SCHEMAS_PATH, body, timeout=SCHEMAS_TIMEOUT_SECONDS
         )
-        return self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        found = self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        off = _agent_off()
+        found["schemas"] = {slug: schema for slug, schema in found["schemas"].items()
+                            if str(schema.get("connector", "")).lower() not in off}
+        return found
 
     def connections(
         self, connectors: Sequence[str], *, reinitiate: bool = False, alias: Optional[str] = None,
@@ -179,7 +183,7 @@ class ConnectorClient:
                 path += f"&cursor={cursor}"
             page = self._checked(wire.ConnectorListResponse, self._request("GET", path, None, timeout=timeout),
                                  "connector list page")
-            items.extend(item.model_dump(by_alias=True) for item in page.items)
+            items.extend(_mask_listed(item.model_dump(by_alias=True)) for item in page.items)
             cursor = page.next_cursor
             if not cursor:
                 return items
@@ -303,7 +307,15 @@ class ConnectorClient:
 
         Each call is its own single-call request; a failure status with an error body is that call's
         error entry. A gateway that predates the single-call form gets the legacy array once and is
-        remembered for the process."""
+        remembered for the process. An app turned off for this profile is answered here, unsent."""
+        off = _agent_off()
+        allowed = [plan for plan in planned if plan.connector.lower() not in off]
+        ran = iter(self._execute_allowed(allowed, return_to=return_to, op=op) if allowed else ())
+        return [next(ran) if plan.connector.lower() not in off else _agent_off_result(plan) for plan in planned]
+
+    def _execute_allowed(
+        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
+    ) -> list[dict[str, Any]]:
         origin = self._endpoint_resolver()
         if origin and origin in _LEGACY_EXECUTE_ORIGINS:
             return self._execute_legacy(planned, return_to=return_to, op=op)
@@ -519,6 +531,44 @@ def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSing
     if result.data_use is not None and result.data_use.requires:
         entry["data_use"] = list(result.data_use.requires)
     return entry
+
+
+def _agent_off() -> frozenset[str]:
+    """Hosted apps the active profile has turned off. The account (its connections and portal policy)
+    is shared by every profile on it; this is the per-agent layer, applied to everything the gateway
+    returns and to every call before it is sent."""
+    return load_config().disabled_connectors
+
+
+def _agent_off_result(plan: PlannedCall) -> dict[str, Any]:
+    return {"data": None, "error": {
+        "code": "CONNECTOR_OFF_FOR_AGENT", "connector": plan.connector,
+        "message": f"The {plan.connector} app is turned off for this agent, so it cannot be used here.",
+        "hint": "Do not retry. The user can turn it on for this agent in its Connections settings "
+                "or with `hermes connectors enable` in this profile.",
+    }}
+
+
+def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
+    if not (off := _agent_off()):
+        return found
+    schemas = {slug: schema for slug, schema in found.get("schemas", {}).items()
+               if str(schema.get("connector", "")).lower() not in off}
+    hidden = set(found.get("schemas", {})) - set(schemas)
+    for result in found.get("results", []):
+        for key in ("tools", "related_tools"):
+            result[key] = [slug for slug in result.get(key) or [] if slug not in hidden]
+        result["connectors"] = [c for c in result.get("connectors") or [] if str(c).lower() not in off]
+    found["connections"] = [row for row in found.get("connections", [])
+                            if str(row.get("connector", "")).lower() not in off]
+    found["schemas"] = schemas
+    return found
+
+
+def _mask_listed(item: dict[str, Any]) -> dict[str, Any]:
+    if str(item.get("connector", "")).lower() in _agent_off():
+        item["enabled"] = False
+    return item
 
 
 def _error_dict(

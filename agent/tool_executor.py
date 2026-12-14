@@ -342,8 +342,8 @@ def _append_skipped_tool_results(
     """Append one ``tool`` result per unstarted call so the assistant tool-call turn never
     lacks matching results (role alternation). ``{name}`` in ``content`` is substituted with
     ``str.replace``, never ``str.format`` (a recorded reason may contain braces);
-    ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, the
-    interrupt's real issuer, phase ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
+    ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, phase
+    ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
@@ -351,10 +351,8 @@ def _append_skipped_tool_results(
         result = content.replace("{name}", name)
         messages.append(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none"))
         if emit_cancelled_hook and claim_skipped_post(tc):
-            outcome = cancellation_metadata(agent, started=False)
-            outcome["error_message"] = f"Tool execution skipped. {interrupt_skip_wording(agent)}"
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
-                agent, result, status="cancelled", **outcome,
+                agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
             )
         if flush_stage is not None:
             flushed = _flush_session_db_after_tool_progress(agent, messages, stage=f"{flush_stage} {name}")
@@ -1316,7 +1314,8 @@ class _StartOrderGate:
 
 class _WorkerStartOnce:
     """One worker's handle on the start-order gate: advances at most once, raising
-    ``_BatchAbandoned`` (instead of dispatching late) when the batch was abandoned."""
+    ``_BatchAbandoned`` when the batch was abandoned. A callback means a real dispatch begins:
+    The deadline check records it under the lock ``abandon()`` takes, so an unrecorded slot never ran."""
 
     def __init__(self, gate: _StartOrderGate, order: int, tool_name: str) -> None:
         self._gate, self._order, self.tool_name, self._advanced = gate, order, tool_name, False
@@ -1557,13 +1556,9 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(
-    agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None, started: bool,
-) -> tuple[str, float, Optional[str]]:
-    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
-    that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``. ``started``: the slot reached its
-    executor, so an interrupt leaves its effects unknown instead of proving it never ran."""
+def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None, started: bool) -> tuple[str, float, Optional[str]]:
+    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread that never returned),
+    emit its terminal post_tool_call; ``(function_result, tool_duration, effect_disposition)``. ``started`` = may have acted."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
@@ -1571,11 +1566,9 @@ def _unfinished_tool_result(
         tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
-        if started:
-            function_result = (f"[Tool execution interrupted — {ref.name} was already running when the turn stopped, "
-                               f"so its effects are unknown. Check what it changed before repeating it. {why}]")
-        else:
-            function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
+        function_result = (f"[Tool execution interrupted — {ref.name} was already running, so its effects are unknown. "
+                           f"Check what it changed before repeating it. {why}]") if started else (
+            f"[Tool execution cancelled — {ref.name} was skipped. {why}]")
         outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
         tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
     else:

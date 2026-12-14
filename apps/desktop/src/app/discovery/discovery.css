@@ -801,7 +801,7 @@
 
 /* A custom skin paints its own background, so the artwork cards stay visible as a disabled preview;
    only the strip dims, and the cards stop reading as pickable targets. */
-:root[data-shell='portal'] .discovery-artworks[data-disabled='true'] .discovery-artworks-shell {
+:root[data-shell='portal'] .discovery-artworks[data-disabled='true'] .discovery-artworks-track {
   opacity: 0.45;
 }
 

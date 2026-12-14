@@ -2431,7 +2431,15 @@ export const zhOverrides = {
     importEmpty: '粘贴图谱代码以加载。',
     importSuccess: nodes => `已加载包含 ${nodes} 个节点的图谱。`,
     importedBadge: '导入的图谱',
-    resetToMine: '返回我的图谱'
+    resetToMine: '返回我的图谱',
+    muteMemory: '静音此记忆',
+    unmuteMemory: '取消静音',
+    mutedTitle: '已静音记忆',
+    mutedMessage: '仍保留在记录和聊天历史中。新对话不会使用它；已打开的对话保留其已加载的内容。',
+    mutedProviderLimit: provider => `你的 ${provider} 记忆保留着自己的副本，仍可能提到它。`,
+    unmutedTitle: '已取消静音',
+    unmutedMessage: '新对话可以再次使用它。',
+    legendMuted: '已静音的记忆'
   },
   agents: {
     extendedTranscript: '扩展记录',

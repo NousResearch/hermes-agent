@@ -16,6 +16,16 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  starmap: {
+    muteMemory: 'كتم هذه الذكرى',
+    unmuteMemory: 'إلغاء كتم الذكرى',
+    mutedTitle: 'تم كتم الذكرى',
+    mutedMessage: 'تبقى محفوظة وفي سجل محادثاتك. المحادثات الجديدة تستبعدها، والمحادثات المفتوحة تحتفظ بما حمّلته.',
+    mutedProviderLimit: provider => `ذاكرة ${provider} تحتفظ بنسختها الخاصة وقد تذكرها مع ذلك.`,
+    unmutedTitle: 'تم إلغاء كتم الذكرى',
+    unmutedMessage: 'يمكن للمحادثات الجديدة استخدامها مجددًا.',
+    legendMuted: 'ذكرى مكتومة'
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

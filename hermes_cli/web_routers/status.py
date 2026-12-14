@@ -32,7 +32,7 @@ from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
-from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
+from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, LearningNodeMute, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
 from hermes_cli.web_routers.status_public import redact_status_for_unverified
 from pathlib import Path
@@ -946,6 +946,14 @@ async def update_learning_node(body: LearningNodeEdit, profile: Optional[str] = 
     from agent.learning_mutations import edit_node
     return await _learning_mutation(
         body.profile or profile, lambda: edit_node(body.id, body.content), 400, "edit failed")
+
+
+@router.put("/api/learning/node/mute")
+async def mute_learning_node(body: LearningNodeMute, profile: Optional[str] = None):
+    """Mute (``muted: false`` unmutes) a memory node: kept on record, left out of new chats."""
+    from agent.learning_mutations import mute_node
+    return await _learning_mutation(
+        body.profile or profile, lambda: mute_node(body.id, body.muted), 400, "mute failed")
 
 
 # Portal — Nous Portal auth + Tool Gateway routing status (read-only).

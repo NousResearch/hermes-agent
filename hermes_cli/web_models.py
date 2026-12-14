@@ -273,6 +273,11 @@ class LearningNodeEdit(BaseModel):
     content: str
     profile: Optional[str] = None
 
+class LearningNodeMute(BaseModel):
+    id: str
+    muted: bool = True
+    profile: Optional[str] = None
+
 class DebugShareRequest(BaseModel):
     # Set by the client only after the user confirmed the Nous-private notice (full logs go to
     # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).

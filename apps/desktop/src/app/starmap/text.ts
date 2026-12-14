@@ -20,6 +20,10 @@ export function metaBadges(n: StarmapNode): string[] {
 
   if (n.kind === 'memory') {
     out.push(n.memorySource === 'profile' ? 'profile memory' : 'memory')
+
+    if (n.muted) {
+      out.push('muted')
+    }
   } else {
     out.push(n.category)
 

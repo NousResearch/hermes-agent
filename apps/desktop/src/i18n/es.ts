@@ -2866,7 +2866,15 @@ export const esOverrides = {
     importEmpty: 'Pega un código de mapa para cargarlo.',
     importSuccess: nodes => `Se cargó un mapa con ${nodes} ${nodes === 1 ? 'nodo' : 'nodos'}.`,
     importedBadge: 'mapa importado',
-    resetToMine: 'Volver a mi mapa'
+    resetToMine: 'Volver a mi mapa',
+    muteMemory: 'Silenciar recuerdo',
+    unmuteMemory: 'Reactivar recuerdo',
+    mutedTitle: 'Recuerdo silenciado',
+    mutedMessage: 'Se conserva y sigue en tu historial de chats. Los chats nuevos lo omiten; los chats ya abiertos conservan lo que cargaron.',
+    mutedProviderLimit: provider => `Tu memoria de ${provider} guarda su propia copia y aún podría mencionarlo.`,
+    unmutedTitle: 'Recuerdo reactivado',
+    unmutedMessage: 'Los chats nuevos pueden volver a usarlo.',
+    legendMuted: 'recuerdo silenciado'
   },
   agents: {
     extendedTranscript: 'Transcripción ampliada',

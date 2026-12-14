@@ -295,6 +295,7 @@ class LearningNodeRow(Result):
     meta: str
     body: str
     style: str
+    muted: bool = False
 
 
 class LearningBucketRow(Result):
@@ -338,11 +339,16 @@ class LearningEditParams(LearningNodeParams):
     content: str | None = None
 
 
+class LearningMuteParams(LearningNodeParams):
+    muted: bool = True
+
+
 class LearningMutationResult(Result):
     """``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``."""
 
     ok: bool
     message: str | None = None
+    muted: bool | None = None
 
 
 class LearningDetailResult(LearningMutationResult):
@@ -360,6 +366,9 @@ method("learning.delete", params=LearningNodeParams, result=LearningMutationResu
 
 method("learning.edit", params=LearningEditParams, result=LearningMutationResult,
        doc="Rewrite a node's content (SKILL.md or memory chunk).")
+
+method("learning.mute", params=LearningMuteParams, result=LearningMutationResult,
+       doc="Keep a memory on record but out of new chats (muted=false lets it back in).")
 
 
 # ── per-profile MCP server lifecycle ──────────────────────────────────────────────────────────

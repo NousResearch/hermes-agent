@@ -2429,7 +2429,15 @@ export const en: Translations = {
     importEmpty: 'Paste a map code to load it.',
     importSuccess: nodes => `Loaded a map with ${nodes} ${nodes === 1 ? 'node' : 'nodes'}.`,
     importedBadge: 'imported map',
-    resetToMine: 'Back to my map'
+    resetToMine: 'Back to my map',
+    muteMemory: 'Mute memory',
+    unmuteMemory: 'Unmute memory',
+    mutedTitle: 'Memory muted',
+    mutedMessage: 'Kept on record and in your chat history. New chats leave it out; chats already open keep what they loaded.',
+    mutedProviderLimit: provider => `Your ${provider} memory keeps its own copy and may still bring it up.`,
+    unmutedTitle: 'Memory unmuted',
+    unmutedMessage: 'New chats can use it again.',
+    legendMuted: 'muted memory'
   },
   gatewayGroupOpen: enGatewayGroupOpen,
   agents: {

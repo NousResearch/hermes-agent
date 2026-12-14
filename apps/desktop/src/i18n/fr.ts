@@ -2882,7 +2882,15 @@ export const frOverrides = {
     importEmpty: 'Collez un code de carte pour le charger.',
     importSuccess: nodes => `Carte chargée avec ${nodes} ${nodes === 1 ? 'nœud' : 'nœuds'}.`,
     importedBadge: 'carte importée',
-    resetToMine: 'Retour à ma carte'
+    resetToMine: 'Retour à ma carte',
+    muteMemory: 'Masquer ce souvenir',
+    unmuteMemory: 'Réactiver ce souvenir',
+    mutedTitle: 'Souvenir masqué',
+    mutedMessage: 'Conservé, et toujours dans votre historique. Les nouvelles discussions l’ignorent ; celles déjà ouvertes gardent ce qu’elles ont chargé.',
+    mutedProviderLimit: provider => `Votre mémoire ${provider} garde sa propre copie et peut encore l’évoquer.`,
+    unmutedTitle: 'Souvenir réactivé',
+    unmutedMessage: 'Les nouvelles discussions peuvent de nouveau l’utiliser.',
+    legendMuted: 'souvenir masqué'
   },
   agents: {
     extendedTranscript: 'Transcription étendue',

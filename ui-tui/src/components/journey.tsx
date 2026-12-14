@@ -39,6 +39,7 @@ interface BucketNode {
   id: string
   label: string
   meta: string
+  muted?: boolean
   style: string
 }
 
@@ -184,6 +185,9 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
   const activeRow = tree[Math.min(cursor, Math.max(0, tree.length - 1))]
   const activeNode = activeRow?.kind === 'node' ? activeRow.node : undefined
   const activeBucket = activeRow && activeRow.kind !== 'gap' ? activeRow.bucket : undefined
+  // Only memories can be muted (kept on record, left out of new chats).
+  const activeMemory = activeNode?.id.startsWith('memory:') ? activeNode : undefined
+  const muteHint = activeMemory ? (activeMemory.muted ? T.journey.hint.unmute : T.journey.hint.mute) : ''
 
   const doDelete = () => {
     const node = activeNode
@@ -207,6 +211,26 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
         setBusy(false)
         setConfirmDelete(false)
       })
+  }
+
+  const doMute = () => {
+    const node = activeNode
+
+    if (!node) {
+      return
+    }
+
+    setBusy(true)
+    gw.request<MutationResult>('learning.mute', { id: node.id, muted: !node.muted })
+      .then(res => {
+        setNotice(res.message)
+
+        if (res.ok) {
+          setReloadKey(k => k + 1)
+        }
+      })
+      .catch((e: unknown) => setNotice(rpcErrorMessage(e)))
+      .finally(() => setBusy(false))
   }
 
   const doEdit = async () => {
@@ -308,6 +332,12 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
       setNotice('')
 
       return void doEdit()
+    }
+
+    if (activeMemory && ch === 'm') {
+      setNotice('')
+
+      return doMute()
     }
 
     if (mode === 'item') {
@@ -439,7 +469,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
 
         <Footer>
           <StatusLines confirm={confirmDelete} label={activeNode.fullLabel || activeNode.label} notice={notice} t={t} />
-          <Hint t={t}>{T.journey.hint.item}</Hint>
+          <Hint t={t}>{[T.journey.hint.item, muteHint].filter(Boolean).join(' · ')}</Hint>
         </Footer>
       </Box>
     )
@@ -514,6 +544,7 @@ export function Journey({ gw, onClose, t }: JourneyProps) {
             activeNode?.body ? T.journey.hint.open : '',
             activeNode ? T.journey.hint.edit : '',
             activeNode ? T.journey.hint.delete : '',
+            muteHint,
             T.journey.hint.topBottom,
             T.journey.hint.close
           ]

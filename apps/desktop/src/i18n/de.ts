@@ -2873,7 +2873,15 @@ export const deOverrides = {
     importEmpty: 'Fügen Sie einen Map-Code ein, um ihn zu laden.',
     importSuccess: nodes => `Eine Map mit ${nodes} ${nodes === 1 ? 'Knoten' : 'Knoten'} geladen.`,
     importedBadge: 'importierte Map',
-    resetToMine: 'Zurück zu meiner Map'
+    resetToMine: 'Zurück zu meiner Map',
+    muteMemory: 'Erinnerung stummschalten',
+    unmuteMemory: 'Stummschaltung aufheben',
+    mutedTitle: 'Erinnerung stummgeschaltet',
+    mutedMessage: 'Bleibt gespeichert und in Ihrem Chatverlauf. Neue Chats lassen sie weg; bereits offene Chats behalten, was sie geladen haben.',
+    mutedProviderLimit: provider => `Ihr ${provider}-Speicher behält eine eigene Kopie und kann sie weiterhin ansprechen.`,
+    unmutedTitle: 'Stummschaltung aufgehoben',
+    unmutedMessage: 'Neue Chats können sie wieder nutzen.',
+    legendMuted: 'stummgeschaltete Erinnerung'
   },
   agents: {
     extendedTranscript: 'Extended Transcript',

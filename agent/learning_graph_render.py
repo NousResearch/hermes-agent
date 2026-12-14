@@ -178,6 +178,7 @@ def _node_card(node: dict[str, Any]) -> dict[str, Any]:
     mem, text, date = _is_memory(node), _node_raw_label(node), format_date(_node_ts(node))
     if mem:
         meta = f"{'profile memory' if node.get('memorySource') == 'profile' else 'memory'} · {date}"
+        meta += " · muted" if node.get("muted") else ""
     else:
         count = int(node.get("useCount", 0) or 0)
         meta = " · ".join([str(node.get("category") or "skill"), date] + ([f"x{count}"] if count else []) + (["pinned"] if node.get("pinned") else []))
@@ -272,6 +273,7 @@ def _bucket_rows(buckets: list[_ChartBucket], payload: dict[str, Any]) -> list[d
         return {
             "id": _node_id(node), "glyph": card["glyph"], "label": card["label"], "fullLabel": _node_raw_label(node),
             "meta": card["meta"], "body": str(memory.get("body", "")) if memory else "", "style": card["style"],
+            "muted": bool(node.get("muted")),
         }
 
     def bucket_row(idx: int, bucket: _ChartBucket) -> dict[str, Any]:

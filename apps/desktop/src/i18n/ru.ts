@@ -1810,7 +1810,15 @@ export const ruOverrides = {
     importEmpty: 'Вставьте код карты для загрузки.',
     importSuccess: nodes => `Загружена карта с ${nodes} ${RU_NOUN(nodes, 'узлом', 'узла', 'узлов')}.`,
     importedBadge: 'импортированная карта',
-    resetToMine: 'Вернуться к моей карте'
+    resetToMine: 'Вернуться к моей карте',
+    muteMemory: 'Заглушить воспоминание',
+    unmuteMemory: 'Включить воспоминание',
+    mutedTitle: 'Воспоминание заглушено',
+    mutedMessage: 'Сохраняется в записях и в истории чатов. Новые чаты его не используют; уже открытые чаты сохраняют то, что загрузили.',
+    mutedProviderLimit: provider => `Память ${provider} хранит собственную копию и всё ещё может о нём напомнить.`,
+    unmutedTitle: 'Воспоминание снова включено',
+    unmutedMessage: 'Новые чаты снова могут его использовать.',
+    legendMuted: 'заглушённое воспоминание'
   },
   agents: {
     extendedTranscript: 'Подробный журнал',

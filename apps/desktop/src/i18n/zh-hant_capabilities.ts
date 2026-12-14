@@ -123,7 +123,15 @@ export const zhHantCapabilities = {
     loadFailed: '無法載入記憶圖譜',
     loading: '載入中…',
     emptyTitle: '尚無學習內容',
-    emptyDesc: '當 Hermes 為你的工作建立技能與記憶時，會顯示在這裡。'
+    emptyDesc: '當 Hermes 為你的工作建立技能與記憶時，會顯示在這裡。',
+    muteMemory: '靜音此記憶',
+    unmuteMemory: '取消靜音',
+    mutedTitle: '已靜音記憶',
+    mutedMessage: '仍保留在記錄與聊天歷史中。新對話不會使用它；已開啟的對話保留其已載入的內容。',
+    mutedProviderLimit: provider => `你的 ${provider} 記憶保留著自己的副本，仍可能提到它。`,
+    unmutedTitle: '已取消靜音',
+    unmutedMessage: '新對話可以再次使用它。',
+    legendMuted: '已靜音的記憶'
   },
 
   agents: {

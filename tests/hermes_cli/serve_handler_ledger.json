@@ -2,12 +2,12 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 382
   },
   "rpc": {
    "authority": 125,
    "keep-host-wide": 1,
-   "undecided": 182
+   "undecided": 183
   },
   "websocket": {
    "undecided": 10
@@ -384,6 +384,7 @@
   {"current_path": "hermes_cli.web_routers.delegation:save_profile_routes", "decision": "undecided", "handler": "PUT /api/delegation/backends/profile_routes", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:set_env_var", "decision": "undecided", "handler": "PUT /api/env", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:update_learning_node", "decision": "undecided", "handler": "PUT /api/learning/node", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.status:mute_learning_node", "decision": "undecided", "handler": "PUT /api/learning/node/mute", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:replace_mcp_servers", "decision": "undecided", "handler": "PUT /api/mcp/servers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_enabled", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/enabled", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_tools", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/tools", "kind": "http", "ref": ""},
@@ -529,6 +530,7 @@
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "learning.detail", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "learning.edit", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "learning.frames", "kind": "rpc", "ref": "D3"},
+  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "learning.mute", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "llm.oneshot", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "machine.facts", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.catalog", "kind": "rpc", "ref": "D3"},

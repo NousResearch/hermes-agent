@@ -1053,6 +1053,8 @@ export interface StarmapNode {
   state: string
   createdBy: null | string
   pinned: boolean
+  /** Memory kept on record but left out of new chats (absent on an older backend). */
+  muted?: boolean
 }
 
 /** A declared `related_skills` link; both endpoints are guaranteed to be nodes. */
@@ -1075,6 +1077,7 @@ export interface StarmapMemoryCard {
   /** Digest of the card's text, carried in its node id so an edit names this card and not
    *  whatever now sits at its index. Absent on an imported or pre-fingerprint graph. */
   fingerprint?: string
+  muted?: boolean
 }
 
 export interface StarmapGraph {
@@ -1082,6 +1085,8 @@ export interface StarmapGraph {
   edges: StarmapEdge[]
   clusters: StarmapCluster[]
   memory: StarmapMemoryCard[]
+  /** Configured external memory provider: a mute cannot reach its own copy. */
+  memoryProvider?: string
   stats: Record<string, unknown>
 }
 

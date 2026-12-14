@@ -3,6 +3,7 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
+import { useI18n } from '@/i18n'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { createDoubleTapDetector, isSmartZoomWheel } from '@/lib/trackpad-gestures'
 import type { StarmapGraph } from '@/types/hermes'
@@ -162,6 +163,7 @@ export function StarMap({
   // Increments on every theme repaint (shared hook) so the legend swatch and the
   // canvas palette re-resolve against the freshly-painted CSS custom properties.
   const themeEpoch = useThemeEpoch()
+  const { t } = useI18n()
   // Memory's swatch color — the same complementary-of-primary the canvas uses,
   // so the legend matches the rendered diamonds exactly.
   const [memoryColor, setMemoryColor] = useState('var(--theme-secondary)')
@@ -227,6 +229,8 @@ export function StarMap({
       bucket.clear()
     }
   }, [])
+
+  const hasMuted = useMemo(() => graph.nodes.some(n => n.muted), [graph.nodes])
 
   const memById = useMemo(() => {
     const m = new Map<string, MemoryCard>()
@@ -779,6 +783,7 @@ export function StarMap({
         id: node.id,
         kind: node.kind === 'memory' ? 'memory' : 'skill',
         label: node.label,
+        muted: node.muted,
         x: clientX,
         y: clientY
       })
@@ -985,6 +990,12 @@ export function StarMap({
         <span className="flex items-center gap-1.5">
           <span className="inline-block size-2 rotate-45" style={{ backgroundColor: memoryColor }} /> memory
         </span>
+        {hasMuted ? (
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block size-2 rotate-45 border" style={{ borderColor: memoryColor }} />{' '}
+            {t.starmap.legendMuted}
+          </span>
+        ) : null}
         <span className="text-[0.58rem] text-muted-foreground/65">core = oldest · outer = newer</span>
         <RevealLabel axis={timeAxis} revealStore={revealStore} />
       </div>

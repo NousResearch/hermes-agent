@@ -1695,7 +1695,15 @@ export const jaOverrides = {
     loadFailed: 'メモリグラフを読み込めませんでした',
     loading: '読み込み中…',
     emptyTitle: 'まだ学習はありません',
-    emptyDesc: 'Hermes がスキルやメモリを蓄積すると、ここに表示されます。'
+    emptyDesc: 'Hermes がスキルやメモリを蓄積すると、ここに表示されます。',
+    muteMemory: 'メモリをミュート',
+    unmuteMemory: 'ミュートを解除',
+    mutedTitle: 'メモリをミュートしました',
+    mutedMessage: '記録とチャット履歴には残ります。新しいチャットでは使われません。開いているチャットは読み込んだ内容を保持します。',
+    mutedProviderLimit: provider => `${provider} のメモリは独自のコピーを保持しており、引き続き話題にする可能性があります。`,
+    unmutedTitle: 'ミュートを解除しました',
+    unmutedMessage: '新しいチャットで再び使われます。',
+    legendMuted: 'ミュート中のメモリ'
   },
   agents: {
     extendedTranscript: '詳細な実行ログ',

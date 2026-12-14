@@ -1843,6 +1843,24 @@
       }
     },
     {
+      "name": "learning.mute",
+      "summary": "Keep a memory on record but out of new chats (muted=false lets it back in).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/LearningMuteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/LearningMutationResult"
+        }
+      }
+    },
+    {
       "name": "llm.oneshot",
       "summary": "Stateless one-shot LLM completion (titles, ideas) on the session's or the task backend.",
       "params": [
@@ -24151,6 +24169,18 @@
             "default": null,
             "title": "Message"
           },
+          "muted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Muted"
+          },
           "kind": {
             "anyOf": [
               {
@@ -24452,12 +24482,48 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "muted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Muted"
           }
         },
         "required": [
           "ok"
         ],
         "title": "LearningMutationResult",
+        "type": "object"
+      },
+      "LearningMuteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "muted": {
+            "default": true,
+            "title": "Muted",
+            "type": "boolean"
+          }
+        },
+        "title": "LearningMuteParams",
         "type": "object"
       },
       "LearningNodeParams": {
@@ -24509,6 +24575,11 @@
           "style": {
             "title": "Style",
             "type": "string"
+          },
+          "muted": {
+            "default": false,
+            "title": "Muted",
+            "type": "boolean"
           }
         },
         "required": [

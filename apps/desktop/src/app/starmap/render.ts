@@ -511,7 +511,13 @@ export function drawScene(scene: Scene): DrawResult {
     const nodeInk = nodeHigh ? base : n.kind === 'memory' ? memoryInk : skillInk
     const shape = NODE_SHAPE[n.kind]
 
-    if (shape === 'circle') {
+    if (n.muted) {
+      // Muted memory: still on the map, drawn hollow — kept, but out of new chats.
+      shapePath(ctx, shape, sx, sy, r)
+      ctx.strokeStyle = rgba(nodeInk, 0.9)
+      ctx.lineWidth = 1.2
+      ctx.stroke()
+    } else if (shape === 'circle') {
       // Highlighted orbs pop full bright; others darken so the sheen reads. The
       // sprite carries the disk, so no path is built for circles.
       sphereFill(ctx, sx, sy, r, nodeInk, sheen, nodeHigh ? 0 : ORB_DARKEN)

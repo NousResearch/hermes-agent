@@ -95,6 +95,20 @@ export function editLearningNode(
   })
 }
 
+/** Mute (or with `muted: false` unmute) a memory: kept on record, left out of new chats. */
+export function muteLearningNode(
+  id: string,
+  muted: boolean,
+  profile?: ProfileScope
+): Promise<{ message: string; muted?: boolean; ok: boolean }> {
+  return window.hermesDesktop.api<{ message: string; muted?: boolean; ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: '/api/learning/node/mute',
+    method: 'PUT',
+    body: { id, muted }
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Skills hub — search / preview / scan / install (parity with `hermes skills`
 // and the dashboard's Browse-hub tab). Installs spawn background actions whose

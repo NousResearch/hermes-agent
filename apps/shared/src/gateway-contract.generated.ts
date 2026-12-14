@@ -4616,6 +4616,7 @@ export interface LearningNodeRow {
   meta: string
   body: string
   style: string
+  muted?: boolean
 }
 export interface LearningAxis {
   start: string
@@ -4627,6 +4628,7 @@ export interface LearningNodeParams {
 export interface LearningDetailResult {
   ok: boolean
   message?: string | null
+  muted?: boolean | null
   kind?: string | null
   id?: string | null
   label?: string | null
@@ -4636,10 +4638,15 @@ export interface LearningDetailResult {
 export interface LearningMutationResult {
   ok: boolean
   message?: string | null
+  muted?: boolean | null
 }
 export interface LearningEditParams {
   id?: string | null
   content?: string | null
+}
+export interface LearningMuteParams {
+  id?: string | null
+  muted?: boolean
 }
 export interface McpCatalogResult {
   servers: McpCatalogEntry[]
@@ -7097,6 +7104,8 @@ export interface RpcMethods {
   'learning.edit': { params: LearningEditParams; result: LearningMutationResult }
   /** Pre-render the /journey timeline (frames + legend/summary) so the TUI walks it locally. */
   'learning.frames': { params: LearningFramesParams; result: LearningFramesResult }
+  /** Keep a memory on record but out of new chats (muted=false lets it back in). */
+  'learning.mute': { params: LearningMuteParams; result: LearningMutationResult }
   /** Stateless one-shot LLM completion (titles, ideas) on the session's or the task backend. */
   'llm.oneshot': { params: LlmOneshotParams; result: LlmOneshotResult }
   /** Facts about the machine running this backend and its OS account, for the desktop first run. */
@@ -7540,6 +7549,7 @@ export const RPC_METHODS = [
   'learning.detail',
   'learning.edit',
   'learning.frames',
+  'learning.mute',
   'llm.oneshot',
   'machine.facts',
   'mcp.catalog',

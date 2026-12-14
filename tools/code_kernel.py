@@ -73,17 +73,22 @@ _LAST_TERMINAL_CWD = None
 # Relative PYTHONPATH entries were made absolute against the launch directory at startup; a
 # terminal cd re-roots them so imports resolve where a fresh kernel in that directory would.
 _RELATIVE_PYTHONPATH = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and not os.path.isabs(p)]
+# The directory those entries are currently rooted at: the launch dir, then each terminal cwd.
+# A cell's own os.chdir() does not move them, so this is tracked apart from os.getcwd().
+try:
+    _PYTHONPATH_ROOT = os.getcwd()
+except OSError:  # launch dir already gone: nothing was rooted anywhere reachable
+    _PYTHONPATH_ROOT = ""
 
 
 def _move_to_terminal_cwd(new_cwd):
-    old_cwd = _starting_directory()
+    global _PYTHONPATH_ROOT
     os.chdir(new_cwd)
-    if not old_cwd:
-        return
-    for rel in _RELATIVE_PYTHONPATH:
-        old_entry = os.path.normpath(os.path.join(old_cwd, rel))
-        sys.path[:] = [os.path.normpath(os.path.join(new_cwd, rel)) if entry == old_entry else entry
-                       for entry in sys.path]
+    new_root = os.getcwd()
+    moved = {os.path.normpath(os.path.join(_PYTHONPATH_ROOT, rel)): os.path.normpath(os.path.join(new_root, rel))
+             for rel in _RELATIVE_PYTHONPATH} if _PYTHONPATH_ROOT else {}
+    sys.path[:] = [moved.get(entry, entry) for entry in sys.path]  # one pass: no chained rewrites
+    _PYTHONPATH_ROOT = new_root
 
 
 def _clip(text):

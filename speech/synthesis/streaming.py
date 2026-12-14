@@ -324,6 +324,10 @@ class OpenAIStreamer(StreamingTTSProvider):
             extra["extra_headers"] = {"x-idempotency-key": str(uuid.uuid4())}
         if instructions := openai_tts_instructions(self.section, model):
             extra["instructions"] = instructions
+        if managed:
+            speed = float(self.section.get("speed", self.tts_config.get("speed", 1.0)))
+            if speed != 1.0:
+                extra["speed"] = max(0.25, min(4.0, speed))
         with client.audio.speech.with_streaming_response.create(
             model=model, voice=self.section.get("voice") or default_openai_voice(model, base_url, is_managed=managed),
             input=text, response_format="pcm", **extra,

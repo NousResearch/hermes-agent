@@ -102,6 +102,21 @@ def test_nous_speak_stream_sends_one_idempotency_key_per_sentence(stream_client,
     assert len(keys) == 2 and all(keys) and keys[0] != keys[1]
 
 
+@pytest.mark.parametrize(("config", "speed"), [
+    ("  speed: 1.75\n", 1.75),
+    ("  speed: 1.75\n  openai:\n    speed: 1.5\n", 1.5),
+    ("  speed: 0.1\n", 0.25),
+    ("  speed: 6\n", 4.0),
+    ("", None),
+])
+def test_nous_speak_stream_keeps_the_configured_speed(stream_client, monkeypatch, config, speed):
+    _, _, create, _ = _managed_openai_stream(monkeypatch, config)
+
+    _speak(stream_client, "Hello there.")
+
+    assert create.call_args.kwargs.get("speed") == speed
+
+
 class _FakeStreamer:
     sample_rate = 24000
     channels = 1

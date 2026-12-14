@@ -623,14 +623,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const bareDraft = isBareEmptyDraft(draftView, introHoldsThread, setupChat)
-  const composerLanding = useComposerLanding(
-    landing.centered,
-    isPrimary,
-    composerScope.target,
-    gatewayOpen,
-    bareDraft,
-    isRoutedSessionView
-  )
+  const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen, bareDraft)
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime

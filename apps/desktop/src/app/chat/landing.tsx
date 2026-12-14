@@ -65,12 +65,12 @@ export function useComposerLanding(
   primary: boolean,
   target: ComposerTarget,
   gatewayOpen: boolean,
-  emptyDraft = false,
-  routed = false
+  emptyDraft = false
 ): ComposerLanding {
   const signUpRequired = useStore($signUpRequired)
   const portal = usePortalShell()
-  const bareUnheld = useIntroUnlessHeld(emptyDraft, { primary, routed })
+  // An empty draft is never a routed chat (isBareEmptyDraft), so the held check asks about the new chat.
+  const bareUnheld = useIntroUnlessHeld(emptyDraft, { primary, routed: false })
   const landing = centered && primary
   const examplesAlone = !landing && portal && primary && bareUnheld
 

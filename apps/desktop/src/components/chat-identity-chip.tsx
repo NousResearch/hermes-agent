@@ -203,9 +203,9 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
 /**
  * Whose chat this is, floating at the top-left of the conversation stage.
  *
- * Advanced mode draws it absolute over the stage, so it costs the transcript
- * no vertical height and shares the conversation tab's leading inset. Simple
- * mode portals it into the zone's 44px top band, leading the panel toggle.
+ * Advanced mode aligns it with the conversation tab, above the transcript
+ * or in its leading gutter when the pane has room. Simple mode portals it
+ * into the zone's 44px top band, leading the panel toggle.
  * Canonical Bot Chats resolve through the plugin's `chat.header.identity`
  * contribution; every other populated chat resolves core's owning profile once
  * the user has more than one agent. Empty chats stay quiet — the empty-state

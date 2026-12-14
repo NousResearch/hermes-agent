@@ -1,16 +1,36 @@
 /* The chat stage's floating agent identity (HADESK-397, Figma 3097:38852).
-   Absolute over the top-left of the conversation stage, so the transcript
-   keeps its full height and scrolls underneath. Its leading edge shares the
-   conversation tab's inset (HADESK-584): the zone's panel header pads its
-   strip by var(--portal-space-tight), and the tab's own padding lives INSIDE
-   that pill, so the tab's leading edge — never its label — is the alignment
-   point at every window width, split, folded sidebar and writing direction. */
+   Align with the conversation tab's leading edge, not its label. The zone's
+   panel header uses the same tight inset in both directions (HADESK-584). */
 :root[data-shell='portal'] .chat-agent-chip-anchor {
-  position: absolute;
   z-index: var(--portal-layer-stage-overlay);
-  inset-block-start: var(--portal-space-compact);
-  inset-inline-start: var(--portal-space-tight);
   pointer-events: none;
+}
+
+/* Reserve a row outside the scroller when the chip would cover the transcript.
+   Padding the first message alone would still let live tasks scroll under it. */
+:root[data-shell='portal'] .chat-agent-chip-anchor[data-placement='floating'] {
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  margin-block: var(--portal-space-compact) var(--portal-space-tight);
+  margin-inline-start: var(--portal-space-tight);
+}
+
+/* Keep the full-height scrollport where the centred column (60rem or 75rem)
+   leaves 12.5rem plus the 0.5rem tab inset on either side. Full has no gutter.
+   Measure the chat pane, not the window: the sidebar and splits take space. */
+@container chat-stage (min-width: 86rem) {
+  :root[data-shell='portal']:not([data-portal-reading-width]) .chat-agent-chip-anchor[data-placement='floating'] {
+    position: absolute;
+  }
+}
+
+@container chat-stage (min-width: 101rem) {
+  :root[data-shell='portal'][data-portal-reading-width='wide'] .chat-agent-chip-anchor[data-placement='floating'] {
+    position: absolute;
+  }
 }
 
 /* Simple mode mounts the chip in the 44px top band beside the panel toggle, so
@@ -18,11 +38,6 @@
    flex-start row, so the chip's host already leads it; the host shrinks (the
    name ellipsizes) and the trailing panel toggle keeps its auto margin, so the
    two never overlap at any width. */
-:root[data-shell='portal'] .chat-agent-chip-anchor[data-placement='band'] {
-  position: static;
-  inset: auto;
-}
-
 :root[data-shell='portal'] .portal-simple-chip-host {
   display: flex;
   align-items: center;

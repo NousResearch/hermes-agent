@@ -1115,7 +1115,9 @@ button.portal-section-title:hover {
 }
 
 .portal-session-row[data-archived='true'] .portal-session-title {
-  /* An archived chat a search found steps back behind the active matches above it (HADESK-792). */
+  /* An archived chat a search found steps back behind the active matches above it (HADESK-792):
+     full ink quieted to the readable floor, never a pale ink faded again (DESIGN.md LB-08). */
+  color: var(--ui-text-primary);
   opacity: var(--portal-text-quiet-opacity);
 }
 

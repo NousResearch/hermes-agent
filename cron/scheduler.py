@@ -537,6 +537,7 @@ from cron.scheduler_liveness import (
 from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
+from cron import freshness
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
@@ -1483,8 +1484,10 @@ def _run_no_agent_job(
     if not output.strip():
         logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
         return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
-
-    return True, f"{header}\n---\n\n{output}\n", output, None
+    if held := freshness.gate(job, job_id, job_name, output):
+        return True, freshness.held_doc(job_name, job_id, held), SILENT_MARKER, None
+    delivered = "\n\n".join(n for n in (freshness.notice(job.get("_freshness")), output) if n)
+    return True, f"{header}\n---\n\n{output}\n", delivered, None
 
 
 def _apply_monitor_gate(
@@ -2155,7 +2158,9 @@ def _prepare_job_prompt(
                 "Script gate returned `wakeAgent=false` — agent skipped.\n"
             )
             return (True, silent_doc, SILENT_MARKER, None), None
-
+    if not (prerun_script and not prerun_script[0]) and (
+            held := freshness.gate(job, job_id, job_name, prerun_script and prerun_script[1])):
+        return (True, freshness.held_doc(job_name, job_id, held), SILENT_MARKER, None), None
     try:
         prompt = _build_job_prompt(
             job, prerun_script=prerun_script, extra_prompt=extra_prompt,
@@ -2405,23 +2410,16 @@ class _FireAudit:
             "error": error})
 
 
-
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
 ) -> tuple[bool, str, str, Optional[str]]:
     """Execute a single cron job. Returns (success, full_output_doc, final_response, error).
-    ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
-    MUST call ``_teardown_cron_agent(agent)`` AFTER delivery (a torn-down async client can't
-    deliver). ``extra_prompt``: per-fire context, never persisted.
 
-    ``defer_agent_teardown``: when a caller passes a list, ``run_job`` skips the agent's async-resource
-    teardown (``agent.close()`` + ``cleanup_stale_async_clients()``) in its ``finally`` block and instead
-    appends the live agent to that list. The caller is then responsible for calling
-    ``_teardown_cron_agent(agent)`` AFTER it has delivered the result. This closes the ordering window in
-    #58720 where delivery ran against a torn-down async client (defense-in-depth alongside the
-    interpreter-shutdown guard). When ``None`` (the default) teardown happens inline as before, so every
-    existing caller is unchanged.
+    ``defer_agent_teardown``: when a list, the agent's async-resource teardown (``agent.close()`` +
+    ``cleanup_stale_async_clients()``) is skipped in the ``finally`` and the live agent appended to
+    it; the caller then calls ``_teardown_cron_agent(agent)`` AFTER delivering, closing #58720
+    (delivery against a torn-down async client). ``None`` (the default) tears down inline.
     ``extra_prompt``: optional per-run context from ``cronjob(action='run', prompt=...)`` (#57331). Appended
     to the stored prompt for this fire only — never persisted to the job definition.
     """
@@ -2477,11 +2475,12 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
+        notices = [n for n in (setup.fallback_notice, freshness.notice(job.get("_freshness"))) if n]
+        if (notices and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
-            # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
-            # agent-declared failure marker keep their first-line/whole-response contract.
-            final_response = f"{setup.fallback_notice}\n\n{final_response}"
+            # Pre-agent provider switch (#74349) and a stale-source warning ride with the delivered
+            # report; silence and the failure marker keep their first-line/whole-response contract.
+            final_response = "\n\n".join([*notices, final_response])
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
         # Text-file reads normalize newlines; count the same characters the

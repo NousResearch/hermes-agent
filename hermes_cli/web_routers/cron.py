@@ -60,6 +60,7 @@ _DASHBOARD_UPDATABLE_FIELDS = frozenset({
     "enabled", "model", "provider", "base_url", "reasoning_effort", "pinned", "script",
     "monitor_script", "monitor_url", "interpreter", "context_from", "enabled_toolsets",
     "attach_to_session", "workdir", "no_agent", "timezone", "grace_minutes", "catch_up", "wrap_response",
+    "freshness",
 })
 
 
@@ -354,6 +355,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "status": str(row.get("status") or ""),
             "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
+            "freshness": row.get("freshness"),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
     return terminal
@@ -666,6 +668,8 @@ def _with_execution_outcomes(
         outcome = {"status": status}
         if delivery := attempt.get("delivery_outcome"):
             outcome["delivery_outcome"] = delivery
+        if freshness := attempt.get("freshness"):
+            outcome["freshness"] = freshness
         row = {**session, "execution_outcome": outcome}
         if status == "cancelled":  # keep the existing cancellation reason in the title
             row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")

@@ -176,3 +176,19 @@ def oneshot_instant(value: Any, zone: Optional[ZoneInfo] = None) -> Optional[dat
     if dt.tzinfo is None and zone is not None:
         return dt.replace(tzinfo=zone)
     return _ensure_aware(dt, zone)
+
+
+# A recurring dispatch within this many seconds of schedule renders "on time": a busy once-a-minute
+# ticker can slip a couple of minutes — normal cadence, not gateway downtime.
+# See #99879.
+LATE_DISPATCH_TOLERANCE_SECONDS = 300
+
+
+def classify_dispatch_lateness(lateness_seconds: float, grace_seconds: int) -> str:
+    """``on_time`` (within ticker slack), ``late`` (within the catch-up grace window), or
+    ``catch_up`` (beyond grace; accumulated misses skipped, executed once now)."""
+    if lateness_seconds > grace_seconds:
+        return "catch_up"
+    if lateness_seconds > LATE_DISPATCH_TOLERANCE_SECONDS:
+        return "late"
+    return "on_time"

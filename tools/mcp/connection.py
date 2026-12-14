@@ -298,13 +298,16 @@ class MCPServerTask:
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
-            self._deregister_owned(
-                old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
-            )
-            self._tools = new_mcp_tools
-            registered_names = _registration._register_server_tools(self.name, self, self._config)
-            self._deregister_owned(old_tool_names - set(registered_names))
-            self._registered_tool_names = registered_names
+            # No await in here: the keying lock keeps an activation re-key from landing between registering the
+            # refreshed tools and recording their names.
+            with _store.keying:
+                self._deregister_owned(
+                    old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
+                )
+                self._tools = new_mcp_tools
+                registered_names = _registration._register_server_tools(self.name, self, self._config)
+                self._deregister_owned(old_tool_names - set(registered_names))
+                self._registered_tool_names = registered_names
             new_tool_names = set(registered_names)
             changes = [
                 f"{label}: {', '.join(sorted(names))}"
@@ -1347,21 +1350,22 @@ class MCPServerTask:
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:
-        with _store.lock:
-            owned = [key for key, live in _store.servers.items() if live is self]
-        if self._registered_tool_names:
+        with _store.keying:  # owned keys, registration and the recorded names move together under a re-key
+            with _store.lock:
+                owned = [key for key, live in _store.servers.items() if live is self]
+            if self._registered_tool_names:
+                self._parked_tool_names.clear()
+                for key in owned:
+                    _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
+                return
+            if not owned and not self._ready.is_set():
+                return
+            self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
             self._parked_tool_names.clear()
-            for key in owned:
-                _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
-            return
-        if not owned and not self._ready.is_set():
-            return
-        self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
-        self._parked_tool_names.clear()
-        with _store.lock:
-            for key in owned:
-                if _store.servers.get(key) is self:
-                    _store.connect_errors.pop(key, None)
+            with _store.lock:
+                for key in owned:
+                    if _store.servers.get(key) is self:
+                        _store.connect_errors.pop(key, None)
 
 
 _OSV_MALWARE_CHECK_TIMEOUT_S = 5.0

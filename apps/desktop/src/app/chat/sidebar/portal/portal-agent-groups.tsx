@@ -21,8 +21,9 @@ import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { $openBotChat } from '@/plugins/hermes-bots/bot-state'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
@@ -62,7 +63,7 @@ import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
-import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
+import { agentRosterBot, botChatFocused, SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
 import {
   newChatOpensNewTab,
@@ -243,6 +244,13 @@ function AgentCard({
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
   const selected = useStoreSelector($focusedStoredSessionId, focused => viewedAgentKeyOf(focused) === agentKey(agent))
+  // HADESK-861: the card's Bot Chat state is the focused tab being this agent's canonical Bot Chat,
+  // never one of its child chats. The card asks the same predicate its own row uses, so the state can
+  // never disagree with the row's aria-current.
+  const botChatSelected = useStoresSelector(
+    [$focusedStoredSessionId, $sessionTiles, $openBotChat, $lastRoster],
+    () => botChatFocused(agentRosterBot(agent, $lastRoster.get()))
+  )
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
@@ -310,6 +318,7 @@ function AgentCard({
         <div
           className={cn(DROP_TARGET, order.dragging && DRAGGING)}
           data-active-agent={selected ? '' : undefined}
+          data-bot-chat-selected={botChatSelected ? '' : undefined}
           data-drop-hover={order.dragOver ? 'true' : undefined}
           data-slot="agent-heading"
           data-working={collapsedLive.workingAttr}

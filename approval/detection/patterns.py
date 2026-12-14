@@ -732,7 +732,15 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker\s+context\s+use\b', "docker context use (switches default daemon for future commands)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:--url|--connection|--identity)[=\s]+\S+', "podman with remote daemon redirect (--url/--connection/--identity)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:-r\b|--remote\b)', "podman remote mode (-r/--remote: remote daemon)"),
-    (r'\b(?:docker_host|docker_context|container_host|container_connection)=\S+', "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"),
+    # Anchor to assignment position (segment start, after export/declare, or behind a
+    # wrapper such as env/sudo): the same text as an echo/printf/grep argument is a
+    # read-only diagnostic, not a daemon redirect (#169684).
+    (r'(?:^|[;&|({`\n]|\$\()\s*(?:(?:then|do|else|elif|while|until|coproc|!)\s+)?'
+     r'(?:(?:sudo|env|command|exec|nohup|time|builtin|nice|timeout|xargs)\s+(?:-\S+(?:\s+[^\s=][^\s]*)?\s+|\d+\s+)*)*'
+     r'(?:(?:export|local|readonly|declare(?:\s+-\S+)?|typeset(?:\s+-\S+)?)\s+)?'
+     r'(?:[a-z_][a-z0-9_]*=\S+\s+)*?'
+     r'(?:docker_host|docker_context|container_host|container_connection)=\S+',
+     "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"),
     # Container lifecycle (docker.sock mounts let the agent stop/kill containers) always needs
     # consent. Global flags between docker/compose and the verb and the legacy `docker-compose`
     # binary are allowed so a flag can't slip past.

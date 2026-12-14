@@ -4,7 +4,9 @@ completion, and never upgrades targeted checks into "repo green"."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -24,7 +26,11 @@ _MAX_EVIDENCE_AGE_DAYS = 30
 _MAX_EVENTS_PER_SESSION_ROOT = 100
 _MAX_TOTAL_UNREFERENCED_EVENTS = 10_000
 _AD_HOC_SCRIPT_NAME_PREFIXES = ("hermes-verify-", "hermes-ad-hoc-")
-_VERIFY_SCHEMA_VERSION = 1
+_VERIFY_SCHEMA_VERSION = 2
+# A workspace revision is only taken when git answers quickly and the changed/untracked bytes it has
+# to hash stay small; otherwise freshness falls back to edit-time ordering.
+_REVISION_TIMEOUT_S = 5.0
+_MAX_REVISION_CONTENT_BYTES = 32 * 1024 * 1024
 # Latest verify-command run per (session, root) whose own exit status the shell hid, with the
 # time it ran. Read by the stop nudge in this same process, so it stays in memory; bounded for
 # long-lived gateways.
@@ -74,7 +80,8 @@ _SCHEMA_DDL = (
             scope TEXT NOT NULL,
             status TEXT NOT NULL,
             exit_code INTEGER NOT NULL,
-            output_summary TEXT NOT NULL
+            output_summary TEXT NOT NULL,
+            revision TEXT
         )
         """,
     """
@@ -149,6 +156,11 @@ def _transaction():
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     for ddl in _SCHEMA_DDL:
         conn.execute(ddl)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(verification_events)")}
+    if "revision" not in columns:
+        from hermes_cli.sqlite_util import add_column_if_missing
+
+        add_column_if_missing(conn, "verification_events", "revision", "revision TEXT")
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
         (str(_VERIFY_SCHEMA_VERSION),),
@@ -550,6 +562,100 @@ def _load_changed_paths(raw: Any) -> list[Any]:
         return []
 
 
+def _status_record_paths(records: list[bytes]) -> list[tuple[bytes, bytes]]:
+    """``(record, worktree path)`` per ``git status --porcelain=v2 -z`` entry; a rename's
+    original path (its own NUL field) folds into the record so the identity covers it."""
+    out: list[tuple[bytes, bytes]] = []
+    fields_before_path = {b"1": 8, b"2": 9, b"u": 10, b"?": 1}
+    i = 0
+    while i < len(records):
+        record = records[i]
+        i += 1
+        skip = fields_before_path.get(record[:1])
+        if skip is None:
+            continue
+        path = record.split(b" ", skip)[-1]
+        if record[:1] == b"2" and i < len(records):
+            record += b"\0" + records[i]
+            i += 1
+        out.append((record, path))
+    return out
+
+
+def _hash_worktree_path(digest: Any, path: Path) -> int:
+    """Fold one path's current bytes (or link target) into ``digest``; returns bytes read."""
+    try:
+        if path.is_symlink():
+            digest.update(b"L" + os.fsencode(os.readlink(path)))
+            return 0
+        if not path.is_file():
+            digest.update(b"-")
+            return 0
+        data = path.read_bytes()
+    except OSError:
+        digest.update(b"!")
+        return 0
+    digest.update(b"F%d:" % len(data) + data)
+    return len(data)
+
+
+def workspace_revision(root: str | Path) -> Optional[str]:
+    """Content identity of a git workspace: ``HEAD`` plus the current bytes of every path git
+    reports as changed or untracked (ignored paths excluded). Two equal revisions mean the
+    tracked and untracked inputs a check read are byte-identical. ``None`` outside git, when
+    git refuses or times out, or when the changed bytes exceed the bound: the caller then
+    falls back to edit-time ordering."""
+    from hermes_cli._subprocess_compat import bounded_probe_run, workspace_git
+
+    guarded = workspace_git(root)
+    if guarded is None:
+        return None
+    git, env = guarded
+    base = [git, "-C", str(root)]
+    top = bounded_probe_run([*base, "rev-parse", "--show-toplevel"], timeout=_REVISION_TIMEOUT_S, env=env, text=False)
+    head = bounded_probe_run([*base, "rev-parse", "--verify", "--quiet", "HEAD"],
+                             timeout=_REVISION_TIMEOUT_S, env=env, text=False)
+    status = bounded_probe_run([*base, "status", "--porcelain=v2", "-z", "--untracked-files=all"],
+                               timeout=_REVISION_TIMEOUT_S, env=env, text=False)
+    # ``rev-parse --quiet`` exits 1 on an unborn HEAD (fresh ``git init``): still a revision.
+    if (top is None or head is None or status is None or top.returncode != 0
+            or head.returncode not in (0, 1) or status.returncode != 0):
+        return None
+    toplevel = Path(os.fsdecode(top.stdout.rstrip(b"\n")))  # porcelain paths are relative to it
+    digest = hashlib.sha256(b"head:" + head.stdout.strip() + b"\0")
+    total = 0
+    for record, rel in _status_record_paths([r for r in status.stdout.split(b"\0") if r]):
+        digest.update(b"rec:" + record + b"\0")
+        total += _hash_worktree_path(digest, toplevel / os.fsdecode(rel))
+        if total > _MAX_REVISION_CONTENT_BYTES:
+            return None
+    return "git:" + digest.hexdigest()
+
+
+def _revision_covers_paths(root: str, paths: list[Any]) -> bool:
+    """Whether every recorded edit is part of what :func:`workspace_revision` hashes: under
+    ``root`` and not git-ignored (an edited ``.env`` or ignored config is an input the
+    revision cannot see, so it must keep evidence stale)."""
+    from hermes_cli._subprocess_compat import bounded_probe_run, workspace_git
+
+    rels: list[str] = []
+    for raw in paths:
+        try:
+            rel = Path(str(raw)).resolve().relative_to(Path(root).resolve())
+        except (OSError, ValueError):
+            return False
+        rels.append(str(rel))
+    if not rels:
+        return True
+    guarded = workspace_git(root)
+    if guarded is None:
+        return False
+    git, env = guarded
+    proc = bounded_probe_run([git, "-C", str(root), "check-ignore", "--", *rels],
+                             timeout=_REVISION_TIMEOUT_S, env=env)
+    return proc is not None and proc.returncode == 1  # 1 = none of them is ignored
+
+
 def classify_verification_command(
     command: str, *, cwd: str | Path | None = None, session_id: str | None = None, exit_code: int = 0,
     output: str = "", pipeline_status: Optional[list[int]] = None,
@@ -665,17 +771,20 @@ def record_verify_run(
 
 def _insert_evidence(evidence: VerificationEvidence) -> dict[str, Any]:
     """Insert a classified evidence row and repoint the workspace state."""
-    created_at = _utc_now()
     e = evidence
+    # The content the check ran against, read before the timestamp so an edit landing while git
+    # hashes can only make this row look older than it is, never fresher.
+    revision = workspace_revision(e.root)
+    created_at = _utc_now()
     _UNATTRIBUTED_RUNS.pop((e.session_id, e.root), None)
     with _DB_LOCK, _transaction() as conn:
         cur = conn.execute(
             "INSERT INTO verification_events("
             " created_at, session_id, cwd, root, command, canonical_command,"
-            " kind, scope, status, exit_code, output_summary"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " kind, scope, status, exit_code, output_summary, revision"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (created_at, e.session_id, e.cwd, e.root, e.command, e.canonical_command, e.kind, e.scope,
-             e.status, e.exit_code, e.output_summary),
+             e.status, e.exit_code, e.output_summary, revision),
         )
         if cur.lastrowid is None:
             raise RuntimeError("verification event insert did not return an id")
@@ -702,7 +811,7 @@ def _insert_evidence(evidence: VerificationEvidence) -> dict[str, Any]:
         _prune_old_events(conn, session_id=e.session_id, root=e.root)
         conn.commit()
 
-    return {"id": event_id, **e.__dict__, "created_at": created_at}
+    return {"id": event_id, **e.__dict__, "created_at": created_at, "revision": revision}
 
 
 def mark_workspace_edited(
@@ -742,32 +851,58 @@ def mark_workspace_edited(
     return {"session_id": sid, "root": root, "last_edit_at": edited_at, "changed_paths": changed_paths}
 
 
-def _newest_workspace_verify(
-    conn: sqlite3.Connection, *, root: str, since: str | None
-) -> Optional[sqlite3.Row]:
-    """Latest full passing ``hermes verify`` for ``root``, optionally not older than ``since``."""
-    if since:
-        return conn.execute(
-            "SELECT * FROM verification_events"
-            " WHERE root = ? AND kind = 'verify' AND status = 'passed' AND scope = 'full'"
-            " AND created_at >= ?"
-            " ORDER BY id DESC LIMIT 1",
-            (root, since),
-        ).fetchone()
+_SHARED_VERIFY_CANDIDATES = 20
+
+
+def _workspace_verifies(conn: sqlite3.Connection, *, root: str) -> list[sqlite3.Row]:
+    """Recent full passing ``hermes verify`` rows for ``root`` (any session), newest first."""
     return conn.execute(
         "SELECT * FROM verification_events"
         " WHERE root = ? AND kind = 'verify' AND status = 'passed' AND scope = 'full'"
-        " ORDER BY id DESC LIMIT 1",
-        (root,),
-    ).fetchone()
+        " ORDER BY id DESC LIMIT ?",
+        (root, _SHARED_VERIFY_CANDIDATES),
+    ).fetchall()
+
+
+class _Freshness:
+    """Whether a recorded check still describes the workspace as it is now.
+
+    Rows carrying a :func:`workspace_revision` are judged by content: a different revision is
+    stale even when no file tool recorded an edit (``sed -i``, ``git checkout``, another
+    process), and the same revision is fresh even after recorded edits, provided every edited
+    path is one the revision hashes (rewriting identical bytes, or editing and reverting, needs
+    no second run). Rows without one (non-git workspaces, older rows, git unavailable) keep the
+    edit-time rule: evidence older than the latest recorded edit is stale. The current revision
+    and the coverage probe run at most once, and only when a row can use them."""
+
+    def __init__(self, root: str, last_edit_at: str | None, changed_paths: list[Any]):
+        self._root, self._last_edit_at, self._changed_paths = root, last_edit_at, changed_paths
+        self._current: tuple[Optional[str]] | None = None
+        self._covers: bool | None = None
+
+    def current(self) -> Optional[str]:
+        if self._current is None:
+            self._current = (workspace_revision(self._root),)
+        return self._current[0]
+
+    def _edits_covered(self) -> bool:
+        if self._covers is None:
+            self._covers = _revision_covers_paths(self._root, self._changed_paths)
+        return self._covers
+
+    def fresh(self, event: sqlite3.Row) -> bool:
+        edited_after = bool(self._last_edit_at and self._last_edit_at > event["created_at"])
+        if event["revision"] and self.current():
+            return event["revision"] == self.current() and (not edited_after or self._edits_covered())
+        return not edited_after
 
 
 def verification_status(*, session_id: str | None, cwd: str | Path | None) -> dict[str, Any]:
     """Return the best known verification state for a session/workspace.
 
-    Evidence recorded before the latest edit is reported as ``stale``. A
-    ``hermes verify`` event for the same ``root`` that is at least as new as
-    that edit satisfies the guard even if another session recorded it.
+    Evidence that no longer describes the workspace (:class:`_Freshness`) is reported as
+    ``stale``. A ``hermes verify`` event for the same ``root`` that is still fresh satisfies
+    the guard even if another session recorded it.
     """
     if not _ledger_enabled():
         return {"status": "disabled", "evidence": None}
@@ -788,20 +923,18 @@ def verification_status(*, session_id: str | None, cwd: str | Path | None) -> di
         event = None
         if state["last_event_id"] is not None:
             event = conn.execute("SELECT * FROM verification_events WHERE id = ?", (state["last_event_id"],)).fetchone()
-        last_edit_at = state["last_edit_at"]
-        stale = bool(event is not None and last_edit_at and last_edit_at > event["created_at"])
-        if event is None or stale:
-            shared = _newest_workspace_verify(conn, root=root, since=last_edit_at)
-            if shared is not None:
-                event = shared
-                stale = False
+        shared_rows = _workspace_verifies(conn, root=root)
+    changed_paths = _load_changed_paths(state["changed_paths_json"])
+    # git runs outside the ledger lock: other sessions keep recording while this one hashes.
+    freshness = _Freshness(root, state["last_edit_at"], changed_paths)
+    stale = event is not None and not freshness.fresh(event)
+    if event is None or stale:
+        shared = next((row for row in shared_rows if freshness.fresh(row)), None)
+        if shared is not None:
+            event, stale = shared, False
 
-        result = {
-            "evidence": None, "root": root, "session_id": sid,
-            "changed_paths": _load_changed_paths(state["changed_paths_json"]),
-        }
-        if event is None:
-            return {"status": "unverified", **result}
-
-        evidence = dict(event)
-        return {"status": "stale" if stale else evidence["status"], **result, "evidence": evidence}
+    result = {"evidence": None, "root": root, "session_id": sid, "changed_paths": changed_paths}
+    if event is None:
+        return {"status": "unverified", **result}
+    evidence = dict(event)
+    return {"status": "stale" if stale else evidence["status"], **result, "evidence": evidence}

@@ -15,14 +15,14 @@ import hermes_cli.web_server_cron as _web_server_cron
 
 def _as_store(fake):
     """``fake``'s job-runs listing as a storage handle's ``sessions.list_cron_job_runs`` (rows as the backend's
-    ``CronRunEntry.as_cron_row()`` projects them)."""
+    ``CronRunEntry.as_cron_row()`` projects them), on a store that recorded no run usage."""
     from types import SimpleNamespace
 
     def runs(job_id, window):
         return [SimpleNamespace(as_cron_row=lambda row=row: dict(row))
                 for row in fake.list_cron_job_runs(job_id, limit=window.limit, offset=window.offset)]
 
-    return SimpleNamespace(sessions=SimpleNamespace(list_cron_job_runs=runs), close=fake.close)
+    return SimpleNamespace(sessions=SimpleNamespace(list_cron_job_runs=runs), close=fake.close, usage_analytics=SimpleNamespace(cron_job_run_usage=lambda *_, **__: []))
 
 
 @pytest.fixture()

@@ -97,5 +97,32 @@ export const itOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} in ingresso / ${output} in uscita per Mtok`,
   change: 'Cambia',
   startChatting: 'Inizia',
-  docs: provider => `Documentazione di ${provider}`
+  docs: provider => `Documentazione di ${provider}`,
+  cliSignIn: {
+    intro: 'Il browser apre la pagina di accesso. Approva lì e Hermes completa il resto.',
+    runYourself: 'Preferisci il terminale? Esegui tu il comando',
+    starting: 'Apertura della pagina di accesso…',
+    opened: 'La pagina di accesso è aperta nel browser. Approva lì e qui si completa da solo. Se la pagina mostra invece un codice, incollalo qui sotto.',
+    startButton: 'Apri la pagina di accesso',
+    rowSubtitle: 'Accedi dal browser',
+    codeLabel: 'Codice della pagina di accesso',
+    codePlaceholder: 'Incolla il codice',
+    reopen: 'Riapri la pagina di accesso',
+    waiting: 'In attesa che tu completi l’accesso nel browser…',
+    accountAddedTitle: 'Account aggiunto',
+    signedInAgainTitle: 'Accesso effettuato',
+    accountAdded: provider =>
+      `Aggiunto un altro account ${provider}. Hermes passa all’account successivo quando uno raggiunge il limite del piano.`,
+    signedInAgain: provider => `Nuovo accesso all’account ${provider} effettuato.`,
+    accountsTitle: 'Account',
+    accountsIntro: 'Hermes usa un account alla volta e passa al successivo quando raggiunge il limite del piano.',
+    addAccount: provider => `Aggiungi un altro account ${provider}`,
+    stateActive: 'In uso',
+    stateReady: 'Pronto',
+    stateSignedOut: 'Disconnesso',
+    stateRateLimited: time => `Limite del piano raggiunto · torna disponibile alle ${time}`,
+    signInAgain: 'Accedi di nuovo',
+    remove: label => `Rimuovi ${label}`,
+    removeDetail: 'Hermes smette di usare questo account e dimentica il suo accesso su questo computer. L’account in sé non cambia.'
+  }
 }

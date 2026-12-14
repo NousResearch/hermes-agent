@@ -17,9 +17,9 @@ from typing import Any, Callable
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.registry import tool_error
+from tools.registry import registry, tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import device_env_key, register_env_route, route_for_task
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
@@ -29,9 +29,9 @@ NOT_CONNECTED_ERROR = (
     "device=\"agent\".")
 WITHDRAWN_ERROR = (
     "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
-    "their computer right now. Tell them they can turn it back on in your agent settings (Safety ▸ Your "
-    "computer), or use device=\"agent\".")
-_AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
+    "their computer right now. Tell them they can turn it back on with the This computer switch on your "
+    "agent's page in the app, or use device=\"agent\".")
+_AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
 _SUMMARY_MAX = 500
@@ -130,6 +130,12 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
     if not isinstance(args, dict) or "device" not in args:
         return call(args, kwargs)
+    # Let the registry validate plugin and MCP arguments against their served schemas.
+    # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
+    if name not in DEVICE_TOOL_NAMES and name != "computer_use":
+        entry = registry.get_entry(name)
+        if entry is not None and not registry.is_builtin(entry):
+            return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
     if device in (None, "", "agent"):

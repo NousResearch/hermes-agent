@@ -467,7 +467,9 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
     for marker, section, key in _MANAGED_SELECTION_KEYS:
         if _has_marker(provider, marker):
             current = cfg_get(config, section, key)
-            return feature.managed_by_nous and current in {provider[marker], NOUS_MANAGED_PROVIDER}
+            # An unset stt.provider runs the managed route whenever it is managed (signed in).
+            unset_stt = section == "stt" and not current
+            return feature.managed_by_nous and (unset_stt or current in {provider[marker], NOUS_MANAGED_PROVIDER})
     return feature.managed_by_nous
 
 
@@ -491,11 +493,18 @@ def _imagegen_backend_active(provider: dict, config: dict) -> bool:
         and not is_truthy_value(image_cfg.get("use_gateway"), default=False))
 
 
+def _unset_stt_row(config: dict) -> str:
+    """The row an unset ``stt.provider`` runs: the managed (Nous) row when the signed-in account
+    serves it, else Local Whisper (an API key alone never selects a paid row)."""
+    from hermes_cli.tools_config import get_nous_subscription_features
+
+    return "nous" if get_nous_subscription_features(config).features["stt"].managed_by_nous else "local"
+
+
 # Non-managed active checks, evaluated in order; the first marker the row carries decides (see ``_has_marker``).
-# Default stt.provider is "local" — an unset key means Local Whisper.
 _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("tts_provider", lambda p, c: cfg_get(c, "tts", "provider") == p["tts_provider"]),
-    ("stt_provider", lambda p, c: (cfg_get(c, "stt", "provider") or "local") == p["stt_provider"]),
+    ("stt_provider", lambda p, c: (cfg_get(c, "stt", "provider") or _unset_stt_row(c)) == p["stt_provider"]),
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),

@@ -482,7 +482,16 @@ export const itWorkspace = {
       toggle: (label, open) => `${open ? 'Mostra' : 'Nascondi'} le sessioni di ${label}`,
       showAllCount: (count: number) => `Mostra tutte le ${count} sessioni`,
       back: 'Tutti i progetti',
-      menuClearActive: 'Togli progetto attivo'
+      menuClearActive: 'Togli progetto attivo',
+      defaultIcon: 'Icona predefinita',
+      lowDiskTitle: 'Spazio su disco insufficiente per un nuovo worktree',
+      lowDiskBody: (free, need) =>
+        `Un nuovo worktree richiede ${need} liberi su questo disco e ne restano solo ${free}. Libera spazio con \`hermes worktree prune --emergency\`, oppure imposta \`worktree_min_free_gb: 0\` in config.yaml per disattivare questo controllo.`,
+      lowDiskFree: 'Libero',
+      lowDiskNeeded: 'Necessario',
+      lowDiskRepo: 'Repository',
+      lowDiskCreateAnyway: 'Crea comunque',
+      lowDiskCreating: 'Creazione…'
     },
     newSessionIn: label => `Nuova sessione in ${label}`,
     showMoreIn: (count, label) => `Mostra altri ${count} in ${label}`,
@@ -575,7 +584,10 @@ export const itWorkspace = {
       done: 'Completato'
     },
     markAllRead: 'Segna tutto come letto',
-    loadOlder: 'Carica i meno recenti'
+    loadOlder: 'Carica i meno recenti',
+    resizePinned: 'Ridimensiona Fissati (doppio clic per ripristinare)',
+    hidePinnedDetails: 'Nascondi profilo e gateway',
+    showPinnedDetails: 'Mostra profilo e gateway'
   },
   composer: {
     message: 'Messaggio',
@@ -634,7 +646,7 @@ export const itWorkspace = {
     voiceEngine: 'Motore della chat vocale',
     voiceEngineChained: 'Voce in testo + voce di Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega a Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live: accedi o aggiungi una chiave API di OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: accedi a Nous o a ChatGPT, oppure aggiungi una chiave API di OpenAI',
     voiceEngineChangeFailed: 'Non è stato possibile cambiare il motore della chat vocale',
     voiceEngineChainedShort: 'voce in testo',
     voiceEngineLiveShort: 'GPT-Live',
@@ -847,8 +859,8 @@ export const itWorkspace = {
     wakeWordLabel: 'Parola di attivazione',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega a Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: aggiungi una chiave API di Gemini',
-    voiceEngineNotInNous: 'Le voci dal vivo usano il tuo account OpenAI, xAI, Google o ElevenLabs, non l’abbonamento Nous. Voce in testo + voce di Hermes funziona con Nous.',
-    voiceAccessDescription: 'Le voci dal vivo usano l’accesso del tuo abbonamento o una tua chiave API. Con entrambi, si parte dall’abbonamento e la chiave API subentra quando la franchigia vocale del piano finisce.',
+    voiceEngineNotInNous: 'GPT-Live usa il tuo account Nous (accesso a pagamento), l’accesso a ChatGPT o una chiave OpenAI; le altre voci dal vivo usano il tuo account xAI, Google o ElevenLabs. Voce in testo + voce di Hermes funziona con Nous.',
+    voiceAccessDescription: 'Le voci dal vivo usano l’accesso del tuo abbonamento, una tua chiave API o (per GPT-Live) il tuo account Nous. In modalità Automatico si parte dal tuo accesso, poi la chiave API, poi i crediti Nous: ognuno entra in gioco quando il precedente non può gestire la chiamata.',
     voiceAccessUse: engine => `${engine} usa`,
     voiceAccessAuto: 'Prima l’abbonamento, poi la chiave API',
     voiceAccessSubscriptionOnly: 'Solo abbonamento',
@@ -860,10 +872,7 @@ export const itWorkspace = {
     voiceAccessKeyAdded: vendor => `Chiave API di ${vendor}: aggiunta`,
     voiceAccessKeyMissing: vendor => `Chiave API di ${vendor}: non aggiunta`,
     voiceAccessAddKey: 'Aggiungi chiave API',
-    voiceAccessNextSubscription: (account, fallsBack) =>
-      fallsBack
-        ? `Prossima chiamata: il tuo piano ${account}, poi la chiave API se finisce`
-        : `Prossima chiamata: il tuo piano ${account}`,
+    voiceAccessNextSubscription: account => `Prossima chiamata: il tuo piano ${account}`,
     voiceAccessNextApiKey: vendor => `Prossima chiamata: la tua chiave API di ${vendor} (a pagamento al minuto)`,
     voiceAccessNextNone: 'Prossima chiamata: non ancora disponibile.',
     voiceAccessNextPinned: 'Prossima chiamata: non disponibile con questa scelta. Accedi, oppure scegli un’altra opzione qui sopra.',
@@ -879,7 +888,21 @@ export const itWorkspace = {
     voiceEngineSignIn: account => `Accedi con ${account}`,
     wakeWordUnspellable: phrases => `Il modello di attivazione non riconosce ${phrases}; scegli una frase in lettere semplici`,
     wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} è impostata anche per ${agent}; apre ${winner}`,
-    wakeWordNotSaved: reason => `La parola di attivazione è attiva per ora ma non è stata salvata: ${reason}`
+    wakeWordNotSaved: reason => `La parola di attivazione è attiva per ora ma non è stata salvata: ${reason}`,
+    voiceAccessAutoNous: 'Prima l’abbonamento, poi la chiave API, poi Nous',
+    voiceAccessNousOnly: 'Solo crediti Nous',
+    voiceAccessNous: held =>
+      held
+        ? 'Crediti Nous: disponibili (account Nous a pagamento)'
+        : 'Crediti Nous: non disponibili (serve un account Nous a pagamento)',
+    voiceAccessNousRefresh: 'Crediti Nous: l’accesso a Nous si rinnova quando parte una chiamata',
+    voiceAccessNextChain: steps => `Prossima chiamata: ${steps}, ognuno usato quando il precedente non può gestire la chiamata`,
+    voiceAccessThen: (before, after) => `${before}, poi ${after}`,
+    voiceAccessStepPlan: account => `il tuo piano ${account}`,
+    voiceAccessStepApiKey: vendor => `la tua chiave API di ${vendor}`,
+    voiceAccessStepNous: 'i tuoi crediti Nous',
+    voiceAccessNextNous: 'Prossima chiamata: i tuoi crediti Nous (a pagamento al secondo)',
+    turnOffDictation: 'Disattiva la dettatura'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -986,7 +1009,11 @@ export const itWorkspace = {
         'Obiettivo ripreso: la sessione è occupata; ferma prima la risposta corrente (pulsante Stop o Esc) per continuare',
       controlUnavailable: (msg: string) => `Controlli di sessione non disponibili: ${msg}`,
       dismissError: 'Scarta l’errore',
-      add: 'Aggiungi'
+      add: 'Aggiungi',
+      continueGoal: turns => `Continua per altri ${turns} turni`,
+      dismissGoal: 'Ignora l’obiettivo',
+      goalIdleHours: hours => `inattivo da ${hours} h`,
+      goalIdleDays: days => `inattivo da ${days} g`
     },
     coding: {
       title: 'Albero di lavoro',

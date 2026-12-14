@@ -607,8 +607,6 @@ export const itApp = {
     updateReadyMessageUnknown: 'È disponibile un nuovo aggiornamento.',
     updateReadyMessageAppInstaller: 'Una nuova versione di Hermes è pronta. Aggiorna ora e Windows completerà tutto per te.',
     compressDeferredDone: 'Compressione del contesto completata',
-    sharedProfileWarning:
-      'Un’altra installazione di Hermes sta usando questo profilo. Le due installazioni condividono impostazioni e dati, quindi le modifiche possono confliggere. Puoi continuare, oppure chiudere l’altra installazione prima di apportare modifiche.',
     seeWhatsNew: 'Vedi le novità',
     mcp: {
       needsAuthTitle: 'Il server MCP richiede una nuova autenticazione',

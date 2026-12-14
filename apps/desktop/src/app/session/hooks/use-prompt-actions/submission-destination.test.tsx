@@ -329,7 +329,8 @@ describe('submission intent destinations', () => {
 
     expect(calls).toHaveLength(2)
     expect(calls[1][1]).toEqual(calls[0][1])
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(2)
+    // Text-only sends have nothing to upload, and the retained retry reuses its staged entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     await act(async () => {
       expect(await result.current('retry me')).toBe(true)
     })
@@ -418,7 +419,8 @@ describe('submission intent destinations', () => {
     })
     expect(accepted.size).toBe(1)
     expect(deps.createBackendSessionForSend).toHaveBeenCalledTimes(1)
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(1)
+    // Nothing to upload on either attempt; the retry reuses the journaled entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     expect(expansions).toBe(slash ? 1 : 0)
   })
 
@@ -530,10 +532,12 @@ describe('submission intent destinations', () => {
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-a', profile: 'alice' }] as never)
     const gate = deferred<{ sessionId: string; attachments: [] }>()
     deps.syncAttachmentsForSubmit.mockImplementation(() => gate.promise)
+    // Something to upload, so preprocessing awaits (a text-only send never waits there).
+    const file = { id: 'file-a', kind: 'file' as const, label: 'notes.txt', path: '/work/notes.txt' }
     const { result } = renderHook(() => useSubmitPrompt(deps))
     let pending!: Promise<boolean>
     act(() => {
-      pending = result.current('private text')
+      pending = result.current('private text', { attachments: [file] as never })
     })
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-b', profile: 'bob' }] as never)
     $activeGatewayProfile.set('bob')
@@ -543,7 +547,7 @@ describe('submission intent destinations', () => {
     })
     expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledWith(
       'runtime-a',
-      [],
+      [file],
       expect.objectContaining({
         storedSessionId: 'stored-a',
         requestGateway: expect.any(Function)

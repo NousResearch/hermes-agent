@@ -16,11 +16,11 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from persistence.core.keys import profile_from_session_key_namespace
+from sqlite_support import read_only_db_uri
 
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -101,7 +101,7 @@ def _lookup_session_metadata(
     db_path = profile_home / "state.db"
     if not db_path.is_file():
         return session_id, None
-    uri = f"file:{quote(str(db_path))}?mode=ro"
+    uri = read_only_db_uri(db_path)
     try:
         with contextlib.closing(connect_tracked(uri, tracking_path=db_path, uri=True, timeout=0.5)) as conn:
             row = None

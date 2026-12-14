@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.audio_eviction_policy import recover_audio_too_large
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
@@ -703,18 +704,15 @@ def recover_after_classification(
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
     from agent.conversation_loop import _is_nous_inference_route
 
-    # The credit-limited 402 clamp runs before pool rotation, which would bench a credential
-    # that still has credit. A ``reasoning.context`` 400 is classified reasoning_mandatory, whose rung
-    # would drop the whole reasoning config; omit only the all_turns opt-in, ahead of it.
+    # The 402 clamp runs before pool rotation (which would bench a credential with credit). A ``reasoning.context``
+    # 400 is reasoning_mandatory, whose rung drops the whole reasoning config; omit only the all_turns opt-in first.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
         return True, False
 
-    # 401 ``token_expired`` while the transcript still carries ``codex_reasoning_items`` is a
-    # stale replayed blob far more often than a dead bearer (#88510): strip BEFORE the pool
-    # refreshes/benches every healthy entry over a session-state problem. A real expiry pays
-    # one extra round-trip and then takes the credential path below as before.
+    # 401 ``token_expired`` with ``codex_reasoning_items`` is a stale replayed blob far more often than a dead bearer
+    # (#88510): strip BEFORE the pool benches healthy entries; a real expiry pays one extra round-trip.
     if _is_codex_token_expired(agent, api_error) and _recover_stale_codex_reasoning(
         agent, _retry, messages, api_messages
     ):
@@ -754,8 +752,12 @@ def recover_after_classification(
             "or shrink didn't reduce size; surfacing original error."
         )
 
-    # Strict OpenAI-spec providers 400 on list-type tool content: strip images, mark
-    # (provider, model) no-list-tool-content for the session, retry once.
+    # Over the request's decoded-audio cap (``audio_too_large``): retire older clips, retry once.
+    if recover_audio_too_large(agent, api_error, api_messages, _retry):
+        _vlines(agent, "🎧 Request carried more audio than the provider allows — dropped the oldest clips and retrying...")
+        return True, recovered_with_pool
+
+    # Strict OpenAI-spec providers 400 on list-type tool content: strip images, mark (provider, model), retry once.
     if (
         classified.reason == FailoverReason.multimodal_tool_content_unsupported
         and not _retry.multimodal_tool_content_retry_attempted
@@ -772,9 +774,7 @@ def recover_after_classification(
     if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
         return True, recovered_with_pool
 
-    # Provider rejected the image bytes; shrinking can't help, so strip image parts.
-    # Strip ONLY the per-call copy: replacing msg["content"] on the shallow api_messages
-    # rows keeps canonical history's images (transient rejection must not erase history).
+    # Provider rejected the image bytes: strip image parts from the per-call copy only (history keeps them).
     if classified.reason == FailoverReason.image_corrupt:
         if _strip_request_images_and_retry(agent, api_messages):
             return True, recovered_with_pool
@@ -931,7 +931,9 @@ def _print_nonretryable_auth_guidance(
                 )
         return
     from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
-    from hermes_cli.auth_plugin_providers import plugin_refresh_hook
+    from hermes_cli.auth_plugin_providers import plugin_profile, plugin_refresh_hook
+    if getattr(plugin_profile(str(provider or "")), "auth_type", "") == "external_process":
+        return  # the CLI owns the login and the reply names its sign-in step: no "API key… hermes setup" hint
     if status_code == 401 and (remedy := discontinued_login_remedy(provider)):
         _vlines(agent, f"   💡 {provider_label_for(provider)} rejected your saved sign-in (HTTP 401).", f"      {remedy}")
         return

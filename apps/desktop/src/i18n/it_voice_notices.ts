@@ -32,5 +32,10 @@ export const itVoiceNotices: Partial<Translations['notifications']['voice']> = {
   speechKeyRejected: p => `Impossibile leggere ad alta voce le risposte: ${p} ha rifiutato la chiave. Correggila in Impostazioni > Voce.`,
   speechProviderUnknown: 'il servizio vocale',
   liveEndedSessionLimit: 'La chiamata vocale dal vivo ha raggiunto il limite di 10 minuti del servizio.',
-  liveCallAgain: 'Richiama'
+  liveCallAgain: 'Richiama',
+  authFallbackToNous: (engine, account, vendor, fromKey) =>
+    fromKey
+      ? `La tua chiave API di ${vendor} non ha potuto gestire questa chiamata ${engine}, quindi usa i tuoi crediti Nous (a pagamento al secondo).`
+      : `Il tuo piano ${account} non ha potuto gestire questa chiamata ${engine}, quindi usa i tuoi crediti Nous (a pagamento al secondo).`,
+  speechUnavailable: 'Impossibile leggere ad alta voce le risposte: per questo agente non è configurata nessuna voce. Le risposte restano nella chat.'
 }

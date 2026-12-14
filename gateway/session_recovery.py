@@ -13,6 +13,7 @@ from datetime import datetime
 from gateway.config import Platform
 from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
 from gateway.session_persistence import OWNER_HAND_BACK_RESET
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -32,14 +33,8 @@ def _origin_json(source) -> Optional[str]:
         return None
 
 
-class SessionRecoveryMixin:
+class SessionRecoveryMixin(SessionStoreHost):
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
-
-    if TYPE_CHECKING:
-        def _ensure_loaded(self) -> None: ...
-        def _drop_routes_locked(self, keys: list[str]) -> None: ...
-        def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]: ...
-        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
 
     def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
         """The chat session a delegate child took *session_key*'s route from, or None. Read-only.
@@ -448,7 +443,7 @@ class SessionRecoveryMixin:
                 if adopt and self._claim_legacy_slack_key(legacy_key):
                     migrated = legacy_entry
                     # Drops the legacy key's revision too: a fast save still running for it is superseded.
-                    self._drop_routes_locked([legacy_key])
+                    self._state.drop_routes_locked([legacy_key])
                     migrated.session_key = session_key
                     migrated.origin = source
                     migrated.platform = source.platform

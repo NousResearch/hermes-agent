@@ -94,7 +94,6 @@ export const itRedesign: RedesignOverlay = {
     },
   },
   notifications: {
-    sharedProfileWarning: 'Un’altra installazione di Hermes sta usando questo agente. Le due installazioni condividono impostazioni e dati, quindi le modifiche possono confliggere. Puoi continuare, oppure chiudere l’altra installazione prima di apportare modifiche.',
     errors: {
       gatewayAuthFailed: 'Questo Hermes non accetta più il tuo accesso salvato. Apri Macchine ed effettua di nuovo l’accesso (o incolla un nuovo token di accesso) e riprova.',
     },
@@ -684,6 +683,8 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
     noSessions: 'Ancora nessuna chat',
     noFilterMatches: 'Nessuna chat corrisponde a questi filtri',
     newSessionIn: (label) => `Nuova chat in ${label}`,
+    hidePinnedDetails: 'Nascondi agente e macchina',
+    showPinnedDetails: 'Mostra agente e macchina',
   },
   composer: {
     voiceEngineChained: 'Voce in testo + voce dell’agente',

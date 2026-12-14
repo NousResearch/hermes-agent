@@ -1203,7 +1203,11 @@ export const itSettings = {
       empty: 'Non ci sono ancora connessioni registrate.',
       updateAllConfirmDesc: 'Hermes si aggiorna e si riavvia su ciascuna di queste. I turni in esecuzione si fermano finché non torna disponibile.',
       updateAllConfirmTitle: 'Aggiornare Hermes ovunque?',
-      updateSkippedTargetChanged: 'Non aggiornato: ora punta a un indirizzo diverso da quello che hai confermato'
+      updateSkippedTargetChanged: 'Non aggiornato: ora punta a un indirizzo diverso da quello che hai confermato',
+      updateUpToDate: 'Aggiornato',
+      updateAvailableShort: 'Aggiornamento disponibile',
+      updateAllNothing: 'Tutte le istanze sono aggiornate.',
+      updateAllUnknown: 'Impossibile controllare, quindi resta com’è'
     },
     managedUpdates: {
       title: 'Aggiornamenti gestiti',
@@ -1400,21 +1404,17 @@ export const itSettings = {
       finish: 'Completa',
       failed: 'Impossibile completare l’accesso'
     },
-      userDevice: {
-        section: 'Questo computer',
-        title: 'Esecuzione remota',
-        description: 'Permetti agli agenti remoti e Cloud di eseguire comandi, modificare file e usare app su questo computer. Le approvazioni dei comandi restano valide.',
-        modes: {
-          off: 'Disattivata',
-          ask: 'Chiedi ogni volta',
-          always: 'Consenti sempre'
-        },
-        status: (os, shell) => `${os} · ${shell}`,
-        noGitBash: 'Per eseguire comandi qui serve Git for Windows. Installalo da git-scm.com, poi riavvia Hermes.',
-        computerUseOn: 'Uso del computer disponibile',
-        computerUseOff: 'Uso del computer non disponibile',
-        failed: 'Impossibile cambiare questa impostazione'
-      },
+    userDevice: {
+      section: 'Questo computer',
+      title: 'Esecuzione remota',
+      description: 'Permetti agli agenti remoti e Cloud di eseguire comandi, modificare file e usare app su questo computer, con le stesse approvazioni dei comandi che valgono altrove.',
+      status: (os, shell) => `${os} · ${shell}`,
+      noGitBash: 'Per eseguire comandi qui serve Git for Windows. Installalo da git-scm.com, poi riavvia Hermes.',
+      computerUseOn: 'Uso del computer disponibile',
+      computerUseOff: 'Uso del computer non disponibile',
+      failed: 'Impossibile cambiare questa impostazione',
+      overviewDescription: 'Esegui comandi, modifica file e usa app su questo computer'
+    },
 
 
 

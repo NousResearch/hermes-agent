@@ -668,13 +668,8 @@ export const itAssistant = {
           'Il sito viene aggiunto ai siti consentiti di questo profilo. Hermes non chiederà più conferma per questo sito in nessuna chat.'
       },
       device: {
-        title: 'Eseguire sul tuo computer?',
-        allowOnce: 'Consenti una volta',
-        allowSession: 'Consenti per questa chat',
-        deny: 'Nega',
         badge: 'Il tuo computer',
-        badgeHint: 'È stato eseguito sul tuo computer, non dove gira l’agente.',
-        sendFailed: 'Impossibile inviare la tua risposta'
+        badgeHint: 'È stato eseguito sul tuo computer, non dove gira l’agente.'
       }
     },
     clarify: itClarify,

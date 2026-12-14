@@ -431,6 +431,8 @@ The **Memory Graph** (command palette → *Memory Graph*, or the status-bar item
 
 Quick Entry is a small always-available composer summoned by a **global hotkey from anywhere on your system** — fire off a prompt without switching to (or even opening) the main window. Enable it in **Settings → Advanced → Quick Entry**; the default shortcut is **Ctrl/Cmd+Shift+Space** and you can set your own (it needs at least one modifier). If another app already owns the chord, the settings row tells you so you can pick a different one.
 
+**Window…** attaches another app's window to the prompt without switching to it. Type part of a window's title or app name, pick it, and a small preview with its label appears next to **Send to**; remove it with **×** before sending if it is the wrong one. Windows are listed as *App — Title*, and two windows with the same title in one app are numbered. The list is read fresh each time and stays on your device; only the window you picked and saw is captured, and it goes with that one prompt to the chat in front. If the window closes before you pick it, the capture fails and nothing is attached; Hermes never substitutes a screenshot of your display or another window. On macOS this needs the Screen Recording permission, and on Linux an X11 (or XWayland) session.
+
 ### Voice
 
 Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md) available elsewhere. On macOS the OS will prompt once for microphone access.

@@ -100,7 +100,10 @@ function sortKeyOf(
 
 /** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order.
  *  Unsent drafts (provisional "Untitled chat" rows) are not chats: they lead the list in arrival
- *  order under every sort key, so neither a drag arrangement nor a cost/status rank sinks them. */
+ *  order under every sort key, so neither a drag arrangement nor a cost/status rank sinks them.
+ *  Archived chats reach a list only through a search with the Archived filter off: search still
+ *  finds them, but they trail every active match (HADESK-792). In the Archived view every row is
+ *  archived, so the order there is the sort key's alone. */
 export function sortPortalSessions(
   rows: readonly SessionInfo[],
   ordering: SidebarOrdering,
@@ -110,10 +113,9 @@ export function sortPortalSessions(
   const drafts = rows.filter(row => row.provisional)
   const chats = rows.filter(row => !row.provisional)
   const rank = sortKeyOf(ordering, dotStates)
+  const sorted = rank
+    ? chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+    : orderAgentChats(chats, manualOrder)
 
-  if (!rank) {
-    return [...drafts, ...orderAgentChats(chats, manualOrder)]
-  }
-
-  return [...drafts, ...chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))]
+  return [...drafts, ...sorted.filter(row => !row.archived), ...sorted.filter(row => row.archived)]
 }

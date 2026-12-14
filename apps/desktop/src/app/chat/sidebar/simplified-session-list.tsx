@@ -252,6 +252,9 @@ interface SimplifiedSessionListProps {
   branchTags?: PortalWorktreeTags
   cap?: SessionListCap
   searching?: boolean
+  /** Outside the Archived view, an archived chat a search found is tagged and stepped back
+   *  (HADESK-792). The Archived view leaves it unset: every row there is archived. */
+  markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
@@ -420,6 +423,31 @@ function sessionRowAccessibleName(
   ]
     .filter(Boolean)
     .join(', ')
+}
+
+/** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
+ *  visible "Archived", and the row attribute that steps its title back. */
+function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
+  const label = mark && row.archived ? t.sidebar.filter.archived : undefined
+
+  return {
+    attr: label ? ('true' as const) : undefined,
+    label,
+    spoken: (name: string) => (label ? `${name}, ${label}` : name)
+  }
+}
+
+/** Visual twin of the accessible name's "Archived", worn like the worktree branch chip. */
+function ArchivedRowTag({ label }: { label?: string }) {
+  if (!label) {
+    return null
+  }
+
+  return (
+    <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag">
+      {label}
+    </span>
+  )
 }
 
 /** The faint corner arrow before a nested branch's title (HADESK-585). Decorative: the row's
@@ -686,7 +714,9 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const archived = archivedRowMark(row, props.markArchived, t)
+  const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = archived.spoken(spokenName)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -751,6 +781,7 @@ function StoredSessionRow({
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-archived={archived.attr}
       data-working={liveTurn ? 'true' : undefined}
       onClick={event =>
         activateSessionRow({
@@ -864,6 +895,7 @@ function StoredSessionRow({
           </span>
         </Tip>
       )}
+      <ArchivedRowTag label={archived.label} />
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>

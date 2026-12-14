@@ -1114,6 +1114,11 @@ button.portal-section-title:hover {
   white-space: nowrap;
 }
 
+.portal-session-row[data-archived='true'] .portal-session-title {
+  /* An archived chat a search found steps back behind the active matches above it (HADESK-792). */
+  opacity: var(--portal-text-quiet-opacity);
+}
+
 .portal-session-meta-sep,
 .portal-session-meta time {
   flex-shrink: 0;

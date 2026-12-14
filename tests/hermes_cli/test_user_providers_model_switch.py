@@ -675,6 +675,25 @@ def test_overlay_provider_row_merges_configured_models(monkeypatch):
     assert row["total_models"] == 4
 
 
+def test_overlay_provider_row_honors_discover_models_false(monkeypatch):
+    """#169455: ``discover_models: false`` on a Hermes-overlay provider lists only its configured
+    ``models:``; the live/curated catalog is not merged in."""
+    from hermes_cli.providers import HERMES_OVERLAYS
+
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr("agent.models_dev.PROVIDER_TO_MODELS_DEV", {})
+    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {"azure-foundry": HERMES_OVERLAYS["azure-foundry"]})
+    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_k: ["gpt-5.6-sol", "shared"])
+    monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "test-key")
+
+    rows = list_authenticated_providers(
+        current_provider="azure-foundry", max_models=50,
+        user_providers={"azure-foundry": {"discover_models": False, "models": ["gpt-5.5", "shared"]}})
+    row = next(r for r in rows if r["slug"] == "azure-foundry")
+    assert row["models"] == ["gpt-5.5", "shared"]
+    assert row["total_models"] == 2
+
+
 @pytest.mark.parametrize("base_url, listed", [("https://r.openai.azure.com/openai/v1", True), ("", False)])
 def test_entra_only_azure_foundry_row_is_listed_without_api_key(monkeypatch, base_url, listed):
     """``model.auth_mode: entra_id`` mints a per-request bearer, so no ``AZURE_FOUNDRY_API_KEY``

@@ -599,6 +599,18 @@ def _discover_flag(entry: dict):
     return discover
 
 
+def _with_configured_models(configured, catalog_ids: list) -> list:
+    """A ``providers.<built-in>`` block's ``models:`` first, then the catalog ids; with
+    ``discover_models: false`` the configured models are the whole list (#169455)."""
+    if not isinstance(configured, dict):
+        return catalog_ids
+    from hermes_cli.model_switch import _declared_model_ids
+    configured_models = _declared_model_ids(configured.get("models"))
+    if not _discover_flag(configured):
+        return list(dict.fromkeys(configured_models))
+    return list(dict.fromkeys([*configured_models, *catalog_ids]))
+
+
 def _display_prefix(name: str) -> str:
     """Text before the per-model separator Hermes's own writer uses ("—" / " - ")."""
     return next((name.split(sep)[0].strip() for sep in ("—", " - ") if sep in name), name)
@@ -855,7 +867,7 @@ def _lap_lmstudio_row(b: _PickerBuild, user_providers: dict) -> None:
 
 def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
     """Section 1: models.dev-mapped providers with api_key auth."""
-    from hermes_cli.model_switch import _declared_model_ids, _scoped_key_env
+    from hermes_cli.model_switch import _scoped_key_env
     from agent.models_dev import get_provider_info
     for hermes_id, mdev_id, pconfig, env_vars in _iter_builtin_candidates(data, b.excluded, b.seen_slugs):
         # Per-profile scope, never raw os.environ: a secondary profile's picker otherwise listed the
@@ -863,11 +875,10 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
             continue
         model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
-        # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
-        # emit it later because this row owns the slug.
+        # A providers.<built-in>.models block extends the discovered catalog (or replaces it under
+        # discover_models: false); section 3 cannot emit it later because this row owns the slug.
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
-        configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
-        model_ids = list(dict.fromkeys([*configured_models, *model_ids]))
+        model_ids = _with_configured_models(configured, model_ids)
         pinfo = get_provider_info(mdev_id)
         display_name = pconfig.name if pconfig and pconfig.name else (pinfo.name if pinfo else mdev_id)
         b.add_builtin_row(
@@ -922,7 +933,6 @@ def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> 
 def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
     """Section 2: Hermes-only providers (nous, openai-codex, opencode-go, plugin overlays, ...)."""
     from agent.models_dev import models_dev_provider_map
-    from hermes_cli.model_switch import _declared_model_ids
     from hermes_cli.providers import hermes_overlays
 
     # Overlay keys may be models.dev IDs while config.yaml uses Hermes IDs.
@@ -953,8 +963,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         # A providers.<overlay>.models block extends the row exactly as it does for built-in rows
         # (section 1); section 3 never emits it because this row owns the slug (#27989).
         configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
-        if isinstance(configured, dict):
-            model_ids = list(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
+        model_ids = _with_configured_models(configured, model_ids)
         b.add_builtin_row(
             hermes_slug, get_label(hermes_slug), b.current_provider in (hermes_slug, pid), model_ids, "hermes")
         b.seen_slugs.add(pid.lower())

@@ -157,7 +157,7 @@ def claim_instance(provider: Any, home: Any, *, manager: Any = None) -> bool:
             if manager is not None:
                 previous = _no_weakref_claims.get(pid)
                 live = [ref for ref in previous[1] if ref() is not None] if previous else []
-                if live and previous[0] != key:
+                if previous is not None and live and previous[0] != key:
                     logger.warning("Memory provider '%s' refused for profile home %r (%s): this same provider "
                                    "instance is already bound to %r; a provider must give every agent its own "
                                    "instance", getattr(provider, "name", "?"), str(home),

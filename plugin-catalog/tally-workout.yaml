@@ -1,0 +1,19 @@
+name: tally-workout
+title: Tally Workout
+repo: https://github.com/westvegh/tally-workout-mcp
+sha: 79b8525af9962bfc129525ed11e35136ddd57979
+subdir: hermes
+version: "1.0.0"
+description: "Connect Hermes Agent to Tally Workout, the iPhone and Android strength-training log, via its hosted MCP server (Streamable HTTP at https://mcp.tallyworkout.app/api/mcp) to read logged sets and plan workouts. Bundles one skill covering when to call the 25 tools. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only, no local code. Disclosure — every tool call and its arguments go to Tally Workout's hosted MCP server at mcp.tallyworkout.app with your Tally Workout API key (TALLY_API_KEY, free account) as a bearer header, and your training data comes back from that server. Write tools add, move, skip, delete or change planned workouts, and with a Full access key change finished workouts. The package marks the server untrusted, so Hermes asks before every tool call, reads included. The tool set is served at runtime and is not covered by the pinned commit."
+maintainer: westvegh
+tier: community
+category: tools
+docs_url: https://github.com/westvegh/tally-workout-mcp/tree/main/hermes#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [TALLY_API_KEY]

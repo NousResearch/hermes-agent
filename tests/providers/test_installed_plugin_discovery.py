@@ -17,6 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._fixtures.provider_registry_isolation import forget_discovery as _clear_provider_caches
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
+
 _PROFILE_SOURCE = textwrap.dedent(
     """
     from providers import register_provider
@@ -26,18 +29,6 @@ _PROFILE_SOURCE = textwrap.dedent(
                                       base_url="acp://{name}", auth_type="external_process"))
     """
 )
-
-
-def _clear_provider_caches():
-    import providers as _pkg
-
-    _pkg._REGISTRY.clear()
-    _pkg._ALIASES.clear()
-    _pkg._PROVIDER_LIST_CACHE = None
-    _pkg._discovered = False
-    for mod in list(sys.modules):
-        if mod.startswith(("plugins.model_providers", "_hermes_user_provider")):
-            del sys.modules[mod]
 
 
 def _write_plugin(directory: Path, *, name: str, manifest: str | None):
@@ -51,9 +42,8 @@ def _write_plugin(directory: Path, *, name: str, manifest: str | None):
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _clear_provider_caches()
-    yield tmp_path
-    _clear_provider_caches()
+    with isolated_provider_registry():
+        yield tmp_path
 
 
 def test_flat_installed_model_provider_plugins_are_discovered_alongside_nested_ones(hermes_home):

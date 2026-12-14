@@ -27,6 +27,7 @@ export interface DesktopCommandNotices {
   historyYou: string
   historyHermes: string
   saveUsage: string
+  backupUsage: string
   saveLegacyRefused: string
   savedOnHost: (path: string) => string
   unknownPath: string

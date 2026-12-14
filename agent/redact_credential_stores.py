@@ -15,6 +15,19 @@ _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|
 # the anchored passes quadratic on long indented lines (2s per 5k spaces).
 _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
 
+
+def may_have_assignment_key(text: str) -> bool:
+    """Necessary substrings for the equals-only passes in agent.redact._redact_assignments: every
+    cookie, ENV (``_SECRET_ENV_NAMES``, lowercase and glued names) and config (``_SECRET_CFG_NAMES``)
+    key holds one. A new keyword in those grammars belongs here too; test_redact_assignment_gate
+    derives their literal words and fails if one is missing. Unicode keeps the full regex path
+    because re.IGNORECASE folding is not ASCII lowercasing.
+    """
+    if not text.isascii():
+        return True
+    low = text.lower()
+    return any(word in low for word in ("cookie", "key", "token", "secret", "pass", "pw", "credential", "auth"))
+
 # AWS ``credential_process`` (``~/.aws/config`` / ``~/.aws/credentials``) holds the helper command that
 # fetches the credential, not the secret. Only the key of such a line below an INI ``[section]`` header is
 # exempt, so a ``.env`` / shell rc / config.yaml key of that name keeps the assignment gate. The command
@@ -56,7 +69,9 @@ _NETRC_LINE_RE = re.compile(
     rf"^([ \t]*{_LINE_NUMBER_GUTTER})((?:machine|default|login|account|port|password)\b[^\r\n]*)", re.MULTILINE,
 )
 _NETRC_KEYWORDS = ("machine", "login", "password", "account", "port")
-_NETRC_TOKEN_RE = re.compile(r'"[^"\r\n]*"?|\S+')
+# A token may hold a backslash escape, as netrc parsers read it: an escaped quote inside a quoted token
+# (``"a\"b c"`` ends at the last quote) and an escaped space in a bare token (``a\ b`` is one token).
+_NETRC_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\r\n])*"?|(?:\\.|\S)+')
 _CREDENTIAL_STORE_RES = (
     # Host and port never hold ``=``/``#``; a database or user name may (``app:build#bot``).
     re.compile(rf"(^[ \t]*{_LINE_NUMBER_GUTTER}(?:[^:\s=#]*:){{2}}(?:[^:\s]*:){{2}})(\S[^\r\n]*)", re.MULTILINE),

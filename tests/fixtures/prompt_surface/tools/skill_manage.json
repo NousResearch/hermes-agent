@@ -60,7 +60,8 @@
                   "type": "string"
                 },
                 "replace_all": {
-                  "description": "Replace all occurrences (default false).",
+                  "default": false,
+                  "description": "Replace all occurrences.",
                   "type": "boolean"
                 }
               },

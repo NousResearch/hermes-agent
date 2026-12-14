@@ -17,11 +17,11 @@ _E_PREVIEW_SERVERS, _E_PREVIEW_SERVERS_ARG = 5130, 5131
 
 def _preview_servers_call(rid, work):
     try:
-        return _ok(rid, work())
+        return _ok(rid, work())  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except ValueError as exc:
-        return _err(rid, _E_PREVIEW_SERVERS_ARG, str(exc))
-    except Exception as exc:
-        return _err(rid, _E_PREVIEW_SERVERS, str(exc))
+        return _err(rid, _E_PREVIEW_SERVERS_ARG, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except (OSError, RuntimeError) as exc:  # git/spawn failures, no free port
+        return _err(rid, _E_PREVIEW_SERVERS, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @method("preview.servers.list")

@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from agent.memory_provider import spawn_context_thread
+from terminal_backends.process_registry import process_registry
 from tools.preview_servers.namespace import LaneNamespace, checkout_root, lane_name, lane_namespace, port_free
 from tools.preview_servers.recipes import Recipe, discover_recipes, trust_recipe, trusted_recipe_ids
 
@@ -51,11 +52,6 @@ _lock = threading.Lock()
 _servers: dict[str, dict[str, _Server]] = {}
 
 
-def _registry():
-    from terminal_backends.process_registry import process_registry
-    return process_registry
-
-
 def _live_ports(checkout: str, *, skip: str = "") -> frozenset[int]:
     return frozenset(s.namespace.port for s in _servers.get(checkout, {}).values()
                      if s.id != skip and s.state in ("starting", "ready"))
@@ -67,7 +63,7 @@ def _spawn(server: _Server, avoid: frozenset[int]) -> None:
     # The user started it, not a turn: its own owner key, and no agent lifecycle sweep (session end,
     # turn timeout, agent close) stops it; an explicit kill still does.
     owner = f"preview-servers:{server.namespace.name}"
-    session = _registry().spawn_local(
+    session = process_registry.spawn_local(
         server.recipe.command, cwd=os.path.join(server.checkout, server.recipe.cwd), task_id=owner,
         owner_task_id=owner, session_key=owner, env_vars=server.namespace.env(), persist_on_release=True)
     server.process_id, server.state, server.error = session.id, "starting", ""
@@ -92,7 +88,7 @@ def _watch(server: _Server, generation: int) -> None:
         with _lock:
             if server.generation != generation or server.state != "starting":
                 return
-        proc = _registry().get(server.process_id)
+        proc = process_registry.get(server.process_id)
         if proc is None or proc.exited:
             _exited_before_ready(server, generation, proc)
             return
@@ -156,7 +152,7 @@ def restart_server(cwd: str, server_id: str) -> dict:
         if server is None:
             raise ValueError(f"no server {server_id!r} in {checkout}")
         server.generation += 1  # retire the old watch before its process goes away
-        _registry().kill_process(server.process_id, source="preview.servers.restart")
+        process_registry.kill_process(server.process_id, source="preview.servers.restart")
         _spawn(server, _live_ports(checkout, skip=server.id))
         return _row(server)
 
@@ -169,13 +165,13 @@ def stop_servers(cwd: str, server_id: str | None = None) -> int:
         targets = [owned[server_id]] if server_id in owned else [] if server_id else list(owned.values())
         for server in targets:
             server.generation += 1
-            _registry().kill_process(server.process_id, source="preview.servers.stop")
+            process_registry.kill_process(server.process_id, source="preview.servers.stop")
             owned.pop(server.id, None)
     return len(targets)
 
 
 def _row(server: _Server) -> dict:
-    proc = _registry().get(server.process_id)
+    proc = process_registry.get(server.process_id)
     exited = proc is None or proc.exited
     state = server.state if not (exited and server.state == "ready") else "failed"
     error = server.error or ("" if not exited or state != "failed"

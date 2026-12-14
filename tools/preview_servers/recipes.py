@@ -58,7 +58,7 @@ def _folder_commands(folder: Path) -> list[tuple[str, str]]:
     package = folder / "package.json"
     if package.is_file():
         try:
-            scripts = json.loads(package.read_text(encoding="utf-8")).get("scripts") or {}
+            scripts = json.loads(package.read_text(encoding="utf-8-sig")).get("scripts") or {}
         except (OSError, ValueError, AttributeError):
             scripts = {}
         runner = _package_runner(folder)
@@ -66,7 +66,7 @@ def _folder_commands(folder: Path) -> list[tuple[str, str]]:
                   if isinstance(scripts, dict) and isinstance(scripts.get(name), str)]
     procfile = folder / "Procfile"
     if procfile.is_file():
-        for line in procfile.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in procfile.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             kind, _, command = line.partition(":")
             if kind.strip() == "web" and command.strip():
                 found.append((command.strip(), "Procfile web"))
@@ -97,7 +97,7 @@ def _store_path() -> Path:
 
 def _load_store() -> dict:
     try:
-        data = json.loads(_store_path().read_text(encoding="utf-8"))
+        data = json.loads(_store_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data.get("recipes") if isinstance(data, dict) and isinstance(data.get("recipes"), dict) else {}

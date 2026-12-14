@@ -1048,6 +1048,8 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             "summary": result.get("summary"), "error": result.get("error"),
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2))}
+        if record.get("role") == "cron_run" and (reason := result.get("agent_skip_reason")):
+            payload["agent_skip_reason"] = reason
     evt = {
         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
         # session_key routes back to the originating gateway session; "" => CLI.

@@ -403,13 +403,19 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         finally:
             _registered = False
             release_running_job(job_id, owner=registration_owner)
-        refreshed = get_job(job_id) or {}
         execution = None
         execution_id = job.get("execution_id")
         if execution_id:
             from cron.executions import get_execution
 
             execution = get_execution(str(execution_id))
+        # The running slot is free now; another fire can change the shared job
+        # status. A completed skip belongs to this execution, not the job view.
+        if processed and execution and execution.get("status") == "completed" and (
+            reason := execution.get("agent_skip_reason")
+        ):
+            return {"claimed": True, "success": True, "error": None, "agent_skip_reason": reason}
+        refreshed = get_job(job_id) or {}
         last_status = refreshed.get("last_status")
         # "delivery_failed": the run succeeded but output never reached the user — not a
         # success for the caller; surface last_delivery_error.
@@ -423,10 +429,7 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         if execution is not None and execution.get("status") != "completed":
             ok = False
             run_error = execution.get("error") or f"execution ended in {execution.get('status') or 'unknown'} state"
-        result = {"claimed": True, "success": bool(processed and ok), "error": run_error}
-        if result["success"] and execution and execution.get("agent_skip_reason"):
-            result["agent_skip_reason"] = execution["agent_skip_reason"]
-        return result
+        return {"claimed": True, "success": bool(processed and ok), "error": run_error}
     except Exception as e:
         logger.error("Failed to execute cron job %s immediately: %s", job_id, e)
         with contextlib.suppress(Exception):
@@ -557,13 +560,13 @@ def _manual_run_completion(
     """Async-delegation completion block for a finished background manual run. Model and API
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
-    refreshed = get_job(job_id) or {}
     if reason := res.get("agent_skip_reason"):
         return {
             "status": "completed", "agent_skip_reason": reason, "error": None,
             "summary": f"Cron job '{job_name}' ({job_id}): {describe_agent_skip(reason)}",
             "duration_seconds": duration,
         }
+    refreshed = get_job(job_id) or {}
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
         f"Result: {'ok' if res.get('success') else 'FAILED'}"
@@ -670,8 +673,7 @@ def _try_dispatch_background_run(
 
     dispatch = dispatch_async_delegation(
         goal=f"Manual run of cron job '{job_name}' ({job_id})",
-        context=("Triggered via cronjob(action='run'). The job executed in its own "
-                 "fresh cron session; this block reports its outcome."),
+        context="Triggered via cronjob(action='run'); this block reports its outcome.",
         # model=None: the run session (via _runner) is the only source; a pin a refused fire never ran is not.
         toolsets=None, role="cron_run", model=None, session_key=session_key,
         parent_session_id=str(session_id) if session_id else None, runner=_runner,

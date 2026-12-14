@@ -380,8 +380,10 @@ def _format_async_delegation(evt: dict) -> str:
     lines += _notice_lines([evt]) + [
         f"Status: {status}" + (f"   API calls: {evt['api_calls']}" if evt.get("api_calls") is not None else "")
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
-        + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
-        "--- RESULT ---"]
+        + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else "")]
+    if evt.get("role") == "cron_run" and (reason := evt.get("agent_skip_reason")):
+        lines.append(f"Agent skip reason: {reason}")
+    lines.append("--- RESULT ---")
     if status in _DONE and summary:
         if truncated:
             lines.append(_TRUNCATED_SUMMARY_NOTE)

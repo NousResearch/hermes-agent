@@ -407,6 +407,21 @@ skills:
 The dashboard's Browse-hub scan button returns the same advisory data in
 its response (`tier1` field) alongside the built-in scanner's verdict.
 
+## Skill loading guidance
+
+Set `skills.loading_policy` in `config.yaml` and start a new session:
+
+```yaml
+skills:
+  loading_policy: selective
+```
+
+- `eager` (default and fallback): load even partially relevant skills.
+- `selective`: prefer the most specific useful skill and reuse current instructions already in context. This may skip helpful conventions.
+
+This changes model guidance, not access control. The skill index, explicit invocations,
+mandatory workflows and dedicated single-query prompt are unchanged.
+
 ## External Skill Directories
 
 If you maintain skills outside of Hermes — for example, a shared `~/.agents/skills/` directory used by multiple AI tools — you can tell Hermes to scan those directories too.

@@ -297,17 +297,31 @@ def _renumber(conn: sqlite3.Connection, parent_id: Optional[str], kind: str, ord
         conn.execute("UPDATE goals SET rank = ? WHERE id = ?", (rank, sid))
 
 
-def reorder(goal_id: str, position: int, *, expect_order: Optional[list[str]] = None) -> list[str]:
-    """Move a record to ``position`` (0-based, clamped) among its siblings; returns the new order.
+_RELATIVE_MOVES = {
+    "first": lambda here, count: 0,
+    "last": lambda here, count: count - 1,
+    "up": lambda here, count: here - 1,
+    "down": lambda here, count: here + 1,
+}
 
-    ``expect_order`` is the sibling order the caller saw; when another writer reordered,
-    added or removed a sibling since, raises :class:`PortfolioConflict` carrying the fresh
-    order. Title, intent and status edits never conflict with a reorder."""
+
+def reorder(goal_id: str, position: int | str, *, expect_order: Optional[list[str]] = None) -> list[str]:
+    """Move a record among its siblings; returns the new order.
+
+    ``position`` is a 0-based index (clamped) or one of ``first``/``last``/``up``/``down``,
+    resolved against the sibling order read in the same write transaction. ``expect_order`` is
+    the sibling order the caller saw; when another writer reordered, added or removed a sibling
+    since, raises :class:`PortfolioConflict` carrying the fresh order. Title, intent and status
+    edits never conflict with a reorder."""
     with _db(write=True) as conn:
         goal = _row(conn, goal_id)
         order = _siblings(conn, goal.parent_id, goal.kind)
         if expect_order is not None and [_row(conn, g).id for g in expect_order] != order:
             raise PortfolioConflict("The order changed since you loaded it; reload and retry.", order)
+        if isinstance(position, str):
+            if position not in _RELATIVE_MOVES:
+                raise PortfolioError(f"Position must be an index or one of: {', '.join(_RELATIVE_MOVES)}.")
+            position = _RELATIVE_MOVES[position](order.index(goal.id), len(order))
         order.remove(goal.id)
         order.insert(max(0, min(position, len(order))), goal.id)
         _renumber(conn, goal.parent_id, goal.kind, order)
@@ -358,7 +372,10 @@ def list_records(*, kind: str = "goal", include_retired: bool = False) -> list[T
             walk(goal.id)
 
     walk(None)
-    out.extend(g for g in visible if g.parent_id and g.parent_id not in ids and g not in out)
+    for orphan in visible:  # parent hidden (retired): the orphan's whole subtree stays listed
+        if orphan.parent_id and orphan.parent_id not in ids:
+            out.append(orphan)
+            walk(orphan.id)
     return out
 
 

@@ -379,6 +379,9 @@ class CLIChatTurnMixin:
         note_audio = [a for a in audio if a not in native_audio]
         note_video = [v for v in video if v not in native_video]
         native_images = [str(p) for p in images] if modes["image"] == "native" else []
+        if images and not native_images and (native_audio or native_video):
+            # Text-mode images ride beside native clips as their vision descriptions, never dropped.
+            text, images = self._preprocess_images_with_vision(text, images), []  # ty: ignore[missing-attribute]
 
         if native_images or native_audio or native_video:
             try:

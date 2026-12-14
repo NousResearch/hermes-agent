@@ -277,6 +277,15 @@ async function reopenReview(cdp, reviewCwd, pendingFile) {
   return { started, ended: Date.now(), ms: Math.round(result) }
 }
 
+// What the user left in chat A: the exact draft, chat A still active, and the transcript pin.
+async function survivors(cdp, hashA) {
+  return {
+    draft: await cdp.eval(`(document.querySelector(${JSON.stringify(SELECTORS.composer)})?.innerText || '').replace(/\\n$/, '')`),
+    activeIsA: (await cdp.eval('location.hash')) === hashA,
+    pinned: await cdp.eval(PINNED)
+  }
+}
+
 const COUNT_TOOL_ROWS = `(() => (document.querySelector(${JSON.stringify(SELECTORS.threadContent)})?.innerText || '').split(${JSON.stringify(TOOL_COMMAND)}).length - 1)()`
 
 async function measure(cdp, mode, ctx) {
@@ -318,18 +327,17 @@ async function measure(cdp, mode, ctx) {
   probe.profile_back = await cdp.eval(TERMINAL_LINES)
 
   await sleep(600)
-  const pinnedAfter = await cdp.eval(PINNED)
-  const draft = await cdp.eval(`(document.querySelector(${JSON.stringify(SELECTORS.composer)})?.innerText || '').replace(/\\n$/, '')`)
-  const activeIsA = (await cdp.eval('location.hash')) === hashA
+  const beforeReview = await survivors(cdp, hashA)
   spans.review_reopen = await reopenReview(cdp, reviewCwd, pendingFile)
+  await sleep(300)
+  const afterReview = await survivors(cdp, hashA)
   const terminalLinesAtEnd = await cdp.eval(TERMINAL_LINES)
 
   return {
     spans,
-    draft,
-    activeIsA,
+    beforeReview,
+    afterReview,
     pinnedBefore,
-    pinnedAfter,
     terminals,
     terminalLinesWhileTyping,
     terminalLinesAtEnd,
@@ -393,11 +401,12 @@ async function runMode(cdp, mode, opts) {
     profile_away_ms: spans.profile_away.ended - spans.profile_away.started,
     profile_back_ms: spans.profile_back.ended - spans.profile_back.started,
     review_reopen_ms: spans.review_reopen.ms,
-    draft_exact: measured.draft === DRAFT,
-    dropped_edits: Math.max(0, DRAFT.length - measured.draft.length),
-    active_chat_is_a: measured.activeIsA,
+    // Checked when the user came back to A (before Review) and again after Review reopened.
+    draft_exact: [measured.beforeReview, measured.afterReview].map(r => r.draft === DRAFT),
+    dropped_edits: Math.max(0, ...[measured.beforeReview, measured.afterReview].map(r => DRAFT.length - r.draft.length)),
+    active_chat_is_a: [measured.beforeReview.activeIsA, measured.afterReview.activeIsA],
     pinned_before: measured.pinnedBefore,
-    pinned_after: measured.pinnedAfter,
+    pinned_after: [measured.beforeReview.pinned, measured.afterReview.pinned],
     tool_rows_in_a: measured.toolRows,
     agent_terminals: measured.terminals,
     terminal_lines_while_typing: measured.terminalLinesWhileTyping,
@@ -409,18 +418,21 @@ async function runMode(cdp, mode, opts) {
   }
 }
 
-function brokenState(mode, m) {
+export function brokenState(mode, m) {
   const out = []
 
-  if (!m.draft_exact) out.push(`${mode}: draft changed (${m.dropped_edits} chars lost)`)
-  if (!m.active_chat_is_a) out.push(`${mode}: came back to the wrong chat`)
-  if (m.pinned_before === null || m.pinned_after === null) out.push(`${mode}: no transcript viewport to check the scroll pin on`)
-  else if (m.pinned_after !== m.pinned_before) out.push(`${mode}: transcript scroll pin lost`)
+  const when = ['back in A', 'after Review']
+
+  m.draft_exact.forEach((ok, i) => ok || out.push(`${mode}: draft changed ${when[i]} (${m.dropped_edits} chars lost)`))
+  m.active_chat_is_a.forEach((ok, i) => ok || out.push(`${mode}: wrong chat ${when[i]}`))
+
+  if (m.pinned_before === null || m.pinned_after.includes(null)) out.push(`${mode}: no transcript viewport to check the scroll pin on`)
+  else m.pinned_after.forEach((pin, i) => pin === m.pinned_before || out.push(`${mode}: transcript scroll pin lost ${when[i]}`))
 
   return out
 }
 
-function missingLoad(m) {
+export function missingLoad(m) {
   const out = []
   const live = read => read.lines.length >= 2 && read.lines.every(n => n > 0)
 
@@ -432,8 +444,8 @@ function missingLoad(m) {
     out.push(`busy: background output lost (${JSON.stringify(m.terminal_lines_drained)})`)
   }
   if (Object.values(m.stream_overlapped).some(v => v === null)) out.push('busy: no stream completion for this turn in --provider-log')
-  else if (!m.stream_overlapped.typing || !m.stream_overlapped.profile_back) {
-    out.push(`busy: the code block finished before the actions (${JSON.stringify(m.stream_overlapped)})`)
+  else if (Object.values(m.stream_overlapped).some(v => !v)) {
+    out.push(`busy: the code block finished before every action ended (${JSON.stringify(m.stream_overlapped)})`)
   }
   if (m.tool_rows_in_a < 1) out.push('busy: chat A shows no tool rows')
 

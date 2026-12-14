@@ -9,6 +9,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $connection, $gatewayState, $sessions } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
@@ -349,6 +350,54 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
     expect(region.textContent).toBe('Deploy preview: Needs your input')
     // A screen reader hears a live region change; an identical string in the same node is none.
     expect(region.firstChild).not.toBe(firstAnnouncement)
+  })
+
+  it('leaves an approval to the chat on screen that speaks it, and still announces any other need for input', () => {
+    const chat = makeCwdSession('/repo', { connection_id: 'studio', id: 'live-9', profile: 'default', title: 'Cleanup' })
+
+    $sessions.set([chat])
+    publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+
+    // The chat is open: its approval stack (and that stack's own live region) is on screen.
+    const { container } = render(
+      <>
+        <section data-approval-stack="" data-session-id="rt-live-9" data-stored-session-id="live-9" />
+        <PortalSidebarLiveRegion sessions={[chat]} />
+      </>
+    )
+
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+    const stack = container.querySelector<HTMLElement>('[data-approval-stack]')!
+
+    const ask = (approval: boolean) =>
+      act(() => {
+        if (approval) {
+          setApprovalRequest({ command: 'rm -rf build', description: 'delete', requestId: 'a1', sessionId: 'rt-live-9' })
+        }
+
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true, needsInput: true })
+      })
+
+    const answer = () =>
+      act(() => {
+        clearAllPrompts()
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+      })
+
+    // An approval card in the open chat is announced by the card's own region, so the sidebar stays quiet.
+    ask(true)
+    expect(region.textContent).toBe('')
+    answer()
+
+    // A question that is not an approval card has no other voice: the sidebar speaks it.
+    ask(false)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
+    answer()
+
+    // The same chat kept in an inactive tab speaks nothing itself, so the sidebar announces its approval.
+    stack.setAttribute('data-pane-hidden', '')
+    ask(true)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
   })
 
   it('announces every chat that changed together, the ones that need input first', () => {

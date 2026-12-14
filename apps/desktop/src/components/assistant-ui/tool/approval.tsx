@@ -135,7 +135,9 @@ function useApprovalAnnouncer(sessionId: string | null, requests: ApprovalReques
 export const PendingApprovalStack: FC = () => {
   const { t } = useI18n()
   const placement = useContext(ApprovalPlacementContext)
-  const sessionId = useStore(useSessionView().$runtimeId)
+  const view = useSessionView()
+  const sessionId = useStore(view.$runtimeId)
+  const storedId = useStore(view.$storedId)
   const requests = useStore(useMemo(() => sessionApprovalRequests(sessionId), [sessionId]))
   const total = useStore(useMemo(() => sessionApprovalStackSize(sessionId), [sessionId]))
   const reduced = useReducedMotion()
@@ -156,6 +158,8 @@ export const PendingApprovalStack: FC = () => {
         data-approval-stack=""
         data-session-id={sessionId ?? undefined}
         data-slot="tool-approval-stack"
+        // The sidebar's live region finds the open chat by this id and leaves its approvals to this stack.
+        data-stored-session-id={storedId ?? undefined}
         initial={false}
         transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
       >

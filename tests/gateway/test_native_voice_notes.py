@@ -185,3 +185,65 @@ async def test_config_changes_and_missing_clip_use_existing_transcription(runner
         assert ("heard" not in text) == native
         assert bool(consume_native_media(runner, "key")) == native
     assert runner._transcribe_one_clip.await_count == 2
+
+
+def test_fallback_tool_followup_does_not_rewrite_an_earlier_note(model):
+    from agent.media_input import VOICE_NOTE_MARKER, VoiceNote
+
+    agent, _ = model
+    voice = VoiceNote([], lambda: "new speech")
+    assert voice.reject(_BadRequest("unsupported input_audio"))
+    history = [{"role": "user", "content": "previous " + VOICE_NOTE_MARKER},
+               {"role": "assistant", "content": "previous reply"},
+               {"role": "user", "content": "current " + VOICE_NOTE_MARKER}]
+    retry = voice.for_request(agent, history)
+    voice.remember_fallback(agent, history)
+    assert retry == history and retry[-1]["content"] == "current new speech"
+    history.extend([{"role": "assistant", "tool_calls": [{"id": "call"}]},
+                    {"role": "tool", "tool_call_id": "call", "content": "done"}])
+    expected = deepcopy(history)
+    assert voice.for_request(agent, history) == expected
+    assert history == expected and expected[0]["content"] == "previous " + VOICE_NOTE_MARKER
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_fallback_rewrites_only_the_clean_stored_turn_and_its_api_shadow(tmp_path, model, multimodal):
+    from agent.media_input import VOICE_NOTE_MARKER, VoiceNote
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    agent, _ = model
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(db, "sid", "discord")
+        agent.persistence = agent._session_db = db
+        agent.session_id = "sid"
+        agent._persist_user_message_idx = 2
+        image = {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
+
+        def content(text):
+            return [image, {"type": "text", "text": text}] if multimodal else text
+
+        clean = "caption " + VOICE_NOTE_MARKER
+        live = "routing instruction\n" + clean
+        shadow = None if multimodal else live + "\nobserved context"
+        agent._persist_user_message_override = content(clean)
+        history = [{"role": "user", "content": VOICE_NOTE_MARKER}, {"role": "assistant", "content": "ok"}]
+        seed_messages(db, "sid", *history, {"role": "user", "content": content(clean), "api_content": shadow})
+        row_id = transcript_rows(db, "sid")[-1]["id"]
+        row = {"role": "user", "content": content(live), "_row_id": row_id, "api_content": shadow}
+        history.append(row)
+        voice = VoiceNote([], lambda: "heard")
+        assert voice.reject(_BadRequest("unsupported input_audio"))
+        voice.remember_fallback(agent, history)
+        stored = transcript_rows(db, "sid")
+        assert stored[0]["content"] == VOICE_NOTE_MARKER
+        assert stored[-1]["content"] == content("caption heard")
+        assert stored[-1]["api_content"] == row["api_content"] == (
+            None if multimodal else "routing instruction\ncaption heard\nobserved context")
+        assert row["content"] == content("routing instruction\ncaption heard")
+        agent._apply_persist_user_message_override(history)
+        assert row["content"] == stored[-1]["content"]
+    finally:
+        db.close()

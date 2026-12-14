@@ -159,6 +159,20 @@ def can_send_voice_notes(
 VOICE_NOTE_MARKER = "[User sent a voice note]"
 
 
+def _replace_voice_marker(content: Any, transcript: str) -> Any:
+    """Replace the note once without mutating shared multimodal parts."""
+    if isinstance(content, str):
+        return content.replace(VOICE_NOTE_MARKER, transcript, 1)
+    if isinstance(content, list):
+        for i, part in enumerate(content):
+            text = part.get("text") if isinstance(part, dict) else None
+            if isinstance(text, str) and VOICE_NOTE_MARKER in text:
+                result = content.copy()
+                result[i] = {**part, "text": text.replace(VOICE_NOTE_MARKER, transcript, 1)}
+                return result
+    return content
+
+
 @dataclass
 class VoiceNote:
     """Turn-local media. Only the main request copy gets audio, never history or side requests."""
@@ -203,24 +217,35 @@ class VoiceNote:
         if self.fallback is None:
             return
         from agent.agent_init_session import agent_interface
-        from agent.session_persistence import _persist_lock
+        from agent.session_persistence import _persist_lock, durable_user_row_content
 
         with _persist_lock(agent):
-            row = next((item for item in reversed(messages) if item.get("role") == "user"), None)
-            if not row or not isinstance(row.get("content"), str) or VOICE_NOTE_MARKER not in row["content"]:
+            idx = getattr(agent, "_persist_user_message_idx", None)
+            if idx is None:
+                idx = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+            if not 0 <= idx < len(messages) or messages[idx].get("role") != "user":
                 return
-            for obj, key in ((row, "content"), (row, "api_content"), (vars(agent), "_persist_user_message_override")):
-                if isinstance(obj.get(key), str):
-                    obj[key] = obj[key].replace(VOICE_NOTE_MARKER, self.fallback, 1)
+            row = messages[idx]
+            live = _replace_voice_marker(row.get("content"), self.fallback)
+            if live == row.get("content"):
+                return
+            row["content"] = live
+            override = getattr(agent, "_persist_user_message_override", None)
+            if override is not None:
+                agent._persist_user_message_override = _replace_voice_marker(override, self.fallback)
+            shadow = _replace_voice_marker(row.get("api_content"), self.fallback)
+            durable, shadow = durable_user_row_content(agent, row, live, shadow)
+            if shadow is not None:
+                row["api_content"] = shadow
             db = getattr(agent, "_session_db", None)
             row_id = row.get("_row_id")
             if db is not None and isinstance(row_id, int):
                 store = agent_interface(agent)
                 target = store.messages if store is not None else db
                 session = row.get("_submit_row_session_id") or agent.session_id
-                target.set_user_message_content(session, row_id, row["content"], display_metadata={})
-                if row.get("api_content"):
-                    target.set_message_api_content(session, row_id, row["content"], row["api_content"])
+                target.set_user_message_content(session, row_id, durable, display_metadata={})
+                if isinstance(shadow, str) and shadow:
+                    target.set_message_api_content(session, row_id, durable, shadow)
 
     def for_request(self, agent: Any, messages: list) -> list:
         for i in reversed(range(len(messages))):
@@ -235,13 +260,11 @@ class VoiceNote:
                 if self.fallback is None and not self._supported(agent, result, i):
                     self.fallback = self.transcribe()
                 if self.fallback is not None:
-                    if isinstance(content, str):
-                        content = content.replace(VOICE_NOTE_MARKER, self.fallback, 1)
-                    else:
-                        content = [{**p, "text": p["text"].replace(VOICE_NOTE_MARKER, self.fallback, 1)}
-                                   if isinstance(p, dict) and p.get("text") else p for p in parts]
-                    result[i] = {**message, "content": content}
+                    result[i] = {**message, "content": _replace_voice_marker(content, self.fallback)}
                 return result
+            # The current turn may already contain the transcript after a tool call.
+            # Never substitute this note into a previous user's marker.
+            break
         return messages
 
 

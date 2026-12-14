@@ -638,8 +638,8 @@ export function useComposerVoice({
   )
 
   // The bindable `composer.dictate` action shares the mic button's callback,
-  // including its recording/transcribing state machine. A disconnected
-  // composer can release the microphone, but must not acquire it.
+  // including its recording/transcribing state machine. A disabled composer
+  // can stop an active recording, but cannot start one.
   useEffect(
     () =>
       onComposerDictationRequest(

@@ -24,7 +24,7 @@ from tools import managed_tool_gateway
 _LOCAL_ACCOUNT = nous_account.local_nous_portal_account_info
 
 NOUS_TOKEN = "nous-access-token-0001"
-GATEWAY = "https://openai-live-gateway.gw.test"
+GATEWAY = "https://tool-gateway.gw.test/api/passthrough/openai-live"
 _CODEX_BASE = "https://chatgpt.com/backend-api/codex"
 
 
@@ -264,7 +264,7 @@ def test_gateway_refusals_say_why_in_the_users_words(creds, gateway, monkeypatch
 def test_a_nous_refusal_under_auto_moves_the_call_to_the_users_key(creds, gateway, monkeypatch, status, reason):
     creds.api_key, creds.nous = "sk-env", "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "auto"})
-    gateway.refuse["openai-live-gateway"] = (status, '{"error": {"message": "no"}}')
+    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"message": "no"}}')
 
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 

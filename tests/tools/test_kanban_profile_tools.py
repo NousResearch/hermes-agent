@@ -103,24 +103,6 @@ def _profile_dir_snapshot(home: Path):
 
 # --------------------------------------------------------------------------- kanban_create
 
-def test_create_rejects_an_unknown_assignee_before_any_side_effect(board_env):
-    _db()
-    db_path = board_env / "kanban.db"
-    before = _board_fingerprint(db_path)
-
-    out = _dispatch("kanban_create", {"title": "typo'd profile", "assignee": "nope"})
-    assert out.get("ok") is not True
-    # Wording contract: profiles are "not found" (they are not installable
-    # packages) and the refusal always names the roster + the discover tool.
-    assert "profile 'nope' was not found" in out["error"], out
-    assert "not installed" not in out["error"], out
-    # The roster is named back, and the fix is pointed at.
-    assert "default" in out["error"]
-    assert "kanban_discover" in out["error"]
-    assert out["error"].endswith("Nothing changed.")
-    assert _board_fingerprint(db_path) == before, "a refused create wrote to the board"
-
-
 def test_create_still_requires_an_assignee(board_env):
     out = _dispatch("kanban_create", {"title": "no owner"})
     assert out.get("ok") is not True
@@ -144,17 +126,6 @@ def test_create_accepts_an_installed_named_profile(board_env):
     kb, kbc = _db()
     with kbc.connect() as conn:
         assert kb.get_task(conn, out["task_id"]).assignee == "worker2"
-
-
-def test_create_rejects_a_tombstoned_or_markerless_directory(board_env):
-    """A directory that is not a live profile must not pass: no identity marker
-    (cron/logging side effects can leave marker-less shells behind)."""
-    ghost = board_env / "profiles" / "ghost"
-    ghost.mkdir(parents=True)
-    out = _dispatch("kanban_create", {"title": "ghost card", "assignee": "ghost"})
-    assert out.get("ok") is not True
-    assert "profile 'ghost' was not found" in out["error"]
-    assert "not installed" not in out["error"]
 
 
 def test_every_roster_name_discover_returns_is_accepted_by_create(board_env):

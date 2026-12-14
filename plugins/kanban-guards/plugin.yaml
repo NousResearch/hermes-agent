@@ -1,0 +1,6 @@
+name: kanban-guards
+version: "0.1.0"
+description: "Refuse malformed Kanban tool calls before they reach the board: an assignee or reviewer that is not an installed profile, and a kanban_archive without a reason. Pure argument checks that call hermes_cli.kanban_validation (the same kernel the CLI and dispatcher use). Enable with `hermes plugins enable kanban-guards`."
+author: "McClean-codes"
+provides_hooks:
+  - pre_tool_call

@@ -427,12 +427,14 @@ its worker by `worker_pid` + start-time fingerprint and only lets the archive th
 once that process is provably gone; a survivor keeps its identity on the row and the
 archive quotes the blocker. A worker that publishes its PID only *after* a block or archive has already run is not covered: there is no pre-spawn hold, so that child can run unrecorded. The dashboard and the
 `kanban_archive` tool run the same policy, so no surface can bypass it. The tool
-also takes a **required `reason`** — one or two sentences saying why the card is
-being archived — which is validated before anything changes (missing, non-string
-or blank input fails with no side effects) and then stored on the `archived`
-event as `{"source": "kanban_archive", "actor": <profile>, "reason": "<yours>"}`
-so the board keeps an audit trail of who archived what and why. The CLI `archive`
-verb and the dashboard archive without one, exactly as before. 
+takes a `reason` — one or two sentences saying why the card is being archived —
+and stores it on the `archived` event as
+`{"source": "kanban_archive", "actor": <profile>, "reason": "<yours>"}` so the board
+keeps an audit trail of who archived what and why. With the
+[`kanban-guards` plugin](./built-in-plugins.md#kanban-guards) enabled the reason is
+**required**: a missing, non-string or blank one is refused before anything changes.
+Without the plugin the tool still archives and the event simply carries no reason.
+The CLI `archive` verb and the dashboard archive without one, exactly as before.
 
 Review is same-card throughout: blocking the reviewed work stops its own reviewer run, and what
 that affects elsewhere is reported through the dependency graph and the archive impact
@@ -508,7 +510,7 @@ Dispatcher-owned workers receive their task lifecycle tools automatically.
 | `kanban_unlink` | Drop an existing `parent_id → child_id` edge and report the child's *actual* resulting status, whether the removal promoted it, and any parents still gating it — no transition is claimed unless it really happened. Removing the last open parent re-evaluates the child immediately instead of leaving it parked until the next dispatcher tick. A task-scoped worker may only release an edge whose child is its own card. | `parent_id`, `child_id` |
 | `kanban_promote` | (Orchestrators) promote a `triage` task into the normal flow and only that: `ready` when every parent is already terminal, otherwise `todo` with the unmet gate(s) named back. A single guarded update, so a concurrent board change cannot be overwritten; there is no arbitrary status setter. | `task_id` |
 | `kanban_decompose` | (Orchestrators) apply an **agent-authored** decomposition of a `triage` task into a graph of child tasks — see [Manual orchestration](#auto-vs-manual-orchestration). Validates the whole graph first and applies it in one transaction, so an invalid graph writes nothing. | `children` |
-| `kanban_archive` | (Orchestrators) archive a task under the shared archive policy (`ready` / `running` / `review` refused), with a **required `reason`** stored on the `archived` event as `{source, actor, reason}` — the reason crosses the same redaction boundary as every other agent-authored free-text field on the board before it is stored or echoed back. Returns the dependent-impact receipt plus the same-card review association. | `task_id`, `reason` |
+| `kanban_archive` | (Orchestrators) archive a task under the shared archive policy (`ready` / `running` / `review` refused), with a `reason` (required when the [`kanban-guards` plugin](./built-in-plugins.md#kanban-guards) is enabled) stored on the `archived` event as `{source, actor, reason}` — the reason crosses the same redaction boundary as every other agent-authored free-text field on the board before it is stored or echoed back. Returns the dependent-impact receipt plus the same-card review association. | `task_id`, `reason` (required with `kanban-guards`) |
 
 A typical worker turn looks like:
 
@@ -1580,7 +1582,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `dependency_wait` | `{reason, kind}` or `{reason: parent_not_done, demoted: true, parent}` | Worker blocked with `kind=dependency` while at least one parent is still open — the task is only waiting on another task, so it routes to `todo` (parent-gated, auto-promoted) instead of `blocked` and no recurrence is counted. No human needed. Also emitted when `link`/`kanban_link` puts a `ready` child under a parent that is not `done`: the child drops back to `todo` and this event records why (the `ready → running` claim re-checks parents, so nothing can run it until the parent completes or the link is removed with `hermes kanban unlink`). |
 | `block_loop_detected` | `{reason, kind, recurrences, limit}` | A task was unblocked and re-blocked for the same reason `BLOCK_RECURRENCE_LIMIT` times (default 2). Instead of landing in `blocked` again — where a cron would keep unblocking it — it routes to `triage` for orchestration attention, breaking the unblock↔re-block loop. |
 | `unblocked` | — | `blocked`/`scheduled` → `ready` (or `todo` if parents are still open), either manually, via `/unblock`, or by the dispatcher when a scheduled park's deadline passes (payload `{reason: "scheduled deadline elapsed", status, deadline}`). Resets the dispatcher's `consecutive_failures` but deliberately preserves `block_recurrences` so the loop breaker keeps its memory. `run_id` is `NULL`. |
-| `archived` | `{source, actor, reason}?` — only when the agent-facing `kanban_archive` tool supplied its required `reason`; the CLI and the dashboard stay payload-less | Hidden from the default board. Refused while the task is `ready`, `running` or `review`; if a run was still open on a non-running card it is closed here with `run_id`. |
+| `archived` | `{source, actor, reason}?` — only when the agent-facing `kanban_archive` tool supplied a `reason` (required when `kanban-guards` is enabled); the CLI and the dashboard stay payload-less | Hidden from the default board. Refused while the task is `ready`, `running` or `review`; if a run was still open on a non-running card it is closed here with `run_id`. |
 | `block_worker_termination` | `{worker_pid, stopped, terminated, blocker?}` | A block stopped (or failed to stop) the card's worker: `stopped` is true only when the `worker_pid` + start-time fingerprint could no longer be observed alive. A survivor keeps its identity on the row, which is what later refuses the archive. |
 
 **Edits** (human-driven changes that aren't transitions):

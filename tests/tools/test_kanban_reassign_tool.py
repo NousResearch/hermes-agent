@@ -129,22 +129,6 @@ def test_reassign_accepts_a_name_the_cli_would_normalize(board_env):
 
 # --------------------------------------------------------------------------- refusals
 
-def test_reassign_refuses_an_unknown_destination_and_changes_nothing(board_env):
-    kb, kbc = _db()
-    tid = _new_task(kb, kbc, assignee="default")
-    before = _state(kb, kbc, tid)
-
-    out = _dispatch("kanban_reassign", {"task_id": tid, "assignee": "nope"})
-    assert out.get("ok") is not True
-    # Wording contract: a profile is "not found", never "not installed".
-    assert "profile 'nope' was not found" in out["error"], out
-    assert "not installed" not in out["error"], out
-    # The roster is named back so the model can correct itself.
-    assert "default" in out["error"] and "peer" in out["error"]
-    assert out["error"].endswith("Nothing changed.")
-    assert _state(kb, kbc, tid) == before, "a refused reassign mutated the board"
-
-
 def test_reassign_refuses_a_missing_assignee_before_touching_the_board(board_env):
     kb, kbc = _db()
     tid = _new_task(kb, kbc, assignee="default")

@@ -872,23 +872,6 @@ def test_migration_adds_required_reviewer_to_a_legacy_board(board: Path) -> None
 # ---------------------------------------------------------------------------
 
 
-def test_tool_create_rejects_unknown_profile_with_shared_wording(board: Path) -> None:
-    from tools import kanban_tools as kt
-
-    with kbc.connect() as conn:
-        before = _counts(conn)
-    out = json.loads(kt._handle_create({"title": "typo", "assignee": "nope"}))
-    assert out.get("ok") is not True
-    message = out["error"]
-    assert "profile 'nope' was not found" in message
-    assert "not installed" not in message
-    assert "Available profiles:" in message
-    assert "kanban_discover" in message
-    assert message.endswith("Nothing changed.")
-    with kbc.connect() as conn:
-        assert _counts(conn) == before
-
-
 def test_tool_create_rejects_missing_skill_before_the_board_opens(board: Path) -> None:
     from tools import kanban_tools as kt
 

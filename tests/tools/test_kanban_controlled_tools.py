@@ -517,48 +517,6 @@ def test_archive_schema_requires_task_id_and_reason(board_env):
     assert params["properties"]["reason"]["type"] == "string"
 
 
-@pytest.mark.parametrize(
-    "bad_args, label",
-    [
-        ({}, "missing"),
-        ({"reason": None}, "null"),
-        ({"reason": ""}, "empty"),
-        ({"reason": "   \n\t  "}, "whitespace"),
-        ({"reason": 7}, "int"),
-        ({"reason": ["fold it"]}, "array"),
-        ({"reason": {"why": "fold it"}}, "object"),
-    ],
-    ids=["missing", "null", "empty", "whitespace", "int", "array", "object"],
-)
-def test_archive_rejects_an_invalid_reason_before_any_mutation(board_env, bad_args, label):
-    """Missing / wrong-type / blank reasons fail on the real dispatch seam with
-    the card's status, its events and its runs byte-for-byte unchanged — the
-    validation runs before the board is even opened."""
-    from tools import kanban_tools as kt
-    kb, kbc = _db()
-    tid = _blocked_task(kb, kbc)
-
-    def _state():
-        with kbc.connect() as conn:
-            return {
-                "status": kb.get_task(conn, tid).status,
-                "events": [tuple(r) for r in conn.execute(
-                    "SELECT kind, payload, run_id FROM task_events "
-                    "WHERE task_id = ? ORDER BY id", (tid,))],
-                "runs": [tuple(r) for r in conn.execute(
-                    "SELECT id, status, outcome, summary FROM task_runs "
-                    "WHERE task_id = ? ORDER BY id", (tid,))],
-            }
-
-    before = _state()
-    out = _dispatch("kanban_archive", {"task_id": tid, **bad_args})
-    assert out.get("ok") is not True
-    assert "reason" in out["error"], f"{label}: {out}"
-    assert out["error"].endswith("Nothing changed.")
-    assert _state() == before, f"{label} mutated the board"
-    assert before["status"] == "blocked"
-
-
 def test_archive_stores_source_actor_and_reason_and_show_reads_it_back(board_env):
     """A valid call archives normally and leaves exactly one ``archived`` event
     whose payload is the {source, actor, reason} tuple: the tool id as source,

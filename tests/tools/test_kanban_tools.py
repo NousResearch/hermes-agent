@@ -273,30 +273,6 @@ def test_complete_reports_registered_attachments(worker_env):
     assert readback["attachments"] == d["attachments"]
 
 
-def test_request_review_rejects_unknown_reviewer_without_mutation(monkeypatch, worker_env, tmp_path):
-    """#106163: a non-profile ``reviewer`` (e.g. the literal "reviewer") must be
-    refused with an error the model sees, leaving the task running under the
-    implementer — never parked in ``review`` on an assignee nobody can spawn."""
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_connect as kbc
-    from tools import kanban_tools as kt
-
-    (tmp_path / ".hermes" / "profiles" / "verifier").mkdir(parents=True)
-    (tmp_path / ".hermes" / "profiles" / "verifier" / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
-    with kbc.connect() as conn:
-        before = kb.get_task(conn, worker_env)
-        before_events = kb.list_events(conn, worker_env)
-    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(before.current_run_id))
-
-    out = json.loads(kt._handle_request_review({"summary": "Ready for review.", "reviewer": "reviewer"}))
-
-    assert "'reviewer'" in out["error"] and "verifier" in out["error"]
-    with kbc.connect() as conn:
-        after = kb.get_task(conn, worker_env)
-        assert (after.status, after.assignee, after.current_run_id) == ("running", "test-worker", before.current_run_id)
-        assert kb.list_events(conn, worker_env) == before_events
-
-
 def test_reviewerless_request_review_is_refused_and_leaves_the_card_alone(
     monkeypatch, worker_env, tmp_path,
 ):

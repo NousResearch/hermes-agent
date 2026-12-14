@@ -1,3 +1,4 @@
+import { updateTransferOwner } from '@/store/agent-transfer'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -68,6 +69,7 @@ export async function renameProfile(
   newName: string,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
+  const owner = deviceAgent(name, scope)
   const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
@@ -75,7 +77,10 @@ export async function renameProfile(
     body: { new_name: newName }
   })
 
-  await forgetUserDeviceAgent(deviceAgent(name, scope), renamed.name || newName)
+  if (renamed.ok) {
+    updateTransferOwner(owner, renamed.name || newName)
+    await forgetUserDeviceAgent(owner, renamed.name || newName)
+  }
 
   return renamed
 }
@@ -92,13 +97,17 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
     throw new Error('The default profile cannot be deleted.')
   }
 
+  const owner = deviceAgent(normalized, scope)
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
     method: 'DELETE'
   })
 
-  await forgetUserDeviceAgent(deviceAgent(normalized, scope))
+  if (deleted.ok) {
+    updateTransferOwner(owner)
+    await forgetUserDeviceAgent(owner)
+  }
 
   return deleted
 }

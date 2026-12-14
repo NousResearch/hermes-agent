@@ -1,3 +1,4 @@
+import { randomUuid } from '@hermes/shared'
 import { computed, map } from 'nanostores'
 
 import type { DesktopCloudAgent } from '@/global'
@@ -78,13 +79,40 @@ export const $busyTransferTargets = computed($agentTransfers, transfers => {
   }
 })
 
-// Each attempt's controller doubles as its generation token, including after cancellation.
-function publish(operation: Operation, status: TransferStatus) {
-  const key = transferKey(operation.source)
-  const current = $agentTransfers.get()[key]
-  if (current?.controller === operation.controller && current.status.kind === operation.status.kind) {
-    $agentTransfers.setKey(key, { ...operation, status })
+export function updateTransferOwner(source: TransferEndpoint, renamed?: string) {
+  const key = transferKey(source)
+  const { [key]: operation, ...remaining } = $agentTransfers.get()
+  if (!operation || source.profile === 'default') {
+    return
   }
+  if (renamed) {
+    const owner = { ...source, profile: renamed }
+    remaining[transferKey(owner)] = { ...operation, source: owner }
+  } else {
+    const { status } = operation
+    if (status.kind === 'undoing' || (status.kind === 'working' && status.progress.phase === 'restore')) {
+      // The import is already running. Keep its reservation, never its old profile key.
+      remaining[randomUuid()] = operation
+    } else {
+      operation.controller.abort()
+    }
+  }
+  $agentTransfers.set(remaining)
+}
+
+// A profile rename moves the key, but not the attempt's generation token.
+function currentAttempt(controller: AbortController) {
+  return Object.entries($agentTransfers.get()).find(([, current]) => current.controller === controller)
+}
+
+function publish(operation: Operation, status: TransferStatus) {
+  const attempt = currentAttempt(operation.controller)
+  if (!attempt || attempt[1].status.kind !== operation.status.kind) {
+    return
+  }
+  const [key, { source }] = attempt
+  const finished = status.kind !== 'working' && status.kind !== 'undoing'
+  $agentTransfers.setKey(key, finished && key !== transferKey(source) ? undefined : { ...operation, source, status })
 }
 
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
@@ -99,7 +127,7 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
       }
     }
     operation.controller.signal.throwIfAborted()
-    return transferRequest(owner, request)
+    return transferRequest(owner === target ? target : currentAttempt(operation.controller)![1].source, request)
   }
 }
 
@@ -131,7 +159,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
       if (
         points.get(agent.id) ||
         controller.signal.aborted ||
-        $agentTransfers.get()[transferKey(source)]?.controller !== controller
+        currentAttempt(controller)?.[1].status.kind !== 'working'
       ) {
         return
       }
@@ -209,10 +237,10 @@ export async function undoAgentTransfer(operation: Operation) {
     await undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
       publish(undo, { kind: 'undoing', line })
     )
-    if ($agentTransfers.get()[key]?.controller !== undo.controller) {
-      return
+    const attempt = currentAttempt(undo.controller)
+    if (attempt) {
+      $agentTransfers.setKey(attempt[0], undefined)
     }
-    $agentTransfers.setKey(key, undefined)
   } catch (error) {
     publish(undo, { action: 'undo', error, kind: 'failed' })
   }

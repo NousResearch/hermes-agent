@@ -93,7 +93,7 @@ class Row:
     errors: list[str] = field(default_factory=list)
     fields: dict[str, str] = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
-    sources: list[str] = field(default_factory=list)
+    sources: dict[tuple[str, str, int, str, str], str] = field(default_factory=dict)
     maturity: str = ""
     matched_as: set[str] = field(default_factory=set)
     status: str = "not-run"
@@ -152,12 +152,11 @@ def load_results(paths: list[Path]) -> list[dict]:
     return records
 
 
-def _sources(record: dict) -> list[str]:
+def _merge_sources(row: Row, record: dict) -> None:
     """The record's trimmed source URLs; anything but a list of http(s) URLs with a host is refused, not counted."""
     sources = record.get("sources") or []
     if not isinstance(sources, list):
         raise CohortError(f"sources for {record.get('entity')!r} must be a list of URLs, got {type(sources).__name__}")
-    urls = []
     for url in sources:
         trimmed = url.strip() if isinstance(url, str) else ""
         # urlsplit silently strips tabs/newlines; never count a malformed copy as a second source.
@@ -167,7 +166,7 @@ def _sources(record: dict) -> list[str]:
         try:
             parts = urlsplit(trimmed)
             host = parts.hostname or ""
-            _ = parts.port  # Forces validation of nonnumeric and out-of-range ports.
+            port = parts.port  # Forces validation of nonnumeric and out-of-range ports.
             if ":" not in host:  # urlsplit already checks bracketed IPv6 literals.
                 host = host.encode("idna").decode("ascii").removesuffix(".")
                 if len(host) > 253 or not all(
@@ -178,8 +177,11 @@ def _sources(record: dict) -> list[str]:
             raise CohortError(error) from exc
         if parts.scheme not in ("http", "https"):
             raise CohortError(error)
-        urls.append(trimmed)
-    return urls
+        # One vote per resource across aliases and retries; keep the first spelling for display.
+        if port is None:
+            port = 443 if parts.scheme == "https" else 80
+        key = (parts.scheme, host.lower(), port, parts.path or "/", parts.query)
+        row.sources.setdefault(key, trimmed)
 
 
 def _blank(value: object) -> bool:
@@ -198,9 +200,7 @@ def _merge_ok(row: Row, record: dict, cohort: Cohort) -> None:
         previous = row.fields.setdefault(name, value)
         if not same_value(previous, value):
             row.conflicts.append(f"{name}: {previous!r} vs {value!r}")
-    for url in _sources(record):
-        if url not in row.sources:
-            row.sources.append(url)
+    _merge_sources(row, record)
     maturity = str(record.get("maturity") or "")
     # A rubric level from a later result (a retry) replaces a missing or off-rubric one.
     if maturity and (not row.maturity or (_rated(maturity, cohort) and not _rated(row.maturity, cohort))):
@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         payload = {"totals": summary, "rows": [
             {"id": r.entity.id, "name": r.entity.name, "status": r.status, "maturity": r.maturity,
-             "sources": r.sources, "missing": r.missing, "fields": r.fields, "note": _note(r, cohort)}
+             "sources": list(r.sources.values()), "missing": r.missing, "fields": r.fields, "note": _note(r, cohort)}
             for r in rows], "off_cohort": _unmatched_labels(unmatched)}
         print(json.dumps(payload, indent=2))
     else:

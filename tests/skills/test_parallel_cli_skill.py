@@ -145,6 +145,18 @@ def test_blank_values_and_padded_or_hostless_urls_never_complete_a_row(tmp_path)
     assert refused.returncode == 2 and "'https://not a host' for 'Zero' is not an http(s) URL" in refused.stderr
 
 
+def test_same_url_across_aliases_counts_once_but_path_and_query_case_matter(tmp_path):
+    original = "https://A.EXAMPLE:443/x?q=A"
+    first = {"entity": "Acme Corp", "maturity": "beta", "fields": {"pricing": "$5"}, "sources": [original]}
+    alias = {**first, "entity": "ACME Inc", "sources": ["https://a.example/x?q=A", "https://a.example:443/x?q=A"]}
+    out = _run(tmp_path, [first], [alias], extra=["--json"])
+    assert json.loads(out.stdout)["rows"][0]["sources"] == [original]
+    assert json.loads((tmp_path / "retry.json").read_text())["entities"][0]["id"] == "acme"
+    distinct = ["https://a.example/X?q=A", "https://a.example/x?q=a", "https://a.example:444/x?q=A"]
+    out = _run(tmp_path, [first, alias], [{**alias, "sources": distinct}], extra=["--json"])
+    assert json.loads(out.stdout)["rows"][0]["sources"] == [original, *distinct]
+
+
 def test_malformed_second_source_cannot_meet_evidence_floor(tmp_path):
     row = {"entity": "Globex", "maturity": "GA", "fields": {"pricing": "$5"}}
     for invalid in ("a.\texample/x", "b.example:bad/x", ".", "b.example:99999/x", "b..example", "b.example/x\x00"):

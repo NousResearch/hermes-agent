@@ -600,7 +600,7 @@ def _hash_worktree_path(digest: Any, path: Path) -> int:
 
 
 def workspace_revision(root: str | Path) -> Optional[str]:
-    """Content identity of a git workspace: ``HEAD`` plus the current bytes of every path git
+    """Content identity of a git workspace: ``HEAD``'s tree plus the current bytes of every path git
     reports as changed or untracked (ignored paths excluded). Two equal revisions mean the
     tracked and untracked inputs a check read are byte-identical. ``None`` outside git, when
     git refuses or times out, or when the changed bytes exceed the bound: the caller then
@@ -613,7 +613,8 @@ def workspace_revision(root: str | Path) -> Optional[str]:
     git, env = guarded
     base = [git, "-C", str(root)]
     top = bounded_probe_run([*base, "rev-parse", "--show-toplevel"], timeout=_REVISION_TIMEOUT_S, env=env, text=False)
-    head = bounded_probe_run([*base, "rev-parse", "--verify", "--quiet", "HEAD"],
+    # The commit's tree, not the commit: a reworded or empty commit changes no bytes.
+    head = bounded_probe_run([*base, "rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
                              timeout=_REVISION_TIMEOUT_S, env=env, text=False)
     status = bounded_probe_run([*base, "status", "--porcelain=v2", "-z", "--untracked-files=all"],
                                timeout=_REVISION_TIMEOUT_S, env=env, text=False)

@@ -599,6 +599,11 @@ def test_git_workspace_freshness_follows_content_not_edit_time(tmp_path, monkeyp
     assert status() == "stale"
     (root / "test_new.py").unlink()
     assert status() == "passed"
+    import subprocess
+
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-q", "--allow-empty", "-m", "note"], check=True, capture_output=True)
+    assert status() == "passed"  # a new commit with the same tree changes no bytes
 
     tool_write(env_file, "MODE=b\n")  # git-ignored input the revision cannot see
     assert status() == "stale"

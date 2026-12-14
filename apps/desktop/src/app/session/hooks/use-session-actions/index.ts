@@ -164,7 +164,7 @@ import {
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
-import { publishCreatedSessionView } from './publish-created-view'
+import { holdCreatedSessionView, publishCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -673,23 +673,23 @@ export function useSessionActions({
 
         const runtimeStartedAt = Date.now()
 
-        const publishView = () =>
-          publishCreatedSessionView({
-            created,
-            stored,
-            capturedRoute,
-            capturedProfile,
-            runtimeStartedAt,
-            createOverrides,
-            navigate,
-            releaseCreatingSessionGuard,
-            updateSessionState
-          })
+        const view = {
+          created,
+          stored,
+          capturedRoute,
+          capturedProfile,
+          runtimeStartedAt,
+          createOverrides,
+          navigate,
+          releaseCreatingSessionGuard,
+          updateSessionState
+        }
 
         if (yoloArmed || !createOverrides?.holdViewPublish) {
-          publishView()
+          publishCreatedSessionView(view)
         } else {
-          createOverrides.holdViewPublish(publishView)
+          const guard = { getRouteToken, selectedStoredSessionIdRef, pendingCreatedStoredSessionIdRef }
+          holdCreatedSessionView(view, createOverrides.holdViewPublish, guard)
         }
 
         // User may have armed YOLO on the new-chat draft before the runtime

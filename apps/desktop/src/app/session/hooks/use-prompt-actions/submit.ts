@@ -921,17 +921,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
       }
 
-      // A new chat's view publication, held by its create until prompt.submit is on the wire; every exit runs it.
-      let heldCreatedView: (() => void) | null = null
+      // A new chat's view, held until prompt.submit is on the wire; published, or abandoned on a switch.
+      let heldCreatedView: { abandon: () => void; publish: () => boolean } | null = null
 
-      const publishCreatedView = () => {
-        const publish = heldCreatedView
+      const settleCreatedView = (how: 'abandon' | 'publish') => {
+        const held = heldCreatedView
         heldCreatedView = null
-        publish?.()
+        held?.[how]()
       }
 
       const abortForSessionSwitch = (optimisticSessionId: null | string): false => {
-        publishCreatedView()
+        settleCreatedView('abandon')
         dropOptimistic(optimisticSessionId)
         releaseBusy()
 
@@ -1138,8 +1138,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // Carry the draft's pending turn onto the new runtime before the view moves to it,
             // so the waiting row stays mounted across the handoff instead of blinking out.
             onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
-            holdViewPublish: publish => {
-              heldCreatedView = publish
+            holdViewPublish: (publish, abandon) => {
+              heldCreatedView = { publish, abandon }
             }
           })
         } catch (err) {
@@ -1199,6 +1199,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
         }
 
+        // A held view has not navigated yet, so any route move since Enter is the user's.
+        if (heldCreatedView && getRouteToken() !== startingRouteToken) {
+          return abortForSessionSwitch(createdId)
+        }
+
         // Re-pin the baseline to the created chat for the rest of the
         // pipeline; the closures (seedOptimistic et al) see the new value.
         startingStoredSessionId = selectedStoredSessionIdRef.current
@@ -1214,14 +1219,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // to the ambient socket — the fresh-chat owner loss behind #94071.
         targetStoredSessionId = selectedStoredSessionIdRef.current
 
-        const publishView = heldCreatedView
+        const held = heldCreatedView
 
-        if (publishView) {
-          heldCreatedView = () => {
-            seedOptimistic(createdId)
-            publishView()
-            // The route the publication just moved to is this submit's own baseline.
-            startingRouteToken = getRouteToken()
+        if (held) {
+          heldCreatedView = {
+            abandon: held.abandon,
+            publish: () => {
+              seedOptimistic(createdId) // Either way: the prompt is on the wire, the turn is live.
+              const published = held.publish()
+              startingRouteToken = getRouteToken() // Where the publication moved to: our own baseline.
+
+              return published
+            }
           }
         } else {
           seedOptimistic(createdId)
@@ -1261,7 +1270,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         let attachResult: StagedAttachments
 
         if (staged instanceof Promise) {
-          publishCreatedView()
+          settleCreatedView('publish')
           attachResult = await staged
         } else {
           attachResult = staged
@@ -1450,7 +1459,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             { alsoTimeout: true }
           )
 
-          publishCreatedView() // The prompt frame left synchronously above.
+          settleCreatedView('publish') // The prompt frame left synchronously above.
           const { result, sessionId: receiptSessionId } = await submitted
 
           // Validate the admission receipt and bind it to the optimistic bubble.
@@ -1603,7 +1612,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         return true
       } catch (err) {
-        publishCreatedView()
+        settleCreatedView('publish')
 
         return handleSubmitCatch({
           acceptedByServer,

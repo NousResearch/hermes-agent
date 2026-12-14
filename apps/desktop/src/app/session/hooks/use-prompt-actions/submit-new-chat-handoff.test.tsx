@@ -94,14 +94,23 @@ function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
 }
 
 // What the real create does once the runtime exists: select it, then hand the caller the view
-// publication when asked to hold it.
-function createdRuntime(refs: NewChatRefs, overrides: SessionCreateOverrides | undefined, publish: () => void) {
+// publication (and its abandon path) when asked to hold it.
+function createdRuntime(
+  refs: NewChatRefs,
+  overrides: SessionCreateOverrides | undefined,
+  publish: () => void,
+  abandon: () => void = () => undefined
+) {
   refs.activeSessionIdRef.current = 'rt-new'
   refs.selectedStoredSessionIdRef.current = 'stored-new'
   refs.states.set('rt-new', createClientSessionState('stored-new'))
 
   if (overrides?.holdViewPublish) {
-    overrides.holdViewPublish(publish)
+    overrides.holdViewPublish(() => {
+      publish()
+
+      return true
+    }, abandon)
   } else {
     publish()
   }
@@ -165,4 +174,41 @@ it('clears the Enter clock it seeded when session.create fails', async () => {
   })
 
   expect($turnStartedAt.get()).toBe(ENTER + 5)
+})
+
+
+// The user picks another chat while the create is still finishing (a `/new <name>` title RPC):
+// the held view of the abandoned chat must never publish (it navigates back and re-selects it),
+// and nothing is sent to it.
+it('abandons, never publishes, the held view when the user switches chats during the title wait', async () => {
+  let published = 0
+  let abandoned = 0
+
+  const { refs, send, submits } = newChatSubmit(refs => async (_preview, overrides) => {
+    createdRuntime(
+      refs,
+      overrides,
+      () => {
+        published += 1
+      },
+      () => {
+        abandoned += 1
+      }
+    )
+
+    await Promise.resolve() // session.title in flight; the user clicks another chat
+    refs.activeSessionIdRef.current = 'rt-other'
+    refs.selectedStoredSessionIdRef.current = 'stored-other'
+    refs.routeToken.current = 'other-route'
+
+    return 'rt-new'
+  })
+
+  await act(async () => {
+    expect(await send()).toBe(false)
+  })
+
+  expect(submits()).toBe(0)
+  expect(published).toBe(0)
+  expect(abandoned).toBe(1)
 })

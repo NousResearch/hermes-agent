@@ -18,6 +18,43 @@ import { sessionRouteOwnerForWindow } from './resume-owner'
 import { runtimeOwner } from './runtime-owner'
 import { applyRuntimeInfo } from './utils'
 
+export interface HeldCreatedViewGuard {
+  getRouteToken: () => string
+  selectedStoredSessionIdRef: { current: null | string }
+  pendingCreatedStoredSessionIdRef: { current: null | string }
+}
+
+/** Hand a submit the created chat's view publication to run once its prompt is on the wire. The
+ *  user may pick another chat before then (a `/new <name>` title RPC, a slow attachment stage):
+ *  that choice wins, so a route or selection that moved since the hold abandons the view instead
+ *  of navigating back onto the chat the user just left. Abandoning only drops the create guard;
+ *  the chat stays in the sidebar like any chat the user switched away from. */
+export function holdCreatedSessionView(
+  view: CreatedSessionView,
+  hold: (publish: () => boolean, abandon: () => void) => void,
+  guard: HeldCreatedViewGuard
+): void {
+  const heldRouteToken = guard.getRouteToken()
+
+  const abandon = () => {
+    if (view.stored && guard.pendingCreatedStoredSessionIdRef.current === view.stored) {
+      view.releaseCreatingSessionGuard()
+    }
+  }
+
+  hold(() => {
+    if (guard.getRouteToken() !== heldRouteToken || guard.selectedStoredSessionIdRef.current !== view.stored) {
+      abandon()
+
+      return false
+    }
+
+    publishCreatedSessionView(view)
+
+    return true
+  }, abandon)
+}
+
 export interface CreatedSessionView {
   created: SessionCreateResponse
   stored: null | string

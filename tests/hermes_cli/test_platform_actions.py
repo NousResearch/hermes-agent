@@ -412,6 +412,20 @@ class TestSetMessageButtons:
 
     BUTTONS = [{"label": "Apply", "data": "myplug:apply:42"}, {"label": " Skip ", "data": "myplug:skip:42"}]
 
+    @pytest.fixture(autouse=True)
+    def telegram_registration(self, monkeypatch):
+        """Use the platform's real registration, isolated from other plugin state."""
+        from gateway import platform_registry as registry_module
+        from gateway.platform_registry import PlatformRegistry
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+        from plugins.platforms.telegram import adapter as telegram
+
+        registry = PlatformRegistry()
+        monkeypatch.setattr(registry_module, "platform_registry", registry)
+        ctx = PluginContext(PluginManifest(name="telegram", source="bundled"), PluginManager())
+        telegram.register(ctx)
+        return registry
+
     def _telegram(self, ok=True):
         adapter = _telegram_adapter()
         adapter.set_message_buttons = AsyncMock(return_value=ok)
@@ -478,16 +492,66 @@ class TestSetMessageButtons:
             result = asyncio.run(PlatformActions("p").set_message_buttons("discord", "1", "2", self.BUTTONS))
         assert result["error"] == "unsupported_platform_action"
 
-    def test_reserved_prefixes_cover_every_core_dispatched_prefix(self):
-        """A new core callback flow must be added to CORE_CALLBACK_PREFIXES, or plugins could mint it."""
-        import inspect
-        import re
+    def test_missing_prefix_registration_fails_closed(self, monkeypatch):
+        from gateway import platform_registry as registry_module
+        from gateway.platform_registry import PlatformRegistry
 
-        from plugins.platforms.telegram.adapter import CORE_CALLBACK_PREFIXES, TelegramAdapter
+        monkeypatch.setattr(registry_module, "platform_registry", PlatformRegistry())
+        adapter = self._telegram()
+        with _grant(True), _runner_with({Platform.TELEGRAM: adapter}):
+            result = asyncio.run(PlatformActions("p").set_message_buttons("telegram", "1", "2", self.BUTTONS))
+        assert result["ok"] is False and result["error"] == "action_failed"
+        adapter.set_message_buttons.assert_not_awaited()
 
-        source = inspect.getsource(TelegramAdapter._handle_callback_query)
-        dispatched = set(re.findall(r'\(\s*"([A-Za-z_]+:?)"\s*,\s*self\._handle_', source))
-        for group in re.findall(r'\(\(([^()]*)\)\s*,\s*self\._handle_', source):
-            dispatched.update(re.findall(r'"([^"]+)"', group))
-        assert dispatched, "dispatcher parsing found no prefixes"
-        assert dispatched <= set(CORE_CALLBACK_PREFIXES), dispatched - set(CORE_CALLBACK_PREFIXES)
+    def test_registered_prefix_policy_is_used(self, telegram_registration):
+        """The facade consumes the registered platform policy, not an imported adapter constant."""
+        entry = telegram_registration.get("telegram")
+        entry.reserved_callback_prefixes = (*getattr(entry, "reserved_callback_prefixes", ()), "myplug:")
+        adapter = self._telegram()
+        with _grant(True), _runner_with({Platform.TELEGRAM: adapter}):
+            result = asyncio.run(PlatformActions("p").set_message_buttons("telegram", "1", "2", self.BUTTONS))
+        assert result["ok"] is False and result["error"] == "invalid_argument"
+        assert "reserved" in result["detail"]
+        adapter.set_message_buttons.assert_not_awaited()
+
+    def test_core_routed_callbacks_are_refused_by_facade(self):
+        """Exercise the live dispatcher and facade instead of parsing dispatcher source."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+
+        adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test-token"))
+        adapter._bot = AsyncMock()
+        adapter._callback_authorized = AsyncMock(return_value=True)
+        adapter._model_picker_state["1"] = {"on_model_selected": AsyncMock(), "msg_id": 2}
+        adapter._choice_picker_state["1"] = {"on_choice_selected": AsyncMock(), "msg_id": 2}
+        routes = {
+            "_handle_model_picker_callback": ("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"),
+            "_handle_choice_picker_callback": ("cp:",),
+            "_handle_gmail_triage_callback": ("gt:",),
+            "_handle_exec_approval_callback": ("ea:",),
+            "_handle_slash_confirm_callback": ("sc:",),
+            "_handle_clarify_callback": ("cl:",),
+            "_handle_update_prompt_callback": ("update_prompt:",),
+        }
+        handlers = {name: AsyncMock() for name in routes}
+        for name, handler in handlers.items():
+            setattr(adapter, name, handler)
+        transport = self._telegram()
+        for name, prefixes in routes.items():
+            for prefix in prefixes:
+                data = prefix + "sample"
+                query = SimpleNamespace(
+                    data=data, from_user=SimpleNamespace(id=1, first_name="tester"),
+                    message=SimpleNamespace(chat_id=1, message_id=2, message_thread_id=None,
+                                            chat=SimpleNamespace(type="private")),
+                    answer=AsyncMock(),
+                )
+                asyncio.run(adapter._handle_callback_query(SimpleNamespace(callback_query=query), SimpleNamespace()))
+                handlers[name].assert_awaited_once()
+                for handler in handlers.values():
+                    handler.reset_mock()
+                with _grant(True), _runner_with({Platform.TELEGRAM: transport}):
+                    result = asyncio.run(PlatformActions("p").set_message_buttons(
+                        "telegram", "1", "2", [{"label": "x", "data": data}]))
+                assert result["error"] == "invalid_argument" and "reserved" in result["detail"]
+        transport.set_message_buttons.assert_not_awaited()

@@ -9,11 +9,12 @@ in one batch, down to half the budget, so the next batch is another ~10 minutes 
 The retired set is latched per session (like ``outbound_retired_image_ids``): a later request
 never restores a clip an earlier one retired, which would rewrite the prefix back.
 
-Decoded size is estimated from duration (``audio_part_context_tokens`` is ~10 tokens per second)
-at 24 kHz 16-bit mono, 48,000 B/s: OpenAI's guide notes two 15-minute clips can exceed the cap,
-which fits that rate. 20 minutes (~57.6 MB) leaves headroom under 64 MiB (~23.3 minutes). When the
-estimate is still wrong (a low-bitrate MP3 holds more seconds than its bytes suggest), the one-shot
-``audio_too_large`` recovery halves the session budget and retires again.
+Decoded size is estimated from duration at 24 kHz 16-bit mono, 48,000 B/s: OpenAI's guide notes
+two 15-minute clips can exceed the cap, which fits that rate. 20 minutes (~57.6 MB) leaves headroom
+under 64 MiB (~23.3 minutes). The duration is the probed one (recorded when the clip was prepared, or
+the turn's ``[Audio attached at: <path> | 8m00s]`` hint); only a clip with neither falls back to a
+header-aware size estimate, and an estimate never retires the newest clip. When the budget is still
+wrong, the one-shot ``audio_too_large`` recovery halves the session budget and retires again.
 
 The same seam replaces audio with a text marker when the active route cannot take audio
 (``decide_media_input_mode("audio", ...) != "native"``: a fallback provider, a model switch, a
@@ -24,12 +25,15 @@ hand it to a tool. Nothing here mutates the caller's messages or their nested pa
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
-from typing import Any, Iterable, Optional
+from collections import Counter
+from typing import Any, Iterable, NamedTuple, Optional
 
-from agent.media_input import AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX, audio_part_context_tokens
+from agent.media_input import (
+    AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX, audio_part_context_tokens, audio_part_seconds_estimate,
+    audio_payload_digest, known_audio_part_seconds,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,13 +42,14 @@ OUTBOUND_AUDIO_LIMIT_BYTES = 64 * 1024 * 1024
 OUTBOUND_AUDIO_BUDGET_SECONDS = 20 * 60
 # A retire keeps at most this share of the budget, so retires come in batches, not per clip.
 AUDIO_RETIRE_LOW_WATERMARK = 0.5
-_TOKENS_PER_SECOND = 10
 
 RETIRED = "an earlier clip was removed to stay under the request's audio limit"
 UNSUPPORTED = "this model does not take audio input"
 COMPACTED = "removed at context compaction"
 
-_AUDIO_HINT_RE = re.compile(r"\[Audio attached at: (.+?) \| [^\]\n]*\]")
+_AUDIO_HINT_RE = re.compile(r"\[Audio attached at: (.+?) \| ([^\]\n]*)\]")
+_MEDIA_HINT_RE = re.compile(r"\[(?:Audio|Video) attached at: (.+?) \| ([^\]\n]*)\]")
+_DURATION_RE = re.compile(r"^(?:(\d+)m)?(\d+(?:\.\d+)?)s$")
 _TEXT_TYPES = frozenset({"text", "input_text"})
 _IMAGE_TYPES = frozenset({"image_url", "input_image", "image"})
 
@@ -109,20 +114,53 @@ def audio_part_paths(parts: list) -> list[Optional[str]]:
     return paths
 
 
+def _hint_seconds(label: str) -> Optional[float]:
+    """``3.1s`` / ``8m00s`` (the hint's duration label) in seconds; None for ``length unknown``."""
+    m = _DURATION_RE.match(label.strip())
+    return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
+
+
+class _Clip(NamedTuple):
+    msg: int
+    part: int
+    key: str
+    seconds: float
+    known: bool  # a probed duration (recorded at prepare time or stated by the turn's hint), not a size estimate
+
+
+def _clips(api_messages: list) -> list[_Clip]:
+    """Every audio part, oldest first. The key is the whole-payload digest plus its occurrence
+    number, so a re-sent identical clip is its own occurrence and distinct clips never collide."""
+    seen: Counter[str] = Counter()
+    clips: list[_Clip] = []
+    for i, msg in enumerate(api_messages):
+        parts = _parts(msg)
+        if not parts or not any(_is_audio(p) for p in parts):
+            continue
+        hinted = {m.group(1): _hint_seconds(m.group(2))
+                  for p in parts if (t := _text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
+        paths = iter(audio_part_paths(parts))
+        for j, part in enumerate(parts):
+            if not _is_audio(part):
+                continue
+            path = next(paths)
+            digest = audio_payload_digest(part)
+            seen[digest] += 1
+            seconds = known_audio_part_seconds(part)
+            if seconds is None and path is not None:
+                seconds = hinted.get(path)
+            known = seconds is not None
+            clips.append(_Clip(i, j, f"{digest}#{seen[digest]}", seconds if known else audio_part_seconds_estimate(part), known))
+    return clips
+
+
 def audio_part_seconds(part: Any) -> float:
-    return audio_part_context_tokens(part) / _TOKENS_PER_SECOND
+    """One part's length: its probed duration when recorded, else a header-aware size estimate."""
+    return audio_part_seconds_estimate(part)
 
 
 def decoded_audio_bytes(seconds: float) -> int:
     return int(seconds * AUDIO_DECODED_BYTES_PER_SECOND)
-
-
-def _audio_key(part: dict) -> str:
-    """Stable identity of an audio payload across requests (format, size, head and tail bytes)."""
-    payload = part.get("input_audio")
-    data = payload.get("data") if isinstance(payload, dict) else part.get("audio_url") or part.get("file_id")
-    data = str(data or "")
-    return hashlib.sha256(f"{len(data)}:{data[:4096]}:{data[-4096:]}".encode()).hexdigest()
 
 
 def outbound_retired_audio_keys(agent: Any) -> set[str]:
@@ -165,28 +203,25 @@ def retire_outbound_audio(
     """Messages with the oldest audio parts replaced by the retired marker so the request's audio
     stays within ``budget_seconds``; ``(messages, retired_count)``. Latched retires stay retired;
     a new retire takes the oldest clips until the rest fit ``AUDIO_RETIRE_LOW_WATERMARK`` of the
-    budget, one batch instead of one clip per turn. The newest clip is retired only when it alone
-    is over the budget (it cannot be sent at all)."""
+    budget, one batch instead of one clip per turn. The newest clip is retired only when its
+    probed duration alone is over the budget (it cannot be sent at all), never on a size estimate."""
     retired = set() if retired is None else retired
-    clips: list[tuple[str, float]] = []  # (key, seconds), oldest first
-    for msg in api_messages:
-        for part in _parts(msg) or ():
-            if _is_audio(part):
-                clips.append((_audio_key(part), audio_part_seconds(part)))
-    live = [(k, s) for k, s in clips if k not in retired]
-    if sum(s for _, s in live) > budget_seconds:
+    clips = _clips(api_messages)
+    live = [c for c in clips if c.key not in retired]
+    if sum(c.seconds for c in live) > budget_seconds:
         keep_budget = budget_seconds * AUDIO_RETIRE_LOW_WATERMARK
         kept = 0.0
         keep: set[str] = set()
-        for n, (key, secs) in enumerate(reversed(live)):
-            if kept + secs > keep_budget and (n or secs > budget_seconds):
+        for n, clip in enumerate(reversed(live)):
+            if kept + clip.seconds > keep_budget and (n or (clip.known and clip.seconds > budget_seconds)):
                 break
-            kept += secs
-            keep.add(key)
-        retired.update(k for k, _ in live if k not in keep)
-    if not retired:
+            kept += clip.seconds
+            keep.add(clip.key)
+        retired.update(c.key for c in live if c.key not in keep)
+    gone = {(c.msg, c.part) for c in clips if c.key in retired}
+    if not gone:
         return api_messages, 0
-    return _rewrite(api_messages, lambda _i, _j, part, path: audio_marker(RETIRED, path) if _audio_key(part) in retired else None)
+    return _rewrite(api_messages, lambda i, j, _part, path: audio_marker(RETIRED, path) if (i, j) in gone else None)
 
 
 def strip_audio_parts(api_messages: list, reason: str = UNSUPPORTED) -> tuple[list, int]:
@@ -278,7 +313,7 @@ def recover_audio_too_large(agent: Any, api_error: Any, api_messages: Any, retry
         retry_state.audio_too_large_retry_attempted = True
     if not isinstance(api_messages, list):
         return False
-    clips = [audio_part_seconds(p) for m in api_messages for p in (_parts(m) or ()) if _is_audio(p)]
+    clips = [c.seconds for c in _clips(api_messages)]
     if not clips:
         return False
     budget = min(outbound_audio_budget_seconds(agent), sum(clips)) * AUDIO_RETIRE_LOW_WATERMARK
@@ -308,7 +343,8 @@ def strip_stale_audio_and_video(messages: list, spared: range = range(0)) -> lis
 
 __all__ = [
     "AUDIO_DECODED_BYTES_PER_SECOND", "OUTBOUND_AUDIO_BUDGET_SECONDS", "OUTBOUND_AUDIO_LIMIT_BYTES",
-    "audio_marker", "audio_part_paths", "audio_part_seconds", "collapse_video_groups", "decoded_audio_bytes",
+    "audio_marker", "audio_part_context_tokens", "audio_part_paths", "audio_part_seconds", "collapse_video_groups",
+    "decoded_audio_bytes",
     "has_audio_or_video", "is_audio_too_large_error", "outbound_audio_budget_seconds", "outbound_retired_audio_keys",
     "prepare_audio_for_route", "recover_audio_too_large", "retire_outbound_audio", "strip_audio_parts",
     "strip_stale_audio_and_video",

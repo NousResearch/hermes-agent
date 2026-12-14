@@ -1,6 +1,8 @@
 """Native audio stays legal over a whole conversation: request audio budget, non-audio routes, compaction."""
 
 import base64
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -124,3 +126,48 @@ def test_compaction_replaces_stale_audio_and_video_groups_with_one_marker_each()
     assert [p["type"] for p in out[0]["content"]] == ["text", "text"]
     assert out[0]["content"][1]["text"] == "[video omitted: removed at context compaction; file at /v/a.mp4]"
     assert out[2] is messages[2] and messages[0]["content"][1]["type"] == "text" and len(messages[0]["content"]) == 5
+
+
+def _turn(path: str, raw: bytes, label: str = "8m00s") -> dict:
+    return {"role": "user", "content": [
+        {"type": "text", "text": f"listen\n\n[Audio attached at: {path} | {label}]"},
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(raw).decode("ascii"), "format": "mp3"}},
+    ]}
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+def test_one_high_bitrate_clip_is_budgeted_by_its_real_duration(tmp_path, monkeypatch):
+    from agent.audio_eviction_policy import audio_part_seconds, retire_outbound_audio
+
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", shutil.which)
+    clip = tmp_path / "talk.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "480",
+                    "-b:a", "192k", str(clip)], check=True, stdin=subprocess.DEVNULL)
+    parts, skipped = media_input.build_native_media_parts("what is this?", audio_paths=[str(clip)])
+    assert skipped == [] and f"[Audio attached at: {clip} | 8m00s]" in parts[0]["text"]
+
+    # 8 minutes at 192 kbps: its bytes look like 24 minutes at 64 kbps, but it fits the 20-minute budget.
+    sent, retired = retire_outbound_audio([{"role": "user", "content": parts}], set())
+    assert retired == 0 and sent[0]["content"][1]["type"] == "input_audio"
+    # Without the probed duration (no hint, another process) the MP3 frame header still prices it right.
+    monkeypatch.setattr(media_input, "_KNOWN_DURATIONS", type(media_input._KNOWN_DURATIONS)())
+    assert 470 <= audio_part_seconds(parts[1]) <= 490
+
+
+def test_distinct_clips_with_equal_length_and_silent_ends_are_distinct_occurrences():
+    from agent.audio_eviction_policy import retire_outbound_audio
+
+    def clip(fill: int) -> bytes:  # same length, same silent head and tail, different middle
+        return b"\0" * 100_000 + bytes([fill]) * 1_000 + b"\0" * 100_000
+
+    a, b = clip(1), clip(2)
+    history = [_turn("/c/a.mp3", a), _turn("/c/b.mp3", b), _turn("/c/a-again.mp3", a)]
+    retired_keys: set[str] = set()
+    sent, retired = retire_outbound_audio(history, retired_keys, budget_seconds=600)
+
+    # 24 minutes over a 10-minute budget: both older clips go, the re-sent copy of A (newest) stays.
+    assert retired == 2
+    assert [p["type"] for m in sent for p in m["content"]] == ["text", "text", "text", "text", "text", "input_audio"]
+    # The latch holds per occurrence: the next request keeps A's newest copy and retires nothing new.
+    again, count = retire_outbound_audio(history, retired_keys, budget_seconds=600)
+    assert count == 2 and again[2]["content"][1]["type"] == "input_audio"

@@ -95,6 +95,35 @@ it('still shows the example tasks asked for when the Welcome screen is off', () 
   expect(result.current.around).toBeUndefined()
 })
 
+it('keeps the example tasks to the redesign’s own new chat, even with the Welcome screen off', () => {
+  $guidanceLedger.set({ exampleTasks: 'shown', renameSplash: 'not_applicable' })
+  $shellChoice.set(false)
+
+  // An empty draft with the greeting off: the examples belong to the redesign landing only.
+  const { result } = renderHook(() => useComposerLanding(false, true, 'main', true, true))
+
+  expect(result.current.around).toBeUndefined()
+
+  act(() => $shellChoice.set(true))
+  expect(result.current.around).toBeDefined()
+})
+
+it('lets a held message take the empty chat’s place over the example tasks too', () => {
+  $shellChoice.set(true)
+  $guidanceLedger.set({ exampleTasks: 'shown', renameSplash: 'not_applicable' })
+  $visitorAccess.set({ kind: 'sign_up_required', signUpUrl: 'https://portal.example/sign-up' })
+
+  const { result } = renderHook(() => useComposerLanding(false, true, 'main', true, true))
+
+  expect(result.current.around).toBeDefined()
+
+  act(() => holdPrompt('Compare the top 5 standing desks'))
+  expect(result.current.around).toBeUndefined()
+
+  takeHeldPrompt()
+  $visitorAccess.set({ kind: 'open' })
+})
+
 it('lays nothing on the landing in the classic shell', () => {
   $shellChoice.set(false)
 

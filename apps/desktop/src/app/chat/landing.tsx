@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useMemo } from 'react'
 
+import { useIntroUnlessHeld } from '@/app/discovery/held-exchange'
 import { ExampleTasks, LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -57,17 +58,21 @@ interface ComposerLanding {
 
 /** The composer's part in the primary chat's centred landing. `emptyDraft` is a fresh, empty primary
  *  chat whether or not the Welcome screen is on: without the greeting, the example tasks the person
- *  asked for still sit above the composer. */
+ *  asked for still sit above the composer. They pass the greeting's own gates: the redesign shell
+ *  only, and never over a visitor's held message. */
 export function useComposerLanding(
   centered: boolean,
   primary: boolean,
   target: ComposerTarget,
   gatewayOpen: boolean,
-  emptyDraft = false
+  emptyDraft = false,
+  routed = false
 ): ComposerLanding {
   const signUpRequired = useStore($signUpRequired)
+  const portal = usePortalShell()
+  const bareUnheld = useIntroUnlessHeld(emptyDraft, { primary, routed })
   const landing = centered && primary
-  const examplesAlone = !landing && primary && emptyDraft
+  const examplesAlone = !landing && portal && primary && bareUnheld
 
   const around = useMemo(() => {
     if (landing) {

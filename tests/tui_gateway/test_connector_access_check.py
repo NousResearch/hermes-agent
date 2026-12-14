@@ -206,6 +206,21 @@ def test_metadata_or_a_list_is_not_the_item(gmail, response):
     assert drafted["check"]["status"] == "empty" and drafted["draft"] is None and gmail.drafted == []
 
 
+@pytest.mark.parametrize(("response", "status"), [
+    ({"id": "m1", "error": "not found"}, "empty"),
+    ({"thread": {"id": "m1", "name": SECRET}}, "empty"),
+    ({"id": "other", "thread": {"id": "m1", "name": SECRET}}, "wrong_item"),
+    ({"id": "other", "message": {"id": "m1", "messageText": SECRET}}, "wrong_item"),
+    ({"messageId": "other", "id": "m1", "messageText": SECRET}, "wrong_item"),
+])
+def test_unverified_message_never_counts_or_reaches_the_model(gmail, response, status):
+    gmail.reply = {"response": response, "account": "work"}
+    checked = _check()["result"]
+    assert checked["status"] == status and checked["record"]["last_success_at"] is None
+    drafted = _check("connectors.draft")["result"]
+    assert drafted["check"]["status"] == status and drafted["draft"] is None and not gmail.drafted
+
+
 def test_another_item_is_not_the_item(gmail):
     assert _check()["result"]["status"] == "ok"
     for response in ({"id": "other", "messageText": SECRET}, _message("other"),

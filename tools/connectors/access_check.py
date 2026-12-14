@@ -61,6 +61,7 @@ def _uuid_id(value: str) -> str:
 class ItemTool:
     # The id argument the vendor documents for the one item the tool reads.
     argument: str
+    wrapper: str
     # The fields the returned object carries that id under; any one equal to the request is a match.
     id_fields: tuple[str, ...]
     # How two spellings of one id compare.
@@ -72,14 +73,10 @@ class ItemTool:
 # tool here is also on ``read_allowlist.READ_ALLOWLIST``, which ``connector_read`` enforces. Linear
 # accepts the issue's UUID or its ENG-123 identifier, and returns both.
 ITEM_TOOLS: Mapping[str, Mapping[str, ItemTool]] = MappingProxyType({
-    "gmail": MappingProxyType({"GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": ItemTool("message_id", ("messageId", "id"))}),
-    "linear": MappingProxyType({"LINEAR_GET_LINEAR_ISSUE": ItemTool("issue_id", ("id", "identifier"))}),
-    "notion": MappingProxyType({"NOTION_RETRIEVE_PAGE": ItemTool("page_id", ("id",), _uuid_id)}),
+    "gmail": MappingProxyType({"GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": ItemTool("message_id", "message", ("messageId", "id"))}),
+    "linear": MappingProxyType({"LINEAR_GET_LINEAR_ISSUE": ItemTool("issue_id", "issue", ("id", "identifier"))}),
+    "notion": MappingProxyType({"NOTION_RETRIEVE_PAGE": ItemTool("page_id", "page", ("id",), _uuid_id)}),
 })
-# Where an answer may nest its one item: the vendor envelope's ``data`` (sometimes JSON text), then
-# at most one named wrapper ({"issue": {...}}). Lists are never searched: a single-item read that
-# answers with a list did not read one item.
-_ITEM_DEPTH = 2
 
 _DRAFT_TASK = "connector_draft"
 # The drafting model's own bound. With the read's gateway bound (60 s) it sets how long the Desktop
@@ -234,19 +231,24 @@ def _unwrap(value: Any) -> Any:
 def _find_item(spec: ItemTool, response: Any, item: str) -> tuple[Optional[Mapping[str, Any]], bool]:
     """(the requested object, whether another item came back instead). The object must carry the
     requested id under one of ``spec.id_fields`` and some content besides it."""
-    wanted = spec.normalize(item)
-    level = [_unwrap(response)]
-    other = False
-    for _ in range(_ITEM_DEPTH):
-        objects = [value for value in level if isinstance(value, Mapping)]
-        for obj in objects:
-            ids = [obj[field] for field in spec.id_fields if isinstance(obj.get(field), str) and obj[field].strip()]
-            if any(spec.normalize(value) == wanted for value in ids):
-                rest = {key: value for key, value in obj.items() if key not in spec.id_fields}
-                return (obj, False) if _has_content(rest) else (None, False)
-            other = other or bool(ids)
-        level = [_unwrap(value) for obj in objects for value in obj.values()]
-    return None, other
+    obj = _unwrap(response)
+    if not isinstance(obj, Mapping) or obj.get("error") or obj.get("errors"):
+        return None, False
+    # Only unwrap a known container, never a related object such as a Gmail thread.
+    # A primary identity on the outer object always takes precedence.
+    if not any(field in obj for field in spec.id_fields):
+        obj = _unwrap(obj.get(spec.wrapper))
+        if not isinstance(obj, Mapping) or obj.get("error") or obj.get("errors"):
+            return None, False
+    ids = {spec.normalize(obj[field]) for field in spec.id_fields
+           if isinstance(obj.get(field), str) and obj[field].strip()}
+    if not ids:
+        return None, False
+    # Linear's UUID and issue key intentionally differ; Gmail's two names denote the same id.
+    if spec.normalize(item) not in ids or (spec.argument == "message_id" and len(ids) != 1):
+        return None, True
+    rest = {key: value for key, value in obj.items() if key not in spec.id_fields}
+    return (obj, False) if _has_content(rest) else (None, False)
 
 
 def _has_content(value: Any) -> bool:

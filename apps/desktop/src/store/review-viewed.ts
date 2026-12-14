@@ -27,17 +27,18 @@ export function reviewViewedScopeKey(profile: string, repo: string, scope: strin
   return [profile.trim() || 'default', repo.trim(), scope, review].join(SEP)
 }
 
-/** Move marks made before the review's PR was known (`from`, branch only)
- *  onto its PR key, unless that key already has its own. */
+/** Marks made before the review's PR was known (`from`, branch only) are
+ *  provisional: the PR the lookup names (`to`) consumes them, keeping its own
+ *  mark where both have the path, so no later PR on that branch inherits them. */
 export function adoptReviewViewed(from: string, to: string): void {
   const marks = viewedMarksFor(from)
 
-  if (from === to || Object.keys(marks).length === 0 || Object.keys(viewedMarksFor(to)).length > 0) {
+  if (from === to || Object.keys(marks).length === 0) {
     return
   }
 
   writeScope(from, {})
-  writeScope(to, marks)
+  writeScope(to, { ...marks, ...viewedMarksFor(to) })
 }
 
 function profileOf(key: string): string {

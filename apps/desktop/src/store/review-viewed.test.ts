@@ -180,6 +180,35 @@ describe('viewed marks follow the revision that was read', () => {
     expect(Object.keys($reviewViewedMarks.get()).map(key => key.split('\u001f')[3]).sort()).toEqual(['feat/a#1', 'feat/b#2'])
   })
 
+  it('hands marks made before the PR lookup to that PR only, even when it already has marks', async () => {
+    stubRepo({
+      'a.ts': { blobs: '1111111..aaaaaaa' },
+      'b.ts': { blobs: '2222222..bbbbbbb' },
+      'c.ts': { blobs: '3333333..ccccccc' }
+    })
+    checkout.pr = 1
+    await refreshShipInfo()
+    await settle()
+    await markViewed('a.ts')
+
+    // The branch is reopened before its PR lookup answers: c.ts is marked on the
+    // branch alone, then the lookup names #1, which already has a.ts.
+    checkout.branch = 'feat/other'
+    await refreshShipInfo()
+    checkout.branch = 'feat/a'
+    await settle()
+    await markViewed('c.ts')
+    await refreshShipInfo()
+    await settle()
+    expect([...$reviewViewedPaths.get()].sort()).toEqual(['a.ts', 'c.ts'])
+
+    // #1 is closed and #2 opened from the same branch with identical blobs: it starts unread.
+    checkout.pr = 2
+    await refreshShipInfo()
+    await settle()
+    expect($reviewViewedPaths.get().size).toBe(0)
+  })
+
   it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {
     stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' } })
     await settle()

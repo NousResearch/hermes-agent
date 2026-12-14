@@ -48,7 +48,7 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 type Selection =
   | { kind: 'signin' }
   | { kind: 'agents'; org?: string; reuse?: boolean }
-  | { kind: 'confirm'; agent: DesktopCloudAgent; interrupted: boolean }
+  | { kind: 'confirm'; agent: DesktopCloudAgent }
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void }
 
@@ -144,10 +144,12 @@ function useCloudAgents(
   const [org, setOrg] = useState<string | undefined>()
   const [orgs, setOrgs] = useState<DesktopCloudOrg[] | null>(null)
 
-  const generation = useRef<symbol | null>(null)
+  // While confirming, a refresh may update the list underneath the panel, but never
+  // replace the panel. Keep its token until a usable list arrives so Cancel can retry.
+  const generation = useRef<{ confirming: boolean } | null>(null)
   const discover = useCallback(
     async (orgId?: string) => {
-      const token = Symbol()
+      const token = { confirming: false }
       generation.current = token
       try {
         const status = await cloudStatus()
@@ -155,8 +157,9 @@ function useCloudAgents(
           return
         }
         if (!status.signedIn) {
-          onSignedOut()
-
+          if (!token.confirming) {
+            onSignedOut()
+          }
           return
         }
 
@@ -166,19 +169,22 @@ function useCloudAgents(
         }
 
         if (result.needsOrgSelection) {
-          setOrgs(result.orgs)
-        } else {
-          setOrgs(null)
-          setAgents(result.agents)
-          setOrg(result.org?.slug ?? result.org?.id ?? orgId)
+          if (!token.confirming) {
+            setOrgs(result.orgs)
+          }
+          return
         }
+        const nextOrg = result.org?.slug ?? result.org?.id ?? orgId
+        if (token.confirming && nextOrg !== orgId) {
+          return
+        }
+        generation.current = null
+        setOrgs(null)
+        setAgents(result.agents)
+        setOrg(nextOrg)
       } catch (error) {
-        if (token === generation.current) {
+        if (token === generation.current && !token.confirming) {
           onError(transferErrorMessage(error), () => void discover(orgId))
-        }
-      } finally {
-        if (token === generation.current) {
-          generation.current = null
         }
       }
     },
@@ -189,15 +195,21 @@ function useCloudAgents(
     generation.current = null
   }, [])
 
+  useEffect(() => invalidate, [invalidate])
   useEffect(() => {
+    if (selection?.kind === 'confirm') {
+      if (generation.current) {
+        generation.current.confirming = true
+      }
+      return
+    }
+    invalidate()
     if (selection?.kind === 'agents' && !selection.reuse) {
       void discover(selection.org)
     }
-
-    return invalidate
   }, [discover, invalidate, selection])
 
-  return { agents, discover, isRefreshing: () => generation.current !== null, org, orgs }
+  return { agents, discover, needsRefresh: () => generation.current !== null, org, orgs }
 }
 
 interface TransferCardProps {
@@ -291,7 +303,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           copy={copy}
           hint={hint}
           onOpenPortal={openPortal}
-          onPick={agent => setSelection({ agent, interrupted: cloud.isRefreshing(), kind: 'confirm' })}
+          onPick={agent => setSelection({ agent, kind: 'confirm' })}
         />
       ),
     confirm: () =>
@@ -299,7 +311,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={phase.interrupted ? backToAgents : () => setSelection({ kind: 'agents', reuse: true })}
+          onCancel={() => setSelection({ kind: 'agents', org: cloud.org, reuse: !cloud.needsRefresh() })}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),
@@ -363,7 +375,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       return (
         <Outcome
           actions={[
-            { label: copy.startAgain, onClick: backToAgents },
+            { label: copy.cancel, onClick: backToAgents },
             ...(partial ? [{ label: copy.undo, onClick: revert }] : []),
             {
               label: copy.retry,

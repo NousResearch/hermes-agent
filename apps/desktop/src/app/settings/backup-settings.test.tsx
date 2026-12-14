@@ -162,7 +162,7 @@ describe('Transfer to Hermes Cloud', () => {
       vi.mocked(discoverCloudAgents)
         .mockResolvedValueOnce(team)
         .mockReturnValueOnce(refresh.promise)
-        .mockResolvedValue(updated)
+        .mockRejectedValue(new Error('offline'))
       if (action === 'Cancel') {
         mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
       } else {
@@ -184,9 +184,39 @@ describe('Transfer to Hermes Cloud', () => {
       expect(screen.getByRole('button', { name: 'Replace Agent One' })).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
       expect(await screen.findByRole('button', { name: /Updated/ }, { timeout: 1000 })).toBeTruthy()
+      expect(discoverCloudAgents).toHaveBeenCalledTimes(2)
       expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
     }
   )
+
+  it('returns to the list when canceling a retry without a recovery point', async () => {
+    mocks.transferAgent
+      .mockRejectedValueOnce(new Error('backup failed'))
+      .mockReturnValueOnce(new Promise(() => undefined))
+    renderPage()
+    await startTransfer()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: /Agent One/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('offers Cancel on both transfer and Undo failures', async () => {
+    mocks.transferAgent.mockImplementationOnce(async (...args: unknown[]) => {
+      ;(args[4] as TransferOptions).onUndoArchive?.('/first.zip')
+      throw new Error('transfer failed')
+    })
+    mocks.undoTransfer.mockRejectedValueOnce(new Error('undo failed'))
+    renderPage()
+    await startTransfer()
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    fireEvent.click(undo)
+    await screen.findByText('undo failed')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('button', { name: /Agent One/ })).toBeTruthy()
+  })
 
   it('ignores a canceled transfer completing during another agent’s run', async () => {
     const first = Promise.withResolvers<AgentTransfer.TransferResult>()

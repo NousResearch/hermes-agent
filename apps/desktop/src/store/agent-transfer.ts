@@ -89,7 +89,7 @@ export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent
 
 export function retryTransfer(operation: Operation) {
   if ($agentTransfers.get()[transferKey(operation.source)] === operation && operation.status.kind === 'failed') {
-    void run(operation, operation.status)
+    void run(operation, operation.points.get(operation.agent.id) ? operation.status : undefined)
   }
 }
 

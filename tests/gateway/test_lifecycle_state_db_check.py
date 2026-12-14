@@ -426,7 +426,7 @@ def test_check_incomplete_through_the_real_deadline_path_logs_a_warning(
     import gateway.lifecycle_ledger as ledger
 
     _make_multi_page_state_db(tmp_path, journal_mode="wal")
-    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
 
     with caplog.at_level(logging.DEBUG, logger="gateway.lifecycle_ledger"):
         verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path, deadline_s=0.01)

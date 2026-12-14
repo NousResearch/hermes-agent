@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / "research" / "grounded-citations"
 SCRIPT = SKILL_DIR / "scripts" / "sources.py"
@@ -700,3 +703,17 @@ def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path
     for leak in (str(tmp_path), "secret-dir", "s3cret", "Unrelated", "/home/alice", "/workspace/client",
                  "clients\\acme", "C:/Users/bob"):
         assert leak not in shared, leak
+    assert "and [local path] today.[1]" in shared
+
+
+_PATHS = st.sampled_from(["/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b"])
+_GLUE = st.sampled_from(["", ".", ",", " ", ") ", "/"])
+
+
+@given(st.lists(st.tuples(_PATHS, _GLUE, st.integers(1, 99), st.sampled_from(["", ".", " and"])), min_size=1, max_size=6))
+def test_redaction_never_moves_a_citation(sources_mod, parts) -> None:
+    text = " ".join(f"from {p}{g}[{n}]{tail}" for p, g, n, tail in parts)
+    redacted = sources_mod.provenance.redact_text(text)
+    cite = re.compile(r"\[(\d{1,4})\](?![(:])")
+    assert cite.findall(redacted) == cite.findall(text)
+    assert all(p not in redacted for p, *_ in parts)

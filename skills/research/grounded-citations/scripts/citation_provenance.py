@@ -51,7 +51,9 @@ _TRUNCATION_MARKERS = ("[TRUNCATED]", "[... middle omitted", "stored copy trunca
 _SECRET_QUERY_KEYS = re.compile(
     r"(token|key|sig|signature|auth|session|secret|password|passwd|code|credential)", re.IGNORECASE
 )
-_PATH_TAIL = r"[^\s'\"<>()\]]*"
+_PATH_CHARS = r"[^\s'\"<>()\[\]]"
+# A path never takes a citation marker or the sentence's closing punctuation.
+_PATH_TAIL = r"(?:" + _PATH_CHARS + r"*[^\s'\"<>()\[\].,;:!?])?"
 # Any absolute local path, whatever its root: ``~/x``, ``/any/root/x`` (two or
 # more segments, so ``and/or`` and URL paths, which follow a word character,
 # never match), ``C:\x`` or ``C:/x``, and ``\\server\share``.  A root-relative
@@ -61,7 +63,7 @@ _ABS_PATH_RE = re.compile(
     r"~[/\\]" + _PATH_TAIL
     + r"|/[^\s/'\"<>()\][]+/" + _PATH_TAIL
     + r"|[A-Za-z]:[\\/]" + _PATH_TAIL
-    + r"|\\\\[^\s\\'\"<>()\]]+\\" + _PATH_TAIL
+    + r"|\\\\[^\s\\'\"<>()\[\]]+\\" + _PATH_TAIL
     + r")"
 )
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]}]+")

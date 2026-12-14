@@ -225,5 +225,8 @@ def publish(
     code, errors, _ = verify_text(private, sources)
     if code:
         return errors
-    write_atomic(out, compose_publication(data, draft_text, style, limitations, receipt))
+    shared = compose_publication(data, draft_text, style, limitations, receipt)
+    if CITE_RE.findall(strip_sources_block(shared)) != CITE_RE.findall(strip_sources_block(private)):
+        return ["redaction would change the draft's citations; move the citation away from the local path"]
+    write_atomic(out, shared)
     return []

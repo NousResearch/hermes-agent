@@ -1,0 +1,18 @@
+name: semver-ref
+repo: https://github.com/olric3015/hermes-plugins
+sha: 64556252a867a0dca5fcee1a45f3e3018c68a864
+subdir: semver-ref
+description: "@semver: context references that explain semantic versions and npm ranges for the model, worked out the way npm's semver package (version 7, default options) works them out: @semver:\"^0.2.3\" attaches the range as npm rewrites it (>=0.2.3 <0.3.0-0), the same in words and the lowest version it allows, with notes on caret ranges over 0.x, the -0 in upper bounds and partial hyphen ends; @semver:\"1.4.2 1.9.9-beta.1 2.0.0 ^1.2.0\" says for each version whether the range allows it and why (the comparator that fails, or the pre-release rule that keeps it out) and names the highest match; a list of versions comes back sorted by SemVer precedence with the reason for each step; one version shows its parts and what ^ and ~ on it allow; the TUI and Desktop composer preview a value as you type it. Disclosure — reads only the text of the reference itself, using Python's re; it never looks up a package or a registry; no network, no files read or written, no subprocess, no credentials read; the plugin keeps no copy of what you write, but the @semver: reference and the explanation become part of the message sent to your model provider and saved in the session history; register() only adds the @semver: reference provider."
+maintainer: olric3015
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/olric3015/hermes-plugins/tree/main/semver-ref
+version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/64556252a867a0dca5fcee1a45f3e3018c68a864/docs/semver-ref-card.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

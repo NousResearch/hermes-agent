@@ -1,0 +1,18 @@
+name: paramhub
+repo: https://github.com/itbanque/hermes-paramhub
+sha: 57cb783e0f8568c18aa6e566e70c74411ebb0104
+description: "ParamHub as a model provider: Kimi and GLM models, pay per token. Disclosure — model provider; prompts, conversation history, tool schemas and results, and PARAMHUB_API_KEY go to api.paramhub.com (or PARAMHUB_BASE_URL), plus a GET /v1/models catalog probe with the same key; ParamHub forwards request content to third-party inference providers, mostly in Asia including China and Singapore, and keeps per-request metadata (time, model, tokens, cost, key name, IP) for up to 12 months."
+maintainer: itbanque
+tier: community
+category: models
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/itbanque/hermes-paramhub#readme
+version: "0.1.0"
+title: ParamHub
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - PARAMHUB_API_KEY

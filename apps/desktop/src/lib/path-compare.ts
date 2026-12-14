@@ -18,6 +18,10 @@ export const cleanPath = (path: string): string => path.trim().replace(/\\/g, '/
 export const comparisonPath = (path: string): string =>
   /^[A-Za-z]:(?:\/|$)/.test(path) || path.startsWith('//') ? path.toLowerCase() : path
 
+/** True when `a` and `b` name the same folder. */
+export const isSamePath = (a: string, b: string): boolean =>
+  comparisonPath(cleanPath(a)) === comparisonPath(cleanPath(b))
+
 /** True when `child` IS `parent` or lives underneath it. */
 export const isUnderPath = (parent: string, child: string): boolean => {
   const p = comparisonPath(cleanPath(parent))

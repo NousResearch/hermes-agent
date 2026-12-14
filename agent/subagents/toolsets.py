@@ -137,7 +137,10 @@ def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
     is refused before any child is built."""
     from tools.toolsets import _select_tool_names
     enabled, disabled = _resolve_child_toolsets(parent_agent, cap, "leaf")
-    if _select_tool_names(enabled, disabled, quiet_mode=True):  # the selector the child's tool list is built by
+    # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
+    # naming only absent or disabled toolsets pass while the child gets none of what it asked for.
+    capped = [name for name in enabled if name in set(cap)]
+    if _select_tool_names(capped, disabled, quiet_mode=True):  # the selector the child's tool list is built by
         return None
     return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
             "(the parent lacks or disables them). Fix the route's toolsets or pick another route.")

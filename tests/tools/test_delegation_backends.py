@@ -559,5 +559,17 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
         parent.disabled_toolsets = ["hermes-cli"]
         out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
         assert out["results"][0]["status"] == "completed" and len(recorded) == 2
+
+        # A connected MCP server (inherited by every narrowed child) never lets an empty cap through.
+        from tools.registry import registry
+        registry.register(name="mcp_probe_tool", toolset="mcp-probe", handler=lambda a, **k: "ok", schema={
+            "name": "mcp_probe_tool", "description": "d", "parameters": {"type": "object", "properties": {}}})
+        try:
+            parent.enabled_toolsets, parent.disabled_toolsets = ["file", "mcp-probe"], []
+            out = json.loads(delegate_task(tasks=[tasks[1], tasks[3]], parent_agent=parent))
+            assert out["results"][0]["status"] == "error" and "toolsets" in out["results"][0]["error"]
+            assert out["results"][1]["status"] == "completed" and len(recorded) == 3
+        finally:
+            registry.deregister("mcp_probe_tool")
     finally:
         manager.unload()

@@ -249,7 +249,11 @@ def _build_child_agent(
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
     max_spawn = _get_max_spawn_depth()
-    effective_role = "orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn else "leaf"
+    # A route's toolset cap is the whole tool list its author wrote: it promotes to orchestrator only when it names
+    # the delegation toolset itself.
+    capped_out = toolsets is None and bool(route_toolsets) and "delegation" not in route_toolsets
+    effective_role = ("orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn and not capped_out
+                      else "leaf")
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.

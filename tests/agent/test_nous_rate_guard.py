@@ -226,7 +226,7 @@ class TestIsGenuineNousRateLimit:
             "https://welcome-api.nousresearch.com/v1", monkeypatch
         )
         assert verdict.action == "return"
-        assert "/login" in statuses[0]
+        assert not statuses and "/login" in verdict.result["final_response"]
 
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit
@@ -312,19 +312,19 @@ class TestWelcomeRouteCopy:
 
         expected = anon_auth.free_tier_rate_limit_chat()
         assert verdict.action == "return"
-        assert statuses == [f"⏳ {expected}"]
-        assert expected in verdict.result["final_response"]
+        assert not statuses and not buffered
+        assert verdict.result["final_response"].count(expected) == 1
         # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
         assert "/login" in expected and "hermes model" in expected
         assert "refresh" not in expected and "10 minutes" not in expected
-        assert buffered == [f"⏳ {expected} Trying fallback..."]
         assert verdict.result["free_tier"] == {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
 
     def test_a_spent_trial_keeps_saying_so_with_the_sign_in_card(self, monkeypatch):
         from hermes_cli import anon_auth
 
-        verdict, _, _ = self._drive_guard("https://welcome-api.nousresearch.com/v1", monkeypatch, trial_used=True)
-        assert anon_auth.FREE_TRIAL_USED_COPY in verdict.result["final_response"]
+        verdict, buffered, statuses = self._drive_guard("https://welcome-api.nousresearch.com/v1", monkeypatch, trial_used=True)
+        assert not statuses and not buffered
+        assert verdict.result["final_response"].count(anon_auth.FREE_TRIAL_USED_COPY) == 1
         assert verdict.result["free_tier"] == {"kind": "refused", "message": anon_auth.FREE_TRIAL_USED_COPY}
 
 

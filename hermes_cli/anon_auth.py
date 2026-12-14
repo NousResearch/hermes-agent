@@ -1130,7 +1130,9 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     Never raises: a failed pick or write is logged and reported as ``changed: False`` so the sign-in
     itself still counts.
     """
+    from agent.nous_rate_guard import clear_welcome_exhaustion
     from hermes_cli.config import load_config_readonly
+    clear_welcome_exhaustion()
     try:
         raw = load_config_readonly().get("model")
     except Exception as exc:

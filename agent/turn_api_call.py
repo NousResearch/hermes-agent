@@ -258,7 +258,8 @@ def nous_rate_limit_guard(
             )
             from hermes_cli import anon_auth
             _anonymous = anon_auth.is_anonymous_agent(agent)
-            cooldown = active_nous_cooldown(anonymous=_anonymous)
+            current = getattr(_retry, "welcome_cooldown", None) if _anonymous else None
+            cooldown = current or active_nous_cooldown(anonymous=_anonymous)
             if cooldown is not None:
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
@@ -270,8 +271,8 @@ def nous_rate_limit_guard(
                     _free_tier = {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
-                agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
-                agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
+                    agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
+                    agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
                 if agent._try_activate_fallback():
                     logger.warning("%sNous rate limit recorded (resets in %s) — switched to fallback", agent.log_prefix, reset)
                     active_system_prompt = _arm_fallback_restart(

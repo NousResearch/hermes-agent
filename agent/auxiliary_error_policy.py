@@ -12,6 +12,7 @@ from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
+from hermes_cli.anon_auth import is_anonymous_request, route_is_welcome_host
 
 _R = FailoverReason
 AUTH_ERROR, PAYMENT_ERROR, MODEL_INCOMPATIBLE = "auth error", "payment error", "model incompatible with route"
@@ -52,6 +53,9 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
     if is_cancellation(error):  # a cancelled task: no retry, no other provider
         return ClassifiedError(_R.unknown, provider=slug, retryable=False, message=str(error),
                                error_context={"interrupted": True})
+    # An explicit endpoint + key is labelled "custom" even for the actual welcome route.
+    if slug in {"custom", "auto", "api-key", ""} and route_is_welcome_host(url) and is_anonymous_request("nous", key):
+        slug = "nous"
     return classify_api_error(
         error, provider="" if slug == "auto" else slug, model=model if isinstance(model, str) else "",
         base_url=str(url) if isinstance(url, (str, httpx.URL)) and str(url) else str(base_url or ""),

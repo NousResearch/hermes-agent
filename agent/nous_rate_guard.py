@@ -44,8 +44,7 @@ def _state_path(*, anonymous: bool = False) -> str:
         base = get_hermes_home()
     except ImportError:
         base = os.path.join(os.path.expanduser("~"), ".hermes")
-    # Signing in must not inherit the anonymous allowance's cooldown (or clear it for
-    # another anonymous session). Keep the existing named-account file unchanged.
+    # A named request must never inherit or clear a concurrent anonymous session's cooldown.
     return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
 
 
@@ -133,7 +132,7 @@ def record_nous_rate_limit(
     default_cooldown: float = 300.0,
     anonymous: bool = False,
     free_plan: Optional[dict] = None,
-) -> None:
+) -> NousCooldown:
     """Record that Nous Portal is rate-limited in the shared state file.
 
     Reset time comes from ``error_context["reset_at"]`` (the 429 body's own wait), then headers, then
@@ -146,12 +145,14 @@ def record_nous_rate_limit(
         ctx_reset = error_context.get("reset_at")
         if isinstance(ctx_reset, (int, float)) and ctx_reset > now:
             reset_at = float(ctx_reset)
+    if anonymous and reset_at is None and (wait := parse_retry_after_seconds(lower_headers(headers).get("retry-after"))):
+        reset_at = now + wait
     if reset_at is None and (delay := _parse_reset_seconds(headers)) is not None:
         reset_at = now + delay
     if reset_at is None:
         reset_at = now + default_cooldown
 
-    state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
+    state: dict[str, Any] = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
     refusal = error_context.get("welcome_refusal") if isinstance(error_context, dict) else None
     if anonymous and isinstance(refusal, dict) and refusal.get("reason") == "free_trial_used":
         state["trial_used"] = True
@@ -160,6 +161,16 @@ def record_nous_rate_limit(
         logger.info("Nous rate limit recorded: resets in %.0fs (at %.0f)", reset_at - now, reset_at)
     except Exception as exc:
         logger.debug("Failed to write Nous rate limit state: %s", exc)
+    return NousCooldown(reset_at, state.get("org_id"), state.get("billing_url"), state.get("trial_used") is True)
+
+
+def record_welcome_exhaustion(error: Exception, classified: Any) -> NousCooldown | None:
+    """Only the classifier's anonymous verdict establishes exhaustion, never a model name or a bare 429."""
+    context = getattr(classified, "error_context", None)
+    if not is_long_welcome_rate_limit(context):
+        return None
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    return record_nous_rate_limit(headers=headers, error_context=context, anonymous=True)
 
 
 def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
@@ -190,6 +201,25 @@ def clear_upgraded_free_plan_limit(org_id: str) -> None:
     cooldown = active_nous_cooldown()
     if cooldown and cooldown.org_id == org_id:
         clear_nous_rate_limit()
+
+
+def clear_welcome_after_switch(previous: dict[str, Any], agent: Any) -> None:
+    """A committed selection, not a new agent, refresh or temporary fallback, resets the trial guard."""
+    from hermes_cli.anon_auth import is_anonymous_agent, is_anonymous_request
+
+    if is_anonymous_request(previous["provider"], previous["api_key"]) and (
+        previous["model"] != agent.model or not is_anonymous_agent(agent)
+    ):
+        clear_welcome_exhaustion()
+
+
+def clear_welcome_exhaustion() -> None:
+    if active_nous_cooldown(anonymous=True):
+        # Explicit Nous and auto clients can retain the guest credential after sign-in.
+        from agent.auxiliary_client import evict_welcome_clients
+
+        evict_welcome_clients()
+        clear_nous_rate_limit(anonymous=True)
 
 
 def clear_nous_rate_limit(*, anonymous: bool = False) -> None:

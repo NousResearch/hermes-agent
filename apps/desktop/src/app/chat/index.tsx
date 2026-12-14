@@ -72,7 +72,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { isBareEmptyDraft, useChatLanding, useClassicIntro, useComposerLanding } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -606,43 +606,24 @@ const ChatViewContent = memo(function ChatViewContent({
       })
     : false
 
-  // The compact new-session pop-out skips the wordmark/tagline intro — it's a
-  // scratch window, not the full-height empty state. The Appearance toggle
-  // turns it off everywhere else.
-  const showIntro = shouldShowIntro({
+  // The compact new-session pop-out skips the wordmark/tagline intro (a scratch window, not the
+  // full-height empty state); the Appearance toggle turns it off everywhere else.
+  const draftView = {
     activeSessionId,
     auxiliaryWindow: isAuxiliaryWindow(),
-    enabled: introSplash,
     freshDraftReady,
     messagesEmpty,
     primary: isPrimary,
     routedSessionView: isRoutedSessionView,
     selectedSessionId
-  })
+  }
+  const showIntro = shouldShowIntro({ ...draftView, enabled: introSplash })
 
   // A visitor's message held until sign up takes the new chat's landing (held-exchange.tsx).
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
-  // The same empty primary draft with the Welcome screen setting set aside: example tasks asked for
-  // from the tray still show when the greeting is off.
-  const emptyDraft = shouldShowIntro({
-    activeSessionId,
-    auxiliaryWindow: isAuxiliaryWindow(),
-    enabled: true,
-    freshDraftReady,
-    messagesEmpty,
-    primary: isPrimary,
-    routedSessionView: isRoutedSessionView,
-    selectedSessionId
-  })
-
-  const composerLanding = useComposerLanding(
-    landing.centered,
-    isPrimary,
-    composerScope.target,
-    gatewayOpen,
-    emptyDraft && !introHoldsThread && !setupChat
-  )
+  const bareDraft = isBareEmptyDraft(draftView, introHoldsThread, setupChat)
+  const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen, bareDraft)
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime

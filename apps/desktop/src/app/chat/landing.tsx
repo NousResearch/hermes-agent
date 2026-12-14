@@ -11,6 +11,7 @@ import { $signUpRequired } from '@/store/visitor-access'
 import { isMainWindow } from '@/store/windows'
 
 import type { ComposerTarget } from './composer/focus'
+import { shouldShowIntro } from './intro-visibility'
 
 /** Classic's first-run intro on the main window's primary chat; the redesign's setup guide
  *  replaces it, so none of it holds the thread or marks the guide as arrived there. */
@@ -34,6 +35,16 @@ export function useChatLanding(
   const centered = enabled && showIntro && !onboarding && !setup
 
   return { centered, intro: showIntro && !centered ? { personality, seed } : undefined }
+}
+
+/** A fresh, empty primary draft with the Welcome screen setting set aside, while no first-run intro
+ *  or setup chat holds it: example tasks asked for from the tray still show when the greeting is off. */
+export function isBareEmptyDraft(
+  draft: Omit<Parameters<typeof shouldShowIntro>[0], 'enabled'>,
+  onboarding: boolean,
+  setup: boolean
+): boolean {
+  return shouldShowIntro({ ...draft, enabled: true }) && !onboarding && !setup
 }
 
 interface ComposerLanding {

@@ -29,7 +29,7 @@ def _welcome(leg, on: bool) -> str:
         leg.eval("""[...document.querySelectorAll('body *')]
             .find(e => e.children.length === 0 && e.textContent.trim() === 'Appearance').closest('button').click()""")
         leg.wait_for(f"!!{SWITCH}", 20, "the Welcome screen row")
-    except Exception:
+    except (RuntimeError, TimeoutError):  # no such card or row on this leg's Settings
         leg.eval(f"""(async () => {{ const s = await import('/src/store/intro-splash.ts');
             s.setIntroSplash({str(on).lower()}); return true }})()""")
         return "store"

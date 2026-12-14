@@ -1,6 +1,7 @@
 """Process startup phases; diagnostics remain in the gateway facade."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import os
@@ -569,6 +570,35 @@ def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_p
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
     return cron_thread
+
+
+async def fall_back_to_builtin_cron(runner) -> None:
+    """A gateway that booted an external provider on a one-profile host starts the built-in ticker
+    once the host has a second profile, whether or not it then multiplexes (a standalone sibling, the
+    migration opt-out): from then on no process arms the external registry
+    (``effective_cron_scheduler``), and that provider's ``start()`` already returned, so new and
+    edited jobs had no trigger until a restart. Cancels the triggers it armed before, as boot does on
+    a multi-profile host. One way until restart: deleting the second profile later leaves the
+    built-in ticker running. Runs on every profile rescan; a no-op once on the built-in ticker.
+    Profile listing stats every profile's files, so it runs off the loop (#165417)."""
+    from cron.scheduler_provider import InProcessCronScheduler, disarm_external_schedules, effective_cron_scheduler
+    from gateway.run import _cron_tick_profile_homes
+    current = getattr(runner, "_cron_provider", None)
+    if current is None or isinstance(current, InProcessCronScheduler) or getattr(runner, "_cron_thread", None) is None:
+        return  # no external provider, or a sessions-only gateway that never ticks
+    homes = await asyncio.to_thread(_cron_tick_profile_homes, runner.config)
+    provider = await asyncio.to_thread(effective_cron_scheduler, current, ticked=homes)
+    if provider is current or runner._cron_provider is not current:
+        return  # still one profile, or another rescan swapped it while this one listed profiles
+    if not runner._running or getattr(runner, "_draining", False):
+        return  # never start a ticker under shutdown
+    ticker = _start_cron_ticker(runner, provider, runner._cron_ticker_stop, homes)
+    # Published together once the ticker runs: a failed start keeps the external provider, so the
+    # next rescan retries instead of seeing a built-in provider with no ticker behind it.
+    runner._cron_provider, runner._cron_thread = provider, ticker
+    logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker", current.name)
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(disarm_external_schedules, name="cron-disarm-external", args=(current, homes)).start()
 
 
 async def _start_gateway_shutdown_tail(

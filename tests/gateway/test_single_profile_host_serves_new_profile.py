@@ -92,6 +92,76 @@ def _mkprofile(home, name):
     return d
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", ["served", "standalone", "first-start-fails"])
+async def test_external_cron_gateway_starts_the_builtin_ticker_once_a_second_profile_exists(
+        standalone_host, monkeypatch, sibling):
+    """Once a second profile exists no process arms the external provider any more, a standalone
+    sibling included. A gateway that booted on it ran no ticker, so new and edited jobs had no trigger
+    until a restart; the creator's rescan now starts the built-in ticker in place, whether or not the
+    gateway then multiplexes, and cancels the triggers armed before. A ticker that fails to start
+    leaves the external provider in place, so the next rescan retries."""
+    import gateway.run_bootstrap as bootstrap
+    from cron import jobs
+    from cron.scheduler_provider import CronScheduler, InProcessCronScheduler
+
+    runner, home, restarts = standalone_host
+
+    class _External(CronScheduler):
+        @property
+        def name(self):
+            return "chronos"
+
+        def __init__(self):
+            self.unregistered = []
+
+        def start(self, stop_event, **kw):
+            pass  # arms its triggers and returns: no ticker thread stays alive
+
+        def unregister_job(self, job_id):
+            self.unregistered.append(job_id)
+
+    external = _External()
+    job_id = jobs.create_job(prompt="p", schedule="every 1h")["id"]
+    returned = threading.Thread(target=lambda: None)
+    returned.start()
+    returned.join()
+    runner._cron_provider, runner._cron_thread, runner._cron_ticker_stop = external, returned, threading.Event()
+    started = []
+
+    def _start(_runner, provider, stop, homes):
+        if sibling == "first-start-fails" and not started:
+            started.append(None)
+            raise RuntimeError("can't start new thread")
+        started.append((provider, stop, homes))
+        return "ticker"
+
+    monkeypatch.setattr(bootstrap, "_start_cron_ticker", _start)
+
+    await runner.reconcile_served_profiles(reason="control-socket")
+    assert runner._cron_provider is external and started == []  # one profile: Chronos stays
+
+    worker = _mkprofile(home, "worker")
+    if sibling == "standalone":
+        (worker / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    await runner.reconcile_served_profiles(reason="control-socket")
+    if sibling == "first-start-fails":
+        assert runner._cron_provider is external and runner._cron_thread is returned
+        await runner.reconcile_served_profiles(reason="control-socket")
+        started.pop(0)
+    for thread in threading.enumerate():
+        if thread.name == "cron-disarm-external":
+            thread.join(5)
+
+    assert runner._multiplex_on() is (sibling != "standalone")
+    assert isinstance(runner._cron_provider, InProcessCronScheduler)
+    assert runner._cron_thread == "ticker"
+    [(provider, stop, _homes)] = started
+    assert provider is runner._cron_provider and stop is runner._cron_ticker_stop
+    assert external.unregistered == [job_id]
+    assert restarts == []
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
 async def test_profile_created_after_a_single_profile_boot_is_served_without_a_restart(standalone_host):

@@ -113,19 +113,37 @@ describe('Transfer to Hermes Cloud', () => {
     expect(discoverCloudAgents).not.toHaveBeenCalled()
   })
 
+  it('keeps a completed list on confirmation Cancel without rediscovering offline', async () => {
+    vi.mocked(discoverCloudAgents).mockResolvedValueOnce(team).mockRejectedValueOnce(new Error('offline'))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    })
+    expect(discoverCloudAgents).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: /Agent One/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
   it.each(['confirmation', 'transfer'])(
     'ignores late discovery after canceling %s and picking another agent',
     async stage => {
       const late = Promise.withResolvers<DesktopCloudDiscoverResult>()
-      vi.mocked(discoverCloudAgents).mockResolvedValueOnce(team).mockReturnValueOnce(late.promise)
-      renderPage()
+      const discovery = vi.mocked(discoverCloudAgents).mockResolvedValueOnce(team)
       if (stage === 'confirmation') {
-        fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
-      } else {
-        mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
-        await startTransfer()
+        discovery.mockReturnValueOnce(new Promise(() => undefined))
+      }
+      discovery.mockReturnValueOnce(late.promise)
+      mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
+      renderPage()
+      await startTransfer()
+      if (stage === 'confirmation') {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        await waitFor(() => expect(discovery).toHaveBeenCalledTimes(2))
+        fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
       }
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(discovery).toHaveBeenCalledTimes(stage === 'confirmation' ? 3 : 2))
       fireEvent.click(await screen.findByRole('button', { name: /Agent Two/ }))
       await act(async () => {
         late.reject(new Error('stale discovery'))

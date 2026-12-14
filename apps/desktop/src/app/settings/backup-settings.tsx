@@ -47,8 +47,8 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
 type Selection =
   | { kind: 'signin' }
-  | { kind: 'agents'; org?: string }
-  | { kind: 'confirm'; agent: DesktopCloudAgent }
+  | { kind: 'agents'; org?: string; reuse?: boolean }
+  | { kind: 'confirm'; agent: DesktopCloudAgent; interrupted: boolean }
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void }
 
@@ -144,10 +144,11 @@ function useCloudAgents(
   const [org, setOrg] = useState<string | undefined>()
   const [orgs, setOrgs] = useState<DesktopCloudOrg[] | null>(null)
 
-  const generation = useRef(0)
+  const generation = useRef<symbol | null>(null)
   const discover = useCallback(
     async (orgId?: string) => {
-      const token = ++generation.current
+      const token = Symbol()
+      generation.current = token
       try {
         const status = await cloudStatus()
         if (token !== generation.current) {
@@ -175,24 +176,28 @@ function useCloudAgents(
         if (token === generation.current) {
           onError(transferErrorMessage(error), () => void discover(orgId))
         }
+      } finally {
+        if (token === generation.current) {
+          generation.current = null
+        }
       }
     },
     [onError, onSignedOut]
   )
 
   const invalidate = useCallback(() => {
-    generation.current++
+    generation.current = null
   }, [])
 
   useEffect(() => {
-    if (selection?.kind === 'agents') {
+    if (selection?.kind === 'agents' && !selection.reuse) {
       void discover(selection.org)
     }
 
     return invalidate
   }, [discover, invalidate, selection])
 
-  return { agents, discover, org, orgs }
+  return { agents, discover, isRefreshing: () => generation.current !== null, org, orgs }
 }
 
 interface TransferCardProps {
@@ -286,7 +291,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           copy={copy}
           hint={hint}
           onOpenPortal={openPortal}
-          onPick={agent => setSelection({ agent, kind: 'confirm' })}
+          onPick={agent => setSelection({ agent, interrupted: cloud.isRefreshing(), kind: 'confirm' })}
         />
       ),
     confirm: () =>
@@ -294,7 +299,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={backToAgents}
+          onCancel={phase.interrupted ? backToAgents : () => setSelection({ kind: 'agents', reuse: true })}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),

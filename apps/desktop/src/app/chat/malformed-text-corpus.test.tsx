@@ -18,6 +18,11 @@ import {
 } from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { createClientSessionState, toRuntimeMessage } from '@/lib/chat-runtime'
+import {
+  persistInFlightTurnState,
+  readInFlightTurnJournal,
+  resetInFlightTurnJournalStateForTests
+} from '@/lib/inflight-turn-journal'
 import { clearSpokenRepliesForTests } from '@/lib/spoken-reply'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
@@ -35,6 +40,7 @@ afterEach(() => {
   $autoSpeakReplies.set(false)
   clearSpokenRepliesForTests()
   clearOwnedSpeechTurnsForTests()
+  resetInFlightTurnJournalStateForTests()
 })
 
 // `text` is typed string. These are the shapes a stale or corrupt payload can put there instead:
@@ -59,6 +65,29 @@ const proseOf = (messages: readonly ChatMessage[]): unknown[] =>
   )
 
 const allText = (messages: readonly ChatMessage[]) => proseOf(messages).every(text => typeof text === 'string')
+
+/** Journal a running turn the way a commit past the write throttle does: inside the commit itself,
+ *  before the new state is published. A throw here is a throw out of the session-state write. */
+function journalRunningTurn(...messages: ChatMessage[]) {
+  const state = {
+    awaitingResponse: false,
+    busy: true,
+    messages,
+    storedSessionId: 'stored-1',
+    streamId: 'live',
+    turnStartedAt: 1
+  }
+
+  const clock = vi.spyOn(performance, 'now')
+
+  clock.mockReturnValue(0)
+  persistInFlightTurnState(state)
+  clock.mockReturnValue(60_000)
+  persistInFlightTurnState(state)
+  clock.mockRestore()
+}
+
+const journaled = () => readInFlightTurnJournal('stored-1')?.messages ?? []
 
 describe('malformed text is made text once, where it enters the chat', () => {
   it.each(SHAPES)('a stored reply whose reasoning is %s hydrates to text', (_name, shape) => {
@@ -164,6 +193,33 @@ describe('malformed text is made text once, where it enters the chat', () => {
     // The text parts only, each as text: never the reasoning, `[object Object]` or a comma-joined list.
     expect(partsText(reply.parts)).toBe(`said${shown}`)
     expect(lastTextPartText(reply)).toBe(shown.trim() || 'said')
+  })
+
+  it.each(SHAPES)('a running turn holding %s beside a valid reply is journaled as text', (_name, shape) => {
+    const ask = row('u', 'user', part('text', 'ask'))
+    const live = row('live', 'assistant', part('reasoning', shape), part('text', shape), part('text', 'valid reply'))
+
+    expect(() => journalRunningTurn(ask, live)).not.toThrow()
+
+    expect(journaled().map(message => message.id)).toEqual(['u', 'live'])
+    expect(proseOf(journaled())).toEqual(['ask', textFromUnknown(shape), textFromUnknown(shape), 'valid reply'])
+  })
+
+  it.each(SHAPES)('a turn the journal cannot take (%s) leaves the last good snapshot', (_name, shape) => {
+    const progress = row('live', 'assistant', part('text', 'first progress'))
+
+    journalRunningTurn(row('u', 'user', part('text', 'ask')), progress)
+
+    // The prompt's text is the key recovery joins on: one that is not text is no key, so nothing is written.
+    expect(() => journalRunningTurn(row('u', 'user', part('text', shape)), progress)).not.toThrow()
+    expect(proseOf(journaled())).toEqual(['ask', 'first progress'])
+
+    // A part the journal cannot read at all (here a tool call with no name beside the bad text).
+    const nameless = { args: {}, type: 'tool-call' } as unknown as ChatMessagePart
+    const broken = row('live', 'assistant', nameless, part('text', shape), part('text', 'later progress'))
+
+    expect(() => journalRunningTurn(row('u', 'user', part('text', 'ask')), broken)).not.toThrow()
+    expect(proseOf(journaled())).toEqual(['ask', 'first progress'])
   })
 
   it('well-formed parts keep their array, and a healthy part beside a malformed one keeps its object', () => {

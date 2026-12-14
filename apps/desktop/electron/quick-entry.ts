@@ -43,6 +43,39 @@ export interface QuickEntrySubmitRelay {
   reconcilableCount: () => number
 }
 
+export interface QuickEntryWindowImage {
+  label: string
+  path: string
+}
+
+/**
+ * Validate a quick-window submit into what the primary renderer receives. A
+ * window capture is resolved through `claimImage` (owner-bound, single-use),
+ * so only the image this Quick Entry captured and showed can travel, and only
+ * to the chat in front.
+ */
+export function parseQuickEntrySubmit(
+  payload: unknown,
+  claimImage: (attachmentId: unknown) => null | QuickEntryWindowImage
+): { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult } {
+  const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  const raw = typeof payload === 'string' ? payload : record.text
+  const text = typeof raw === 'string' ? raw.trim() : ''
+
+  if (!text) {
+    return { refusal: { code: 'empty', message: 'Enter a prompt before submitting.', ok: false, retryable: false } }
+  }
+
+  const target = typeof record.target === 'string' && record.target ? record.target : 'current'
+  const image = record.windowAttachment ? claimImage(record.windowAttachment) : null
+
+  if (record.windowAttachment && (!image || target !== 'current')) {
+    return { refusal: { code: 'window-expired', message: 'Attach the window again.', ok: false, retryable: false } }
+  }
+
+  return { image, target, text }
+}
+
 export function createQuickEntrySubmitRelay(options: {
   onLateResult?: (correlationId: string, result: QuickEntrySubmitRelayResult) => void
   onSuccess: () => void

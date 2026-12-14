@@ -13,13 +13,10 @@ import { enumerateWindowsFrontToBack } from './window-below'
 const hasScreenPermission = () =>
   process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('screen') === 'granted'
 
-export function installQuickEntryWindowPicker({
-  isQuickEntrySender,
-  writeImage
-}: {
-  isQuickEntrySender(sender: WebContents): boolean
-  writeImage(png: Buffer): Promise<string>
-}) {
+export function installQuickEntryWindowPicker(
+  isQuickEntrySender: (sender: WebContents) => boolean,
+  writeImage: (png: Buffer) => Promise<string>
+) {
   const picker = createQuickEntryWindowPicker({
     capture: createScreenshotCapture({ getSources: options => desktopCapturer.getSources(options), hasScreenPermission }),
     enumerate: () => enumerateWindowsFrontToBack(process.pid, hasScreenPermission()),

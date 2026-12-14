@@ -367,9 +367,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       }
 
       return {
-        send: state.window
-          ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
-          : { target: state.target, text },
+        send: submitPayload(state, text),
         // Wait for main's result before clearing or hiding the capture window (#85590).
         state: {
           ...state,
@@ -473,7 +471,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
             pendingSubmitId: null,
             submitting: false,
             visible: true,
-            window: event.dropWindow ? null : state.window
+            window: windowAfterError(state, event)
           }
         }
       }
@@ -502,22 +500,30 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       }
     }
 
-    case 'target': {
-      // A window capture goes to the chat in front; the picker is pinned there.
-      return { send: null, state: state.window ? state : { ...state, target: event.target } }
-    }
-
-    case 'window': {
-      return {
-        send: null,
-        state: { ...state, target: event.window ? QUICK_TARGET_CURRENT : state.target, window: event.window }
-      }
-    }
-
     default: {
-      return { send: null, state }
+      return { send: null, state: pickReducer(state, event) }
     }
   }
+}
+
+// A window capture goes to the chat in front, so the target is pinned there
+// while one is attached, and the capture rides the next submit only.
+function pickReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState {
+  if (event.type === 'window') {
+    return { ...state, target: event.window ? QUICK_TARGET_CURRENT : state.target, window: event.window }
+  }
+
+  return event.type === 'target' && !state.window ? { ...state, target: event.target } : state
+}
+
+function submitPayload(state: QuickComposerState, text: string): QuickEntrySubmitPayload {
+  return state.window
+    ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
+    : { target: state.target, text }
+}
+
+function windowAfterError(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState['window'] {
+  return event.type === 'submit-error' && event.dropWindow ? null : state.window
 }
 
 // ── Primary-renderer bridge ────────────────────────────────────────────────

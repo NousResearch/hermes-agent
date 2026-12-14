@@ -512,6 +512,7 @@ import {
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
+  parseQuickEntrySubmit,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
@@ -15894,10 +15895,8 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   return applyQuickEntrySettings(next)
 })
 
-// Quick window → main → PRIMARY renderer. We never submit here: the renderer
-// owns the one prompt-submit path, and forwarding keeps it that way. The
-// payload is `{ target, text }` — target routing (current chat / a picked
-// session / new) is the renderer's job too.
+// Quick window → main → PRIMARY renderer, which owns the one prompt-submit path
+// and target routing; main only validates (parseQuickEntrySubmit) and forwards.
 const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
   // A late ack for a timed-out submit proves the outcome. Forward it to the
   // capture window so it can reconcile the unknown state instead of the user
@@ -15928,36 +15927,22 @@ ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
     return { code: 'forbidden', message: 'Quick Entry sender is not authorized.', ok: false, retryable: false }
   }
 
-  const text =
-    typeof payload === 'string' ? payload.trim() : typeof payload?.text === 'string' ? payload.text.trim() : ''
-
-  if (!text) {
-    return { code: 'empty', message: 'Enter a prompt before submitting.', ok: false, retryable: false }
-  }
-
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { code: 'no-primary', message: 'The primary Hermes window is unavailable.', ok: false, retryable: true }
   }
 
-  const target =
-    typeof payload === 'object' && typeof payload?.target === 'string' && payload.target ? payload.target : 'current'
+  const request = parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id))
 
-  // Only the window image this Quick Entry captured and showed can travel.
-  const image = payload?.windowAttachment ? quickEntryWindowPicker.claim(event.sender.id, payload.windowAttachment) : null
-
-  if (payload?.windowAttachment && (!image || target !== 'current')) {
-    return { code: 'window-expired', message: 'Attach the window again.', ok: false, retryable: false }
+  if ('refusal' in request) {
+    return request.refusal
   }
 
   return quickEntrySubmitRelay.begin(correlationId => {
-    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, image, target, text })
+    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, ...request })
   })
 })
 
-const quickEntryWindowPicker = installQuickEntryWindowPicker({
-  isQuickEntrySender: sender => sender === quickEntryWindow?.webContents,
-  writeImage: png => writeComposerImage(png, '.png')
-})
+const windowPicker = installQuickEntryWindowPicker(sender => sender === quickEntryWindow?.webContents, writeComposerImage)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).

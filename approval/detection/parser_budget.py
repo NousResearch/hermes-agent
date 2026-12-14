@@ -58,13 +58,16 @@ class _Budget:
 
 
 @contextlib.contextmanager
-def parser_budget(command: str, *, reuse_walks: bool = False):
+def parser_budget(command: str):
     """Bound the scanner work of one detection call on *command*; a nested call shares the outer budget."""
     if _active.get() is not None:
         yield
         return
     budget = _Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command))
-    if reuse_walks:
+    # Give the independent hardline, sudo and content scans the same accounting.
+    # A command the hardline scan read fully must not lose later content findings
+    # just because a second scan pays for the same shell walks repeatedly.
+    if len(command) >= _MIN_WALK_CHARS:
         budget.walks = {}
     token = _active.set(budget)
     try:
@@ -84,15 +87,16 @@ def charge(units: int) -> None:
         budget.spend(units)
 
 
-# Retain a bounded set of exact, long inputs for one sudo scan only (#169499).
+# Retain a bounded set of exact, long inputs for one detection call only (#169499).
 # The ordinary parser budget still pays for each miss and for replayed items.
+_MIN_WALK_CHARS = 8192
 _MAX_WALKS = 64
 _MAX_ITEMS = 256
 
 
 def _walk_cache(command: str):
     current = active()
-    return current.walks if current is not None and len(command) >= 8192 else None
+    return current.walks if current is not None and len(command) >= _MIN_WALK_CHARS else None
 
 
 def reuse_value(fn, command: str, *args):

@@ -20,7 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
-import { CitationLink } from '@/components/assistant-ui/citation-link'
+import { CitationSourcesContext, ResolvedCitation } from '@/components/assistant-ui/citation-link'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -36,7 +36,7 @@ import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
-import { citationFromMarkdownHref } from '@/lib/citation-sources'
+import { citationIdFromMarkdownHref, collectCitationSources } from '@/lib/citation-sources'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
@@ -243,10 +243,10 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
 }
 
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
-  const citation = citationFromMarkdownHref(href)
+  const citationId = citationIdFromMarkdownHref(href)
 
-  if (citation) {
-    return <CitationLink source={citation} />
+  if (citationId) {
+    return <ResolvedCitation id={citationId}>{children}</ResolvedCitation>
   }
 
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
@@ -721,6 +721,7 @@ function MarkdownTextSurface({
   )
 
   const isStreaming = status.type === 'running'
+  const citationSources = useMemo(() => collectCitationSources(text), [text])
 
   const components = useMemo(
     () =>
@@ -853,6 +854,7 @@ function MarkdownTextSurface({
       label="markdown-render"
     >
       <MarkdownStreamingContext value={isStreaming}>
+        <CitationSourcesContext value={citationSources}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
             components={components}
@@ -874,6 +876,7 @@ function MarkdownTextSurface({
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
+        </CitationSourcesContext>
       </MarkdownStreamingContext>
     </ErrorBoundary>
   )

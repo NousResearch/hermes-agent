@@ -86,11 +86,17 @@ function sourceFromEntry(id: string, rawUrl: string, rest: string): CitationSour
   return { host: url.hostname.replace(/^www\./, ''), id, title: title || undefined, url: url.href }
 }
 
+// Where the Sources prose ends: the next ATX heading (`## Appendix`).
+const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
+// Four columns of indent after a blank line open an indented code block.
+const INDENTED_CODE_RE = /^(?: {4}|\t)/
+
 /**
- * Every id the LAST `Sources` section lists (fenced code excluded), mapped to
- * the source it may link to. An id whose entry carries an unsafe address is
- * still listed (its marker stays visible) but maps to `null`, so it never
- * becomes a link.
+ * Every id the LAST `Sources` header lists (fenced code excluded), mapped to
+ * the source it may link to. Only entries in the Sources prose itself link:
+ * an entry under a later heading or inside an indented code block still
+ * counts as listed (its marker stays visible as text) but maps to `null`,
+ * as does an entry whose address is unsafe.
  */
 export function collectCitationSources(text: string): Map<string, CitationSource | null> {
   const sources = new Map<string, CitationSource | null>()
@@ -102,14 +108,19 @@ export function collectCitationSources(text: string): Map<string, CitationSource
   }
 
   let inFence = false
+  let inIndentedCode = false
+  let inSection = true
+  let previousBlank = false
   let current: CitationSource[] = []
 
   for (let index = headerIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]
+    const blank = !line.trim()
 
     if (FENCE_TOGGLE_RE.test(line)) {
       inFence = !inFence
       current = []
+      previousBlank = false
 
       continue
     }
@@ -118,16 +129,31 @@ export function collectCitationSources(text: string): Map<string, CitationSource
       continue
     }
 
+    if (SECTION_END_RE.test(line)) {
+      inSection = false
+    }
+
+    // An indented code block runs from an indented line after a blank one
+    // until the first non-blank line that is not indented.
+    if (!blank) {
+      inIndentedCode = INDENTED_CODE_RE.test(line) && (inIndentedCode || previousBlank)
+    }
+
+    previousBlank = blank
+
     const entry = line.match(SOURCE_LIST_ENTRY_RE)
 
     if (entry) {
       current = []
+      const linkable = inSection && !inIndentedCode
 
       for (const rawId of entry[1].split(',')) {
         const id = rawId.trim()
-        const source = sourceFromEntry(id, entry[2], entry[3])
+        const source = linkable ? sourceFromEntry(id, entry[2], entry[3]) : null
 
-        sources.set(id, source)
+        if (!sources.get(id)) {
+          sources.set(id, source)
+        }
 
         if (source) {
           current.push(source)
@@ -137,7 +163,7 @@ export function collectCitationSources(text: string): Map<string, CitationSource
       continue
     }
 
-    const quote = line.match(SOURCE_QUOTE_RE)
+    const quote = !inIndentedCode && line.match(SOURCE_QUOTE_RE)
 
     if (quote && current.length > 0) {
       const excerpt = clip(quote[1], MAX_EXCERPT_CHARS)
@@ -149,7 +175,7 @@ export function collectCitationSources(text: string): Map<string, CitationSource
       continue
     }
 
-    if (line.trim()) {
+    if (!blank) {
       current = []
     }
   }
@@ -157,51 +183,16 @@ export function collectCitationSources(text: string): Map<string, CitationSource
   return sources
 }
 
-// encodeURIComponent leaves `!'()*~` alone; `)` would end the Markdown link
-// and `~` would be escaped by the lone-tilde pass, so encode them too.
-function encodeHrefPart(value: string): string {
-  return encodeURIComponent(value).replace(/[!'()*~]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+/** The hash href of a citation link. It names the id only: the renderer
+ *  resolves it against the same reply's own Sources list, so a link the
+ *  reply spells out by hand can't smuggle in another address or quote. */
+export function citationMarkdownHref(id: string): string {
+  return `${CITATION_HREF_PREFIX}${id}`
 }
 
-/** A hash href carrying the whole source, so the renderer needs no lookup. */
-export function citationMarkdownHref(source: CitationSource): string {
-  const payload = JSON.stringify({ e: source.excerpt, t: source.title, u: source.url })
-
-  return `${CITATION_HREF_PREFIX}${encodeHrefPart(source.id)}/${encodeHrefPart(payload)}`
-}
-
-/** Inverse of `citationMarkdownHref`; re-validates the address. */
-export function citationFromMarkdownHref(href?: string): CitationSource | null {
-  if (!href?.startsWith(CITATION_HREF_PREFIX)) {
-    return null
-  }
-
-  const rest = href.slice(CITATION_HREF_PREFIX.length)
-  const slash = rest.indexOf('/')
-
-  if (slash <= 0) {
-    return null
-  }
-
-  try {
-    const id = decodeURIComponent(rest.slice(0, slash))
-    const payload = JSON.parse(decodeURIComponent(rest.slice(slash + 1))) as { e?: unknown; t?: unknown; u?: unknown }
-    const url = typeof payload.u === 'string' ? safeCitationUrl(payload.u) : null
-
-    if (!/^\d+$/.test(id) || !url) {
-      return null
-    }
-
-    return {
-      excerpt: typeof payload.e === 'string' && payload.e ? clip(payload.e, MAX_EXCERPT_CHARS) : undefined,
-      host: url.hostname.replace(/^www\./, ''),
-      id,
-      title: typeof payload.t === 'string' && payload.t ? clip(payload.t, MAX_TITLE_CHARS) : undefined,
-      url: url.href
-    }
-  } catch {
-    return null
-  }
+/** The id a citation href names, or `null` when `href` is not one. */
+export function citationIdFromMarkdownHref(href?: string): null | string {
+  return href?.match(/^#cite\/(\d+)$/)?.[1] ?? null
 }
 
 /** Markdown for one validated marker: each listed id with a safe address
@@ -211,7 +202,7 @@ export function citationMarkerMarkdown(ids: string[], sources: Map<string, Citat
     .map(id => {
       const source = sources.get(id)
 
-      return source ? `[\\[${id}\\]](${citationMarkdownHref(source)})` : `[${id}]`
+      return source ? `[\\[${id}\\]](${citationMarkdownHref(id)})` : `[${id}]`
     })
     .join('')
 }

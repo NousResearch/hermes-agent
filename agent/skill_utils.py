@@ -1,5 +1,6 @@
 """Lightweight skill metadata utilities shared by prompt_builder and skills_tool.
-Import-light by design: no tool registry, CLI config, or provider resolution."""
+Import-light by design: no tool registry or provider resolution at import time; the config
+readers import hermes_cli's config modules on first use."""
 
 import ast
 import hashlib
@@ -7,7 +8,6 @@ import logging
 import os
 import re
 import sys
-import threading
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -196,22 +196,6 @@ def skill_matches_apps(frontmatter: dict[str, Any]) -> bool:
     return True
 
 
-_RAW_CONFIG_CACHE: dict[tuple[str, int, int, int, int], dict[str, Any]] = {}
-# A multiplexed watcher rotates through up to ~32 published profile/project scopes plus
-# the ambient one (#141610), so a miss must not drop the whole cache — only a stale
-# signature entry. The bound retires entries a config's own edits leave behind.
-_RAW_CONFIG_CACHE_MAX = 128
-# Guards every cache read/publish/evict: concurrent tool threads share it, and an unlocked
-# ``pop(next(iter(...)))`` races another thread's insert (RuntimeError) or pop (KeyError).
-_RAW_CONFIG_CACHE_LOCK = threading.Lock()
-
-
-def _raw_config_cache_clear() -> None:
-    """Test hook — drop the shared raw config cache."""
-    with _RAW_CONFIG_CACHE_LOCK:
-        _RAW_CONFIG_CACHE.clear()
-
-
 def _config_cache_key(config_path: Path) -> Optional[tuple[Any, ...]]:
     """``(path, *backend cache version)`` identity of config.yaml, or None when unreadable/absent."""
     from hermes_cli.config_backend import config_cache_version_or_none
@@ -219,40 +203,18 @@ def _config_cache_key(config_path: Path) -> Optional[tuple[Any, ...]]:
     return None if version is None else (str(config_path), *version)
 
 
-def _load_raw_config() -> dict[str, Any]:
-    """Read config.yaml with a version-keyed cache (no hermes_cli.config import)."""
-    from agent.safe_worker_policy import worker_config_snapshot
-    from hermes_cli.config_backend import config_exists, read_config_doc
-
-    snapshot = worker_config_snapshot()
-    if snapshot is not None:
-        return snapshot
-    config_path = get_config_path()
-    if not config_exists(config_path):
-        return {}
-    cache_key = _config_cache_key(config_path)
-    with _RAW_CONFIG_CACHE_LOCK:
-        cached = _RAW_CONFIG_CACHE.get(cache_key) if cache_key is not None else None
-    if cached is not None:
-        return cached
-    try:
-        parsed = read_config_doc(config_path)
-    except Exception as e:
-        logger.debug("Could not read skill config %s: %s", config_path, e)
-        return {}
-    if not isinstance(parsed, dict):
-        return {}
-    if cache_key is not None:
-        with _RAW_CONFIG_CACHE_LOCK:
-            _RAW_CONFIG_CACHE[cache_key] = parsed
-            while len(_RAW_CONFIG_CACHE) > _RAW_CONFIG_CACHE_MAX:
-                _RAW_CONFIG_CACHE.pop(next(iter(_RAW_CONFIG_CACHE)))
-    return parsed
+def _load_skill_config() -> dict[str, Any]:
+    """The active profile's config.yaml as written, from the shared raw-read cache. While the file
+    is unparsable it is the last good parse, so ``skills.disabled`` and the trust lists stay in
+    force (#148812). Raw on purpose: skill paths expand ``~``/``${HOME}`` against the tool HOME
+    (#12260), which the expanding loaders would already have resolved. Never mutate the result."""
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+    return load_user_config_raw_last_good()
 
 
 def _skills_cfg() -> Optional[dict[str, Any]]:
     """The ``skills:`` mapping from config.yaml, or None when absent/malformed."""
-    skills_cfg = _load_raw_config().get("skills")
+    skills_cfg = _load_skill_config().get("skills")
     return skills_cfg if isinstance(skills_cfg, dict) else None
 
 
@@ -325,7 +287,6 @@ _EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[Path]] = {}
 def _external_dirs_cache_clear() -> None:
     """Test hook — drop the in-process cache."""
     _EXTERNAL_DIRS_CACHE.clear()
-    _raw_config_cache_clear()
 
 
 def _config_str_list(raw) -> list[str]:
@@ -609,7 +570,7 @@ def get_untrusted_project_skills_root() -> Optional[tuple[Path, int]]:
             count += sum(1 for _ in iter_skill_index_files(d, "SKILL.md"))
         except OSError:
             continue
-    return (root, count) if count else None
+    return (root, count) if root is not None and count else None
 
 
 # Scan-time injection defense: trust is a repo-level decision made once, but a
@@ -828,7 +789,7 @@ def _expand_skill_config_path(value: str) -> str:
 def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, Any]:
     """Map logical skill config keys to current values (or declared defaults);
     path-like string values are ``~``/``$HOME``/``${VAR}`` expanded against the tool HOME."""
-    config = _load_raw_config()
+    config = _load_skill_config()
     resolved: dict[str, Any] = {}
     for var in config_vars:
         value = _resolve_dotpath(config, f"{SKILL_CONFIG_PREFIX}.{var['key']}")
@@ -840,12 +801,28 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
     return resolved
 
 
-# Max description chars shown per row of the system-prompt skill index. skill_manage rejects a new or changed
-# description over it and tests/skills/test_authoring_standards.py holds shipped skills to it, so only legacy or
-# hand-edited skills ever reach clip_skill_description().
+# Default max description chars shown per row of the system-prompt skill index, and the authoring
+# standard bundled skills are held to (tests/skills/test_authoring_standards.py). A profile can raise
+# its own index width with skills.index_desc_limit; skill_manage then accepts descriptions up to it.
 SKILL_PROMPT_DESC_LIMIT = 60
+# Frontmatter descriptions are capped at 1024 (tools/skill_manager_tool.py::MAX_DESCRIPTION_LENGTH).
+_SKILL_PROMPT_DESC_LIMIT_MAX = 1024
 _LAST_WHITESPACE_RE = re.compile(r"\s\S*$")
 _CLIP_TRAIL_RE = re.compile(r"[\s.,;:\-\u2013\u2014(/]+$")
+
+
+def get_skill_desc_limit() -> int:
+    """skills.index_desc_limit from the active profile's config.yaml, clamped to 60..1024; 60 when unset
+    or not an integer. Read per call so each served profile gets its own width."""
+    val = _skills_cfg_get("index_desc_limit")
+    if isinstance(val, str):
+        try:  # str.isdigit() accepts "²" and int() refuses >4300 digits: parse, never pre-check
+            val = int(val.strip())
+        except ValueError:
+            return SKILL_PROMPT_DESC_LIMIT
+    if not isinstance(val, int) or isinstance(val, bool):
+        return SKILL_PROMPT_DESC_LIMIT
+    return max(SKILL_PROMPT_DESC_LIMIT, min(val, _SKILL_PROMPT_DESC_LIMIT_MAX))
 
 
 def _normalize_skill_description(frontmatter: dict[str, Any]) -> str:
@@ -854,34 +831,73 @@ def _normalize_skill_description(frontmatter: dict[str, Any]) -> str:
     return str(raw_desc).strip().strip("'\"") if raw_desc else ""
 
 
-def clip_skill_description(desc: str) -> str:
-    """*desc* fitted to SKILL_PROMPT_DESC_LIMIT, cut at a word boundary so the index never shows a half word."""
-    if len(desc) <= SKILL_PROMPT_DESC_LIMIT:
+def clip_skill_description(desc: str, limit: int | None = None) -> str:
+    """*desc* fitted to *limit* (default: get_skill_desc_limit()), cut at a word boundary so the index never shows a half word."""
+    max_len = limit if limit is not None else get_skill_desc_limit()
+    if len(desc) <= max_len:
         return desc
-    head = desc[:SKILL_PROMPT_DESC_LIMIT - 2]  # one char past the budget: whitespace there means the last word is whole
+    head = desc[:max_len - 2]  # one char past the budget: whitespace there means the last word is whole
     boundary = _LAST_WHITESPACE_RE.search(head)  # any whitespace (tab, NBSP, ...) separates words, not just " "
     if not boundary or boundary.start() == 0:  # a single word longer than the budget has no boundary to cut at
-        return desc[:SKILL_PROMPT_DESC_LIMIT - 3] + "..."
+        return desc[:max_len - 3] + "..."
     return _CLIP_TRAIL_RE.sub("", head[:boundary.start()]) + "..."
 
 
-def extract_skill_description(frontmatter: dict[str, Any]) -> str:
+def extract_skill_description(frontmatter: dict[str, Any], limit: int | None = None) -> str:
     """Extract a system-prompt-length description from parsed frontmatter."""
-    return clip_skill_description(_normalize_skill_description(frontmatter))
+    return clip_skill_description(_normalize_skill_description(frontmatter), limit=limit)
 
 
-def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any]) -> bool:
+def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any], limit: int | None = None) -> bool:
     """True when the description will be truncated in the system prompt skill index."""
-    return len(_normalize_skill_description(frontmatter)) > SKILL_PROMPT_DESC_LIMIT
+    max_len = limit if limit is not None else get_skill_desc_limit()
+    return len(_normalize_skill_description(frontmatter)) > max_len
+
+
+def _is_ancestor_or_same(candidate: str, path: str) -> bool:
+    if candidate == path:
+        return True
+    try:
+        return os.path.commonpath((candidate, path)) == candidate
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _is_dir_redirect(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    return is_junction is not None and is_junction(path)
 
 
 def iter_skill_index_files(skills_dir: Path, filename: str):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
-    EXCLUDED_SKILL_DIRS and support dirs of skill roots."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     matches: list[str] = []
+    # Logical dir path -> real ancestor targets collected across symlink jumps along the active
+    # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
+    ancestors: dict[str, tuple[str, ...]] = {}
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+        chain = ancestors.pop(root, ())
         has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+        kept: list[str] = []
+        real_root: Optional[str] = None
+        for d in dirs:
+            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+                continue
+            child = os.path.join(root, d)
+            if _is_dir_redirect(child):
+                if real_root is None:
+                    real_root = os.path.normcase(os.path.realpath(root))
+                real_child = os.path.normcase(os.path.realpath(child))
+                check = chain if real_root in chain else (*chain, real_root)
+                if any(_is_ancestor_or_same(real_child, anc) for anc in check):
+                    continue
+                ancestors[child] = (*check, real_child)
+            elif chain:
+                ancestors[child] = chain
+            kept.append(d)
+        dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

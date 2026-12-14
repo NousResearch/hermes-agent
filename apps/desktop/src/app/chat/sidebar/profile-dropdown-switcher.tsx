@@ -28,6 +28,7 @@ import {
   selectConnection
 } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -83,7 +84,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const roster = useStore($fleetRoster)
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRoute, setPendingRoute] = useState<null | string>(null)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
@@ -98,7 +99,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const createRequest = useStore($profileCreateRequest)
   const lastCreateRef = useRef(createRequest)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (createRequest === lastCreateRef.current) {
       return
@@ -109,11 +110,14 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   }, [createRequest])
 
   const connections = registry?.connections
+  const rowFacts = useMachineRowFactsOf()
 
   const restGroups = useMemo(
     () =>
-      multipleConnections ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster }) : [],
-    [activeConnectionId, connections, multipleConnections, order, roster]
+      multipleConnections
+        ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster, rowFacts })
+        : [],
+    [activeConnectionId, connections, multipleConnections, order, roster, rowFacts]
   )
 
   // Launch actions name the route a pick would dial, as the rail's squares do:
@@ -286,7 +290,6 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
         open={createOpen}
         profiles={profiles}
       />
-      {localDeviceDialog}
     </div>
   )
 }

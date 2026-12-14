@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
@@ -95,6 +96,32 @@ describe('composer undo history', () => {
     // One burst → one entry, back to the state before the burst started.
     expect(history.undo(snap('hel'))?.text).toBe('')
     expect(history.undo(snap(''))).toBeNull()
+  })
+
+  it('takes a lazy snapshot only for the keystroke that opens a burst', () => {
+    let now = 1_000
+    const history = createComposerUndoHistory(200, () => now)
+    const taken: string[] = []
+    const lazy = (text: string) => () => {
+      taken.push(text)
+
+      return snap(text)
+    }
+
+    for (const text of ['', 'h', 'he', 'hel', 'hell']) {
+      history.record(lazy(text), { coalesce: true })
+      now += 50
+    }
+
+    expect(taken).toEqual([''])
+
+    // A discrete edit with unchanged text still reads it, and is still a no-op.
+    history.record(lazy('hello'))
+    history.record(lazy('hello'))
+
+    expect(taken).toEqual(['', 'hello', 'hello'])
+    expect(history.undo(snap('hello!'))?.text).toBe('hello')
+    expect(history.undo(snap('hello'))?.text).toBe('')
   })
 
   it('starts a new entry once the typing pause exceeds the coalesce window', () => {

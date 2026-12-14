@@ -1,0 +1,30 @@
+name: santri-skills
+title: Santri Skills
+repo: https://github.com/Santrionlinecom/santri-skills
+sha: 26a30e52cfc1cc741511be1acd39cd012602de1f
+description: >-
+  Nine agent skills for trustworthy Islamic and Indonesian content: hadith takhrij (collection,
+  number, numbering edition and grading with the grader's name; untraceable narrations dropped),
+  Qur'an ayah verification with a per-codepoint diff, Arabic text QA (display vs search
+  normalisation, RTL and font shaping), Aswaja framing, kitab citation, visual safety (no depiction
+  of prophets or Companions), viral-claim assessment, Indonesian captions and a human review gate
+  before anything religious is published. Portable Agent Plugins v1 package (plugin.json + skills/),
+  no plugin code, no MCP server, no hooks. Skills load as santri-skills:<skill>. Disclosure — two
+  stdlib Python scripts ship inside the skills and run only when the agent calls them through its
+  terminal: verify_arabic.py (with --ayah it fetches that ayah from api.quran.com) and
+  find_uncited.py (local file read). No credentials, telemetry or background processes. Skill text is
+  CC BY 4.0, code MIT.
+maintainer: Santrionlinecom
+tier: community
+category: general
+docs_url: https://github.com/Santrionlinecom/santri-skills#readme
+version: "0.1.0"
+platforms: []
+known_issues:
+  - "The skills reduce errors in religious content; they do not guarantee correctness, and they are not a fatwa engine."
+  - "The Aswaja framing follows mainstream Indonesian pesantren tradition (Asy'ari-Maturidi, Syafi'i first)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

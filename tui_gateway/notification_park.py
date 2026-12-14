@@ -17,7 +17,7 @@ its owner's slots (or the total) full displaces the oldest such notice, same own
 
 A startup replay (``restored``) delegation is not parked: its row's owner process is dead, so the orphan sweep
 re-offers it until its owner is back. A live delegation's parked copy is its only in-memory one, so the park holds
-it in the ledger's held-copy registry (``async_delegation.mark_copy_held``) for as long as it owns it: the orphan
+it in the ledger's held-copy registry (``agent.subagents.background.mark_copy_held``) for as long as it owns it: the orphan
 sweep, which cannot see this list, then neither warns that the copy was lost nor queues a duplicate. The copy is
 marked in ``park`` (inside the routing step, before the poller's ``release`` of its dequeue hold) and unmarked
 exactly once when it leaves: after the claiming poller has routed it (``unhold``), or when the park lets go of it
@@ -63,7 +63,7 @@ def _release(events) -> None:
     is cleared and whose hold ends, so the orphan sweep re-offers the still-pending row; see the module docstring."""
     if not events:
         return
-    from tools.async_delegation import return_completion_offer
+    from agent.subagents.background import return_completion_offer
     for evt in events:
         is_delegation = evt.get("type") == "async_delegation"
         if is_delegation:
@@ -98,7 +98,7 @@ def park(evt: dict) -> bool:
     then disposes of the event exactly as it did before the park existed."""
     if not _parkable(evt):
         return False
-    from tools.async_delegation import completion_copy_id, mark_copy_held
+    from agent.subagents.background import completion_copy_id, mark_copy_held
     now = time.monotonic()
     with _lock:
         expired = _expire_locked(now)
@@ -136,7 +136,7 @@ def claim(owns: Callable[[dict], bool]) -> list:
 def unhold(events) -> None:
     """End the held-copy mark ``park`` took for each of ``events`` (a no-op for anything but a result copy)."""
     if events:
-        from tools.async_delegation import completion_copy_id, unmark_copy_held
+        from agent.subagents.background import completion_copy_id, unmark_copy_held
         for evt in events:
             unmark_copy_held(completion_copy_id(evt))
 

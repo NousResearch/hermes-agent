@@ -94,6 +94,30 @@ describe("fetchJSON", () => {
 
     expect(reloadMocks.clearDashboardTokenReloadAttempt).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the reload latch when the page carries no session token", async () => {
+    // The gateway's own listener withholds the session token from the page: no
+    // token exists, protected /api calls 401, and a reload cannot mint one. A
+    // 2xx (e.g. /api/status) must not re-arm the one-shot reload there, or the
+    // two interleave into an endless reload loop.
+    Object.defineProperty(window, "__HERMES_SESSION_TOKEN__", {
+      configurable: true,
+      value: "",
+      writable: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        json: async () => ({ ok: true }),
+        ok: true,
+        status: 200,
+      })),
+    );
+
+    await expect(fetchJSON("/api/status")).resolves.toEqual({ ok: true });
+
+    expect(reloadMocks.clearDashboardTokenReloadAttempt).not.toHaveBeenCalled();
+  });
 });
 
 describe("api.getModelOptions", () => {
@@ -358,5 +382,46 @@ describe("api.getAuthMe loopback contract", () => {
 
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect((init.headers as Headers).get(SESSION_HEADER)).toBe("loopback-token");
+  });
+});
+
+describe("session token stays on the dashboard origin", () => {
+  const foreign = [
+    "https://evil.example/x.png",
+    "//evil.example/x.png",
+    "http://localhost:1/api/status", // same host, other port: another origin
+  ];
+
+  it.each(foreign)("fetchJSON and authedFetch refuse %s without calling fetch", async (url) => {
+    const fetchMock = jsonFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(authedFetch(url)).rejects.toThrow(/Refusing to send the Hermes session/);
+    await expect(fetchJSON(url)).rejects.toThrow(/Refusing to send the Hermes session/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("relative and same-origin absolute URLs still carry the token", async () => {
+    window.__HERMES_SESSION_TOKEN__ = "live-token";
+    const fetchMock = jsonFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const own = `${window.location.origin}/api/plugins/demo/blob`;
+
+    await authedFetch("/api/plugins/demo/blob", { mode: "cors" });
+    await authedFetch(own);
+    await fetchJSON("/api/plugins/demo/data", { mode: "no-cors" });
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/plugins/demo/blob",
+      own,
+      "/api/plugins/demo/data",
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect((init?.headers as Headers | undefined)?.get(SESSION_HEADER)).toBe("live-token");
+      expect(init?.credentials).toBe("include");
+      // Pinned after the caller's init: the browser then refuses cross-origin
+      // redirects and off-origin <base href> resolution the URL check can't see.
+      expect(init?.mode).toBe("same-origin");
+    }
   });
 });

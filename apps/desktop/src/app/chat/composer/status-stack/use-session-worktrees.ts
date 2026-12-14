@@ -6,16 +6,37 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { refreshPullRequests } from '@/store/pull-requests'
 import { $gatewayState } from '@/store/session'
-import { $sessionStates, requestForOwnedSession } from '@/store/session-states'
-import { sessionBranchLookups, sessionGitOwner, setSessionWorktrees } from '@/store/session-worktrees'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
+import {
+  clearSessionWorktrees,
+  sessionBranchLookups,
+  sessionGitOwner,
+  setSessionWorktrees
+} from '@/store/session-worktrees'
 import { $subagentsBySession } from '@/store/subagents'
 
 const POLL_MS = 10_000
 
-// Shared by every caller of one session (the branches chip, the subagent rows): one request at a time,
-// and a poll within half an interval of the last answer is skipped, so two mounted callers cost one.
+// Shared by every caller of one session on the SAME owner (the branches chip, the subagent rows):
+// one request at a time, and a poll within half an interval of the last answer is skipped, so two
+// mounted callers cost one. Keyed by owner + session so two machines never share a read.
 const inFlight = new Map<string, Promise<SessionWorktreesResult>>()
 const fetchedAt = new Map<string, number>()
+const publishedOwnerBySession = new Map<string, string>()
+
+function sessionOwnerKey(sessionId: null | string | undefined): string {
+  const owner = knownOwnerForSession(sessionId)
+
+  if (!owner) {
+    return ''
+  }
+
+  if (typeof owner === 'string') {
+    return `profile:${owner}`
+  }
+
+  return `${owner.connectionId}\0${owner.profile}\0${owner.targetProfile ?? ''}`
+}
 
 const rejectUnowned = async <T>(): Promise<T> => {
   throw new Error('Session owner unavailable')
@@ -29,6 +50,7 @@ const rejectUnowned = async <T>(): Promise<T> => {
 export function useSessionWorktrees(sessionId: null | string | undefined) {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
+  const ownerKey = useStoreSelector($sessionTiles, () => sessionOwnerKey(sessionId))
   const busy = useStoreSelector($sessionStates, map => Boolean(sessionId && map[sessionId]?.busy))
   const hasLiveSubagents = useStoreSelector($subagentsBySession, map =>
     Boolean(sessionId && map[sessionId]?.some(item => item.status === 'running' || item.status === 'queued'))
@@ -43,7 +65,9 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       }
 
       const state = stateRef.current
-      const recent = Date.now() - (fetchedAt.get(sessionId) ?? 0) < POLL_MS / 2
+      const dispatchOwnerKey = sessionOwnerKey(sessionId)
+      const cacheKey = `${dispatchOwnerKey}\0${sessionId}`
+      const recent = Date.now() - (fetchedAt.get(cacheKey) ?? 0) < POLL_MS / 2
 
       if (state.failures >= 3 || (recent && !force)) {
         return
@@ -58,8 +82,9 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       }
 
       const gen = state.gen
+      const gitOwner = sessionGitOwner(sessionId)
       state.pending = true
-      const existing = inFlight.get(sessionId)
+      const existing = inFlight.get(cacheKey)
       const promise =
         existing ??
         requestForOwnedSession<SessionWorktreesResult>(sessionId, rejectUnowned, 'session.worktrees', {
@@ -67,18 +92,19 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
         })
 
       if (!existing) {
-        inFlight.set(sessionId, promise)
+        inFlight.set(cacheKey, promise)
       }
 
       try {
         const result = await promise
 
-        if (state.gen === gen) {
+        if (state.gen === gen && sessionOwnerKey(sessionId) === dispatchOwnerKey) {
           if (Array.isArray(result.worktrees)) {
             setSessionWorktrees(sessionId, result.worktrees)
+            publishedOwnerBySession.set(sessionId, dispatchOwnerKey)
             // Their PRs are asked on the machine that answered, not the window's.
-            void refreshPullRequests(sessionBranchLookups(result.worktrees), false, sessionGitOwner(sessionId))
-            fetchedAt.set(sessionId, Date.now())
+            void refreshPullRequests(sessionBranchLookups(result.worktrees), false, gitOwner)
+            fetchedAt.set(cacheKey, Date.now())
           }
 
           state.failures = 0
@@ -88,8 +114,8 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
           state.failures++
         }
       } finally {
-        if (!existing && inFlight.get(sessionId) === promise) {
-          inFlight.delete(sessionId)
+        if (!existing && inFlight.get(cacheKey) === promise) {
+          inFlight.delete(cacheKey)
         }
 
         if (state.gen === gen) {
@@ -112,6 +138,15 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
     state.pending = false
     state.queued = false
 
+    if (sessionId) {
+      const prevOwner = publishedOwnerBySession.get(sessionId)
+
+      if (prevOwner !== undefined && prevOwner !== ownerKey) {
+        publishedOwnerBySession.delete(sessionId)
+        clearSessionWorktrees(sessionId)
+      }
+    }
+
     if (!sessionId || !paneVisible) {
       return
     }
@@ -130,7 +165,7 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       state.queued = false
       window.removeEventListener('focus', retry)
     }
-  }, [sessionId, gatewayState, paneVisible, refresh])
+  }, [sessionId, ownerKey, gatewayState, paneVisible, refresh])
 
   useEffect(() => {
     if (!sessionId || !paneVisible || !active) {

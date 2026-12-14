@@ -31,7 +31,7 @@ from agent.display import (
     redact_tool_args_for_display as _redact_tool_args_for_display,
     _detect_tool_failure,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
+from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -334,7 +334,7 @@ def _append_skipped_tool_results(
     effective_task_id: str,
     *,
     content: str,
-    hook_error_type: Optional[str] = None,
+    emit_cancelled_hook: bool = False,
     hook_id: Optional[Callable[[Any], str]] = None,
     flush_stage: Optional[str] = None,
     stop_on_flush_failure: bool = True,
@@ -342,18 +342,19 @@ def _append_skipped_tool_results(
     """Append one ``tool`` result per unstarted call so the assistant tool-call turn never
     lacks matching results (role alternation). ``{name}`` in ``content`` is substituted with
     ``str.replace``, never ``str.format`` (a recorded reason may contain braces);
-    ``hook_error_type`` also emits the terminal ``post_tool_call`` (status=cancelled) per
-    call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
+    ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, the
+    interrupt's real issuer, phase ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
         messages.append(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none"))
-        if hook_error_type is not None and claim_skipped_post(tc):
+        if emit_cancelled_hook and claim_skipped_post(tc):
+            outcome = cancellation_metadata(agent, started=False)
+            outcome["error_message"] = f"Tool execution skipped. {interrupt_skip_wording(agent)}"
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
-                agent, result,
-                status="cancelled", error_type=hook_error_type, error_message=f"Tool execution skipped. {interrupt_skip_wording(agent)}",
+                agent, result, status="cancelled", **outcome,
             )
         if flush_stage is not None:
             flushed = _flush_session_db_after_tool_progress(agent, messages, stage=f"{flush_stage} {name}")
@@ -1347,6 +1348,7 @@ class _ConcurrentBatch:
         self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.timed_out_indices: set[int] = set()
+        self.started_indices: set[int] = set()
         self.deadline: float | None = None  # monotonic; human approval waits extend it
         self.on_progress: Optional[Callable[[], None]] = None  # the calling thread, after every wait
 
@@ -1360,6 +1362,7 @@ class _ConcurrentBatch:
             if self.past_deadline():
                 self.timed_out_indices.add(index)
                 raise _BatchAbandoned(start_gate.tool_name)
+            self.started_indices.add(index)
             callback()
 
         def begin(callback=None):
@@ -1554,10 +1557,13 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None) -> tuple[str, float, Optional[str]]:
+def _unfinished_tool_result(
+    agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None, started: bool,
+) -> tuple[str, float, Optional[str]]:
     """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
     that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``."""
+    ``(function_result, tool_duration, effect_disposition)``. ``started``: the slot reached its
+    executor, so an interrupt leaves its effects unknown instead of proving it never ran."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
@@ -1565,9 +1571,13 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
-        function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
-        outcome = dict(status="cancelled", error_type="keyboard_interrupt", error_message=f"Tool execution cancelled. {why}")
-        tool_duration, effect_disposition = 0.0, None
+        if started:
+            function_result = (f"[Tool execution interrupted — {ref.name} was already running when the turn stopped, "
+                               f"so its effects are unknown. Check what it changed before repeating it. {why}]")
+        else:
+            function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
+        outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
     else:
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
@@ -1590,7 +1600,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
         _append_skipped_tool_results(
             agent, messages, tool_calls, effective_task_id,
             content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
-            hook_error_type="user_interrupt",
+            emit_cancelled_hook=True,
             flush_stage="cancelled tool result",
             stop_on_flush_failure=False,
         )
@@ -1898,7 +1908,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
                 agent, messages, tool_calls[i - 1:], effective_task_id,
                 notice="tool call(s)",
                 content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
-                hook_error_type="user_interrupt",
+                emit_cancelled_hook=True,
                 hook_id=lambda tc: getattr(tc, "id", "") or "",
                 flush_stage="cancelled tool result",
             ):

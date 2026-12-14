@@ -560,6 +560,21 @@ gateway:
 
 **Answering prompts counts as running the command.** Answering a dangerous-command approval is `/approve` or `/deny`, and answering a slash-command confirmation (`/reset`, `/reload mcp`, …) runs that command. So in a gated scope a non-admin cannot answer them any other way either: typing a bare `yes` / `always`, a typed confirm reply, or tapping a native button (Telegram, Discord, Slack, Matrix, Feishu, Teams, WhatsApp Cloud, QQ Bot, relay) gets the same *⛔ /approve is admin-only here* note and the prompt stays pending for an admin. Adding `approve` (or `deny`, or the confirmed command) to `user_allowed_commands` lets members answer, exactly as it lets them type it. Clarify questions are not commands and are unaffected. A narrowed [`approvals.approvers`](../security.md#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers) takes precedence over this: then the requester, the listed ids and the admins answer.
 
+#### Per-channel slash-command caps
+
+Use `gateway.channel_command_access` when one group/channel needs a narrower command surface than the rest of its platform. Keys are exact, immutable chat IDs from the transport (not display names, usernames, or wildcard patterns):
+
+```yaml
+gateway:
+  channel_command_access:
+    signal:
+      "<transport chat/group ID>":
+        allowed_slash_commands: [help, status]
+        deny_message: "This command is not enabled in this group."
+```
+
+This is a **restrictive cap**, not a grant: a listed command can still be refused by the existing `allow_admin_from` / `group_allow_admin_from` policy. A matching channel denies every slash command not listed, before command hooks, pending-command interception, busy-session routing, quick/plugin handlers, or skill/bundle rewriting. Built-in command aliases resolve to their canonical command names. User-defined `quick_commands` aliases must themselves be listed; after rewriting, the target command must also pass the cap. The rule applies to DMs too if their exact chat ID is configured. Unmatched channels and platforms retain existing behavior. A malformed matching rule, malformed platform rule, or missing chat ID when rules exist for that platform fails closed; no key, an empty `channel_command_access:`, or a key with nothing under it means no caps anywhere. Evaluation happens at ingress on the command the event carries after profile routing and the `pre_gateway_dispatch` lifecycle hook, so a plugin rewrite inherits the rewritten command's permission, never the typed one. On a multiplexed gateway the cap belongs to the profile that owns the receiving bot; when that profile's configuration is not loaded, the cap has nothing to read and defers to the existing fail-closed slash-access policy for that profile, where only the read-only `/help` and `/whoami` floor runs. This controls slash-command dispatch only; it does not restrict plain chat, tools, or other gateway capabilities.
+
 #### Inspecting your access
 
 Use `/whoami` from any platform to see the active scope, your tier (admin / user / unrestricted), and which slash commands you can run. When an admin list is configured, `/help` and `/help <page>` show a non-admin only the commands they can actually run (`/help`, `/whoami`, plus `user_allowed_commands`); admins see the full catalog. See the [Telegram](./telegram.md#slash-command-access-control) and [Discord](./discord.md#slash-command-access-control) pages for platform-specific examples.

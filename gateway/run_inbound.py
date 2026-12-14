@@ -27,6 +27,7 @@ from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
+from gateway.run_inbound_command_caps import GatewayInboundCommandCapsMixin
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
@@ -76,7 +77,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 
 class GatewayInboundMixin(
-    GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
+    GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayInboundCommandCapsMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -950,6 +951,9 @@ class GatewayInboundMixin(
         if new_command is not None:
             command = new_command
             _cmd_def, canonical = _canon(command)
+            _denied = self._check_slash_access(source, canonical)
+            if _denied is not None:
+                return True, _denied, command, canonical
         if is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
@@ -1366,9 +1370,14 @@ class GatewayInboundMixin(
         if _admitted is None:
             return None
         event, source, is_internal = _admitted
-        if not is_internal:
-            from hermes_cli.observability.shared_metrics_events import record_gateway_slash_command
-            record_gateway_slash_command(event)
+        # Channel command caps evaluate the event as admission left it — after profile routing, the
+        # ignored-channel guard and pre_gateway_dispatch — so a hook rewrite into a capped command
+        # is gated on its canonical target, and the command metric records only what proceeds.
+        # Pending-reply interception, busy routing, command hooks, quick/plugin handlers and
+        # skill/bundle rewrites all come after this; their own access checks remain in force.
+        _cap_denial = self._hm_channel_command_gate(event, source, is_internal)
+        if _cap_denial is not None:
+            return _cap_denial
         # TERMINAL-DECLINE LATCH TEARDOWN. Deliberately placed AFTER admission,
         # not on the adapter's raw inbound: profile routing, the ignored-channel
         # guard, plugin hooks and user authorization all reject events above,

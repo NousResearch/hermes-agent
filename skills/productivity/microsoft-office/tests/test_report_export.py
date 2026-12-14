@@ -83,6 +83,22 @@ def test_missing_converter_keeps_markdown_and_explains(tmp_path):
     assert not (tmp_path / "strict" / "out").exists()
 
 
+def test_emphasis_parens_pipes_and_evidence_quotes_survive_word(tmp_path):
+    from report_export import read_docx_links
+    report = REPORT.replace(
+        "Production rollout", "*See the [plan](https://example.com/plan) and [study]"
+        "(https://example.com/Study_(pilot)).* Production rollout").replace(
+        "| Handling time |", "| Handling time \\| pilot |").replace(
+        "Pilot results\n", "Pilot results\n    > \"Handling time fell 32%.\"\n")
+    code, result = run(tmp_path, report, "--formats", "md,docx")
+    assert code == 0 and result["outputs"]["docx"]["verified"], result
+    links = read_docx_links(result["outputs"]["docx"]["path"])
+    assert {"https://example.com/plan", "https://example.com/Study_(pilot)"} <= links["external"]
+    assert "Handling time | pilot" in links["text"] and '"Handling time fell 32%."' in links["text"]
+    from docx import Document
+    assert len(Document(result["outputs"]["docx"]["path"]).tables[0].columns) == 3
+
+
 def test_citation_without_source_stops_before_writing(tmp_path):
     code, result = run(tmp_path, REPORT.replace("[1][2]", "[1][3]"))
     assert code == 2 and "[3]" in result["error"]

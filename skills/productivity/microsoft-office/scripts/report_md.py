@@ -6,7 +6,9 @@ Understands the subset research reports use: ATX headings, paragraphs,
 bullet and numbered lists, pipe tables, **bold**, *italic*, [text](url)
 links, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
 Sources block the grounded-citations ledger renders (``[n] URL — title``)
-or footnote definitions (``[^n]: URL — title``). Stdlib only.
+or footnote definitions (``[^n]: URL — title``), with the ``> "quote"``
+lines ``sources.py render --style evidence`` prints under a source kept as
+that source's supporting quotes. Stdlib only.
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ _INLINE = re.compile(
     r"\*\*(?P<bold>.+?)\*\*"
     r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
     r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
-    r"|\[(?P<ltext>[^\]]+)\]\((?P<lurl>[^)\s]+)\)"
+    r"|\[(?P<ltext>[^\]]+)\]\((?P<lurl>(?:[^()\s]|\([^()\s]*\))+)\)"
     r"|\[\^?(?P<cite>\d+)\](?!\()")
 
 
@@ -83,7 +85,8 @@ def parse_inline(text: str) -> list:
         if m.group("bold") is not None:
             runs += [Run(r.text, True, r.italic, r.link, r.cite) for r in parse_inline(m.group("bold"))]
         elif m.group("ital") is not None or m.group("ital2") is not None:
-            runs.append(Run(m.group("ital") or m.group("ital2"), italic=True))
+            runs += [Run(r.text, r.bold, True, r.link, r.cite)
+                     for r in parse_inline(m.group("ital") or m.group("ital2"))]
         elif m.group("lurl") is not None:
             runs.append(Run(m.group("ltext"), link=m.group("lurl")))
         else:
@@ -95,9 +98,13 @@ def parse_inline(text: str) -> list:
     return runs
 
 
+_CELL_SEP = re.compile(r"(?<!\\)\|")
+
+
 def _split_row(line: str) -> list:
-    cells = line.strip().strip("|").split("|")
-    return [parse_inline(c.strip()) for c in cells]
+    row = line.strip().removeprefix("|")
+    row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+    return [parse_inline(c.strip().replace("\\|", "|")) for c in _CELL_SEP.split(row)]
 
 
 def _source_entry(line: str):
@@ -105,7 +112,7 @@ def _source_entry(line: str):
     if not m:
         return None
     sid = int(m.group(1) or m.group(2))
-    return sid, {"url": m.group(3), "title": (m.group(4) or "").strip()}
+    return sid, {"url": m.group(3), "title": (m.group(4) or "").strip(), "quotes": []}
 
 
 def _flush(blocks, para):
@@ -141,13 +148,15 @@ def parse_report(text: str) -> Report:
     """Split a Markdown report into blocks plus its Sources mapping."""
     lines = text.splitlines()
     blocks, sources, para = [], {}, []
-    in_sources, i = False, 0
+    in_sources, last, i = False, None, 0
     while i < len(lines):
         line = lines[i]
         entry = _source_entry(line)
         if entry and (in_sources or line.lstrip().startswith("[^")):
             _flush(blocks, para)
-            sources[entry[0]] = entry[1]
+            last, sources[entry[0]] = entry[0], entry[1]
+        elif in_sources and last is not None and line.strip().startswith(">"):
+            sources[last]["quotes"].append(line.strip()[1:].strip())
         elif _SOURCES_HEAD.match(line.strip()):
             _flush(blocks, para)
             in_sources = True

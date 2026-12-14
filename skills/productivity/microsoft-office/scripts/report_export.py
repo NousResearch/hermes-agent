@@ -29,6 +29,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -149,6 +150,8 @@ def write_docx(report, path):
         if src["title"]:
             para.add_run(f" — {src['title']}")
         _bookmark(para, f"source_{sid}", n)
+        for quote in src.get("quotes", []):
+            doc.add_paragraph(quote, style="Quote")
     doc.save(path)
 
 
@@ -167,8 +170,9 @@ def read_docx_links(path):
             anchors.add(link.get(qn("w:anchor")))
     for mark in body.iter(qn("w:bookmarkStart")):
         bookmarks.add(mark.get(qn("w:name")))
+    text = "\n".join("".join(t.text or "" for t in p.iter(qn("w:t"))) for p in body.iter(qn("w:p")))
     return {"external": external, "anchors": anchors, "bookmarks": bookmarks,
-            "tables": len(doc.tables)}
+            "tables": len(doc.tables), "text": text}
 
 
 # ── PDF ──────────────────────────────────────────────────────────────────────
@@ -205,30 +209,42 @@ def read_pdf_links(path):
 
 # ── verification ─────────────────────────────────────────────────────────────
 
-def _expected(report):
+_RAW_LINK = re.compile(r"\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)")
+
+
+def _expected(report, raw_text):
+    """Citations and link targets the export must keep.
+
+    Inline link targets are read from the raw Markdown, not from the parsed
+    runs, so a construct the parser mishandles shows up as a missing target
+    instead of being silently left out of both sides of the comparison.
+    """
     cited = report.cited_ids()
-    urls = {report.sources[c]["url"] for c in cited} | set(report.link_urls())
+    urls = {s["url"] for s in report.sources.values()} | set(_RAW_LINK.findall(raw_text))
     return cited, urls
 
 
-def verify_docx(report, path):
+def verify_docx(report, path, raw_text):
     links = read_docx_links(path)
-    cited, urls = _expected(report)
+    cited, urls = _expected(report, raw_text)
     missing_urls = sorted(urls - links["external"])
     dangling = sorted(a for a in links["anchors"] if a not in links["bookmarks"])
     unlinked = [c for c in cited if f"source_{c}" not in links["anchors"]]
-    ok = not (missing_urls or dangling or unlinked)
+    quotes = [q for s in report.sources.values() for q in s.get("quotes", [])]
+    lost_quotes = [q for q in quotes if q not in links["text"]]
+    ok = not (missing_urls or dangling or unlinked or lost_quotes)
     return {"verified": ok, "link_targets": sorted(links["external"]),
             "missing_link_targets": missing_urls, "dangling_citation_links": dangling,
-            "citations_without_link": unlinked, "tables": links["tables"]}
+            "citations_without_link": unlinked, "tables": links["tables"],
+            "supporting_quotes": len(quotes), "missing_quotes": lost_quotes}
 
 
-def verify_pdf(report, path):
+def verify_pdf(report, path, raw_text):
     links = read_pdf_links(path)
     if links is None:
         return {"verified": False, "note": "pypdf is not importable; PDF links not checked"}
     uris, internal = links
-    _, urls = _expected(report)
+    _, urls = _expected(report, raw_text)
     missing = sorted(urls - uris)
     expected_internal = report.citation_count()
     return {"verified": not missing and internal >= expected_internal,
@@ -238,20 +254,24 @@ def verify_pdf(report, path):
 
 # ── driver ───────────────────────────────────────────────────────────────────
 
-def _build(report, source, out_dir, stem, ready, soffice):
-    outputs = {}
+def _build(report, raw, source, out_dir, stem, ready, soffice):
+    """Write every ready format from the one snapshot ``raw`` (bytes)."""
+    outputs, text = {}, raw.decode("utf-8")
     md_path = os.path.join(out_dir, stem + ".md")
-    if os.path.abspath(md_path) != os.path.abspath(source):
-        shutil.copyfile(source, md_path)
-    outputs["md"] = {"path": md_path, "verified": True}
+    if not os.path.exists(md_path) or not os.path.samefile(md_path, source):
+        with open(md_path, "wb") as fh:  # the snapshot bytes, never a re-read of the source
+            fh.write(raw)
+    with open(md_path, "rb") as fh:
+        same = hashlib.sha256(fh.read()).hexdigest() == hashlib.sha256(raw).hexdigest()
+    outputs["md"] = {"path": md_path, "verified": same}
     if "docx" in ready or "pdf" in ready:
         docx_path = os.path.join(out_dir, stem + ".docx")
         write_docx(report, docx_path)
         if "docx" in ready:
-            outputs["docx"] = {"path": docx_path, **verify_docx(report, docx_path)}
+            outputs["docx"] = {"path": docx_path, **verify_docx(report, docx_path, text)}
     if "pdf" in ready:
         pdf_path = write_pdf(docx_path, out_dir, soffice)
-        outputs["pdf"] = {"path": pdf_path, **verify_pdf(report, pdf_path)}
+        outputs["pdf"] = {"path": pdf_path, **verify_pdf(report, pdf_path, text)}
     return outputs
 
 
@@ -272,7 +292,7 @@ def export(source, out_dir, formats, require_all=False):
         return result, 3
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(source))[0]
-    result["outputs"] = _build(report, source, out_dir, stem, ready, soffice)
+    result["outputs"] = _build(report, raw, source, out_dir, stem, ready, soffice)
     result["ok"] = all(o.get("verified") for o in result["outputs"].values())
     with open(os.path.join(out_dir, stem + ".export.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)

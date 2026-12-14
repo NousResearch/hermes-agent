@@ -195,3 +195,22 @@ def test_nous_inference_pool_outlives_a_reading_pause_other_hosts_keep_20s(no_pr
     finally:
         nous.close()
         other.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_nous_inference_through_a_proxy_keeps_the_20s_reap(no_proxy_env, monkeypatch, async_mode):
+    """The 120 s idle keep-alive was measured against the Nous origin; a proxy in between can drop an
+    idle tunnel on its own schedule, so a proxied client (sync or async) keeps the 20 s reap."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1234")
+    url = "https://inference-api.nousresearch.com/v1"
+    client = build_keepalive_http_client(url, async_mode=async_mode)
+    try:
+        pool = client._transport_for_url(httpx.URL(url))._pool
+        assert type(pool).__name__ in ("HTTPProxy", "AsyncHTTPProxy")
+        assert pool._keepalive_expiry == 20.0
+    finally:
+        if async_mode:
+            import asyncio
+            asyncio.run(client.aclose())
+        else:
+            client.close()

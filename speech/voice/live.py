@@ -370,11 +370,28 @@ RELEASE_UNCONFIRMED = "unconfirmed"
 RELEASE_UNKNOWN = "unknown"
 
 
+def _close_bearer(opening: LiveCredential) -> str:
+    """The token the close sends: the session stays pinned to the Nous account that opened it (the
+    gateway answers another account's close with 404), but a call can outlive the token it opened
+    with, so the current login's (refreshed) token is used when it is that same account. Another
+    account now, or a token that does not name its account, keeps the opening token."""
+    try:
+        current = managed_tool_gateway.read_nous_access_token()
+    except OSError as exc:  # an unreadable auth store: the opening token is all there is
+        logger.debug("GPT-Live: the current Nous login is unreadable at hang-up (%s)", exc)
+        return opening.bearer
+    account = nous_account.nous_token_account(opening.bearer)
+    if current and account is not None and nous_account.nous_token_account(current) == account:
+        return current
+    return opening.bearer
+
+
 def _close_on_gateway(cred: LiveCredential, release_id: str) -> dict[str, Any]:
-    """One ``POST {base}/live/sessions/{id}/close`` with the credential that opened the session."""
+    """One ``POST {base}/live/sessions/{id}/close`` for the account that opened the session."""
     req = urllib.request.Request(f"{cred.base_url}/live/sessions/{quote(release_id, safe='')}/close",
                                  data=b"{}", method="POST",
-                                 headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
+                                 headers={"Authorization": f"Bearer {_close_bearer(cred)}",
+                                          "Content-Type": "application/json"})
     try:
         with open_credentialed_url(req, timeout=20) as resp:
             status = resp.status

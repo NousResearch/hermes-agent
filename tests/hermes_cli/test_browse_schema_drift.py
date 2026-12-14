@@ -25,6 +25,7 @@ from tests.fixtures.storage_holder import (
     raw_holder,
     schema_version,
 )
+from tests.fixtures.storage_schema import drop_sessions_column
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 _ADDED_TABLES = ("runtime_epoch", "session_admissions", "worker_executions", "worker_receipts")
@@ -241,9 +242,9 @@ def own_store_client(monkeypatch, _isolate_hermes_home):
 
 def _drop_session_column(path, column):
     with closing(sqlite3.connect(path)) as conn:
-        # SQLite refuses DROP COLUMN while an index references it; a pre-column store has neither.
-        conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
-        conn.execute(f"ALTER TABLE sessions DROP COLUMN {column}")
+        # Drops the index/trigger objects that reference the column too: SQLite refuses
+        # DROP COLUMN under a referencing trigger, and a pre-column store has neither.
+        drop_sessions_column(conn, column)
         conn.commit()
 
 
@@ -314,8 +315,7 @@ def _lagging_store_with_history(home, rows=400):
         seed_messages(store, "kept", *({"role": "user", "content": f"history {i} " * 40} for i in range(rows)))
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
-        conn.execute("ALTER TABLE sessions DROP COLUMN last_read_at")
+        drop_sessions_column(conn, "last_read_at")
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return path

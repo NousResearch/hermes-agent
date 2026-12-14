@@ -4819,6 +4819,9 @@ export const en: Translations = {
     readOnlyTranscriptBody:
       'No connected backend claims this older chat yet, so it opened as a read-only transcript. Its history is intact; sending is disabled until a backend claims it.',
     readOnlyTranscriptSendBlocked: 'This chat is open as a read-only transcript — sending is disabled.',
+    kanbanWorkerWatchTitle: 'Kanban worker transcript',
+    kanbanWorkerWatchBody:
+      'This chat is a kanban worker transcript, so it opens here as a read-only transcript. You can follow its progress; sending is disabled. To continue the work, retry or unblock the card on the board.',
     resumeStrandedTitle: "Couldn't load this session",
     resumeStrandedBody:
       'The connection to this session failed and automatic retries gave up. Check that the gateway is running, then try again.',

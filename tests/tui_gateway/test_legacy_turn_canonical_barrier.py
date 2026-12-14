@@ -2,6 +2,7 @@
 durable ledger: an ``unknown`` admission is never replayed, queued input runs in FIFO order."""
 
 import contextlib
+import threading
 import types
 
 import pytest
@@ -20,6 +21,24 @@ class _InlineThread:
         self.target()
 
 
+def _threading_shim_with_inline_run_threads():
+    """The ``threading`` namespace with ONLY ``Thread`` swapped for
+    :class:`_InlineThread`; every other attribute stays the real thing.
+
+    ``prompt.submit``'s dispatch thread is a gateway-owned RAW spawn
+    (``methods_prompt`` ``run_thread = threading.Thread(...)``) with no seam to
+    scope through, and the RPC handler bodies live in split modules rebound to
+    ``server``'s globals by ``method_ctx.bind_module`` — so installing the shim
+    as the ``threading`` NAME inside ``tui_gateway.server`` inlines exactly the
+    gateway-owned spawns. The SHARED ``threading`` module is never touched:
+    logging's ``QueueListener.start()`` keeps a real Thread — the global
+    ``server.threading.Thread`` hijack this replaces ran telemetry's forever
+    dequeue loop on the test's main thread (t_b38f0229 knob-on hang, hit this
+    file live at rc=124 in the t_17050a28 base census).
+    """
+    return types.SimpleNamespace(**{**vars(threading), "Thread": _InlineThread})
+
+
 @pytest.mark.parametrize("ledger", ["unknown", "queued"])
 def test_legacy_submit_refuses_while_canonical_ledger_holds_work(monkeypatch, tmp_path, ledger):
     db = open_persistence(profile_scope(home=tmp_path))
@@ -30,7 +49,13 @@ def test_legacy_submit_refuses_while_canonical_ledger_holds_work(monkeypatch, tm
     monkeypatch.setattr(server, "_restart_completed_failed_agent_build", lambda *_a: False)
     turns = []
     monkeypatch.setattr(server, "_run_after_agent_ready", lambda *a: turns.append(a[1]))
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    monkeypatch.setattr(server, "threading", _threading_shim_with_inline_run_threads())
+    # Hermetic telemetry knob: the deployed gateway env exports
+    # HERMES_PERF_TELEMETRY=1 and every kanban worker shell inherits it, so
+    # "offline" must be a fixture guarantee, not runner luck (t_b38f0229 pin).
+    import perf_telemetry
+
+    monkeypatch.setattr(perf_telemetry, "ENABLED", False)
     created = server.handle_request({"id": "c", "method": "session.create", "params": {"source": "desktop"}})
     sid, key = created["result"]["session_id"], created["result"]["stored_session_id"]
     seed_session(db, key, "cli")

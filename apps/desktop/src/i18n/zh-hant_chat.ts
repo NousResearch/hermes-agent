@@ -444,6 +444,8 @@ export const zhHantChat = {
     readOnlyTranscriptBody:
       '尚無已連線的後端認領這個較早的對話，因此它以唯讀逐字稿方式開啟。歷史紀錄完好；在有後端認領之前無法傳送訊息。',
     readOnlyTranscriptSendBlocked: '此對話目前以唯讀逐字稿方式開啟——傳送已停用。',
+    kanbanWorkerWatchTitle: '看板工作器逐字稿',
+    kanbanWorkerWatchBody: '該對話是看板工作器的逐字稿，因此以唯讀方式開啟。你可以查看進度；傳送已停用。要繼續工作，請在看板上重試或解除該卡片的封鎖。',
     resumeStrandedTitle: '無法載入此工作階段',
     resumeStrandedBody: '與此工作階段的連線失敗，自動重試已停止。請確認閘道正在執行，然後重試。',
     poolSlotTimeoutBody:

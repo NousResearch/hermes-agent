@@ -889,6 +889,152 @@ def test_records_land_in_their_own_file_with_logfmt_fields(tmp_path, monkeypatch
     assert json.dumps(fields)  # logfmt values are single-token; nothing broke the line shape
 
 
+# ── raw-log placement: ONE file, never split by profile routing (card t_564409b9) ─
+#
+# Production incident (audit 2026-12-13): the multiplexer's record-home routing
+# (_ProfileRoutingFileHandler, #97489) treats the perf stream like any other component log and
+# rewrites it into a router as soon as the process adopts a second profile home. Worker RPCs
+# are served under their profile's HOME override, so the entire worker stream moved out of
+# ~/.hermes/logs/perf-telemetry.log into per-profile copies — measured over one identical
+# hour: 101,240 prompt.receipt exchanges counted in Prometheus vs 3 lines written to the file
+# every grep reads (the profile files held the rest). The metrics half counts PER PROCESS and
+# never routes; the ADR-293 raw half is ONE dedicated file per process — the two artefacts are
+# only comparable if the raw stream stays whole. Profile attribution rides on the line
+# instead (profile=<name> when served under a HOME override).
+
+
+@pytest.fixture
+def routed_logging(tmp_path, monkeypatch):
+    """A multiplexer-shaped logging stack: main home logging, one profile home, knob ON.
+
+    Unlike the capture fixture this writes real files through the queue machinery, so it
+    tears the whole stack down (queued handlers, telemetry logger, install flag).
+    """
+    import hermes_logging
+
+    main_home = tmp_path / "main"
+    profile_home = tmp_path / "profiles" / "beta"
+    profile_home.mkdir(parents=True)
+    monkeypatch.setattr(perf_telemetry, "ENABLED", True)
+    monkeypatch.setattr(perf_telemetry, "_installed", False)
+    hermes_logging.setup_logging(hermes_home=main_home)
+    telemetry = logging.getLogger(perf_telemetry.TELEMETRY_LOGGER_NAME)
+    old_propagate = telemetry.propagate
+    try:
+        yield type("Routed", (), {"main": main_home, "profile": profile_home,
+                                  "hl": hermes_logging})()
+    finally:
+        hermes_logging._reset_queued_handlers()
+        for handler in list(telemetry.handlers):
+            telemetry.removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:
+                pass
+        telemetry.propagate = old_propagate
+        monkeypatch.setattr(perf_telemetry, "_installed", False)
+
+
+def _emit_under_profile(ctx, method, n):
+    """Fire *n* pool-lane worker RPC completions served under the profile's HOME override."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    for _ in range(n):
+        token = set_hermes_home_override(ctx.profile)
+        try:
+            perf_telemetry.finish_pool(0.0, method, _Transport(), {"result": {"ok": True}})
+        finally:
+            reset_hermes_home_override(token)
+
+
+def test_worker_records_stay_in_the_single_raw_log(routed_logging, metrics):
+    """Production ordering: perf installs, THEN the second home is adopted (routing on).
+
+    The card's equality, in one assertion pair: N worker exchanges counted == N lines in the
+    one raw log the whole fleet greps; no per-profile perf file appears; attribution survives
+    the merge as ``profile=``; desktop records under the process home are unaffected.
+    """
+    assert perf_telemetry.install(log_dir=routed_logging.main / "logs") is True
+    assert routed_logging.hl.enable_profile_log_routing(
+        [routed_logging.main, routed_logging.profile]) is True
+
+    _emit_under_profile(routed_logging, "prompt.receipt", 5)
+    for _ in range(3):
+        perf_telemetry.finish_ws(0.0, {"id": 8, "method": "session.active_list"},
+                                 {"result": {}}, _Transport())
+    routed_logging.hl.flush_log_queue()
+
+    text = (routed_logging.main / "logs" / perf_telemetry.LOG_FILENAME).read_text(
+        encoding="utf-8-sig")
+    worker_lines = [ln for ln in text.splitlines() if "op=prompt.receipt " in ln]
+    assert len(worker_lines) == 5, text
+    assert all("profile=beta" in ln for ln in worker_lines)
+    assert not (routed_logging.profile / "logs" / perf_telemetry.LOG_FILENAME).exists()
+    counted = _count(metrics.render(), "hermes_perf_request_duration_seconds",
+                     [("proto", "ws"), ("surface", "tui_gateway.rpc"),
+                      ("op", "prompt.receipt"), ("status_class", "ok")])
+    assert counted == len(worker_lines) == 5
+
+
+def test_perf_install_after_routing_stays_single_file(routed_logging, metrics):
+    """Late-component ordering: routing already on when perf installs (gateway after-the-fact).
+
+    ``_add_rotating_handler`` must not wrap the raw-log handler into a router for this
+    ordering either; the structural check pins WHY (a router would split the stream again),
+    not just the symptom.
+    """
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    hl = routed_logging.hl
+    assert hl.enable_profile_log_routing([routed_logging.main, routed_logging.profile]) is True
+    assert perf_telemetry.install(log_dir=routed_logging.main / "logs") is True
+    perf_handlers = [h for h in hl._queued_file_handlers
+                     if str(getattr(h, "baseFilename", "")).endswith(perf_telemetry.LOG_FILENAME)]
+    assert perf_handlers, "install() never reached the queued handlers"
+    assert all(not isinstance(h, hl._ProfileRoutingFileHandler) for h in perf_handlers)
+
+    token = set_hermes_home_override(routed_logging.profile)
+    try:
+        perf_telemetry.finish_stdio(0.0, {"id": 1, "method": "worker.persist"}, {"result": {}})
+    finally:
+        reset_hermes_home_override(token)
+    hl.flush_log_queue()
+
+    text = (routed_logging.main / "logs" / perf_telemetry.LOG_FILENAME).read_text(
+        encoding="utf-8-sig")
+    assert "op=worker.persist" in text and "profile=beta" in text
+    assert not (routed_logging.profile / "logs" / perf_telemetry.LOG_FILENAME).exists()
+
+
+def test_general_logs_keep_routing_after_the_perf_exemption(routed_logging):
+    """Anti-overcorrection: the exemption is the perf STREAM, not profile routing itself.
+
+    agent.log must keep #97489's record-home routing, and records with no HOME override
+    must not grow a profile field.
+    """
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    assert perf_telemetry.install(log_dir=routed_logging.main / "logs") is True
+    assert routed_logging.hl.enable_profile_log_routing(
+        [routed_logging.main, routed_logging.profile]) is True
+    logger = logging.getLogger("gateway.routing-still-works")
+
+    token = set_hermes_home_override(routed_logging.profile)
+    try:
+        logger.warning("agent-log-still-routes")
+    finally:
+        reset_hermes_home_override(token)
+    perf_telemetry.finish_stdio(0.0, {"id": 2, "method": "session.active_list"},
+                                {"result": {}})
+    routed_logging.hl.flush_log_queue()
+
+    routed_agent = (routed_logging.profile / "logs" / "agent.log").read_text(encoding="utf-8-sig")
+    assert "agent-log-still-routes" in routed_agent
+    plain = (routed_logging.main / "logs" / perf_telemetry.LOG_FILENAME).read_text(
+        encoding="utf-8-sig")
+    assert "op=session.active_list" in plain and "profile=" not in plain
+
+
 # ── Decision 7: always-on bounded metrics (t_208de21a acceptance set) ────────
 #
 # The knob NEVER gates the registry (Evan 2026-12-09: correlation against the other
@@ -897,7 +1043,8 @@ def test_records_land_in_their_own_file_with_logfmt_fields(tmp_path, monkeypatch
 # t_e6042319 — it is the ONLY thing distinguishing the two daemons' series, and what
 # keeps the client_golang one-file-per-dir precondition true across per-daemon files).
 # The conn tag the raw log carries is deliberately absent. Buckets are the fixed
-# 1 ms..30 s ladder; the op cap is 500 with the tail folded into "unmatched"; the
+# 1 ms..300 s ladder (ceiling 30 s -> 300 s by the 2026-12-13 ADR-293 amendment,
+# card t_dae96861); the op cap is 500 with the tail folded into "unmatched"; the
 # textfile lands atomically in the collector dir.
 
 # Identity source of truth: the argv tails measured LIVE 2026-12-11 from
@@ -986,8 +1133,10 @@ def test_exposition_shape_and_fixed_bucket_ladder(metrics):
     metrics.observe(kind="request", proto="ws", surface="s", op="ping", ms=0.05, status="ok")
     text = metrics.render()
     assert "# TYPE hermes_perf_request_duration_seconds histogram" in text
-    # Fixed buckets 1 ms..30 s, verbatim from the ADR — never deployment-configurable.
-    assert metrics.BUCKETS_S == (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+    # Fixed buckets 1 ms..300 s, verbatim from the ADR (ceiling raised from 30 s by
+    # the 2026-12-13 amendment, card t_dae96861) — never deployment-configurable.
+    assert metrics.BUCKETS_S == (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
+                                 5, 10, 30, 60, 120, 300)
     les = re.findall(r'hermes_perf_request_duration_seconds_bucket\{[^}]*,le="([^"]+)"\}', text)
     assert les[-1] == "+Inf"
     assert set(les[:-1]) <= {repr(b) for b in metrics.BUCKETS_S}
@@ -995,7 +1144,10 @@ def test_exposition_shape_and_fixed_bucket_ladder(metrics):
 
 def test_bucket_assignment_inclusive_at_boundary_and_capped_at_inf(metrics):
     metrics.observe(kind="request", proto="ws", surface="s", op="exact", ms=1.0, status="ok")
-    metrics.observe(kind="request", proto="ws", surface="s", op="over", ms=45_000.0, status="ok")
+    metrics.observe(kind="request", proto="ws", surface="s", op="honest", ms=45_000.0,
+                    status="ok")
+    metrics.observe(kind="request", proto="ws", surface="s", op="over", ms=301_000.0,
+                    status="ok")
     text = metrics.render()
 
     def buckets_of(op):
@@ -1004,7 +1156,10 @@ def test_bucket_assignment_inclusive_at_boundary_and_capped_at_inf(metrics):
         return dict((m[0], int(m[1])) for m in re.findall(pat, text))
 
     assert buckets_of("exact")["0.001"] == 1  # le=boundary is INCLUSIVE: 0.001s lands in le=0.001
-    assert buckets_of("over") == {"+Inf": 1}  # >30 s lands only in +Inf
+    # 45 s used to land ONLY in +Inf — the 30 s ceiling could not see it (telemetry
+    # lying, card t_dae96861). The extended ladder measures it: le=60 and up.
+    assert buckets_of("honest") == {"60": 1, "120": 1, "300": 1, "+Inf": 1}
+    assert buckets_of("over") == {"+Inf": 1}  # >300 s lands only in +Inf
 
 
 def test_stream_families_get_one_observation_per_stream(metrics):

@@ -8,6 +8,7 @@ import pytest
 
 from agent.verification_evidence import (
     classify_verification_command,
+    last_unattributed_run,
     mark_workspace_edited,
     record_terminal_result,
     record_verify_run,
@@ -299,6 +300,67 @@ def test_final_verifier_after_sequence_owns_shell_exit_status(
 
     assert evidence is not None
     assert evidence.status == expected
+
+
+@pytest.mark.parametrize(
+    "command, expected_scope",
+    [
+        ("pytest -q", "full"),
+        ("pytest -qV", "full"),  # A single grouped -V does not display the version in pytest 9.1.
+        ("pytest -xrh", "full"),  # h is a value for the reporting option -r.
+        ("pytest --failed-first", "full"),
+        ("pytest -- --collect-only tests/test_widget.py", "targeted"),
+        ("pytest -k widget", "targeted"),
+        ("python -m pytest -m=smoke", "targeted"),
+        ("pytest -kwidget", "targeted"),
+        ("pytest -qk widget", "targeted"),
+        ("pytest --lf", "targeted"),
+        ("pytest --stepwise", "targeted"),
+        ("pytest --ignore slow", "targeted"),
+        ("pytest --deselect=tests/test_widget.py::test_slow", "targeted"),
+    ],
+)
+def test_pytest_selection_scope(tmp_path, command, expected_scope):
+    _python_project(tmp_path)
+
+    evidence = classify_verification_command(command, cwd=tmp_path, output="1 passed in 0.01s")
+
+    assert evidence is not None
+    assert evidence.status == "passed"
+    assert evidence.scope == expected_scope
+
+
+@pytest.mark.parametrize(
+    "command, output",
+    [
+        ("pytest -h", "usage: pytest [options] [file_or_dir] [...]"),
+        ("pytest -qh", "usage: pytest [options] [file_or_dir] [...]"),
+        ("pytest -xslh", "usage: pytest [options] [file_or_dir] [...]"),
+        ("pytest -xhrf", "usage: pytest [options] [file_or_dir] [...]"),
+        ("python -m pytest --version", "pytest 9.1.1"),
+        ("pytest -VV", "This is pytest version 9.1.1"),
+        ("pytest -qVV", "This is pytest version 9.1.1"),
+        ("pytest --collect-only", "1 test collected in 0.01s"),
+        ("uv run pytest --co", "1 test collected in 0.01s"),
+    ],
+)
+def test_pytest_without_test_execution_is_not_evidence(tmp_path, command, output):
+    _python_project(tmp_path)
+
+    assert classify_verification_command(command, cwd=tmp_path, output=output) is None
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("pytest --collect-only", None),
+    ("pytest --collect-only | tail", None),
+    ("pytest -q | tail", "pytest -q | tail"),
+])
+def test_only_unscored_pytest_runs_are_reported_as_unattributed(tmp_path, command, expected):
+    _python_project(tmp_path)
+    session_id = "unscored-pytest"
+
+    assert record_terminal_result(command=command, cwd=tmp_path, session_id=session_id, exit_code=0) is None
+    assert last_unattributed_run(session_id=session_id, root=str(tmp_path.resolve())) == expected
 
 
 def test_quoted_shell_operator_remains_a_verifier_argument(tmp_path, monkeypatch):

@@ -288,7 +288,11 @@ describe('revalidateRemoteConnection', () => {
 
     const localConnection = { baseUrl: 'http://127.0.0.1:3000', mode: 'local' }
     const localPromise = Promise.resolve(localConnection)
-    const local = harness({ connectionPromise: localPromise, currentConnectionPromise: () => localPromise, force: true })
+    const local = harness({
+      connectionPromise: localPromise,
+      currentConnectionPromise: () => localPromise,
+      force: true
+    })
 
     await expect(revalidateRemoteConnection(local.options)).resolves.toEqual({ ok: true, rebuilt: false })
     expect(local.resetConnection).not.toHaveBeenCalled()

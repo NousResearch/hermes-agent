@@ -110,7 +110,14 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     }
 
     stopClientCapture()
-    $wakeWord.set({ ...$wakeWord.get(), engineFailing: false, listening: false, notice: error.message, pending: false, unheard: [] })
+    $wakeWord.set({
+      ...$wakeWord.get(),
+      engineFailing: false,
+      listening: false,
+      notice: error.message,
+      pending: false,
+      unheard: []
+    })
 
     // Refused or failed feeds are the link (a backend restart, sleep, a Wi-Fi blip, a lease lost
     // to a reconnect), not the mic: keep the home and its reconnect re-arm, and no hold.

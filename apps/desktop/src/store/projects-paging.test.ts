@@ -41,12 +41,7 @@ vi.mock('@/store/profile', async importOriginal => {
   }
 })
 
-import {
-  $projectTree,
-  applyRenamedSessionTitle,
-  fetchProjectSessions,
-  refreshProjectTree
-} from '@/store/projects'
+import { $projectTree, applyRenamedSessionTitle, fetchProjectSessions, refreshProjectTree } from '@/store/projects'
 
 function makeSession(id: string, lastActive: number, overrides: Partial<SessionInfo> = {}): SessionInfo {
   return {
@@ -69,8 +64,14 @@ function makeSession(id: string, lastActive: number, overrides: Partial<SessionI
   }
 }
 
-function makePagedTreeNode(count: number, total: number, overrides: Partial<SidebarProjectTree> = {}): SidebarProjectTree {
-  const rows = Array.from({ length: count }, (_, idx) => makeSession(`s-${total - idx}`, 1_700_000_000 + (total - idx) * 10))
+function makePagedTreeNode(
+  count: number,
+  total: number,
+  overrides: Partial<SidebarProjectTree> = {}
+): SidebarProjectTree {
+  const rows = Array.from({ length: count }, (_, idx) =>
+    makeSession(`s-${total - idx}`, 1_700_000_000 + (total - idx) * 10)
+  )
   return {
     id: 'p_big',
     isAuto: false,
@@ -199,7 +200,10 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     expect(calls[0]).toEqual({ method: 'projects.tree', params: { preview_limit: 3, profile: 'default' } })
 
     await fetchProjectSessions('p_big')
-    expect(calls[1]).toEqual({ method: 'projects.project_sessions', params: { profile: 'default', project_id: 'p_big' } })
+    expect(calls[1]).toEqual({
+      method: 'projects.project_sessions',
+      params: { profile: 'default', project_id: 'p_big' }
+    })
   })
 
   it('omits pinned_ids on workspace requests when $connection is null or disagrees with active socket', async () => {
@@ -266,7 +270,9 @@ describe('store/projects S4 capability gate and workspace paging', () => {
       hasMore: true,
       nextCursor: 'cur-1'
     }
-    const page2Rows = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${35 - idx}`, 1_700_000_000 + (35 - idx) * 10))
+    const page2Rows = Array.from({ length: 25 }, (_, idx) =>
+      makeSession(`s-${35 - idx}`, 1_700_000_000 + (35 - idx) * 10)
+    )
     const page2: SidebarProjectTree = {
       ...page1,
       hasMore: true,
@@ -281,7 +287,9 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     expect(merged.hasMore).toBe(true)
 
     // New chat arrives -> fresh page 1 has 25 rows including s-61, total 61.
-    const freshRows = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${61 - idx}`, 1_700_000_000 + (61 - idx) * 10))
+    const freshRows = Array.from({ length: 25 }, (_, idx) =>
+      makeSession(`s-${61 - idx}`, 1_700_000_000 + (61 - idx) * 10)
+    )
     const freshHead: SidebarProjectTree = {
       ...page1,
       hasMore: true,
@@ -353,7 +361,15 @@ describe('store/projects S4 capability gate and workspace paging', () => {
       path: '/repo',
       repos: [
         {
-          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: [...oldPage1, ...oldPage2] }],
+          groups: [
+            {
+              id: '/repo::branch::main',
+              isMain: true,
+              label: 'main',
+              path: '/repo',
+              sessions: [...oldPage1, ...oldPage2]
+            }
+          ],
           id: '/repo',
           label: 'repo',
           path: '/repo',
@@ -480,7 +496,9 @@ describe('store/projects S4 capability gate and workspace paging', () => {
       path: '/repo-a',
       repos: [
         {
-          groups: [{ id: '/repo-a::branch::main', isMain: true, label: 'main', path: '/repo-a', sessions: [newerRow, tailRow] }],
+          groups: [
+            { id: '/repo-a::branch::main', isMain: true, label: 'main', path: '/repo-a', sessions: [newerRow, tailRow] }
+          ],
           id: '/repo-a',
           label: 'repo-a',
           path: '/repo-a',

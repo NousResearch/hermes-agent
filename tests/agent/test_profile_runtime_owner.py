@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import threading
 from pathlib import Path
 
@@ -52,6 +53,14 @@ def test_profile_state_covers_all_six_states_and_matches_hermes_constants(tmp_pa
     work.home.rmdir()
     assert work.profile_state() is ProfileState.RETIRED
     assert hermes_constants.named_profile_is_deleted(work.home)
+
+    # Unmarked non-.hermes root: empty profile dir is still SHELL, never LIVE.
+    custom_root = tmp_path / "custom-install"
+    custom_work = Profile.for_name("work", root=custom_root)
+    custom_work.home.mkdir(parents=True)
+    assert custom_work.state() is ProfileState.SHELL
+    assert custom_work.is_live() is False
+    assert HomeLayout.for_home(custom_work.home).profile_state() is ProfileState.SHELL
 
 
 def test_profile_owner_composes_layout_config_secrets_and_bind(tmp_path, monkeypatch):
@@ -135,3 +144,47 @@ def test_carry_propagates_bound_profile_across_threads_and_reused_calls(tmp_path
         with bind_profile_scope(work_home, hydrate_secrets=False):
             fut = pool.submit(lambda: (hermes_constants.get_hermes_home(), Profile.current().name))
         assert fut.result(timeout=5.0) == (work_home, "work")
+
+
+def test_carry_supports_concurrent_overlapping_calls_with_isolated_contextvars():
+    """Concurrent calls to the same carry() wrapper overlap cleanly and never leak ContextVar mutations."""
+    marker: ContextVar[str] = ContextVar("carry_isolation_marker", default="default")
+    tok = marker.set("captured")
+    entered = [threading.Event(), threading.Event()]
+    release = threading.Event()
+    observed: dict[int, tuple[str, str]] = {}
+    errors: list[BaseException] = []
+
+    def worker(slot: int) -> None:
+        before = marker.get()
+        marker.set(f"mutated-{slot}")
+        entered[slot].set()
+        assert release.wait(timeout=5.0)
+        observed[slot] = (before, marker.get())
+
+    try:
+        wrapped = carry(worker)
+    finally:
+        marker.reset(tok)
+
+    def run_slot(slot: int) -> None:
+        try:
+            wrapped(slot)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run_slot, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    try:
+        assert entered[0].wait(timeout=5.0) and entered[1].wait(timeout=5.0)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(timeout=5.0)
+
+    assert errors == []
+    assert observed == {0: ("captured", "mutated-0"), 1: ("captured", "mutated-1")}
+    # A subsequent invocation still sees the originally captured value, not a prior call's mutation.
+    wrapped(0)
+    assert observed[0] == ("captured", "mutated-0")

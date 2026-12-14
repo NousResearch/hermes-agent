@@ -260,12 +260,13 @@ def _(rid, request):
             # An app switch is per agent: it edits this profile's list. The member policy is shared by
             # every agent on the account, so it is only written to lift an older account-wide "off".
             lift = change.enabled and not member_allows(member, change.connector)
-            set_connector_allowed(change.connector, change.enabled)
             body = compose_connector_write(member, change) if lift else None
         if body is not None:
             body["expectedRevision"] = request.expected_revision
             result = client.set_policy(body)
             revision, effective = result.revision, result.effective
+        if not isinstance(change, ToolsChange):  # after the lift, so a failed one leaves the opt-out in place
+            set_connector_allowed(change.connector, change.enabled)
     except GatewayAuthError as exc:
         return _connector_rpc_error(rid, *_policy_auth_error(exc, ConnectorErrorReason))
     except InvalidMemberPolicy:

@@ -176,6 +176,63 @@ function DeleteModelButton({ modelId }: ModelIdProps): ReactElement {
   )
 }
 
+interface NotDownloadedActionProps {
+  model: LocalCatalogModel
+  status: LocalModelsStatus
+  jobs: readonly LocalRuntimeJob[]
+}
+
+function NotDownloadedAction({ model, status, jobs }: NotDownloadedActionProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
+  const disabled = !model.fits || anyDownloadRunning || !status.runtime_installed
+
+  if (model.saved_bytes) {
+    return <SavedDownloadActions disabled={disabled} model={model} />
+  }
+
+  return (
+    <Button disabled={disabled} onClick={() => void downloadCatalogModel(scope, model)} size="sm" variant="outline">
+      <Download />
+      {scope.copy.downloadAction(model.size_label)}
+    </Button>
+  )
+}
+
+interface CatalogRowProgressProps {
+  job: LocalRuntimeJob | null
+  model: LocalCatalogModel
+}
+
+// A running job's live progress, or what an earlier, interrupted transfer left on disk.
+function CatalogRowProgress({ job, model }: CatalogRowProgressProps): null | ReactElement {
+  const { copy } = useLocalModelsActionScope()
+
+  if (job) {
+    return (
+      <div className="mt-2 grid gap-1">
+        <ProgressBar paused={job.status === 'paused'} percent={job.percent} />
+
+        <p className="text-[0.68rem] text-muted-foreground">{downloadStatusText(job, copy)}</p>
+      </div>
+    )
+  }
+
+  if (!model.saved_bytes || model.downloaded) {
+    return null
+  }
+
+  return (
+    <div className="mt-2 grid gap-1">
+      <ProgressBar paused percent={(model.saved_bytes / model.size_bytes) * 100} />
+
+      <p className="text-[0.68rem] text-muted-foreground">
+        {copy.savedProgress(model.saved_label ?? gbLabel(model.saved_bytes), model.size_label)}
+      </p>
+    </div>
+  )
+}
+
 export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
@@ -186,8 +243,6 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
   const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
-
-  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
 
   const activateTarget = model.downloaded_model_id ?? model.model_id
   const isActive = Boolean(activateTarget && status.active_model_id === activateTarget)
@@ -227,40 +282,11 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
           </div>
         ) : dJob ? (
           <LocalModelDownloadActions job={dJob} owner={owner} />
-        ) : model.saved_bytes ? (
-          <SavedDownloadActions
-            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
-            model={model}
-          />
         ) : (
-          <Button
-            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
-            onClick={() => void downloadCatalogModel(scope, model)}
-            size="sm"
-            variant="outline"
-          >
-            <Download />
-            {copy.downloadAction(model.size_label)}
-          </Button>
+          <NotDownloadedAction jobs={jobs} model={model} status={status} />
         )
       }
-      below={
-        dJob ? (
-          <div className="mt-2 grid gap-1">
-            <ProgressBar paused={dJob.status === 'paused'} percent={dJob.percent} />
-
-            <p className="text-[0.68rem] text-muted-foreground">{downloadStatusText(dJob, copy)}</p>
-          </div>
-        ) : model.saved_bytes && !model.downloaded ? (
-          <div className="mt-2 grid gap-1">
-            <ProgressBar paused percent={(model.saved_bytes / model.size_bytes) * 100} />
-
-            <p className="text-[0.68rem] text-muted-foreground">
-              {copy.savedProgress(model.saved_label ?? gbLabel(model.saved_bytes), model.size_label)}
-            </p>
-          </div>
-        ) : undefined
-      }
+      below={<CatalogRowProgress job={dJob} model={model} />}
       description={
         <>
           {model.description}

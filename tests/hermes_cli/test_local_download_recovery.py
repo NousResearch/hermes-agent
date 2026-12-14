@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.pm._range_server import RangeHandler, dl_server, url  # dl_server registers the fixture
+from tests.pm._range_server import RangeHandler, url
+from tests.pm._range_server import dl_server as dl_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 
 @pytest.fixture

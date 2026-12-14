@@ -23,11 +23,14 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
  *    is the backend's, never a mark here;
  *  - the check-in ("How's Hermes going so far?") is `answered` or `dismissed` (then the tray offers
  *    it); with no mark it is due once two chats have had a task finish;
- *  - the developer-view offer is `accepted` or `declined`; with no mark it may be offered. */
+ *  - the developer-view offer is `accepted` or `declined`; with no mark it may be offered;
+ *  - the example tasks are `shown` (asked for from the tray) or `hidden` (put away again); with no
+ *    mark the landing shows none. Each one dismissed on its own is kept in `dismissedExamples`. */
 const TOPIC_MARKS = {
   renameSplash: ['not_applicable', 'seen'],
   firstTimeSplash: ['not_applicable', 'seen'],
   starterIdeas: ['hidden', 'wanted'],
+  exampleTasks: ['hidden', 'shown'],
   usageStatsOffer: ['cleared', 'deferred'],
   checkIn: ['answered', 'dismissed'],
   developerViewOffer: ['accepted', 'declined']
@@ -43,7 +46,12 @@ export const FINISHED_TASK_CHATS_KEPT = 2
 type GuidanceLedger = { [T in GuidanceTopic]?: GuidanceMarkOf<T> } & {
   /** Stored chat ids, oldest first, at most {@link FINISHED_TASK_CHATS_KEPT}. */
   finishedTaskChats?: string[]
+  /** Example task ids dismissed one by one, never shown again. */
+  dismissedExamples?: string[]
 }
+
+const uniqueIds = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))] : []
 
 export const GUIDANCE_LEDGER_KEY = 'hermes.desktop.guidance.v1'
 
@@ -62,14 +70,16 @@ function sanitize(value: unknown): GuidanceLedger {
     }
   }
 
-  const chats: unknown = (value as Record<string, unknown>).finishedTaskChats
+  const chats = uniqueIds((value as Record<string, unknown>).finishedTaskChats)
 
-  if (Array.isArray(chats)) {
-    const ids = [...new Set(chats.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+  if (chats.length) {
+    ledger.finishedTaskChats = chats.slice(0, FINISHED_TASK_CHATS_KEPT)
+  }
 
-    if (ids.length) {
-      ledger.finishedTaskChats = ids.slice(0, FINISHED_TASK_CHATS_KEPT)
-    }
+  const dismissed = uniqueIds((value as Record<string, unknown>).dismissedExamples)
+
+  if (dismissed.length) {
+    ledger.dismissedExamples = dismissed
   }
 
   return ledger as GuidanceLedger
@@ -90,6 +100,18 @@ export function markGuidance<T extends GuidanceTopic>(topic: T, mark: GuidanceMa
   }
 
   $guidanceLedger.set({ ...ledger, [topic]: mark })
+}
+
+/** Records example task `id` as dismissed for good; dismissing it again changes nothing. */
+export function dismissExample(id: string): void {
+  const ledger = $guidanceLedger.get()
+  const dismissed = ledger.dismissedExamples ?? []
+
+  if (!id || dismissed.includes(id)) {
+    return
+  }
+
+  $guidanceLedger.set({ ...ledger, dismissedExamples: [...dismissed, id] })
 }
 
 /** How many chats a task finished in, up to {@link FINISHED_TASK_CHATS_KEPT}. */

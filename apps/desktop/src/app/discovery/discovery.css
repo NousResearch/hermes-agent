@@ -962,6 +962,35 @@
   }
 }
 
+/* The example tasks asked for from the tray: up to three quiet chips under the heading, each with
+   its own ×, then Hide examples. */
+:root[data-shell='portal'] .discovery-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding-block-start: 1rem;
+}
+
+:root[data-shell='portal'] .discovery-examples-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root[data-shell='portal'] .discovery-example {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+:root[data-shell='portal'] .discovery-example-dismiss {
+  color: var(--portal-text-tertiary);
+}
+
 /* "Sign up to start" at the composer's top end (18695:18460): Nous/Metadata underlined, in full ink. */
 :root[data-shell='portal'] .discovery-composer-sign-up {
   padding: 0;
@@ -996,7 +1025,7 @@
 
 /* Touch: every quiet text action (Hide / Show ideas, Dismiss) is a 44px target. */
 @media (hover: none), (pointer: coarse) {
-  :root[data-shell='portal'] .discovery-ideas-toggle {
+  :root[data-shell='portal'] :is(.discovery-ideas-toggle, .discovery-example-pick, .discovery-example-dismiss) {
     min-block-size: var(--portal-touch-target);
   }
 }

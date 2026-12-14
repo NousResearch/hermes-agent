@@ -3,6 +3,7 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 import type { FirstTimeSplashPlace } from '@/store/first-time-splash'
 import type { PortalAccent } from '@/store/portal-accent'
+import type { ExampleTask } from '@/store/starter-ideas'
 
 import type { Artwork } from '../redesign/artwork'
 
@@ -64,6 +65,12 @@ export interface FirstTimeCopy {
     /** Back after a long stay away (C8). */
     awayTitle: string
     awayLine: string
+    /** The example tasks asked for from the tray: the row's name for assistive tech, each example's
+     *  chip label and the editable text it puts in the composer, each chip's ×, and Hide examples. */
+    examplesLabel: string
+    examples: Record<ExampleTask, { label: string; text: string }>
+    dismissExample: string
+    hideExamples: string
   }
   /** "How's Hermes going so far?" (Onboarding C7 18677:28705) on the new chat's landing. */
   checkIn: {
@@ -234,6 +241,23 @@ const en: FirstTimeCopy = {
     subtitleRetired: 'What would you like your agent to work on?',
     awayTitle: 'Good to see you again.',
     awayLine: 'Your chats and Library are here whenever you need them.',
+    examplesLabel: 'Example tasks',
+    examples: {
+      summarize_file: {
+        label: 'Summarise a file',
+        text: 'Summarise [file] in five bullet points. Do not change the file.'
+      },
+      plan_checklist: {
+        label: 'Plan it as a checklist',
+        text: 'Turn [goal] into a short checklist of steps. Ask me before doing any of them.'
+      },
+      compare_options: {
+        label: 'Compare two options',
+        text: 'Compare [option A] and [option B] in a short table, then say which you would pick and why.'
+      }
+    },
+    dismissExample: 'Dismiss example',
+    hideExamples: 'Hide examples'
   },
   account: {
     title: 'Create an Account',
@@ -397,6 +421,23 @@ const fr: FirstTimeCopy = {
     subtitleRetired: 'Sur quoi votre agent doit-il travailler ?',
     awayTitle: 'Ravi de vous revoir.',
     awayLine: 'Vos discussions et votre Bibliothèque sont là quand vous en avez besoin.',
+    examplesLabel: 'Exemples de tâches',
+    examples: {
+      summarize_file: {
+        label: 'Résumer un fichier',
+        text: 'Résume [fichier] en cinq points. Ne modifie pas le fichier.'
+      },
+      plan_checklist: {
+        label: 'En faire une liste d’étapes',
+        text: 'Transforme [objectif] en une courte liste d’étapes. Demande-moi avant d’en réaliser une.'
+      },
+      compare_options: {
+        label: 'Comparer deux options',
+        text: 'Compare [option A] et [option B] dans un court tableau, puis dis laquelle tu choisirais et pourquoi.'
+      }
+    },
+    dismissExample: 'Retirer l’exemple',
+    hideExamples: 'Masquer les exemples'
   },
   account: {
     title: 'Créer un compte',
@@ -560,6 +601,23 @@ const de: FirstTimeCopy = {
     subtitleRetired: 'Woran soll dein Agent arbeiten?',
     awayTitle: 'Schön, dich wiederzusehen.',
     awayLine: 'Deine Chats und deine Bibliothek sind da, wann immer du sie brauchst.',
+    examplesLabel: 'Beispielaufgaben',
+    examples: {
+      summarize_file: {
+        label: 'Eine Datei zusammenfassen',
+        text: 'Fasse [Datei] in fünf Stichpunkten zusammen. Ändere die Datei nicht.'
+      },
+      plan_checklist: {
+        label: 'Als Checkliste planen',
+        text: 'Mach aus [Ziel] eine kurze Checkliste mit Schritten. Frag mich, bevor du einen davon ausführst.'
+      },
+      compare_options: {
+        label: 'Zwei Optionen vergleichen',
+        text: 'Vergleiche [Option A] und [Option B] in einer kurzen Tabelle und sag, welche du wählen würdest und warum.'
+      }
+    },
+    dismissExample: 'Beispiel entfernen',
+    hideExamples: 'Beispiele ausblenden'
   },
   account: {
     title: 'Konto erstellen',
@@ -724,6 +782,23 @@ const es: FirstTimeCopy = {
     subtitleRetired: '¿En qué quieres que trabaje tu agente?',
     awayTitle: 'Qué bueno verte de nuevo.',
     awayLine: 'Tus chats y tu Biblioteca están aquí cuando los necesites.',
+    examplesLabel: 'Tareas de ejemplo',
+    examples: {
+      summarize_file: {
+        label: 'Resumir un archivo',
+        text: 'Resume [archivo] en cinco puntos. No cambies el archivo.'
+      },
+      plan_checklist: {
+        label: 'Planificarlo como lista',
+        text: 'Convierte [objetivo] en una lista breve de pasos. Pregúntame antes de hacer cualquiera.'
+      },
+      compare_options: {
+        label: 'Comparar dos opciones',
+        text: 'Compara [opción A] y [opción B] en una tabla breve y dime cuál elegirías y por qué.'
+      }
+    },
+    dismissExample: 'Descartar ejemplo',
+    hideExamples: 'Ocultar ejemplos'
   },
   account: {
     title: 'Crear una cuenta',
@@ -887,6 +962,23 @@ const ja: FirstTimeCopy = {
     subtitleRetired: 'エージェントに何を任せますか？',
     awayTitle: 'またお会いできてうれしいです。',
     awayLine: 'チャットとライブラリはいつでもここにあります。',
+    examplesLabel: 'タスクの例',
+    examples: {
+      summarize_file: {
+        label: 'ファイルを要約',
+        text: '[ファイル] を5つの箇条書きで要約して。ファイルは変更しないで。'
+      },
+      plan_checklist: {
+        label: 'チェックリストにする',
+        text: '[目標] を短い手順のチェックリストにして。どれかを実行する前に確認して。'
+      },
+      compare_options: {
+        label: '2つの案を比較',
+        text: '[案A] と [案B] を短い表で比較して、どちらを選ぶかと理由を教えて。'
+      }
+    },
+    dismissExample: 'この例を消す',
+    hideExamples: '例を隠す'
   },
   account: {
     title: 'アカウントを作成',
@@ -1050,6 +1142,23 @@ const zh: FirstTimeCopy = {
     subtitleRetired: '你想让智能体做些什么？',
     awayTitle: '很高兴再次见到你。',
     awayLine: '你的聊天和资料库随时都在这里。',
+    examplesLabel: '示例任务',
+    examples: {
+      summarize_file: {
+        label: '总结一个文件',
+        text: '用五个要点总结 [文件]。不要修改该文件。'
+      },
+      plan_checklist: {
+        label: '做成清单',
+        text: '把 [目标] 变成一份简短的步骤清单。执行任何一步前先问我。'
+      },
+      compare_options: {
+        label: '比较两个方案',
+        text: '用一个简短的表格比较 [方案 A] 和 [方案 B]，然后说出你会选哪个以及原因。'
+      }
+    },
+    dismissExample: '移除示例',
+    hideExamples: '隐藏示例'
   },
   account: {
     title: '创建账户',
@@ -1213,6 +1322,23 @@ const zhHant: FirstTimeCopy = {
     subtitleRetired: '你想讓代理做些什麼？',
     awayTitle: '很高興再次見到你。',
     awayLine: '你的聊天和資料庫隨時都在這裡。',
+    examplesLabel: '範例任務',
+    examples: {
+      summarize_file: {
+        label: '摘要一個檔案',
+        text: '用五個重點摘要 [檔案]。不要修改該檔案。'
+      },
+      plan_checklist: {
+        label: '做成清單',
+        text: '把 [目標] 變成一份簡短的步驟清單。執行任何一步前先問我。'
+      },
+      compare_options: {
+        label: '比較兩個方案',
+        text: '用一個簡短的表格比較 [方案 A] 和 [方案 B]，然後說出你會選哪個以及原因。'
+      }
+    },
+    dismissExample: '移除範例',
+    hideExamples: '隱藏範例'
   },
   account: {
     title: '建立帳戶',
@@ -1376,6 +1502,23 @@ const ru: FirstTimeCopy = {
     subtitleRetired: 'Над чем поработать вашему агенту?',
     awayTitle: 'Рады видеть вас снова.',
     awayLine: 'Ваши чаты и Библиотека здесь, когда понадобятся.',
+    examplesLabel: 'Примеры задач',
+    examples: {
+      summarize_file: {
+        label: 'Кратко изложить файл',
+        text: 'Изложи [файл] в пяти пунктах. Не изменяй файл.'
+      },
+      plan_checklist: {
+        label: 'Составить чек-лист',
+        text: 'Преврати [цель] в короткий чек-лист шагов. Спроси меня, прежде чем выполнять любой из них.'
+      },
+      compare_options: {
+        label: 'Сравнить два варианта',
+        text: 'Сравни [вариант A] и [вариант B] в короткой таблице и скажи, какой ты бы выбрал и почему.'
+      }
+    },
+    dismissExample: 'Убрать пример',
+    hideExamples: 'Скрыть примеры'
   },
   account: {
     title: 'Создать аккаунт',
@@ -1539,6 +1682,23 @@ const ar: FirstTimeCopy = {
     subtitleRetired: 'على ماذا تريد أن يعمل وكيلك؟',
     awayTitle: 'سعداء برؤيتك مجددًا.',
     awayLine: 'محادثاتك ومكتبتك هنا متى احتجت إليها.',
+    examplesLabel: 'أمثلة على المهام',
+    examples: {
+      summarize_file: {
+        label: 'تلخيص ملف',
+        text: 'لخّص [الملف] في خمس نقاط. لا تغيّر الملف.'
+      },
+      plan_checklist: {
+        label: 'خطة على شكل قائمة',
+        text: 'حوّل [الهدف] إلى قائمة قصيرة من الخطوات. اسألني قبل تنفيذ أي منها.'
+      },
+      compare_options: {
+        label: 'مقارنة خيارين',
+        text: 'قارن بين [الخيار أ] و[الخيار ب] في جدول قصير، ثم قل أيهما ستختار ولماذا.'
+      }
+    },
+    dismissExample: 'إزالة المثال',
+    hideExamples: 'إخفاء الأمثلة'
   },
   account: {
     title: 'أنشئ حسابًا',

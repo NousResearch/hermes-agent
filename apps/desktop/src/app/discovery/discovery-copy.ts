@@ -27,6 +27,8 @@ export interface DiscoveryCopy {
     footnote: string
     /** Reopens the welcome screen (the rename splash, or the first-time one for a newcomer). */
     openIntroduction: string
+    /** Puts a newcomer's example tasks on the new chat's landing (they show nowhere until asked for). */
+    showExamples: string
   }
   renameItem: { title: string; description: string; action: string }
   updateItem: { title: string; description: string; action: string }
@@ -76,7 +78,8 @@ const en: DiscoveryCopy = {
     markAllRead: 'Mark all read',
     dismiss: 'Dismiss',
     footnote: 'Updates stay here until you clear them.',
-    openIntroduction: 'Open introduction'
+    openIntroduction: 'Open introduction',
+    showExamples: 'Show example tasks'
   },
   renameItem: {
     title: 'Hermes got a new look',
@@ -130,7 +133,8 @@ const fr: DiscoveryCopy = {
     markAllRead: 'Tout marquer comme lu',
     dismiss: 'Ignorer',
     footnote: 'Les mises à jour restent ici jusqu’à ce que vous les effaciez.',
-    openIntroduction: 'Ouvrir la présentation'
+    openIntroduction: 'Ouvrir la présentation',
+    showExamples: 'Afficher des exemples de tâches'
   },
   renameItem: {
     title: 'Hermes fait peau neuve',
@@ -184,7 +188,8 @@ const de: DiscoveryCopy = {
     markAllRead: 'Alle als gelesen markieren',
     dismiss: 'Ausblenden',
     footnote: 'Updates bleiben hier, bis du sie entfernst.',
-    openIntroduction: 'Einführung öffnen'
+    openIntroduction: 'Einführung öffnen',
+    showExamples: 'Beispielaufgaben zeigen'
   },
   renameItem: {
     title: 'Hermes sieht jetzt neu aus',
@@ -238,7 +243,8 @@ const es: DiscoveryCopy = {
     markAllRead: 'Marcar todo como leído',
     dismiss: 'Descartar',
     footnote: 'Las actualizaciones se quedan aquí hasta que las borres.',
-    openIntroduction: 'Abrir la presentación'
+    openIntroduction: 'Abrir la presentación',
+    showExamples: 'Mostrar tareas de ejemplo'
   },
   renameItem: {
     title: 'Hermes tiene un nuevo aspecto',
@@ -292,7 +298,8 @@ const ja: DiscoveryCopy = {
     markAllRead: 'すべて既読にする',
     dismiss: '閉じる',
     footnote: 'アップデートは消去するまでここに残ります。',
-    openIntroduction: '紹介を開く'
+    openIntroduction: '紹介を開く',
+    showExamples: 'タスクの例を表示'
   },
   renameItem: {
     title: 'Hermes が新しくなりました',
@@ -346,7 +353,8 @@ const zh: DiscoveryCopy = {
     markAllRead: '全部标为已读',
     dismiss: '忽略',
     footnote: '更新会一直留在这里，直到你清除。',
-    openIntroduction: '打开介绍'
+    openIntroduction: '打开介绍',
+    showExamples: '显示示例任务'
   },
   renameItem: {
     title: 'Hermes 换了新面貌',
@@ -400,7 +408,8 @@ const zhHant: DiscoveryCopy = {
     markAllRead: '全部標為已讀',
     dismiss: '忽略',
     footnote: '更新會一直留在這裡，直到你清除。',
-    openIntroduction: '開啟介紹'
+    openIntroduction: '開啟介紹',
+    showExamples: '顯示範例任務'
   },
   renameItem: {
     title: 'Hermes 換了新面貌',
@@ -454,7 +463,8 @@ const ru: DiscoveryCopy = {
     markAllRead: 'Отметить всё прочитанным',
     dismiss: 'Скрыть',
     footnote: 'Обновления остаются здесь, пока вы их не уберёте.',
-    openIntroduction: 'Открыть знакомство'
+    openIntroduction: 'Открыть знакомство',
+    showExamples: 'Показать примеры задач'
   },
   renameItem: {
     title: 'Hermes выглядит по-новому',
@@ -508,7 +518,8 @@ const ar: DiscoveryCopy = {
     markAllRead: 'تعليم الكل كمقروء',
     dismiss: 'تجاهل',
     footnote: 'تبقى التحديثات هنا حتى تمسحها.',
-    openIntroduction: 'فتح التعريف'
+    openIntroduction: 'فتح التعريف',
+    showExamples: 'عرض أمثلة على المهام'
   },
   renameItem: {
     title: 'Hermes بشكل جديد',

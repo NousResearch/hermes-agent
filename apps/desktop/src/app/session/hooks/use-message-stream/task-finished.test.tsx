@@ -2,6 +2,7 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { $guidanceLedger } from '@/store/guidance-ledger'
+import { $exampleTasks, showExampleTasks } from '@/store/starter-ideas'
 
 import { type GatewayFrame, playFrames } from './test-harness'
 
@@ -34,6 +35,22 @@ it.each([
   await playFrames('chat-other', turn(complete))
 
   expect(counted()).toEqual([])
+})
+
+it('keeps example tasks out through a stopped turn and retires them after two finished chats', async () => {
+  showExampleTasks()
+  const all = $exampleTasks.get()
+  expect(all).toHaveLength(3)
+
+  await playFrames('chat-stopped', turn({ status: 'interrupted', text: 'Partial.' }))
+  await playFrames('chat-failed', turn({ status: 'error', text: 'The provider refused.' }))
+  expect($exampleTasks.get()).toEqual(all)
+
+  await playFrames('chat-one', turn({ status: 'complete', text: 'Done.' }))
+  expect($exampleTasks.get()).toEqual(all)
+
+  await playFrames('chat-two', turn({ status: 'complete', text: 'Done too.' }))
+  expect($exampleTasks.get()).toEqual([])
 })
 
 it('does not count a message that only started a turn', async () => {

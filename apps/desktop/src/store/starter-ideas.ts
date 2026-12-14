@@ -19,7 +19,9 @@ import { $newcomer } from './first-time-splash'
 import {
   $finishedTaskChats,
   $guidanceLedger,
+  dismissExample,
   FINISHED_TASK_CHATS_KEPT,
+  markGuidance,
   noteFinishedTaskChat
 } from './guidance-ledger'
 import { recordIaAction } from './ia-metrics'
@@ -43,6 +45,56 @@ export const $starterIdeas = computed(
     return ledger.starterIdeas === 'hidden' || finished >= FINISHED_TASK_CHATS_KEPT ? 'retired' : 'ideas'
   }
 )
+
+/**
+ * Example tasks a newcomer can ask for (the tray's Show example tasks). The landing shows none until
+ * they do, so the default empty chat stays the one HADESK-65 left.
+ * - At most these three, by content-free id; nothing is ever added in place of one dismissed.
+ * - Picking one puts its text in the composer to edit; it is never sent for them.
+ * - Each × retires that one for good (the ledger's `dismissedExamples`); Hide examples puts the row
+ *   away until it is asked for again. Neither brings back a dismissed one.
+ * - They leave on their own with the ideas: once {@link FINISHED_TASK_CHATS_KEPT} chats have had a
+ *   task finish `complete`. An interrupted or failed turn does not count.
+ */
+export const EXAMPLE_TASKS = ['summarize_file', 'plan_checklist', 'compare_options'] as const
+
+export type ExampleTask = (typeof EXAMPLE_TASKS)[number]
+
+const $examplesInPlay = computed(
+  [$newcomer, $guidanceLedger, $finishedTaskChats],
+  (newcomer, ledger, finished): readonly ExampleTask[] => {
+    if (!newcomer || finished >= FINISHED_TASK_CHATS_KEPT) {
+      return []
+    }
+
+    const dismissed = new Set(ledger.dismissedExamples ?? [])
+
+    return EXAMPLE_TASKS.filter(id => !dismissed.has(id))
+  }
+)
+
+/** The examples on the landing: none unless asked for. */
+export const $exampleTasks = computed([$examplesInPlay, $guidanceLedger], (examples, ledger) =>
+  ledger.exampleTasks === 'shown' ? examples : []
+)
+
+/** Whether the tray offers Show example tasks: some are left and they are not out already. */
+export const $exampleTasksOffered = computed(
+  [$examplesInPlay, $guidanceLedger],
+  (examples, ledger) => examples.length > 0 && ledger.exampleTasks !== 'shown'
+)
+
+export function showExampleTasks(): void {
+  markGuidance('exampleTasks', 'shown')
+}
+
+export function hideExampleTasks(): void {
+  markGuidance('exampleTasks', 'hidden')
+}
+
+export function dismissExampleTask(id: ExampleTask): void {
+  dismissExample(id)
+}
 
 /** Away this long, the empty chat says hello again (Onboarding C8 18677:28819). */
 export const AWAY_AFTER_MS = 30 * 24 * 60 * 60 * 1000

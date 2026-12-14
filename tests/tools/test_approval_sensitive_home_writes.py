@@ -330,20 +330,67 @@ class TestApprovalGatedPathsStayInsideSafeRoot:
         assert "HERMES_WRITE_SAFE_ROOT" in result.get("error", ""), result
         assert not path.exists()
 
-    def test_path_nothing_gates_is_left_to_the_writers_check(self, tmp_path, monkeypatch):
-        # The writer checks the backend's spelling: under a Docker mount of <host>/project at
-        # /workspace, <host>/project/new.txt is written as /workspace/new.txt, inside this safe root.
-        # The pre-prompt gate resolves host-side only, so it must not refuse a path it has no prompt for.
-        from agent.file_safety import get_write_denied_error
-        from terminal_backends.config import translate_mounted_host_path
-        from tools.builtin.files.guards import _check_approval_required_write
+    @staticmethod
+    def _mounted_file_ops(tmp_path, monkeypatch):
+        """A local transport that maps <tmp>/host onto <tmp>/container the way a Docker mount
+        does, with the safe root on the container side."""
+        from terminal_backends.local import LocalEnvironment
+        from tools.builtin.files import tool as file_tools
+        from tools.builtin.files.operations import ShellFileOperations
 
+        container = tmp_path / "container"
+        container.mkdir()
+        class MountedLocal(LocalEnvironment):
+            host_cwd, host_cwd_mount = str(tmp_path / "host"), str(container)
+
+        ops = ShellFileOperations(MountedLocal(cwd=str(container)), cwd=str(container))
+        monkeypatch.setattr(file_tools, "_get_file_ops", lambda task_id="default": ops)
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
         monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", "/workspace")
-        host = tmp_path / "project" / "new.txt"
-        container = translate_mounted_host_path(str(host), str(tmp_path / "project"), "/workspace")
-        assert container == "/workspace/new.txt" and get_write_denied_error(container) is None
-        assert _check_approval_required_write([str(host)]) is None
-        # With a gated path in the batch, every path is still checked before the prompt.
-        error = _check_approval_required_write([str(host), str(tmp_path / ".bashrc")]) or ""
-        assert "HERMES_WRITE_SAFE_ROOT" in error and str(host) in error, error
+        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(container))
+        return container
+
+    def test_mounted_host_path_is_judged_by_its_backend_spelling(self, tmp_path, monkeypatch):
+        # <host>/new.txt is written as <container>/new.txt, inside the safe root.
+        from tools.builtin.files.tool import patch_tool
+
+        container = self._mounted_file_ops(tmp_path, monkeypatch)
+        patch = f"*** Begin Patch\n*** Add File: {tmp_path / 'host' / 'new.txt'}\n+ok\n*** End Patch"
+        result = json.loads(patch_tool(mode="patch", patch=patch))
+        assert not result.get("error"), result
+        assert (container / "new.txt").read_text() == "ok"
+
+    @pytest.mark.parametrize("ops", [
+        "*** Add File: {host}/a.txt\n+a\n*** Add File: {outside}\n+b",
+        "*** Update File: {outside}\n@@\n-old\n+new\n*** Delete File: {host}/keep.txt",
+    ])
+    def test_refused_patch_changes_no_file(self, tmp_path, monkeypatch, ops):
+        from tools.builtin.files.tool import patch_tool
+
+        container = self._mounted_file_ops(tmp_path, monkeypatch)
+        (container / "keep.txt").write_text("keep\n")
+        outside = tmp_path / "outside.txt"
+        if "Update" in ops:
+            outside.write_text("old\n")
+        before = {p: p.read_text() for p in (container / "keep.txt", outside) if p.exists()}
+        body = ops.format(host=tmp_path / "host", outside=outside)
+        result = json.loads(patch_tool(mode="patch", patch=f"*** Begin Patch\n{body}\n*** End Patch"))
+        assert "HERMES_WRITE_SAFE_ROOT" in result.get("error", ""), result
+        assert not (container / "a.txt").exists()
+        assert {p: p.read_text() for p in before} == before
+
+    def test_local_write_outside_the_safe_root_is_refused_before_the_stale_read_check(
+            self, tmp_path, monkeypatch):
+        # Asking the agent to read a file it can never overwrite sends it through a useless retry.
+        from tools.builtin.files.tool import write_file_tool
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(project))
+        notes = tmp_path / "notes.txt"
+        notes.write_text("old\n")
+        result = json.loads(write_file_tool(str(notes), "new\n"))
+        assert "HERMES_WRITE_SAFE_ROOT" in result.get("error", ""), result
+        assert not result.get("stale_write_blocked")
+        assert notes.read_text() == "old\n"

@@ -393,10 +393,10 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
     for p, resolved in zip(paths, resolved_paths):
         if key := write_approval_key(resolved):
             by_key.setdefault(key, []).append(p)
-    # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys). With nothing to
-    # prompt for, the writer's own check decides: it sees the backend's spelling (a host path under
-    # a Docker mount becomes the container path), which this host-side resolution does not.
-    if by_key:
+    # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys) or fingerprinting a
+    # local file. On another backend this host-side resolution is not the writer's spelling (a host
+    # path under a Docker mount becomes the container path), so without a prompt the writer decides.
+    if by_key or _writes_host_filesystem(task_id):
         for resolved in resolved_paths:
             if denied := get_write_denied_error(resolved):
                 return denied

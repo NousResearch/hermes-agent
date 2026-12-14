@@ -70,6 +70,20 @@ RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 # Only terminal-initiated cwd changes override Python's own os.chdir between cells.
 _LAST_TERMINAL_CWD = None
+# Relative PYTHONPATH entries were made absolute against the launch directory at startup; a
+# terminal cd re-roots them so imports resolve where a fresh kernel in that directory would.
+_RELATIVE_PYTHONPATH = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and not os.path.isabs(p)]
+
+
+def _move_to_terminal_cwd(new_cwd):
+    old_cwd = _starting_directory()
+    os.chdir(new_cwd)
+    if not old_cwd:
+        return
+    for rel in _RELATIVE_PYTHONPATH:
+        old_entry = os.path.normpath(os.path.join(old_cwd, rel))
+        sys.path[:] = [os.path.normpath(os.path.join(new_cwd, rel)) if entry == old_entry else entry
+                       for entry in sys.path]
 
 
 def _clip(text):
@@ -136,7 +150,7 @@ def run_cell(request, execution_count):
             # cwd overrides a cell's own os.chdir, so Python-side chdir still persists otherwise.
             terminal_cwd = request.get("cwd")
             if terminal_cwd and terminal_cwd != _LAST_TERMINAL_CWD:
-                os.chdir(terminal_cwd)
+                _move_to_terminal_cwd(terminal_cwd)
                 _LAST_TERMINAL_CWD = terminal_cwd
             started_in = _starting_directory()
             exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
@@ -1109,7 +1123,10 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
             kernel.cell_authority = authority
-            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": child_cwd}) + "\n").encode("utf-8"))
+            # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
+            # and with no usable rung the cell moves back to the staging dir the kernel launched in.
+            cell_cwd = os.path.abspath(child_cwd) if child_cwd else kernel.tmpdir
+            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)
             result = _cell_result(

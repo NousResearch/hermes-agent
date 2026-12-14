@@ -139,8 +139,12 @@ def test_paid_route_is_refused_until_its_payer_is_accepted(capsys):
     assert cmd_usage(argparse.Namespace(routes=True, json=False, expect=None, accept=doc["fingerprint"],
                                         provider=None)) == 0
     assert refusal(**paid, config=config) is None
+    # The runtime's resolved default URL is the destination the preview showed.
+    assert refusal(**{**paid, "base_url": "https://openrouter.ai/api/v1"}, config=config) is None
     # Another key under the same variable is another payer.
     assert refusal(**{**paid, "credential": _OR_KEY + "-other"}, config=config)
+    # The accepted key sent to another host is another destination: refused again.
+    assert refusal(**{**paid, "base_url": "https://relay.example.test/api/v1"}, config=config)
     # The setting off (the default): nothing is refused.
     assert refusal(**{**paid, "credential": "sk-or-v1-new"}, config=_home(_CONFIG, {})) is None
 

@@ -182,10 +182,28 @@ def credential_digest(credential: Any) -> str:
     return _digest(credential) if has_usable_secret(credential) else ""
 
 
+def _payer_host(provider: str, endpoint: str) -> str:
+    """The host (and port) requests go to; an unset endpoint is the provider's default host, so a
+    preview row and the runtime's resolved URL for the same destination agree."""
+    from urllib.parse import urlsplit
+    if not endpoint:
+        endpoint = str(getattr(_registry_entry(provider), "inference_base_url", "") or "")
+        if provider == "openrouter":
+            endpoint = endpoint or "https://openrouter.ai/api/v1"
+    try:
+        return urlsplit(endpoint).netloc.lower() or endpoint
+    except ValueError:
+        return endpoint
+
+
 def payer_key(provider: str, credential_digest: str, endpoint: str = "") -> str:
-    """Stable id of who pays: provider + credential (or seat label) digest, else the endpoint."""
-    basis = credential_digest or endpoint
-    return hashlib.sha256(f"{(provider or '').strip().lower()}|{basis}".encode()).hexdigest()[:16] if basis else ""
+    """Stable id of who pays and where: provider + credential (or seat label) digest + destination
+    host. The same key sent to another host is another payer (a relay bills on its own terms)."""
+    provider = (provider or "").strip().lower()
+    host = _payer_host(provider, endpoint)
+    if not (credential_digest or host):
+        return ""
+    return hashlib.sha256(f"{provider}|{credential_digest}|{host}".encode()).hexdigest()[:16]
 
 
 def _read_only_status(provider: str) -> dict[str, Any]:

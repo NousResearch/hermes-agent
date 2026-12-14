@@ -1019,3 +1019,18 @@ def test_keep_host_refuses_a_linked_tombstone_directory(homes, monkeypatch):
         _run(monkeypatch, dst, archive, keep_host=True)
     assert exc.value.code == 1
     assert (tmp / "outside/writer").read_text() == "unrelated\n"
+
+@pytest.mark.parametrize("empty_config", [False, True])
+def test_transfer_token_only_root_arrives_off(homes, monkeypatch, empty_config):
+    from gateway.config import Platform, load_gateway_config
+    from dotenv import dotenv_values
+
+    src, dst, tmp = homes
+    (src / "config.yaml").unlink()
+    (dst / "config.yaml").unlink()
+    if empty_config:
+        _write(dst, "config.yaml", "")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", dotenv_values(dst / ".env")["TELEGRAM_BOT_TOKEN"])
+    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled

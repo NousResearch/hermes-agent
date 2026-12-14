@@ -664,12 +664,16 @@ class KeepHostImport:
                  for name in sorted(self.profiles)]
         problems = []
         for rel, target in [("auth.json", self.root / "auth.json"), *steps, ("config.yaml", config), (".env", env)]:
-            if rel in self.rels or not _live(target):
+            if rel in self.rels or (target is not config and not _live(target)):
                 continue
             try:
                 if target is config:
-                    kept = merge_config({}, _yaml_map(_live(config), "config.yaml"))
-                    atomic_config_replace(config, self.bots_off("root", kept, self._root_env()))
+                    # Even with no config on either side, a transferred .env can start a bot.
+                    current = _live(config)
+                    kept = merge_config({}, _yaml_map(current, "config.yaml"))
+                    merged = self.bots_off("root", kept, self._root_env())
+                    if current or merged:
+                        atomic_config_replace(config, merged)
                 elif target is env:
                     with _env_write_lock(env):
                         atomic_write_text(env, merge_env("", _live(env).decode("utf-8")), preserve_mode=True)

@@ -46,3 +46,14 @@ export const $primaryGatewayRoute = routeAtom()
 
 /** Monotonic generation incremented whenever setPrimaryGateway swaps the primary socket or profile. */
 export const $primaryGatewayGeneration = generationAtom()
+
+/** Reset route when the primary socket changes and bump generation on any socket/profile swap. */
+export function notePrimaryGatewaySwap(gatewayChanged: boolean, profileChanged: boolean): void {
+  if (gatewayChanged) {
+    $primaryGatewayRoute.set({ connectionId: null, mode: null })
+  }
+
+  if (gatewayChanged || profileChanged) {
+    $primaryGatewayGeneration.set($primaryGatewayGeneration.get() + 1)
+  }
+}

@@ -42,7 +42,7 @@ import {
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
-import { $primaryGatewayGeneration, $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
@@ -200,11 +200,7 @@ const primaryIdentity = (): PrimaryIdentity => ({ connectionId: primaryConnectio
 
 export function setPrimaryGateway(gateway: HermesGateway | null, profile = 'default'): void {
   const next = normKey(profile)
-  const changed = g.primaryGateway !== gateway || g.primaryProfile !== next
-
-  if (g.primaryGateway !== gateway) {
-    $primaryGatewayRoute.set({ connectionId: null, mode: null })
-  }
+  notePrimaryGatewaySwap(g.primaryGateway !== gateway, g.primaryProfile !== next)
 
   // Route identity is exact-scope, never bare-name (#93892 follow-up): when
   // the active route IS the primary and the primary re-homes to another
@@ -218,10 +214,6 @@ export function setPrimaryGateway(gateway: HermesGateway | null, profile = 'defa
 
   g.primaryGateway = gateway
   g.primaryProfile = next
-
-  if (changed) {
-    $primaryGatewayGeneration.set($primaryGatewayGeneration.get() + 1)
-  }
 
   if (g.activeKey === g.primaryProfile) {
     publishRequestConnection(primaryConnectionId(), g.primaryProfile)

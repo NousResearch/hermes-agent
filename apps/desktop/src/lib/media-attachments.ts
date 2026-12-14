@@ -67,7 +67,12 @@ const INBOUND_MEDIA_NOTE_LINE_RE =
 
 /** The clip path a hint or text-mode note line names, else null. */
 function clipPathOf(line: string): null | string {
-  return (MEDIA_HINT_LINE_RE.exec(line)?.[2] ?? MEDIA_NOTE_LINE_RE.exec(line)?.[1] ?? INBOUND_MEDIA_NOTE_LINE_RE.exec(line)?.[1]) || null
+  return (
+    (MEDIA_HINT_LINE_RE.exec(line)?.[2] ??
+      MEDIA_NOTE_LINE_RE.exec(line)?.[1] ??
+      INBOUND_MEDIA_NOTE_LINE_RE.exec(line)?.[1]) ||
+    null
+  )
 }
 
 /**
@@ -76,10 +81,7 @@ function clipPathOf(line: string): null | string {
  * label, the `[screenshot]` placeholders its frames persisted as, and its soundtrack's omission
  * marker. Text without clip hints comes back unchanged so the image-suffix parser still applies.
  */
-export function liftMediaHints(
-  text: string,
-  formatRef: (path: string) => string
-): { refs: string[]; text: string } {
+export function liftMediaHints(text: string, formatRef: (path: string) => string): { refs: string[]; text: string } {
   if (!/ attached at: |\[Video frames from |\[The user (?:attached|sent) (?:an audio|a video)/.test(text)) {
     return { refs: [], text }
   }

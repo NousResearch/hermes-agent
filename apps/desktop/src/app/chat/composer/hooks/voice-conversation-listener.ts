@@ -127,12 +127,12 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
       lastHold =
         stream && !stream.preview
           ? endpointHoldMs(stream.partial(), {
-            endpointMaxMs: $voiceEndpointMaxMs.get(),
-            endpointMs: $voiceEndpointMs.get(),
-            fixedMs: $voiceSilenceOverrideMs.get(),
-            isStopPhrase: isVoiceStopCommand
-          })
-        : legacyHold()
+              endpointMaxMs: $voiceEndpointMaxMs.get(),
+              endpointMs: $voiceEndpointMs.get(),
+              fixedMs: $voiceSilenceOverrideMs.get(),
+              isStopPhrase: isVoiceStopCommand
+            })
+          : legacyHold()
 
       return lastHold
     }

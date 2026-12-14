@@ -35,12 +35,12 @@ describe('overviewStatus', () => {
       'background',
       'ready'
     ])
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })).toBe(
-      'offline'
-    )
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })).toBe(
-      'needs-you'
-    )
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })
+    ).toBe('offline')
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })
+    ).toBe('needs-you')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true, working: true })).toBe('working')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true })).toBe('thinking')
     expect(overviewStatus({ ...quiet, background: true, stalled: true })).toBe('still-working')

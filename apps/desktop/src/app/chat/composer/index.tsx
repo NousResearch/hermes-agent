@@ -1,14 +1,6 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import {
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef
-} from 'react'
+import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { clipboardMediaDrops } from '@/app/chat/hooks/use-composer-actions'
 import { useTourMarker } from '@/app/chat/tour-marker'
@@ -132,8 +124,6 @@ import {
   selectionLinkLabel
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
-
-
 
 /** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
  *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
@@ -1479,7 +1469,11 @@ export function ChatBar({
     <ComposerControls
       autoSpeak={autoSpeak}
       busy={busy}
-      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
+      {...pausedReplyControls(
+        activePausedReply(replyPaused, sessionLoading),
+        busyAction,
+        canSteer ? () => steerDraft('steer') : undefined
+      )}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
@@ -1848,7 +1842,10 @@ export function ChatBar({
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}
-                      inputRowClass={cn('composer-input-row grid w-full', controlRowGridClass(singleColumn, redesigned || stacked))}
+                      inputRowClass={cn(
+                        'composer-input-row grid w-full',
+                        controlRowGridClass(singleColumn, redesigned || stacked)
+                      )}
                       model={state.model}
                       onChangeCwd={onChangeCwd}
                       onRemoveAttachment={onRemoveAttachment}

@@ -63,7 +63,11 @@ import {
   writePreparedSubmission
 } from './prepared-submissions'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
-import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  destinationAfterCreate,
+  sameAuthorityPublishedOwner
+} from './submission-destination'
 import {
   acquireSubmitInFlight,
   agentOnlyTextParam,
@@ -170,8 +174,6 @@ export interface ResumedRuntimeBindingDeps {
   storedSessionId: string
   updateSessionState: SubmitPromptDeps['updateSessionState']
 }
-
-
 
 /** A send the composer stashed and will reload on refusal: typed (not hidden machine text). */
 function composerRestoresSend(options: SubmitTextOptions | undefined): boolean {
@@ -337,8 +339,8 @@ function admitsToOwnerQueue(
 ): boolean {
   return Boolean(
     options?.fromQueue ||
-      isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
-      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
+    isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
+    pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
   )
 }
 
@@ -648,8 +650,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // the retry is refused once, visibly, and the entry is retired: sending
         // the words again afterwards is the user's informed new turn.
         if (retained?.legacyAttempted && retainedKey) {
-          await removePreparedSubmission(retainedKey, retained.id).catch(error => console.warn('[prepared-submission-retire]', error))
-          notify({ kind: 'warning', title: copy.promptFailed, message: translateNow('promptNotices.legacySendUnconfirmed') })
+          await removePreparedSubmission(retainedKey, retained.id).catch(error =>
+            console.warn('[prepared-submission-retire]', error)
+          )
+          notify({
+            kind: 'warning',
+            title: copy.promptFailed,
+            message: translateNow('promptNotices.legacySendUnconfirmed')
+          })
 
           return false
         }
@@ -1234,7 +1242,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         })
 
         const imageAttachments = syncedAttachments
-          .filter(attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime)
+          .filter(
+            attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime
+          )
           .map(attachment => ({ path: attachment.path!, mime: attachment.mime! }))
 
         const submitParams = (targetId: string) => ({
@@ -1268,7 +1278,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         const prepared: NonNullable<typeof retained> = retained ?? {
           id: submissionId,
-          owner: destination.owner ?? sameAuthorityPublishedOwner(destination, targetStoredSessionId, ambientRequestGateway),
+          owner:
+            destination.owner ?? sameAuthorityPublishedOwner(destination, targetStoredSessionId, ambientRequestGateway),
           displayText: options?.displayText,
           attachments: syncedAttachments,
           text,
@@ -1432,7 +1443,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   receiptSessionId,
                   state => ({
                     ...state,
-                    messages: result.status === 'unknown' ? state.messages : state.messages.filter(message => message.id !== optimisticId),
+                    messages:
+                      result.status === 'unknown'
+                        ? state.messages
+                        : state.messages.filter(message => message.id !== optimisticId),
                     ...(!state.turnLive &&
                       !state.streamId &&
                       !state.sawAssistantPayload && {
@@ -1505,7 +1519,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // The gateway admitted it: a failed journal retirement (ENOSPC/EIO) must not report a
         // delivered prompt as failed and invite a resend. The identity is tombstoned first, so the
         // stale entry is never adopted again — not after a reload either.
-        await removePreparedSubmission(retryKey, prepared.id).catch(error => console.warn('[prepared-submission-retire]', error))
+        await removePreparedSubmission(retryKey, prepared.id).catch(error =>
+          console.warn('[prepared-submission-retire]', error)
+        )
 
         // The prompt is now accepted. Report the EXACT identity it landed on
         // (recovered id included) so a caller that must prove delivery — the

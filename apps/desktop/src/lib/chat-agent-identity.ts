@@ -63,7 +63,9 @@ function profileTitle(
     agent => agent.profile === profile && (!rosterConnectionId || agent.connectionId === rosterConnectionId)
   )
 
-  return rosterTitle(fallback || roster?.agents.find(agent => agent.profile === profile)) || defaultAgentDisplayName(profile)
+  return (
+    rosterTitle(fallback || roster?.agents.find(agent => agent.profile === profile)) || defaultAgentDisplayName(profile)
+  )
 }
 
 /**

@@ -106,7 +106,10 @@ it('restores independently customized modes through real pane bindings and reloa
       mode.setInterfaceMode('advanced')
       expect(app.snapshot()).toEqual(advanced)
       expect(tree.$hiddenTreePanes.get().has('bots')).toBe(true)
-      expect(terminal.$terminalInjection.get()).toEqual({ command: 'pending fixture command', terminalId: 'fixture-tab' })
+      expect(terminal.$terminalInjection.get()).toEqual({
+        command: 'pending fixture command',
+        terminalId: 'fixture-tab'
+      })
       expect(layout.$rightRailActiveTabId.get()).toBe('file:fixture.txt')
       mode.setInterfaceMode('simple')
       expect(app.snapshot()).toEqual(simple)

@@ -7,8 +7,14 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
-import { $backgroundRunningSessionIds, $backgroundStatusBySession } from '@/store/composer-status'
-import { $liveWorkRoster } from '@/store/live-work-roster'
+import { $backgroundStatusBySession, backgroundSnapshotWrittenAt } from '@/store/composer-status'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  rosterSaysIdle,
+  sessionsWithHydratedProjects
+} from '@/store/live-work-roster'
+import { $portalProjectSessions } from '@/store/portal-projects'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -20,7 +26,9 @@ import {
   $currentReasoningEffortWire,
   $currentServiceTier,
   $messages,
+  $sessions,
   $yoloActive,
+  lineageAliases,
   setActiveSessionStoredIdRotation,
   setCurrentFastMode,
   setCurrentModelTransient,
@@ -44,7 +52,6 @@ import {
   releaseSessionTranscript,
   sessionStateEvictable
 } from '@/store/session-states'
-import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $subagentsBySession, activeSubagentCount, clearSessionSubagents } from '@/store/subagents'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
@@ -58,19 +65,33 @@ import {
 } from './use-session-actions/transcript-provenance'
 import { chatMessageArraysEquivalent } from './use-session-actions/utils'
 
-const runtimeHasRunningWork = (runtimeId: string) =>
-  activeSubagentCount($subagentsBySession.get()[runtimeId] ?? []) > 0 ||
-  Boolean($backgroundStatusBySession.get()[runtimeId]?.some(item => item.state === 'running'))
+/** Positive evidence that a runtime's own work ended: every subagent and
+ *  process row it holds is terminal, or for each kind still running a fresh,
+ *  single-owner roster read newer than that row's last event says idle (the
+ *  same alias set and watermark the sidebar projections use). A projection
+ *  merely withholding the row (ambiguous route, display policy) is not proof. */
+function runtimeWorkEnded(runtimeId: string, storedSessionId: null | string): boolean {
+  const subagents = $subagentsBySession.get()[runtimeId] ?? []
+  const background = $backgroundStatusBySession.get()[runtimeId] ?? []
+  const subagentsRun = activeSubagentCount(subagents) > 0
+  const backgroundRuns = background.some(item => item.state === 'running')
 
-/** Running work the sidebar still shows for this runtime's stored chat. The
- *  projections drop an event-fed entry once a newer roster read covers the row
- *  as idle, so a leftover "running" row no longer counts. */
-const runtimeShowsRunningWork = (runtimeId: string, storedSessionId: null | string) =>
-  runtimeHasRunningWork(runtimeId) &&
-  (!storedSessionId ||
-    !Object.values($liveWorkRoster.get()).some(bucket => bucket.covers.has(storedSessionId)) ||
-    storedSessionId in $sessionSubagentSummaryById.get() ||
-    $backgroundRunningSessionIds.get().includes(storedSessionId))
+  if (!subagentsRun && !backgroundRuns) {
+    return true
+  }
+
+  const roster = $liveWorkRoster.get()
+  const routes = $liveWorkRosterRoutes.get()
+  const lineageRows = sessionsWithHydratedProjects($sessions.get(), $portalProjectSessions.get())
+  const aliases = lineageAliases(storedSessionId ?? runtimeId, lineageRows)
+  const subagentsHeardAt = Math.max(...subagents.map(item => item.updatedAt || 0))
+  const backgroundHeardAt = backgroundSnapshotWrittenAt(background) ?? -Infinity
+
+  return (
+    (!subagentsRun || rosterSaysIdle(roster, 'subagents', aliases, subagentsHeardAt, routes)) &&
+    (!backgroundRuns || rosterSaysIdle(roster, 'background', aliases, backgroundHeardAt, routes))
+  )
+}
 
 // A held transcript gate hides only the unproven CACHED prefix (the ids
 // captured when the hold was armed) — rows that arrive live during the hold
@@ -218,6 +239,9 @@ export function useSessionStateCache({
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
   // Runtimes eviction kept only because a subagent or process still ran.
   const deferredEvictionsRef = useRef(new Set<string>())
+  // The subset whose work ended but whose turn or on-screen presence still
+  // holds the state; only these need rechecking on state/presence writes.
+  const heldByStateRef = useRef(new Set<string>())
   const sessionStateByRuntimeIdRef = useRef<SessionStateCache>(null!)
 
   if (sessionStateByRuntimeIdRef.current === null) {
@@ -267,41 +291,62 @@ export function useSessionStateCache({
 
   const sessionStateCache = sessionStateByRuntimeIdRef.current
 
-  // Settlement of the last child/process (or a roster read covering the row as
-  // idle) re-runs the eviction decision against the current binding, presence
-  // and turn. A runtime the cache holds again (reopened) is no longer deferred.
-  function retireDeferredEvictions() {
-    for (const runtimeId of deferredEvictionsRef.current) {
+  // Re-run the eviction decision once the runtime's work provably ended (see
+  // runtimeWorkEnded) against the current binding, presence and turn. A
+  // runtime the cache holds again (reopened) is no longer deferred.
+  function retireDeferredEvictions(runtimeIds: Iterable<string> = deferredEvictionsRef.current) {
+    for (const runtimeId of [...runtimeIds]) {
       const live = $sessionStates.get()[runtimeId]
+      heldByStateRef.current.delete(runtimeId)
 
-      if (sessionStateByRuntimeIdRef.current.has(runtimeId)) {
-        deferredEvictionsRef.current.delete(runtimeId)
-      } else if (
-        !live ||
-        (!live.turnLive &&
-          sessionStateEvictable(runtimeId, live) &&
-          !runtimeShowsRunningWork(runtimeId, live.storedSessionId))
-      ) {
+      if (!live || sessionStateByRuntimeIdRef.current.has(runtimeId)) {
         deferredEvictionsRef.current.delete(runtimeId)
 
-        // Rows a roster read retired would otherwise resurface keyed by the
-        // bare runtime id once the binding is gone.
-        if (live && runtimeHasRunningWork(runtimeId)) {
-          clearSessionSubagents(runtimeId)
-          const { [runtimeId]: _retired, ...background } = $backgroundStatusBySession.get()
-          $backgroundStatusBySession.set(background)
-        }
-
-        dropSessionState(runtimeId)
+        continue
       }
+
+      if (!runtimeWorkEnded(runtimeId, live.storedSessionId)) {
+        continue
+      }
+
+      if (live.turnLive || !sessionStateEvictable(runtimeId, live)) {
+        heldByStateRef.current.add(runtimeId)
+
+        continue
+      }
+
+      deferredEvictionsRef.current.delete(runtimeId)
+      // Rows an idle roster read proved finished would otherwise resurface
+      // keyed by the bare runtime id once the binding is gone.
+      clearSessionSubagents(runtimeId)
+
+      if (runtimeId in $backgroundStatusBySession.get()) {
+        const { [runtimeId]: _retired, ...background } = $backgroundStatusBySession.get()
+        $backgroundStatusBySession.set(background)
+      }
+
+      dropSessionState(runtimeId)
     }
   }
 
+  // Work evidence (rows, roster, routes, lineage) can retire any deferred
+  // runtime; per-token state writes and presence changes only matter to the
+  // few whose work already ended, so they never rescan the whole set.
   useEffect(() => {
-    const recheck = () => deferredEvictionsRef.current.size > 0 && retireDeferredEvictions()
-    const stops = [$subagentsBySession, $backgroundStatusBySession, $liveWorkRoster, $sessionStates, $sessionTiles].map(
-      store => store.listen(recheck)
-    )
+    const recheckAll = () => deferredEvictionsRef.current.size > 0 && retireDeferredEvictions()
+    const recheckHeld = () => heldByStateRef.current.size > 0 && retireDeferredEvictions(heldByStateRef.current)
+
+    const stops = [
+      ...[
+        $subagentsBySession,
+        $backgroundStatusBySession,
+        $liveWorkRoster,
+        $liveWorkRosterRoutes,
+        $sessions,
+        $portalProjectSessions
+      ].map(store => store.listen(recheckAll)),
+      ...[$sessionStates, $sessionTiles, $activeSessionId].map(store => store.listen(recheckHeld))
+    ]
 
     return () => stops.forEach(stop => stop())
   }, [])

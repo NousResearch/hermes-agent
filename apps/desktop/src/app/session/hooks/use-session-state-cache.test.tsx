@@ -11,7 +11,7 @@ import {
   $backgroundStatusBySession,
   reconcileBackgroundProcesses
 } from '@/store/composer-status'
-import { setLiveWorkRosterSource } from '@/store/live-work-roster'
+import { $liveWorkRoster, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionStoredIdRotation,
@@ -1743,6 +1743,85 @@ describe('useSessionStateCache — cold runtime eviction', () => {
 
     expect($sessionStates.get()['back-runtime']?.storedSessionId).toBe('back-stored')
     expect(cache.sessionStateByRuntimeIdRef.current.has('back-runtime')).toBe(true)
+  })
+
+  describe('retirement needs positive evidence the work ended', () => {
+    afterEach(() => {
+      $liveWorkRoster.set({})
+      setLiveWorkRosterRoutes({})
+      setSessions([])
+    })
+
+    const evictRunning = (cache: Cache) =>
+      act(() => {
+        settleInto(cache, 'rr', 'ss')
+        upsertSubagent('rr', { goal: 'goal', status: 'running', subagent_id: 'sub' })
+        reconcileBackgroundProcesses('rr', [{ session_id: 'p1', status: 'running' } as never])
+
+        for (let i = 0; i < 24; i++) {
+          settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
+        }
+      })
+
+    it('keeps both rows when two sources claim the stored id, even after one reads idle', () => {
+      let cache!: Cache
+      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+      setLiveWorkRosterRoutes({ a: ['ss'], b: ['ss'] })
+      evictRunning(cache)
+
+      // Both projections withhold the ambiguous id, which is display policy,
+      // not proof the child or the process stopped.
+      act(() =>
+        setLiveWorkRosterSource('a', [{ background: 1, session_id: 'ss', subagents: 1 }], Date.now() + 60_000, ['ss'])
+      )
+      act(() => setLiveWorkRosterSource('a', [], Date.now() + 120_000, ['ss']))
+
+      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
+      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
+      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
+    })
+
+    it('retires on a newer idle read that covers only a lineage alias of the stored id', () => {
+      let cache!: Cache
+      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+      setSessions([{ _lineage_root_id: 'ss', id: 'tip' }] as never)
+      setLiveWorkRosterRoutes({ a: ['tip'] })
+      evictRunning(cache)
+
+      act(() => setLiveWorkRosterSource('a', [], Date.now() + 60_000, ['tip']))
+
+      expect($sessionStates.get()['rr']).toBeUndefined()
+      expect($subagentsBySession.get()['rr']).toBeUndefined()
+      expect($backgroundStatusBySession.get()['rr']).toBeUndefined()
+    })
+
+    it('does not rescan deferred runtimes on unrelated session-state writes', () => {
+      let cache!: Cache
+      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+
+      act(() => {
+        for (let i = 0; i < 32; i++) {
+          settleInto(cache, `worker-${i}`, `worker-stored-${i}`)
+          upsertSubagent(`worker-${i}`, { goal: 'goal', status: 'running', subagent_id: 'sub' })
+        }
+
+        for (let i = 0; i < 32; i++) {
+          settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
+        }
+      })
+      const has = vi.spyOn(cache.sessionStateByRuntimeIdRef.current, 'has')
+
+      act(() => {
+        for (let i = 0; i < 20; i++) {
+          cache.updateSessionState('filler-31', s => ({ ...s, messages: [...s.messages] }))
+        }
+      })
+      const scans = has.mock.calls.filter(([id]) => String(id).startsWith('worker-')).length
+      has.mockRestore()
+
+      // Before: every write rechecked all 32 deferred runtimes (640 checks).
+      expect(scans).toBe(0)
+    })
   })
 
   it('drops evicted cold runtimes from the store and owner ledgers, keeping live ones', () => {

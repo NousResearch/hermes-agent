@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG, extract_persisted_path
+from tools.results import PERSISTED_OUTPUT_TAG, extract_persisted_path
 
 TASK = "skill-spill-task"
 STUB_MARKER = '"content_returned": false'
@@ -64,8 +64,8 @@ def _run(home, monkeypatch, *batches, dedup_reset_before: tuple[int, ...] = ()) 
     tool_defs = [{"type": "function", "function": {
         "name": "skill_view", "description": "skill_view",
         "parameters": {"type": "object", "properties": {"name": {"type": "string"}}}}}]
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **kw: tool_defs)
-    monkeypatch.setattr("model_tools.check_toolset_requirements", lambda *a, **kw: {})
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **kw: tool_defs)
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", lambda *a, **kw: {})
     with patch("agent.process_bootstrap.OpenAI"):
         from run_agent import AIAgent
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,

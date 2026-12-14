@@ -166,8 +166,9 @@ test('readDirForIpc marks a symlink to a directory as a directory', async t => {
     try {
       fs.symlinkSync(path.join(root, 'actual-dir'), path.join(root, 'linked-dir'), 'dir')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
-        t.skip(`symlink creation is not permitted on this platform (${error.code})`)
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+      if (code === 'EPERM' || code === 'EACCES') {
+        t.skip(`symlink creation is not permitted on this platform (${String(code)})`)
 
         return
       }
@@ -197,8 +198,9 @@ test('readDirForIpc allows expanding symlink or junction directories outside the
     try {
       fs.symlinkSync(outside, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
-        t.skip(`directory symlink creation is not permitted on this platform (${error.code})`)
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+      if (code === 'EPERM' || code === 'EACCES') {
+        t.skip(`directory symlink creation is not permitted on this platform (${String(code)})`)
 
         return
       }
@@ -221,7 +223,7 @@ test('readDirForIpc allows expanding symlink or junction directories outside the
 test('readDirForIpc stats symbolic links and unknown entries without dropping the whole listing', async () => {
   const input = path.join('virtual-root')
   const resolved = path.resolve(input)
-  const statCalls = []
+  const statCalls: string[] = []
 
   const fsImpl = {
     promises: {
@@ -269,7 +271,7 @@ test('readDirForIpc bounds concurrent stats while preserving complete sorted out
   const failedName = 'entry-100'
   const directoryNames = new Set(names.filter((_, index) => index % 10 === 4))
   const successfulDirectoryNames = new Set([...directoryNames].filter(name => name !== failedName))
-  const statCalls = []
+  const statCalls: string[] = []
   let active = 0
   let peak = 0
   let releaseStats

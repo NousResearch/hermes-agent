@@ -250,8 +250,6 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
     before anything ran. Receipt-only ingress (``admit_producer``) must keep that: a skip commits
     nothing, a rewrite is what gets committed and executed, the real drain's execution does not
     fire it again, and a provider retry of a committed delivery is not offered again."""
-    import hashlib
-    import hmac
     import json
 
     from aiohttp import web
@@ -259,7 +257,7 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
 
     from gateway.platforms.webhook import WebhookAdapter
     from hermes_cli.plugins import get_plugin_manager
-    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority, standard_webhook_headers
     from tests.waiting import async_wait_until
 
     fired = []
@@ -282,9 +280,8 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
 
     async def post(client, text, delivery_id):
         body = json.dumps({"text": text}).encode()
-        signature = "sha256=" + hmac.new(b"owned-secret", body, hashlib.sha256).hexdigest()
-        return await client.post("/webhooks/fixture", data=body, headers={
-            "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": signature})
+        return await client.post("/webhooks/fixture", data=body,
+                                 headers=standard_webhook_headers("owned-secret", delivery_id, body))
 
     async with TestClient(TestServer(app)) as client:
         runner = adapter._message_handler.__self__
@@ -337,14 +334,13 @@ def _webhook_app(prompt="{text}"):
 
 
 async def _post_webhook(client, text, delivery_id):
-    import hashlib
-    import hmac
     import json
 
+    from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
+
     body = json.dumps(text if isinstance(text, dict) else {"text": text}).encode()
-    signature = "sha256=" + hmac.new(b"owned-secret", body, hashlib.sha256).hexdigest()
-    return await client.post("/webhooks/fixture", data=body, headers={
-        "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": signature})
+    return await client.post("/webhooks/fixture", data=body,
+                             headers=standard_webhook_headers("owned-secret", delivery_id, body))
 
 
 @pytest.mark.asyncio

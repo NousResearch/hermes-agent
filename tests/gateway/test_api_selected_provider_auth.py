@@ -75,7 +75,7 @@ def test_real_selected_provider_resolves_with_unconfigured_default(tmp_path, mon
     monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
     monkeypatch.setattr("gateway.run.GatewayRunner._load_reasoning_config", staticmethod(lambda model="": {}))
     monkeypatch.setattr("gateway.run.GatewayRunner._load_fallback_model", staticmethod(lambda: None))
-    monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda *_: set())
+    monkeypatch.setattr("tools.toolsets._get_platform_tools", lambda *_: set())
     adapter = _make_routing_adapter({})
     monkeypatch.setattr(adapter, "_ensure_store", lambda: None)
     monkeypatch.setattr(adapter, "_session_model_override_for", lambda *_: None)

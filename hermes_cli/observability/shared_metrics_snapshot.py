@@ -87,7 +87,7 @@ def _safe_count(reader) -> int:
 _first_session_at: dict[str, float] = {}
 
 
-def _first_session_started_at(home: Path | None = None) -> float | None:
+def _first_session_started_at(home: Path | None = None) -> float:
     """Epoch of the profile's first session; ``now`` when it has none yet (a brand-new install).
 
     Raises one of the store failures (``persistence.core.errors.STORE_FAILURES``) when state.db exists but cannot

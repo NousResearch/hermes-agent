@@ -973,3 +973,16 @@ handshake(port_b)  # the same pooled context must load the newly trusted CA
             env=env, capture_output=True, text=True, timeout=60, check=False,
         )
         assert child.returncode == 0, child.stdout + child.stderr
+
+
+def test_build_client_ssl_context_preserves_stdlib_context_after_truststore(tmp_path: Path) -> None:
+    """Explicit-CA/mTLS contexts preserve stdlib contexts across truststore injection and fail closed on missing CA."""
+    import certifi
+    from agent import ssl_verify
+
+    ssl_verify.install_truststore()
+    explicit_ctx = ssl_verify.build_client_ssl_context(ssl_verify=certifi.where())
+    assert isinstance(explicit_ctx, ssl_verify._stdlib_ssl_context_class())
+    assert ssl_verify.build_client_ssl_context(ssl_verify=explicit_ctx) is explicit_ctx
+    with pytest.raises(FileNotFoundError):
+        ssl_verify.build_client_ssl_context(ssl_verify=str(tmp_path / "missing-ca.pem"))

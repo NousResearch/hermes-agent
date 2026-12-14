@@ -3,6 +3,7 @@ import importlib.metadata
 import json
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -27,7 +28,7 @@ def test_harness_runs_on_an_interpreter_without_its_own_site_packages(monkeypatc
 
 @pytest.mark.platforms("posix", "windows")
 def test_browser_exec_child_environment(tmp_path, monkeypatch):
-    from tools import browser_session, browser_supervisor
+    from browser import session as browser_session, supervisor as browser_supervisor
 
     probe = tmp_path / "probe.py"
     # The child's view goes to a file: browser_exec output is redacted, so an env dump on stdout
@@ -40,10 +41,10 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
                      encoding="utf-8")
     monkeypatch.setattr(bu, "_find_cli", lambda: [sys.executable, str(probe)])
     monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
-    monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
-    monkeypatch.setattr("tools.browser_session_cloud.get_cloud_provider", lambda: None)
-    monkeypatch.setattr("tools.browser_lightpanda.using_lightpanda_engine", lambda: False)
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cloud.get_cloud_provider", lambda: None)
+    monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
     def local_browser(cache_key):
         assert cache_key == "bu-named-research"
         return {"cdp_url": "ws://127.0.0.1:47000/private", "features": {"local": True}}
@@ -64,10 +65,42 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     assert child["stdin"] == "print('payload')"
     for key in ("PYTHONHOME", "OPENAI_API_KEY", "BROWSERBASE_API_KEY", "_HERMES_BU_PRIVATE_BROWSER"):
         assert key not in child["env"]
-    assert child["env"].get("PYTHONPATH") == bu._harness_site_dir()
+    site_dir = bu._harness_site_dir()
+    assert site_dir is not None
+    assert child["env"].get("PYTHONPATH") == bu._harness_pythonpath(site_dir)
     assert child["env"]["BU_NAME"] == "research"
     assert child["env"]["BU_CDP_WS"] == "ws://127.0.0.1:47000/private"
     assert child["env"]["ANONYMIZED_TELEMETRY"] == "false"
     assert child["env"]["BROWSER_USE_API_KEY"] == "bu-key"
     assert child["env"]["KEEP_BROWSER_PROBE"] == "kept"
     assert attached == [("owner", "ws://127.0.0.1:47000/private")]
+
+
+@pytest.mark.platforms("posix", "windows")
+def test_harness_subprocess_imports_hpkg_listed_in_pth(tmp_path, monkeypatch):
+    """Regression for #166342: Windows MSIX packs cdp_use into cdp_use.hpkg listed in
+    _hermes_hpkg.pth. Python does not process .pth files on PYTHONPATH, so both the
+    browser_harness CLI and its daemon grandchild need .pth entries expanded onto PYTHONPATH."""
+    site_dir = tmp_path / "site-packages"
+    site_dir.mkdir()
+    with zipfile.ZipFile(site_dir / "cdp_use.hpkg", "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("cdp_use/__init__.py", "")
+        zf.writestr("cdp_use/client.py", "class CDPClient:\n    pass\n")
+    (site_dir / "_hermes_hpkg.pth").write_text("cdp_use.hpkg\n", encoding="utf-8")
+    monkeypatch.setattr(bu, "_harness_site_dir", lambda: str(site_dir))
+
+    # -S emulates the bundled store Python (no venv site-packages); the nested child mirrors
+    # browser_harness.admin.ensure_daemon() spawning browser_harness.daemon with inherited env.
+    probe = (
+        "import subprocess, sys, cdp_use\n"
+        "from cdp_use.client import CDPClient\n"
+        "assert type(cdp_use.__loader__).__name__ == 'zipimporter', cdp_use.__loader__\n"
+        "child = subprocess.run([sys.executable, '-S', '-c', "
+        "'from cdp_use.client import CDPClient; print(CDPClient.__name__)'], "
+        "capture_output=True, text=True, check=True)\n"
+        "print(child.stdout.strip())\n"
+    )
+    result = subprocess.run([sys.executable, "-S", "-c", probe], env=bu._base_subprocess_env(),
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "CDPClient"

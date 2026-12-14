@@ -91,13 +91,17 @@ def store_pair(tmp_path):
 
 
 def _tear_sessions_btree(path: Path) -> None:
-    """Overwrite the cell pointers of the ``sessions`` root page: canonical-table damage, not FTS."""
+    """Zero the page-type byte of the ``sessions`` root page: canonical-table damage, not FTS.
+
+    Overwriting the page-type byte fails ``btreeInitPage`` deterministically; writing an
+    out-of-page cell pointer (``0xFFFF``) makes SQLite 3.53's ``PRAGMA integrity_check``
+    alternate between raising and returning different row texts on the same file."""
     with closing(sqlite3.connect(path)) as raw:
         page_size = raw.execute("PRAGMA page_size").fetchone()[0]
         root = raw.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
     with open(path, "r+b") as f:
-        f.seek((root - 1) * page_size + 8)
-        f.write(b"\xff\xff" * 8)
+        f.seek((root - 1) * page_size)
+        f.write(b"\x00")
 
 
 def _corrupt_fts_index_data(path: Path) -> None:
@@ -344,15 +348,15 @@ def test_repair_schema_on_a_read_only_handle_refuses(store_pair):
 
 def test_integrity_check_claims_and_renews_the_startup_lease_as_the_legacy_check(store_pair, monkeypatch):
     import hermes_startup_watchdog
-    from persistence.sqlite.admin import _doctor
+    from persistence.sqlite._state import repair
 
     calls: list[tuple[float, str]] = []
     monkeypatch.setattr(
         hermes_startup_watchdog, "report_startup_progress",
         lambda seconds, *, phase: calls.append((seconds, phase)),
     )
-    monkeypatch.setattr(_doctor, "_INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
-    monkeypatch.setattr(_doctor, "_INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr(repair, "_INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
+    monkeypatch.setattr(repair, "_INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
     legacy, admin = store_pair
     expected = check_state_db_integrity(home=legacy.parent)
     legacy_calls, calls[:] = list(calls), []

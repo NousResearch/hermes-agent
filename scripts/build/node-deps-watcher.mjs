@@ -1,11 +1,12 @@
 // The lock watcher (node-deps-lock.mjs runWatched): kills the child the relay started, with
 // everything it started, once the lock is no longer `token`'s. Started by the relay in a session
 // of its own; the child's pid arrives on stdin once the relay has started it, and the watcher ends
-// with the relay (stdin closes). Arguments: lock, token, poll interval in ms.
+// with the relay (stdin closes). Arguments: lock, token, poll interval in ms[, relay pid].
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 
-const [lock, token, every] = process.argv.slice(2);
+const [lock, token, every, relay] = process.argv.slice(2);
+const relayPid = relay ? Number(relay) : undefined;
 let root;
 let pending = false;
 const lost = () => { try { return !readFileSync(lock, 'utf8').includes(token) } catch (error) { return error.code === 'ENOENT' } };
@@ -29,15 +30,27 @@ function parents() {
   }
   return table;
 }
-function tree() {
+function tree(roots) {
   let table;
-  try { table = parents() } catch { return new Set([Number(root)]) }
-  const found = new Set([Number(root)]);
+  try { table = parents() } catch { return new Set(roots) }
+  const found = new Set(roots);
   for (let grew = true; grew;) {
     grew = false;
     for (const [pid, ppid] of table) if (found.has(ppid) && !found.has(pid)) { found.add(pid); grew = true }
   }
   return found;
+}
+function relayChildren() {
+  if (process.platform === 'win32' || !relayPid) return [];
+  try {
+    const found = [];
+    for (const [pid, ppid] of parents()) {
+      if (ppid === relayPid && pid !== process.pid) found.push(pid);
+    }
+    return found;
+  } catch {
+    return [];
+  }
 }
 const signal = (pid, name) => {
   try {
@@ -46,23 +59,31 @@ const signal = (pid, name) => {
     // Already gone.
   }
 };
-function end() {
+function end(roots) {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', root, '/T', '/F'], { stdio: 'ignore' });
+    for (const pid of roots) spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
   } else {
     const seen = new Set();
-    for (let fresh = [Number(root)]; fresh.length; fresh = [...tree()].filter(pid => !seen.has(pid))) {
+    for (let fresh = [...roots]; fresh.length; fresh = [...tree(roots)].filter(pid => !seen.has(pid))) {
       for (const pid of fresh) { seen.add(pid); signal(pid, 'SIGSTOP') }
     }
     for (const pid of seen) signal(pid, 'SIGKILL');
   }
   process.exit(0);
 }
-const tick = () => { if (lost()) { if (root) end(); else pending = true } };
-tick();
-setInterval(tick, Number(every));
+const tick = () => {
+  if (!lost()) return;
+  if (root) return end([Number(root)]);
+  const children = relayChildren();
+  if (children.length) return end(children);
+  pending = true;
+};
 let input = '';
 process.stdin.on('data', data => {
   input += data;
-  if (root === undefined && input.includes('\n')) { root = input.split('\n')[0]; if (pending) end() }
+  if (root === undefined && input.includes('\n')) { root = input.split('\n')[0]; if (pending) end([Number(root)]) }
 }).on('end', () => process.exit(0));
+if (lost()) process.exit(0);
+setInterval(tick, Number(every));
+process.stdout.on('error', () => {});
+process.stdout.write('ready\n');

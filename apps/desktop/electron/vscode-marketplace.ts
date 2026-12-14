@@ -32,10 +32,17 @@ const REQUEST_TIMEOUT_MS = 20_000
 
 const ID_RE = /^[\w-]+\.[\w-]+$/
 
+interface MarketplaceRequestOptions {
+  method?: string
+  headers?: Record<string, string | number>
+  body?: string | null
+  maxBytes?: number
+}
+
 /** Minimal HTTPS helper with redirect-following, timeout, and a size cap. */
 function request(
   url,
-  { method = 'GET', headers = {}, body = null, maxBytes = MAX_VSIX_BYTES } = {},
+  { method = 'GET', headers = {}, body = null, maxBytes = MAX_VSIX_BYTES }: MarketplaceRequestOptions = {},
   redirectsLeft = MAX_REDIRECTS
 ): Promise<Buffer<ArrayBuffer>> {
   return new Promise((resolve, reject) => {
@@ -71,7 +78,7 @@ function request(
         return
       }
 
-      const chunks = []
+      const chunks: Buffer[] = []
       let total = 0
 
       res.on('data', chunk => {
@@ -314,7 +321,7 @@ function extractThemes(vsixBuffer) {
     return []
   }
 
-  const themes = []
+  const themes: Array<{ label: string; uiTheme: unknown; contents: string }> = []
   let attempts = 0
 
   for (const entry of contributed) {

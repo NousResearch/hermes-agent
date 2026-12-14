@@ -244,32 +244,13 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
 
 
 def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
-    """Best-effort provider reconcile against one profile's job store.
-
-    Fail-closed for external providers on a multi-profile dashboard: an external ``reconcile``
-    converges its REMOTE (non-profile-scoped) registry toward one profile's jobs.json and cancels
-    every remote entry absent from it, so reconciling profile B would disarm profile A's one-shots.
-    Until the provider contract carries a profile identity, skip unscoped external reconciles; the
-    affected profile re-arms on its next fire/start (idempotent via dedup_key). The built-in
-    provider re-reads jobs.json each tick and stays a no-op here.
-    """
+    """Best-effort provider reconcile against one profile's job store; a no-op on a multi-profile
+    host, whose effective scheduler is the built-in ticker (the external registry is unscoped)."""
     try:
         _profile_name, home = _cron_profile_home(target_profile)
-        from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+        from cron.scheduler_provider import effective_cron_scheduler
         with _cron_store_scope(home):
-            provider = resolve_cron_scheduler()
-            external = not isinstance(provider, InProcessCronScheduler)
-            # Every installed profile counts: a marked one's jobs can sit in the same remote registry.
-            if external and sum(1 for p in _cron_profile_dicts(include_run_elsewhere=True) if p.get("name")) > 1:
-                _log.warning(
-                    "Skipping cron provider reconcile for profile %s: "
-                    "external provider '%s' reconcile is not "
-                    "profile-scoped and would disarm other profiles' "
-                    "armed one-shots. The mutated profile re-arms "
-                    "idempotently on its next fire/start.", target_profile, provider.name,
-                )
-                return
-            provider.on_jobs_changed()
+            effective_cron_scheduler().on_jobs_changed()
     except Exception:
         _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
 
@@ -379,9 +360,9 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
     and external callers on the web_deps late-binding seam; do not add new uses.
     """
     _profile_name, home = _cron_profile_home(profile)
-    from cron.scheduler_provider import provider_fire_due_accepts, provider_supports_force_fire, resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler, provider_fire_due_accepts, provider_supports_force_fire
     with _cron_store_scope(home):
-        provider = resolve_cron_scheduler()
+        provider = effective_cron_scheduler()
         if force:
             if not provider_supports_force_fire(provider):
                 raise HTTPException(
@@ -411,7 +392,8 @@ def _gateway_listener(profile: str, home: Path) -> tuple[bool, str, Path]:
 
     In multiplex mode only the DEFAULT profile's api_server is bound and exposes per-profile
     mirrors under ``/p/<profile>/…``, so a non-default profile's listener is the default home (a
-    secondary's own API_SERVER_PORT is a port nothing listens on).
+    secondary's own API_SERVER_PORT is a port nothing listens on) — except for a profile marked
+    ``gateway.standalone: true``, which runs its own gateway and listener.
     """
     multiplex = False
     try:
@@ -422,11 +404,19 @@ def _gateway_listener(profile: str, home: Path) -> tuple[bool, str, Path]:
     except Exception:  # health: allow BLE001 -- moved from _gateway_fire_endpoint; detection must never fail a request
         _log.debug("gateway api_server: multiplex detection failed; assuming single-profile", exc_info=True)
     if multiplex and profile != "default":
-        from hermes_constants import get_default_hermes_root
-        _log.info(
-            "gateway api_server: multiplex gateway; %s is served by the default profile's "
-            "listener", profile)
-        return True, "default", get_default_hermes_root()
+        standalone = False
+        try:
+            from hermes_cli.profiles import profile_is_standalone
+            standalone = profile_is_standalone(home)
+        except Exception:  # health: allow BLE001 -- standalone check must never break listener resolution
+            _log.debug("gateway api_server: standalone check failed for %s", profile, exc_info=True)
+        if not standalone:
+            from hermes_constants import get_default_hermes_root
+            _log.info(
+                "gateway api_server: multiplex gateway; %s is served by the default profile's "
+                "listener", profile)
+            return True, "default", get_default_hermes_root()
+        return False, profile, home
     return multiplex, profile, home
 
 
@@ -452,12 +442,6 @@ def _profile_setting(profile: str, home: Path, key: str) -> str:
     """*key* from the process env for the active profile, the profile's own .env otherwise."""
     import os as _os
     return _os.getenv(key, "") if profile == _cron_default_profile() else _profile_env_value(home, key)
-
-
-def _gateway_api_base(profile: str, home: Path) -> str:
-    """Loopback base URL of the gateway api_server serving *profile* (:func:`_listener_base`)."""
-    listener = _gateway_listener(profile, home)
-    return _listener_base(profile, listener, _listener_api_server_extra(listener[2]))
 
 
 def _gateway_api_target(profile: str, home: Path) -> tuple[str, str]:
@@ -514,51 +498,153 @@ def _listener_base(profile: str, listener: tuple[bool, str, Path], extra: dict) 
     return f"http://127.0.0.1:{port}"
 
 
-def _gateway_fire_endpoint(profile: str, home: Path) -> str:
-    """Loopback URL of the gateway api_server's cron-fire route."""
-    return f"{_gateway_api_base(profile, home)}/api/cron/fire"
+# Covers the gateway's startup wait for a cold-booted fire (gateway/platforms/api_server_fire_startup.py,
+# 7s) plus token verification.
+_FIRE_HANDOFF_TIMEOUT_SECONDS = 10.0
+
+
+def _hand_fire_to_gateway(
+    profile: str, home: Path, job_id: str, authorization: str, fire_at: Optional[str],
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Blocking half of :func:`_forward_cron_fire_to_gateway`: the ``cron-fire`` control-socket verb
+    (``gateway/cron_fire.py``) of the gateway serving *profile*."""
+    token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    params = {"job_id": job_id, "token": token, "home": str(home), **({"fire_at": fire_at} if fire_at else {})}
+    return _ask_gateway_cron(profile, home, "cron-fire", params)
+
+
+def _ask_gateway_cron_checked(
+    profile: str,
+    home: Path,
+    verb: str,
+    params: dict,
+    *,
+    listener_home: Optional[Path] = None,
+) -> tuple[Optional[tuple[int, dict[str, Any]]], bool]:
+    """``((status, body) | None, reached)`` from a cron *verb* on the control socket of the gateway
+    serving *profile*. ``reached`` is False only when the transport could not connect (zero bytes
+    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe."""
+    from gateway.control_socket import query_gateway_control_checked
+    if listener_home is None:
+        _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
+    answer, reached = query_gateway_control_checked(
+        listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS,
+    )
+    status, body = (answer or {}).get("status"), (answer or {}).get("body")
+    if not isinstance(status, int) or not isinstance(body, dict):
+        _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
+                     verb, profile, listener_home)
+        return None, reached
+    return (status, body), True
+
+
+def _ask_gateway_cron(
+    profile: str,
+    home: Path,
+    verb: str,
+    params: dict,
+    *,
+    listener_home: Optional[Path] = None,
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """``(status, body)`` from a cron *verb* on the control socket of the gateway serving *profile*;
+    None when it does not answer."""
+    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home)[0]
+
+
+def _gateway_discovery_reason(found: Any) -> str:
+    return f"gateway_{found.state}:{found.reason_code or 'not_ready'}"
+
+
+def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+    """The dashboard's Run now while the session relay hands this process's chats to the gateway
+    (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
+    ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
+
+    When the target profile's owner home is attach-only (``attach_only_reason(owner_home)``), only
+    discover an already-running gateway (never start one): relay if one is answering, otherwise fall
+    back to in-process execution, matching ``/api/ws``. Otherwise try the control socket directly
+    first; if no listener could be connected (zero bytes sent), ensure/start that profile's gateway
+    via ``_resolve_gateway(home, start=True)`` and retry once. If the fast-path request already
+    connected to a gateway and timed out or got no valid reply, raise 503 immediately without
+    retrying so a manual click cannot run the job twice. Any other unavailable gateway raises 503
+    naming the discovery/relay reason and runs nothing in ``serve``."""
+    from hermes_cli import web_server_session_relay as session_relay
+    from hermes_cli.gateway_runtime import attachable, control_home_for, gateway_profile_home
+
+    profile_name, home = _cron_profile_home(profile)
+    owner_home = gateway_profile_home(home)
+    params = {"job_id": job_id, "home": str(home), "force": force}
+
+    attach_only = session_relay.attach_only_reason(owner_home) is not None
+    if attach_only:
+        answer, reached = None, False
+    else:
+        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params)
+    if answer is None and not reached:
+        found = (
+            session_relay._resolve_gateway(home, 0.0, start=False)
+            if attach_only
+            else session_relay._resolve_gateway(home, start=True)
+        )
+        if session_relay._local_owner(found):
+            return _fire_cron_job_for_profile(profile_name, job_id, force=force)
+        if not attachable(found):
+            reason = _gateway_discovery_reason(found)
+            _log.warning("cron run-now refused for profile %s: %s%s", profile_name, reason,
+                         f" ({found.detail})" if getattr(found, "detail", None) else "")
+            raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
+        answer = _ask_gateway_cron(
+            profile_name, home, "cron-run-now", params,
+            listener_home=control_home_for(owner_home, found.endpoint),
+        )
+    if answer is None:
+        relay_home = getattr(relay, "home", None)
+        same_home = relay_home is None or gateway_profile_home(relay_home) == owner_home
+        reason = (
+            "control_socket_no_answer"
+            if reached
+            else (relay.snapshot().get("reason") if relay is not None and same_home else None)
+            or "control_socket_no_answer"
+        )
+        raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
+    status, body = answer
+    if status in (200, 202):
+        return bool(body.get("claimed"))
+    raise HTTPException(status_code=status, detail=str(body.get("error") or "cron run refused by the gateway"))
 
 
 async def _forward_cron_fire_to_gateway(
-    profile: str, job_id: str, authorization: str) -> Optional[tuple[int, dict[str, Any]]]:
-    """Forward a Chronos fire callback byte-preserved to the gateway api_server on loopback.
+    profile: str, job_id: str, authorization: str, *, fire_at: Optional[str] = None,
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Hand a Chronos fire callback (same job_id, ``fire_at`` and NAS bearer) to the gateway process.
+    ``fire_at`` names the slot, so a retry of a fire this hand-off timed out on (the gateway may
+    still run it) loses its claim.
 
     The dashboard is the hosted deployment's only public HTTP door, but cron execution belongs to
-    the GATEWAY process (live adapters → relay-fronted platforms and E2EE rooms work). Same job_id
-    and NAS bearer; the gateway re-verifies the JWT itself.
+    the GATEWAY process (live adapters → relay-fronted platforms and E2EE rooms work). The hand-off
+    uses the gateway's owner-only control socket, which every running gateway binds, never the API
+    server channel, so a user switching that channel off cannot stop scheduled jobs. The gateway
+    re-verifies the JWT itself.
 
     Returns ``(status_code, body)``, or ``None`` when the gateway is unreachable (scale-to-zero
-    wake, restart, api_server disabled). The caller maps None to 503 so NAS retries (store CAS
-    de-dupes a double fire) — unless :func:`_gateway_intentionally_stopped`, in which case it
-    drops the fire with 200: retrying into an operator-stopped gateway can never succeed.
+    wake, restart, stopped). The caller maps None to 503 so NAS retries (store CAS de-dupes a
+    double fire) — unless :func:`_gateway_intentionally_stopped`, in which case it drops the fire
+    with 200: retrying into an operator-stopped gateway can never succeed.
     """
     _profile_name, home = _cron_profile_home(profile)
-    url = await asyncio.to_thread(_gateway_fire_endpoint, _profile_name, home)
-    import httpx
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json={"job_id": job_id}, headers={"Authorization": authorization})
-    except Exception as exc:
-        _log.warning("cron fire forward to %s failed (%s: %s); returning 503 for NAS retry", url, type(exc).__name__, exc)
-        return None
-    try:
-        body = resp.json()
-    except Exception:
-        body = {"raw": (resp.text or "")[:500]}
-    if not isinstance(body, dict):
-        body = {"raw": body}
-    return resp.status_code, body
+    return await asyncio.to_thread(_hand_fire_to_gateway, _profile_name, home, job_id, authorization, fire_at)
 
 
 def _gateway_intentionally_stopped(profile: Optional[str]) -> bool:
     """True when the profile's gateway is stopped BY OPERATOR INTENT.
 
     Reads the durable ``desired_state`` of gateway_state.json, written only by the s6 lifecycle
-    commands (``gateway stop`` persists "stopped"; start/restart persist "running") and never
-    during transient windows (crash loops, drains, wakes) — so it splits "retry will eventually
-    succeed" from "retry can never succeed". Deliberately does NOT fall back to the volatile
-    ``gateway_state`` runtime field: a legacy/crashed file must stay on the retryable-503 path.
-    Any resolution or parse failure returns False (fail open toward retry).
+    commands (``gateway stop`` persists "stopped"; start/restart persist "running") and by boot
+    (records a legacy running/draining/degraded as "running"), never in transient windows (crash
+    loops, drains, wakes) — so it splits "retry will eventually succeed" from "retry can never
+    succeed". Deliberately does NOT fall back to the volatile ``gateway_state`` runtime field: a
+    legacy/crashed file must stay on the retryable-503 path. Any resolution or parse failure
+    returns False (fail open toward retry).
     """
     import json as _json
     try:

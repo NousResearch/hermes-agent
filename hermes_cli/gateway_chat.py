@@ -192,7 +192,8 @@ async def run_gateway_chat(args, emitter=None):
     # Finite: answer one prompt and exit (-z, --oneshot, -Q, stream-json, or -q off a TTY).
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
-    async with connect_gateway() as client:
+    # A finite run starting the gateway itself wakes no bot or cron ticker the user never asked for.
+    async with connect_gateway(sessions_only=oneshot) as client:
         description = await client.rpc("runtime.describe")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))
@@ -351,14 +352,10 @@ def check_resume_policy(args, snapshot):
 
 def _register_terminal_process() -> None:
     """The chat client is still a terminal on this HERMES_HOME: record it in the process ledger
-    (purpose ``cli`` is never update-reapable) and warn once when another install shares the home."""
+    (purpose ``cli`` is never update-reapable)."""
     from hermes_cli.process_identity import register_self
-    from hermes_cli.shared_profile_warning import shared_profile_warning
 
     register_self("cli")
-    warning = shared_profile_warning()
-    if warning:
-        print(f"Warning: {warning}", file=sys.stderr)
 
 
 def launch_from_args(args) -> int:

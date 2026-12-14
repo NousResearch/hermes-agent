@@ -160,10 +160,24 @@ def _sources(record: dict) -> list[str]:
     urls = []
     for url in sources:
         trimmed = url.strip() if isinstance(url, str) else ""
-        parts = urlsplit(trimmed)
-        # A space inside the host ("https://not a host") is a sentence, not a site.
-        if parts.scheme not in ("http", "https") or not parts.hostname or any(c.isspace() for c in parts.netloc):
-            raise CohortError(f"source {url!r} for {record.get('entity')!r} is not an http(s) URL")
+        # urlsplit silently strips tabs/newlines; never count a malformed copy as a second source.
+        error = f"source {url!r} for {record.get('entity')!r} is not an http(s) URL"
+        if not trimmed.isprintable() or any(c.isspace() for c in trimmed):
+            raise CohortError(error)
+        try:
+            parts = urlsplit(trimmed)
+            host = parts.hostname or ""
+            _ = parts.port  # Forces validation of nonnumeric and out-of-range ports.
+            if ":" not in host:  # urlsplit already checks bracketed IPv6 literals.
+                host = host.encode("idna").decode("ascii").removesuffix(".")
+                if len(host) > 253 or not all(
+                    re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", label) for label in host.split(".")
+                ):
+                    raise ValueError(error)
+        except ValueError as exc:
+            raise CohortError(error) from exc
+        if parts.scheme not in ("http", "https"):
+            raise CohortError(error)
         urls.append(trimmed)
     return urls
 

@@ -20,14 +20,14 @@ from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional
 from urllib.parse import urljoin
 
 import httpx
 
 from hermes_constants import get_hermes_home
-from tools.url_safety import is_safe_url
-from tools.url_safety import create_ssrf_safe_client
+from utils.url_safety import is_safe_url
+from utils.url_safety import create_ssrf_safe_client
 from tools.website_policy import check_website_access
 from tools.skills_hub_models import _normalize_lock_install_path, _validate_skill_name
 from utils import atomic_write_text
@@ -99,7 +99,7 @@ _skills_hub_http_client: ContextVar[Optional[Any]] = ContextVar(
 
 
 @contextmanager
-def skills_hub_http_session() -> Iterator[None]:
+def skills_hub_http_session() -> Generator[None, None, None]:
     """Reuse one SSRF-safe HTTP client for a single skills-hub resolution."""
     if _skills_hub_http_client.get() is not None:
         yield
@@ -137,7 +137,7 @@ def _hop_headers(headers: Optional[dict[str, str]], origin_url: str,
 
 
 def _unresolvable(url: str) -> bool:
-    from tools import url_safety
+    from utils import url_safety
 
     try:
         host = url_safety._url_hostname(url)  # the name is_safe_url looked up
@@ -175,7 +175,7 @@ def _skills_hub_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
     *params* apply to the first hop only; a redirect Location is already a full URL.
     Raises ``SkillsHubFetchBlocked`` for a refused hop and ``httpx.TooManyRedirects``
     past the hop limit; a 3xx without a Location is returned as is."""
-    from tools.url_safety import SSRFConnectionBlocked
+    from utils.url_safety import SSRFConnectionBlocked
 
     current_url = url
     with skills_hub_http_session():  # one client for the whole chain, not one per hop
@@ -207,7 +207,9 @@ def _ssrf_safe_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
                         params: Optional[dict[str, Any]] = None) -> httpx.Response:
     """Fetch one URL with connect-time SSRF validation and no automatic redirects."""
     with skills_hub_http_session():
-        return _skills_hub_http_client.get().get(url, timeout=timeout, headers=headers, params=params)
+        client = _skills_hub_http_client.get()
+        assert client is not None
+        return client.get(url, timeout=timeout, headers=headers, params=params)
 
 
 def _guarded_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
@@ -226,9 +228,9 @@ def _guarded_http_stream(
     *,
     params: Optional[dict[str, str]] = None,
     timeout: int = _DEFAULT_HTTP_TIMEOUT,
-) -> Iterator[Optional[httpx.Response]]:
+) -> Generator[Optional[httpx.Response], None, None]:
     """Stream one response with bounded, policy-checked redirects."""
-    from tools.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
+    from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 
     current_url = url
     current_params = params
@@ -266,7 +268,7 @@ def _guarded_http_stream(
                 response = None
                 break
 
-            if response.status_code not in _REDIRECT_STATUS_CODES:
+            if response is None or response.status_code not in _REDIRECT_STATUS_CODES:
                 break
 
             location = response.headers.get("location")

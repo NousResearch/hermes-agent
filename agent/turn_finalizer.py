@@ -122,6 +122,19 @@ def _guarded_cleanup(label: str, fn: Callable[[], Any], errors: list[str], logge
         logger.error("finalize_turn: _%s failed: %s", label, err, exc_info=True)
 
 
+def _stamp_unsaved(agent, result: dict, saved) -> None:
+    """A turn whose closing flush wrote nothing says so: ``unsaved`` names the storage cause and
+    ``warning`` (the line every viewer renders on ``message.complete``) tells the user, so no surface
+    offers to resume a reply the store does not hold. A turn already failed for persistence carries
+    its own error instead."""
+    if saved is not False or str(result.get("failure_reason") or "").startswith("session_persistence_failed"):
+        return
+    from storage_user_copy import unsaved_reply_notice
+    cause = getattr(agent, "_last_persistence_error_cause", None) or "unknown"
+    result["unsaved"] = cause
+    result.setdefault("warning", unsaved_reply_notice(cause))
+
+
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
@@ -320,6 +333,8 @@ def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) 
             and not getattr(agent, "_persist_disabled", False)
         ):
             _before = len(messages)
+            if callable(_adopt := getattr(_compressor, "adopt_main_credential", None)):
+                _adopt(agent)  # this turn may have rotated the agent's key; never summarize on the old copy
             # A rotating compaction earlier in this turn may have moved the agent to a child session.
             _compacted = _compressor._micro_compact(
                 messages, turn_session_id=getattr(agent, "_inflight_turn_session_id", None),
@@ -646,6 +661,26 @@ def _mirror_turn_to_memory(
             )
 
 
+def _settle_leftover_steer(agent, result) -> bool:
+    """Hand back a leftover /steer and clear the interrupt at turn end.
+
+    A /steer landing after the final assistant turn has no tool batch to drain into; hand it
+    back so it becomes the next user turn instead of being lost. A gateway transfer (ticketed)
+    stays buffered: the claim's settlement returns it to its own queue place. The user's own Stop
+    is the exception: handing a steer back would start the turn they just stopped, so it is
+    dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
+    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too. Returns whether
+    the user's Stop was pending, read in the same step that clears it."""
+    from agent.interrupt_control import settle_turn_end_steer
+
+    leftover, user_stop = settle_turn_end_steer(agent)
+    if leftover:
+        result["pending_steer"] = leftover
+        from agent.voice_turn_route import note_leftover_aside
+        note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
+    return user_stop
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -745,8 +780,10 @@ def finalize_turn(
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
     # the fallible tail-shaping / override / micro-compaction / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
+    saved = False  # stays False when the step raises: those rows are not proven written either
+
     def _persist_step():
-        nonlocal final_response
+        nonlocal final_response, saved
         _drop_transcript_scaffolding(agent, messages)
         final_response, _recovered_from_stream = _recover_final_from_stream(
             agent, final_response, interrupted, failed
@@ -762,7 +799,7 @@ def finalize_turn(
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
-        agent._persist_session(messages, conversation_history)
+        saved = agent._persist_session(messages, conversation_history)
 
     _guarded_cleanup("persist_session", _persist_step, _cleanup_errors, logger)
 
@@ -873,20 +910,15 @@ def finalize_turn(
         if failed:
             result["error"] = final_response or str(_turn_exit_reason)
         stamp_failure(result, _exit_failure.reason, _exit_failure.retryable)
+    _stamp_unsaved(agent, result, saved)
     # Cleanup failures are surfaced, but the response is returned either way (#8049).
     if _cleanup_errors:
         result["cleanup_errors"] = _cleanup_errors
-    # A /steer landing after the final assistant turn has no tool batch to drain into;
-    # hand it back so it becomes the next user turn instead of being lost. A gateway transfer
-    # (ticketed) stays buffered: the claim's settlement returns it to its own queue place.
-    _leftover_steer = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
     agent._response_was_previewed = False
     agent._reused_response_text = None
     if interrupted and agent._interrupt_message:
         result["interrupt_message"] = agent._interrupt_message
-    agent.clear_interrupt()
+    stopped = _settle_leftover_steer(agent, result)
     agent._stream_callback = None  # don't leak into future calls
 
     # A voice turn's model route ends with the turn: memory sync and the background review
@@ -903,10 +935,12 @@ def finalize_turn(
         review_skills=_should_review_skills, vetoed=vetoed,
     )
 
-    # Opt-in (compression.prepare_ahead): near the trigger, write the next compaction summary
-    # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls).
+    # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
+    # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
+    # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
+    # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.
     from agent.prepared_compaction import maybe_prepare
-    if not vetoed:
+    if not vetoed and not interrupted and not stopped:
         maybe_prepare(agent, messages, origin="turn-end")
 
     # Memory provider on_session_end()/shutdown_all() are NOT called here:

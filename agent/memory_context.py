@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
+
 from session_rules.turns import sanitize_context
 
 logger = logging.getLogger(__name__)
@@ -165,6 +167,113 @@ def _drop_repeated_recall_lines(text: str) -> str:
                 seen.add(stripped)
         kept.append(line)
     return "\n".join(kept)
+
+
+@dataclass(frozen=True)
+class BudgetedRecall:
+    """One turn's recall after the per-turn budget: what the model gets, what was held back."""
+
+    kept: str
+    omitted: str
+    kept_entries: int
+    omitted_entries: int
+
+
+def _is_recall_heading(stripped: str, following: str) -> bool:
+    """A column-0 non-bullet line that labels the entries under it rather than being one."""
+    return stripped.startswith("#") or stripped.endswith(":") or bool(_RECALL_BULLET_RE.match(following.strip()))
+
+
+def _parse_recall_entries(lines: list[str]) -> tuple[list[tuple[int, list[int]]], dict[int, int]]:
+    """Group recall lines into entries: ``[(section, [line indexes])]`` plus ``{section: heading line}``.
+
+    An entry is a bullet with the indented lines beneath it, or a prose paragraph. A heading
+    belongs to no entry; it is kept only when one of its section's entries is."""
+    entries: list[tuple[int, list[int]]] = []
+    headings: dict[int, int] = {}
+    section, current, in_paragraph = 0, None, False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            current, in_paragraph = None, False
+            continue
+        if line[0].isspace() and current is not None:
+            current.append(index)
+            continue
+        is_bullet = bool(_RECALL_BULLET_RE.match(stripped))
+        if not is_bullet and in_paragraph and current is not None:
+            current.append(index)
+            continue
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        if not is_bullet and _is_recall_heading(stripped, following):
+            section += 1
+            headings[section] = index
+            current = None
+            continue
+        current, in_paragraph = [index], not is_bullet
+        entries.append((section, current))
+    return entries, headings
+
+
+def _join_kept_lines(lines: list[str], kept: set[int]) -> str:
+    """Rejoin kept lines in their original order; one blank line marks each gap a blank line stood in."""
+    out: list[str] = []
+    gap = False
+    for index, line in enumerate(lines):
+        if index in kept:
+            if gap and out:
+                out.append("")
+            out.append(line)
+            gap = False
+        elif not line.strip():
+            gap = True
+    return "\n".join(out)
+
+
+def budget_recall(text: str, budget: int) -> BudgetedRecall:
+    """Fit deduplicated recall into ``budget`` characters without cutting any entry in half.
+
+    Short entries (at most a quarter of the budget) are admitted first, in the order the
+    provider ranked them, so a brief correction or source-linked answer survives next to a
+    long historical hit; longer entries then fill what room is left, again in provider
+    order. Whatever does not fit is returned whole in ``omitted``. Headings travel with the
+    first entry kept under them. ``budget <= 0`` or text already within budget is untouched.
+    """
+    if budget <= 0 or len(text) <= budget:
+        return BudgetedRecall(text, "", 0, 0)
+    text = _drop_repeated_recall_lines(text)
+    if len(text) <= budget:
+        return BudgetedRecall(text, "", 0, 0)
+    lines = text.split("\n")
+    entries, headings = _parse_recall_entries(lines)
+    # Each line costs its newline, and each entry or heading one more for the blank line that may precede it.
+    size = [sum(len(lines[i]) + 1 for i in rows) + 1 for _, rows in entries]
+    chosen: set[int] = set()
+    sections_used: set[int] = set()
+    used = 0
+    for short_pass in (True, False):
+        for position, (section, rows) in enumerate(entries):
+            if position in chosen or (short_pass and size[position] > budget // 4):
+                continue
+            heading_cost = 0 if section in sections_used or section not in headings else len(lines[headings[section]]) + 2
+            if used + size[position] + heading_cost <= budget:
+                chosen.add(position)
+                sections_used.add(section)
+                used += size[position] + heading_cost
+    return BudgetedRecall(
+        _join_kept_lines(lines, _lines_of(entries, headings, chosen)),
+        _join_kept_lines(lines, _lines_of(entries, headings, set(range(len(entries))) - chosen, all_headings=True)),
+        len(chosen), len(entries) - len(chosen),
+    )
+
+
+def _lines_of(entries: list[tuple[int, list[int]]], headings: dict[int, int], picked: set[int],
+              *, all_headings: bool = False) -> set[int]:
+    """Line indexes of the ``picked`` entries plus their sections' headings (every heading when
+    ``all_headings``, so the held-back copy loses no line, empty sections' labels included)."""
+    rows = {i for p in picked for i in entries[p][1]}
+    sections = set(headings) if all_headings else {entries[p][0] for p in picked}
+    return rows | {headings[s] for s in sections if s in headings}
 
 
 def build_memory_context_block(raw_context: str) -> str:

@@ -61,6 +61,25 @@ def _resolve_spill_dir(directory_override: Optional[str], session_id: Optional[s
     return base / session_segment
 
 
+def save_spill_text(text: str, *, session_id: Optional[str], directory: Optional[str] = None) -> Optional[str]:
+    """Write ``text`` to a fresh file in the per-session spill directory; return its path, or
+    ``None`` when the write failed (logged). Never raises.
+
+    Spilled context may embed raw secrets: private perms + exclusive, symlink-refusing create
+    (the per-session dir is predictable)."""
+    try:
+        spill_dir = _resolve_spill_dir(directory, session_id)
+        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
+        ensure_spill_dir(spill_dir, private=True)
+        spill_path = spill_dir / f"{uuid.uuid4().hex}.txt"
+        # Trailing newline so tail readers don't report "missing newline".
+        write_text_exclusive(spill_path, text if text.endswith("\n") else text + "\n", private=True)
+        return str(spill_path)
+    except Exception as exc:
+        logger.warning("hook output spill failed: %s", exc)
+        return None
+
+
 def spill_if_oversized(
     text: str, *, session_id: Optional[str] = None, source: str = "hook", config: Optional[dict[str, Any]] = None,
 ) -> str:
@@ -87,19 +106,7 @@ def spill_if_oversized(
 
     # A disk failure must never blow up the turn — fall through to a preview
     # without a saved path.
-    saved_path: Optional[str] = None
-    try:
-        spill_dir = _resolve_spill_dir(cfg.get("directory"), session_id)
-        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
-        # Hook context may embed raw secrets: private perms + exclusive,
-        # symlink-refusing create (the per-session dir is predictable).
-        ensure_spill_dir(spill_dir, private=True)
-        spill_path = spill_dir / f"{uuid.uuid4().hex}.txt"
-        # Trailing newline so tail readers don't report "missing newline".
-        write_text_exclusive(spill_path, text if text.endswith("\n") else text + "\n", private=True)
-        saved_path = str(spill_path)
-    except Exception as exc:
-        logger.warning("hook output spill failed: %s", exc)
+    saved_path = save_spill_text(text, session_id=session_id, directory=cfg.get("directory"))
 
     total = len(text)
     parts = [
@@ -119,5 +126,6 @@ __all__ = [
     "DEFAULT_PREVIEW_HEAD",
     "DEFAULT_PREVIEW_TAIL",
     "get_spill_config",
+    "save_spill_text",
     "spill_if_oversized",
 ]

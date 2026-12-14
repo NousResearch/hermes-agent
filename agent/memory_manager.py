@@ -22,7 +22,7 @@ from agent.redact import redact_for_egress
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_context import StreamingContextScrubber, budget_recall, build_memory_context_block
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
@@ -30,8 +30,9 @@ from agent.memory_manager_tools import (inject_memory_provider_tools, memory_pro
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
-from agent.hook_output_spill import get_spill_config, spill_if_oversized
+from agent.hook_output_spill import get_spill_config, save_spill_text, spill_if_oversized
 from tools.registry import tool_error
+from tools.results import _coerce_int
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +242,8 @@ class MemoryManager:
         self._providers: list[MemoryProvider] = []
         self._tool_to_provider: dict[str, MemoryProvider] = {}
         self._external_prefetch_spill_config: Optional[dict[str, Any]] = None
+        # memory.recall_budget_chars, snapshotted with the spill gate; 0 = recall is never trimmed.
+        self._recall_budget_chars = 0
         self._has_external: bool = False
         timeout = external_prefetch_timeout
         timeout = _EXTERNAL_PREFETCH_TIMEOUT_S if timeout is None else float(timeout)
@@ -332,8 +335,11 @@ class MemoryManager:
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
             memory = load_config().get("memory", {})
+            memory = memory if isinstance(memory, dict) else {}
+            self._recall_budget_chars = _coerce_int(memory.get("recall_budget_chars"), 0, 0)
             spill_config = get_spill_config()
-            if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
+            # The per-turn budget drops whole entries instead; a head/tail cut first would split them.
+            if self._recall_budget_chars or memory.get("prefetch_spill_enabled", False) is not True:
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
                 spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
             self._external_prefetch_spill_config = spill_config
@@ -397,7 +403,25 @@ class MemoryManager:
         parts = self._each_provider(
             "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
         )
-        return "\n\n".join(p for p in parts if p and p.strip())
+        return self._apply_recall_budget("\n\n".join(p for p in parts if p and p.strip()), session_id)
+
+    def _apply_recall_budget(self, recall: str, session_id: str) -> str:
+        """Fit the turn's combined recall into ``memory.recall_budget_chars`` (opt-in).
+
+        Entries that do not fit are kept whole in a private per-session file under this
+        profile's home, and a closing note tells the model how many were held back and where."""
+        budgeted = budget_recall(recall, self._recall_budget_chars)
+        if not budgeted.omitted_entries:
+            return budgeted.kept
+        saved = save_spill_text(budgeted.omitted, session_id=session_id,
+                                directory=(self._external_prefetch_spill_config or {}).get("directory"))
+        where = f"saved to {saved}; read it if they matter" if saved else "could not be saved"
+        logger.info("Recall budget %d chars: kept %d entries, held back %d", self._recall_budget_chars,
+                    budgeted.kept_entries, budgeted.omitted_entries)
+        note = (f"[Recall budget: {budgeted.omitted_entries} longer or lower-priority recalled "
+                f"entr{'y' if budgeted.omitted_entries == 1 else 'ies'} ({len(budgeted.omitted):,} chars) "
+                f"held back, {where}.]")
+        return f"{budgeted.kept}\n\n{note}" if budgeted.kept.strip() else note
 
     def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "") -> str:
         """Run one provider's prefetch; external providers are bounded by a timeout. A stuck external

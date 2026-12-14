@@ -734,6 +734,13 @@ def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str,
     # Re-register, drop what the new policy no longer lists and record the names under one hold of the keying
     # lock: an activation re-key landing in between would leave the new registrations process-global.
     with _store.keying:
+        # The caller read key and scope before this hold; an activation re-key may have moved the server since, so
+        # read them again from the live store (bare key and no scope would miss the launch profile's overlay).
+        with _store.lock:
+            key = next((live_key for live_key, live in _store.servers.items() if live is srv), None)
+        if key is None:
+            return False  # the server left the store meanwhile (shut down or replaced): nothing to commit
+        scope = _models._server_registry_scope(key)
         old_registered = set(getattr(srv, "_registered_tool_names", ()))
         old_timeout = getattr(srv, "tool_timeout", None)
         srv.tool_timeout = _resolve_tool_timeout(new_cfg)

@@ -558,11 +558,7 @@ export function useGatewayBoot({
         const fetchPrimaryConnection = () =>
           fetchPrimaryRouteConnection(desktop, primaryConnection, userWakeOpts(source))
 
-        let conn = await withTimeout(
-          fetchPrimaryConnection(),
-          budget(),
-          'Timed out reconnecting to Hermes backend'
-        )
+        let conn = await withTimeout(fetchPrimaryConnection(), budget(), 'Timed out reconnecting to Hermes backend')
 
         // A boot/connection apply that recorded a newer primary route during
         // the lookup owns the socket; recording, publishing or dialing the old
@@ -1449,7 +1445,10 @@ export function useGatewayBoot({
       }
 
       if (options?.source !== 'restart-followthrough') {
-        const manualTarget = { profile: normalizeProfileKey($activeGatewayProfile.get()), activationEpoch: gatewayActivationEpoch() }
+        const manualTarget = {
+          profile: normalizeProfileKey($activeGatewayProfile.get()),
+          activationEpoch: gatewayActivationEpoch()
+        }
         primaryReauth.clear()
         clearReconnectTimer()
         resetReconnectBackoff()
@@ -1721,6 +1720,35 @@ export function useGatewayBoot({
 
         recordPrimaryConnection(conn, primaryProfile)
 
+        // Config + session list are REST reads scoped by the profile atoms, not
+        // by the socket: start them now so they overlap the mint + WS handshake
+        // (TCP + TLS + upgrade + gateway.ready on a remote) instead of queueing
+        // behind it. Awaited below, so a config failure stays boot-fatal.
+        const adopted = adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
+
+        const restReads = adopted.then(() =>
+          Promise.all([
+            callbacksRef.current.refreshHermesConfig(),
+            // Session-list population is never boot-fatal: a failed sidebar
+            // fetch leaves the app usable with an empty sidebar (the
+            // reconnect/turn refreshes retry it), not behind the "Hermes
+            // couldn't start" overlay. Matches reconnect + softSwitch.
+            callbacksRef.current
+              .refreshSessions()
+              .catch(() => {
+                setSessionsLoading(false)
+              })
+              .finally(() => {
+                if (!cancelled) {
+                  markDesktopBootSessionsLoaded()
+                }
+              })
+          ])
+        )
+
+        // A dial failure abandons this attempt; its reads must not surface unhandled.
+        restReads.catch(() => undefined)
+
         // Seed the workspace BEFORE the gateway opens: every session-restore
         // path is gated on gatewayState === 'open', so nothing can be active yet
         // and ensureDefaultWorkspaceCwd's live-session guard passes. The
@@ -1791,12 +1819,9 @@ export function useGatewayBoot({
 
         void reportStartupLatency(desktop, (method, params) => gateway.request(method, params))
 
-        // Profile adoption must land first: refreshSessions scopes its fetch by
-        // $profileScope ← $activeGatewayProfile. The remaining three fetches
-        // (cwd seed, config, sessions) are independent REST calls — running
-        // them serially added their sum to time-to-populated-sidebar when only
-        // the max is needed.
-        await adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
+        // Profile adoption lands before the cwd seed; config + sessions started
+        // before the dial and only need joining here.
+        await adopted
 
         setDesktopBootStep({
           phase: 'renderer.config',
@@ -1809,23 +1834,7 @@ export function useGatewayBoot({
           // post-connect pass covers the remote backend default. Non-fatal: a
           // failed sync must not abort boot (the remembered cwd remains).
           seedDefaultCwd().catch(err => console.warn('Failed to sync default workspace cwd post-connect', err)),
-          callbacksRef.current.refreshHermesConfig(),
-          // Session-list population is never boot-fatal. The gateway WS is
-          // already open by this point — a failed sidebar fetch (transient
-          // blip, or an endpoint the fallback couldn't cover) must leave the
-          // app usable with an empty sidebar (the reconnect/turn refreshes
-          // retry it), not brick boot behind the "Hermes couldn't start"
-          // overlay. Matches the reconnect + softSwitch call sites.
-          callbacksRef.current
-            .refreshSessions()
-            .catch(() => {
-              setSessionsLoading(false)
-            })
-            .finally(() => {
-              if (!cancelled) {
-                markDesktopBootSessionsLoaded()
-              }
-            })
+          restReads
         ])
 
         if (cancelled) {

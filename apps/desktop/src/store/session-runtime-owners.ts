@@ -19,20 +19,36 @@ export function recordRuntimeSessionEventScope(event: {
   connectionId?: string
   profile?: string
   session_id?: string
-}): void {
+}): boolean {
   if (!event.session_id) {
-    return
+    return false
   }
 
   if (event.connectionId) {
-    sessionScopeByRuntimeId.set(event.session_id, registryBackendScopeKey(event.connectionId, event.profile))
+    const nextScope = registryBackendScopeKey(event.connectionId, event.profile)
+    const nextProfile = String(event.profile ?? '').trim() || 'default'
+    const prevScope = sessionScopeByRuntimeId.get(event.session_id)
+    const prevOwner = sessionOwnerByRuntimeId.get(event.session_id)
+
+    if (
+      prevScope === nextScope &&
+      typeof prevOwner === 'object' &&
+      prevOwner !== null &&
+      prevOwner.connectionId === event.connectionId &&
+      prevOwner.profile === nextProfile &&
+      prevOwner.targetProfile === undefined
+    ) {
+      return false
+    }
+
+    sessionScopeByRuntimeId.set(event.session_id, nextScope)
     sessionOwnerByRuntimeId.set(event.session_id, {
       connectionId: event.connectionId,
-      profile: String(event.profile ?? '').trim() || 'default'
+      profile: nextProfile
     })
     bumpVersion()
 
-    return
+    return true
   }
 
   // Only gateway.ts's secondary closure can add this non-serializable marker.
@@ -42,10 +58,22 @@ export function recordRuntimeSessionEventScope(event: {
 
   if (profile) {
     const profileKey = normalizeProfileKey(profile)
+
+    if (
+      sessionScopeByRuntimeId.get(event.session_id) === profileKey &&
+      sessionOwnerByRuntimeId.get(event.session_id) === profileKey
+    ) {
+      return false
+    }
+
     sessionOwnerByRuntimeId.set(event.session_id, profileKey)
     sessionScopeByRuntimeId.set(event.session_id, profileKey)
     bumpVersion()
+
+    return true
   }
+
+  return false
 }
 
 export function getRuntimeSessionOwner(runtimeId: string): SessionOwnerScope {

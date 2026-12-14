@@ -6,8 +6,10 @@ not in the model's judgement:
 
 * ``gather`` reads ONLY the files the user named, refusing anything under a
   protected folder (symlinks resolved first) and never listing the vault.
-* ``preview`` renders the exact block that would be appended and prints its
-  sha256; ``append`` writes only a block whose hash matches that preview.
+* ``preview`` renders the exact block that would be appended and prints a
+  sha256 over the resolved note path plus that block; ``append`` writes only
+  when the same note and block hash to it, so an approval cannot land in
+  another day's note (a retry after midnight) or another folder.
 * ``append`` never rewrites the note: it opens it for appending, creates it
   when missing, skips an entry id already present, and reads the file back to
   prove the earlier bytes are unchanged. A lock on the note spans the read,
@@ -127,14 +129,15 @@ def render(entry: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _digest(block: str) -> str:
-    return hashlib.sha256(block.encode()).hexdigest()
+def _digest(note: Path, block: str) -> str:
+    return hashlib.sha256(f"{note}\n{block}".encode()).hexdigest()
 
 
 def preview(note_dir: str, date: str, entry: dict, protected: list[Path]) -> dict:
     note = _note_path(note_dir, date, protected)
     block = render(entry)
-    return {"note": str(note), "creates_note": not note.is_file(), "sha256": _digest(block), "block": block}
+    return {"note": str(note), "date": date, "creates_note": not note.is_file(),
+            "sha256": _digest(note, block), "block": block}
 
 
 def _read_all(fd: int) -> bytes:
@@ -165,8 +168,8 @@ def _lock(fd: int) -> None:
 def append(note_dir: str, date: str, entry: dict, protected: list[Path], confirm: str) -> dict:
     note = _note_path(note_dir, date, protected)
     block = render(entry)
-    if confirm != _digest(block):
-        raise Refused("entry differs from the previewed block; preview again and confirm the new sha256")
+    if confirm != _digest(note, block):
+        raise Refused(f"entry or note {note} differs from the preview; preview again and confirm the new sha256")
     marker = f"<!-- {MARK}:{str(entry['id']).strip()} start -->".encode()
     note.parent.mkdir(parents=True, exist_ok=True)
     # O_NOFOLLOW closes the gap between the symlink check and the open; the lock
@@ -198,14 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("gather", "preview", "append"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--note-dir", required=True, help="folder holding YYYY-MM-DD.md daily notes")
-        cmd.add_argument("--date", default=dt.date.today().isoformat())
+        # append never defaults: it must name the date the user approved in preview
+        cmd.add_argument("--date", required=name == "append", default=dt.date.today().isoformat())
         cmd.add_argument("--protect", action="append", default=[], help="folder never read or written")
         if name == "gather":
             cmd.add_argument("--source", action="append", default=[], help="a file the user chose")
         else:
             cmd.add_argument("--entry", required=True, help="interview JSON (see SKILL.md)")
         if name == "append":
-            cmd.add_argument("--confirm", required=True, help="sha256 printed by preview")
+            cmd.add_argument("--confirm", required=True, help="sha256 printed by preview (pass its --date too)")
     args = parser.parse_args(argv)
     protected = [_resolve(p) for p in args.protect]
     try:

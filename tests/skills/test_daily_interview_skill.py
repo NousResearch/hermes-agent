@@ -97,6 +97,22 @@ def test_protected_targets_are_refused_before_access(tmp_path):
     assert rc == 2 and "protected" in err["error"]
 
 
+def test_approval_is_bound_to_the_previewed_note(tmp_path):
+    """A retry aimed at another day's note (or folder) is refused before anything is created."""
+    entry = _entry(tmp_path, "morning-1", [{"question": "Q1?", "answer": "A."}])
+    daily = tmp_path / "daily"
+    _, shown = _run("preview", "--note-dir", daily, "--date", "2026-12-14", "--entry", entry)
+    for note_dir, date in ((daily, "2026-12-15"), (tmp_path / "other", "2026-12-14")):
+        rc, err = _run("append", "--note-dir", note_dir, "--date", date, "--entry", entry,
+                       "--confirm", shown["sha256"])
+        assert rc == 2 and "preview again" in err["error"]
+    assert not daily.exists() and not (tmp_path / "other").exists()
+    rc, done = _run("append", "--note-dir", daily, "--date", shown["date"], "--entry", entry,
+                    "--confirm", shown["sha256"])
+    assert rc == 0 and done["note"] == shown["note"] and done["status"] == "created"
+
+
+@pytest.mark.platforms("linux", "macos", "windows")
 def test_simultaneous_appends_of_one_entry_write_it_once(tmp_path):
     entry = _entry(tmp_path, "morning-1", [{"question": "Q1?", "answer": "A."}])
     common = ("--note-dir", tmp_path / "daily", "--date", "2026-12-14", "--entry", entry)

@@ -17,7 +17,7 @@ Morning interview that appends to your daily note.
 | Source | Optional — install with `hermes skills install official/productivity/daily-interview` |
 | Path | `optional-skills/productivity/daily-interview` |
 | Version | `1.0.0` |
-| Author | Hermes Agent |
+| Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `Journal`, `Daily-Note`, `Planning`, `Reflection`, `Obsidian`, `Productivity` |
@@ -61,11 +61,13 @@ All file access goes through the helper, run with `terminal` from this skill's d
 ```
 python scripts/daily_entry.py gather  --note-dir <daily folder> [--date YYYY-MM-DD] --source <file> ... --protect <folder> ...
 python scripts/daily_entry.py preview --note-dir <daily folder> --entry <entry.json> --protect <folder> ...
-python scripts/daily_entry.py append  --note-dir <daily folder> --entry <entry.json> --confirm <sha256 from preview> --protect <folder> ...
+python scripts/daily_entry.py append  --note-dir <daily folder> --date <date from preview> --entry <entry.json> --confirm <sha256 from preview> --protect <folder> ...
 ```
 
-Pass every folder the user called private as `--protect`, on every call. Exit codes: 0 ok,
-2 refused (protected path, bad entry, hash mismatch), 1 other.
+Pass every folder the user called private as `--protect`, on every call. The preview's
+`sha256` covers the note path and the block, so `append` (and any retry) must reuse the
+preview's `--note-dir` and its printed `date`; a different day or folder is refused. Exit
+codes: 0 ok, 2 refused (protected path, bad entry, hash mismatch), 1 other.
 
 ## Quick Reference
 
@@ -110,7 +112,7 @@ Entry JSON written with `write_file` (in the scratch/working dir, not the vault)
 5. **Preview.** Run `preview`; show the user the `block` text and whether the note will be
    created. Apply requested edits to the entry JSON and preview again.
 6. **Append on approval.** Only after the user approves the shown preview, run `append` with
-   that preview's `sha256`. Report `created`, `appended` or `already-appended` and the note path.
+   that preview's `sha256` and `date` (also on a retry, even after midnight). Report `created`, `appended` or `already-appended` and the note path.
 
 ## Pitfalls
 

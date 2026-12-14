@@ -623,7 +623,26 @@ const ChatViewContent = memo(function ChatViewContent({
   // A visitor's message held until sign up takes the new chat's landing (held-exchange.tsx).
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
-  const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
+  // The same empty primary draft with the Welcome screen setting set aside: example tasks asked for
+  // from the tray still show when the greeting is off.
+  const emptyDraft = shouldShowIntro({
+    activeSessionId,
+    auxiliaryWindow: isAuxiliaryWindow(),
+    enabled: true,
+    freshDraftReady,
+    messagesEmpty,
+    primary: isPrimary,
+    routedSessionView: isRoutedSessionView,
+    selectedSessionId
+  })
+
+  const composerLanding = useComposerLanding(
+    landing.centered,
+    isPrimary,
+    composerScope.target,
+    gatewayOpen,
+    emptyDraft && !introHoldsThread && !setupChat
+  )
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime

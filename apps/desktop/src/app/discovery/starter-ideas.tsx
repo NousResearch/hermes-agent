@@ -64,9 +64,10 @@ export function LandingGreeting({ target }: LandingProps) {
 /**
  * The example tasks, only once asked for (rules in store/starter-ideas.ts). Picking one puts its text
  * in the composer to edit, and sends nothing; its × retires that one for good; Hide examples puts the
- * row away.
+ * row away. With the Welcome screen off there is no greeting, so the row stands alone above the
+ * composer: asking for examples from the tray must still show them.
  */
-function ExampleTasks({ target }: LandingProps) {
+export function ExampleTasks({ target }: LandingProps) {
   const examples = useStore($exampleTasks)
   const copy = useFirstTimeCopy().landing
 

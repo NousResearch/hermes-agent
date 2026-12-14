@@ -74,6 +74,27 @@ it('lays the newcomer’s greeting above the redesign landing, and nothing under
   expect(container.querySelector('[data-slot="starter-ideas"], .discovery-ideas')).toBeNull()
 })
 
+it('still shows the example tasks asked for when the Welcome screen is off', () => {
+  $shellChoice.set(true)
+  $guidanceLedger.set({ exampleTasks: 'shown', renameSplash: 'not_applicable' })
+
+  // Welcome screen off: the intro is not shown, so the landing is not centred and has no greeting.
+  const { result, rerender } = renderHook(({ emptyDraft }) => {
+    const { centered } = useChatLanding(false, false, false)
+
+    return useComposerLanding(centered, true, 'main', true, emptyDraft)
+  }, { initialProps: { emptyDraft: true } })
+
+  const { container } = render(<>{result.current.around?.above}</>)
+
+  expect(container.querySelector('.discovery-landing-greeting')).toBeNull()
+  expect(container.querySelectorAll('[data-example]')).toHaveLength(3)
+
+  // A chat that has started is not a landing: nothing is laid above its composer.
+  rerender({ emptyDraft: false })
+  expect(result.current.around).toBeUndefined()
+})
+
 it('lays nothing on the landing in the classic shell', () => {
   $shellChoice.set(false)
 

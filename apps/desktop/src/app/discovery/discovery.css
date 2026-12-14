@@ -972,6 +972,11 @@
   padding-block-start: 1rem;
 }
 
+:root[data-shell='portal'] [data-slot='composer-dock'] > .discovery-examples {
+  padding-block: 0 0.75rem;
+  padding-inline: 5px;
+}
+
 :root[data-shell='portal'] .discovery-examples-list {
   display: flex;
   flex-wrap: wrap;

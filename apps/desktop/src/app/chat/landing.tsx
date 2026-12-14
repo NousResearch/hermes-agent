@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useMemo } from 'react'
 
-import { LandingGreeting } from '@/app/discovery/starter-ideas'
+import { ExampleTasks, LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $introView } from '@/store/onboarding-intro'
@@ -44,20 +44,27 @@ interface ComposerLanding {
   disabled: boolean
 }
 
-/** The composer's part in the primary chat's centred landing. */
+/** The composer's part in the primary chat's centred landing. `emptyDraft` is a fresh, empty primary
+ *  chat whether or not the Welcome screen is on: without the greeting, the example tasks the person
+ *  asked for still sit above the composer. */
 export function useComposerLanding(
   centered: boolean,
   primary: boolean,
   target: ComposerTarget,
-  gatewayOpen: boolean
+  gatewayOpen: boolean,
+  emptyDraft = false
 ): ComposerLanding {
   const signUpRequired = useStore($signUpRequired)
   const landing = centered && primary
+  const examplesAlone = !landing && primary && emptyDraft
 
-  const around = useMemo(
-    () => (landing ? { above: <LandingGreeting target={target} /> } : undefined),
-    [landing, target]
-  )
+  const around = useMemo(() => {
+    if (landing) {
+      return { above: <LandingGreeting target={target} /> }
+    }
+
+    return examplesAlone ? { above: <ExampleTasks target={target} /> } : undefined
+  }, [examplesAlone, landing, target])
 
   return { around, disabled: !gatewayOpen && !signUpRequired }
 }

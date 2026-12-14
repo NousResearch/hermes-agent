@@ -17,7 +17,8 @@ import {
   $unlistedSessionOwnerRows
 } from './session'
 import { isSessionOwnerRoute } from './session-request-router'
-import { $runtimeSessionOwnersVersion, $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
+import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
+import { $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
 
 /** One lane that worked in a checkout: a delegated child, or (`subagentId: null`) the chat itself. */
 export interface SessionLane {

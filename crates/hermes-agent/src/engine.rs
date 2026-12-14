@@ -14,6 +14,9 @@ use hermes_core::{
     Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, TokenUsage,
     ToolCall, truncate_head_tail,
 };
+use hermes_providers::diagnostics::{
+    TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace, scope_without_turn_trace,
+};
 use hermes_providers::types::{
     ChatRequest, ChatResponse, LlmProvider, MockProvider, StreamChunk, ToolDefinition,
 };
@@ -507,29 +510,101 @@ impl AIAgent {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HermesResult<TurnOutcome>> + Send + 'a>>
     {
         Box::pin(async move {
-            let result = self
-                .run_turn_inner(
+            if delegation_depth == 0 {
+                match current_turn_trace() {
+                    Some(existing) if existing.matches_active_session(session_id.as_str()) => {
+                        self.run_turn_scoped(
+                            session_id,
+                            user_input,
+                            cancel,
+                            max_iterations,
+                            delegation_depth,
+                            max_delegation_depth,
+                            Some(existing),
+                        )
+                        .await
+                    }
+                    Some(existing) if existing.is_active() => {
+                        scope_without_turn_trace(self.run_turn_scoped(
+                            session_id,
+                            user_input,
+                            cancel,
+                            max_iterations,
+                            delegation_depth,
+                            max_delegation_depth,
+                            None,
+                        ))
+                        .await
+                    }
+                    _ => {
+                        let guard = TurnTraceGuard::new(session_id.to_string());
+                        let trace = guard.trace();
+                        scope_turn_trace(
+                            trace.clone(),
+                            self.run_turn_scoped(
+                                session_id,
+                                user_input,
+                                cancel,
+                                max_iterations,
+                                delegation_depth,
+                                max_delegation_depth,
+                                Some(trace),
+                            ),
+                        )
+                        .await
+                    }
+                }
+            } else {
+                scope_without_turn_trace(self.run_turn_scoped(
                     session_id,
                     user_input,
                     cancel,
                     max_iterations,
                     delegation_depth,
                     max_delegation_depth,
-                )
-                .await;
-            if let Err(error) = &result {
-                let message =
-                    Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
-                self.emit_for_session(
-                    session_id,
-                    AgentEvent::TurnFailed {
-                        session_id: session_id.clone(),
-                        error: message,
-                    },
-                );
+                    None,
+                ))
+                .await
             }
-            result
         })
+    }
+
+    async fn run_turn_scoped(
+        &self,
+        session_id: &SessionId,
+        user_input: &str,
+        cancel: watch::Receiver<bool>,
+        max_iterations: usize,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        trace: Option<TurnTrace>,
+    ) -> HermesResult<TurnOutcome> {
+        if let Some(trace) = &trace {
+            trace.worker_start();
+            trace.agent_ready();
+        }
+        let result = self
+            .run_turn_inner(
+                session_id,
+                user_input,
+                cancel,
+                max_iterations,
+                delegation_depth,
+                max_delegation_depth,
+                trace,
+            )
+            .await;
+        if let Err(error) = &result {
+            let message = Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+            self.emit_for_session(
+                session_id,
+                AgentEvent::TurnFailed {
+                    session_id: session_id.clone(),
+                    error: message,
+                },
+            );
+        }
+        result
     }
 
     /// Execute the body of one turn, emitting failure events from the wrapper.
@@ -542,14 +617,19 @@ impl AIAgent {
         max_iterations: usize,
         delegation_depth: usize,
         max_delegation_depth: usize,
+        trace: Option<TurnTrace>,
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
         let max_iterations = max_iterations.max(1);
+        let session_load_started = Instant::now();
         let session = self
             .store
             .get_session(session_id)?
             .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")))?;
         let mut messages = self.load_or_init_messages(session_id)?;
+        if let Some(trace) = &trace {
+            trace.session_loaded(session_load_started, messages.len());
+        }
 
         let turn_number = messages
             .iter()
@@ -557,8 +637,15 @@ impl AIAgent {
             .count()
             .saturating_add(1);
 
+        let prompt_started = Instant::now();
+        if let Some(trace) = &trace {
+            trace.prompt_start();
+        }
         let rendered_user = self.render_user_input(session_id, user_input)?;
         self.append_user_message(session_id, &mut messages, rendered_user)?;
+        if let Some(trace) = &trace {
+            trace.prompt_built(prompt_started);
+        }
         self.emit_for_session(
             session_id,
             AgentEvent::TurnStarted {

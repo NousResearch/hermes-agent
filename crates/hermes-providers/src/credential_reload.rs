@@ -141,7 +141,7 @@ pub(crate) async fn sleep_or_cancel(
     let mut rx = cancel.clone();
     tokio::select! {
         biased;
-        _ = rx.wait_for(|cancelled| *cancelled) => Err(ProviderError::Cancelled(
+        Ok(_) = rx.wait_for(|cancelled| *cancelled) => Err(ProviderError::Cancelled(
             "provider retry cancelled during backoff".to_owned(),
         )),
         () = sleep(delay) => ensure_not_cancelled(Some(cancel)),
@@ -161,7 +161,7 @@ pub(crate) async fn reload_rotated_credential(
         let mut rx = cancel.clone();
         tokio::select! {
             biased;
-            _ = rx.wait_for(|cancelled| *cancelled) => {
+            Ok(_) = rx.wait_for(|cancelled| *cancelled) => {
                 return Err(ProviderError::Cancelled(
                     "provider turn cancelled during credential reload".to_owned(),
                 ));
@@ -181,4 +181,49 @@ pub(crate) async fn reload_rotated_credential(
     Ok(fresh.filter(|value| {
         !value.is_empty() && !Redactor::constant_time_eq(value.as_bytes(), rejected.as_bytes())
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct StaticReload;
+
+    #[async_trait]
+    impl CredentialReload for StaticReload {
+        async fn reload(&self) -> HermesResult<Option<Zeroizing<String>>> {
+            Ok(Some(Zeroizing::new("rotated-test-credential".to_owned())))
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_false_cancel_sender_does_not_cancel_credential_reload() {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        drop(cancel_tx);
+        let reload: Arc<dyn CredentialReload> = Arc::new(StaticReload);
+        let rejected = Zeroizing::new("rejected-test-credential".to_owned());
+
+        let fresh = reload_rotated_credential(Some(&reload), Some(&rejected), Some(&cancel_rx))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(fresh.as_str(), "rotated-test-credential");
+    }
+
+    #[tokio::test]
+    async fn dropped_false_cancel_sender_does_not_cancel_retry_backoff() {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        drop(cancel_tx);
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sleep_or_cancel(Duration::ZERO, Some(&cancel_rx)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
 }

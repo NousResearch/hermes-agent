@@ -2,9 +2,36 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `48bc1200557b2cc8d043319b43e4bb227e1a468d`
+Pinned commit: `e39b831343cd1828848ba7df15e64415e855a161`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `e39b831343`
+
+The following table accounts for all 14 commits in `48bc1200557b2cc8d043319b43e4bb227e1a468d..e39b831343cd1828848ba7df15e64415e855a161`. Diagnostics are implemented in `crates/hermes-providers/src/diagnostics.rs`, wired into the OpenAI-compatible and Anthropic JSON/SSE transports, and scoped into root turns by `hermes-agent` and the gateway. `ProviderRouter` primary and auxiliary calls use those same instrumented transports; routing itself performs no HTTP request.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `4c50a4d5e92503def6cfee3875cd2f26979a3da9` | Ported | `ApiAttemptTiming` starts an owned monotonic `Instant` clock immediately before each HTTP send, stamps response headers and the first body chunk, and emits one structured `API call timing` INFO event through RAII on success, HTTP/protocol error, or cancellation. Streaming and non-streaming OpenAI-compatible and Anthropic calls carry `hdr_ms`, `ttfb_ms`, `ttft_ms` when those hops were reached. Every retry owns a distinct handle. |
+| `3611231543530227fb5245443fc3a4223cb42a20` | Ported | `TurnTrace` starts at gateway admission or direct agent receipt and records worker/agent readiness, session load, prompt assembly, HTTP send, headers, first chunk, and first output. It emits one structured `Turn timing` INFO event on first output, with millisecond offsets plus session-load row count and prompt-build duration. No transcript content is recorded. |
+| `fcd2317521d044067d4546343a05a282ef13b1b8` | Ported | `FirstOutputKind::{Text, Reasoning, Tool, Refusal}` is stamped by normalized output/collection paths rather than a text-only spinner. Empty and usage-only events do not end the clock. A tool-first completion therefore gets `ttft_ms` and completes the turn trace without waiting for later text. |
+| `7af1ca53255ec6a1921d7d40037094e20bc97ecf` | Ported | Diagnostic methods are infallible, recover poisoned mutexes, use saturating monotonic durations, and guard subscriber invocation with `catch_unwind`; logging never participates in provider results, SSE framing, usage accounting, or cancellation decisions. Structured fields exclude prompts, reasoning, tool arguments, endpoints, credentials, and refusal text. |
+| `c2fd3715312a0a948f2724586621f1a12937cd74` | Ported | Each transport future passes its own `&ApiAttemptTiming` through parsing, so a late header or chunk cannot address an implicitly shared clock. `scope_turn_trace` and `TurnTraceGuard` restore the outer task scope and close the trace on every return, error, or dropped future rather than relying on a later reset statement. |
+| `0c11d6a51b1cbcd17530d78de0ff846e18e9c7a7` | Ported | `TurnTrace::session_loaded` centralizes the load span, row count, and milestone without changing storage errors or transcript ownership. Rust has no upstream Python module line-count ratchet to satisfy. |
+| `65183594fc96c0fcd2a78566331f6fd5d46760df` | Ported | Nonempty normalized text, reasoning, tool-call, and refusal outputs stamp the clock; empty metadata and terminal frames do not. This preserves the local distinction between visible text/reasoning events and unrendered bookkeeping. First-stamp-wins keeps later output from moving either clock. |
+| `4c57b19d89e2fa3826c9eaeea94a92390c64596b` | N/A transport; invariant ported | There is no Bedrock transport in this 17-crate workspace. Both existing SSE implementations stamp their first raw body chunk before validating or parsing it, which supplies the same missing-`ttfb` repair without inventing another wire. |
+| `406fd0babd5807f84a5c9bee225602ca342f462d` | Ported | Only depth-zero turns install a `TurnTrace`. `scope_without_turn_trace` encloses delegated child turns, so they retain independent per-attempt API diagnostics but cannot inherit, rewrite, or consume the parent's one turn event. |
+| `9b699c043b69b0245a787a684831c0b5fabb1eff` | Ported | Gateway ownership unifies trace construction and cleanup in RAII before all control/execution early returns. Tokio task-local scoping restores the previous trace across normal completion, errors, and cancellation; the guard's close operation is idempotent and does not emit a duplicate fallback line. |
+| `cff2946ae202a1372132db7380d6739e6e5609f0` | N/A transport; invariant ported | There is no Codex Responses runtime here. OpenAI-compatible nonempty `delta.refusal` values and refusal-only JSON messages now stamp `Refusal`, ensuring a refusal-only response still produces its API and turn timing events even with no text delta. |
+| `7e06aaea18d10d29fa6cb9481000e5baec39337d` | Ported | Both local wire families recognize structured refusals and terminal refusal stops: OpenAI `content_filter`, Anthropic `refusal`, plus the shared defensive aliases `content_filtered` and `guardrail_intervened`. Output processing precedes a same-frame finish stamp, so text already produced retains its earlier first-output kind. |
+| `84600bdeacc00953b741723873bdbcd2f1268cbb` | Ported | A turn assigns a generation to each newly opened attempt and accepts turn milestones only from its current generation. Retired handles may finish only their own API event; their late text, reasoning, tool, refusal, or chunk cannot stamp the replacement or fire the turn event. Direct handle ownership supplies the same isolation for attempt-local fields. |
+| `e39b831343cd1828848ba7df15e64415e855a161` | Ported | Attempt state is owned by its RAII handle and holds only a weak turn link. There is no global agent-ID or thread-local clock map to retain finished agents or collide with recycled identifiers. Dropping the agent turn closes the trace, and dropping the last attempt releases its clock immediately. |
+
+### Timing and cancellation invariants
+
+The API event contains only provider/model labels, streaming mode, durations, and first-output kind. The turn event contains only the session identifier, phase offsets, durations, row count, and first-output kind. Neither event contains message content, tool schema or arguments, authorization headers, API keys, or response error bodies.
+
+`credential_reload.rs` also now matches `Ok(_) = rx.wait_for(|cancelled| *cancelled)` in both cancellation-aware `select!` branches. Dropping a cancellation sender whose value remains `false` means cancellation is unavailable, consistent with `AIAgent::await_with_cancel`, and no longer fabricates cancellation during backoff or a rotated-credential reload. Explicit `true` still cancels immediately, and the post-reload cancellation check remains unchanged.
 
 ## Synchronization through `48bc120055`
 

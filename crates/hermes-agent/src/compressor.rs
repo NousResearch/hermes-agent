@@ -145,7 +145,11 @@ impl ContextCompressor {
             stream: false,
         };
 
-        match provider.complete(&request, None).await {
+        match hermes_providers::diagnostics::scope_without_turn_trace(
+            provider.complete(&request, None),
+        )
+        .await
+        {
             Ok(response) => {
                 let summary = response.message.content.trim();
                 if summary.is_empty() {

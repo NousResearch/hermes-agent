@@ -16,6 +16,7 @@ use crate::build_hardened_client;
 use crate::credential_reload::{
     CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
 };
+use crate::diagnostics::{ApiAttemptTiming, FirstOutputKind};
 use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
@@ -84,6 +85,26 @@ impl OpenAiCompatibleProvider {
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
     ) -> Result<ChatResponse, ProviderError> {
+        let timing = ApiAttemptTiming::new(
+            &self.name,
+            model,
+            body.get("stream").and_then(Value::as_bool) == Some(true),
+        );
+        let result = self
+            .send_once_inner(model, body, credential, stream_tx, &timing)
+            .await;
+        drop(timing);
+        result
+    }
+
+    async fn send_once_inner(
+        &self,
+        model: &str,
+        body: &Value,
+        credential: Option<&str>,
+        stream_tx: Option<ChunkSender>,
+        timing: &ApiAttemptTiming,
+    ) -> Result<ChatResponse, ProviderError> {
         let mut request = self.client.post(&self.endpoint).json(body);
         if let Some(credential) = credential
             && !credential.is_empty()
@@ -94,13 +115,14 @@ impl OpenAiCompatibleProvider {
             .send()
             .await
             .map_err(|error| transport_error(&format!("{} request failed: {error}", self.name)))?;
+        timing.headers();
         let status = response.status();
         if !status.is_success() {
-            let err_body = read_error_body(response).await;
+            let err_body = read_error_body(response, timing).await;
             return Err(status_error(status, &err_body));
         }
         if body.get("stream").and_then(Value::as_bool) == Some(true) {
-            parse_stream(model, response, stream_tx).await
+            parse_stream(model, response, stream_tx, timing).await
         } else {
             let value = response.json::<Value>().await.map_err(|error| {
                 protocol_error(format!(
@@ -108,7 +130,23 @@ impl OpenAiCompatibleProvider {
                     Redactor::redact_text(&error.to_string(), None)
                 ))
             })?;
-            parse_response(model, &value)
+            timing.first_chunk();
+            let parsed = parse_response(model, &value);
+            if let Ok(response) = &parsed {
+                timing.response_output(response);
+            }
+            if value
+                .pointer("/choices/0/message/refusal")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+                || value
+                    .pointer("/choices/0/finish_reason")
+                    .and_then(Value::as_str)
+                    == Some("content_filter")
+            {
+                timing.first_output(FirstOutputKind::Refusal);
+            }
+            parsed
         }
     }
 
@@ -377,6 +415,7 @@ async fn parse_stream(
     default_model: &str,
     response: reqwest::Response,
     stream_tx: Option<ChunkSender>,
+    timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
     let mut bytes = response.bytes_stream();
     let mut buffer = Vec::<u8>::new();
@@ -393,6 +432,9 @@ async fn parse_stream(
                 Redactor::redact_text(&error.to_string(), None)
             ))
         })?;
+        if !incoming.is_empty() {
+            timing.first_chunk();
+        }
         if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
             return Err(sse_buffer_limit_error());
         }
@@ -431,13 +473,22 @@ async fn parse_stream(
                 return Err(protocol_error(redacted_json(error)));
             }
             let Some(delta) = value.pointer("/choices/0/delta") else {
+                stamp_finish_reason(&value, timing);
                 continue;
             };
             if let Some(text) = delta.get("content").and_then(Value::as_str)
                 && !text.is_empty()
             {
+                timing.first_output(FirstOutputKind::Text);
                 content.push_str(text);
                 emit_chunk(stream_tx.as_ref(), text, None, false).await;
+            }
+            if delta
+                .get("refusal")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+            {
+                timing.first_output(FirstOutputKind::Refusal);
             }
             let reasoning_delta = delta
                 .get("reasoning_content")
@@ -446,10 +497,14 @@ async fn parse_stream(
             if let Some(text) = reasoning_delta
                 && !text.is_empty()
             {
+                timing.first_output(FirstOutputKind::Reasoning);
                 reasoning.push_str(text);
                 emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                if calls.iter().any(tool_call_delta_has_output) {
+                    timing.first_output(FirstOutputKind::Tool);
+                }
                 for (position, call) in calls.iter().enumerate() {
                     let index = call
                         .get("index")
@@ -458,6 +513,7 @@ async fn parse_stream(
                     accumulate_tool_call(&mut pending, index, call);
                 }
             }
+            stamp_finish_reason(&value, timing);
         }
         if finished {
             break;
@@ -567,9 +623,34 @@ async fn emit_chunk(
     }
 }
 
-async fn read_error_body(response: reqwest::Response) -> String {
+fn stamp_finish_reason(value: &Value, timing: &ApiAttemptTiming) {
+    if let Some(reason) = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+    {
+        timing.refusal_finish(reason);
+    }
+}
+
+fn tool_call_delta_has_output(call: &Value) -> bool {
+    let non_empty_str = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+    };
+    non_empty_str(call.get("id"))
+        || non_empty_str(call.pointer("/function/name"))
+        || non_empty_str(call.pointer("/function/arguments"))
+        || non_empty_str(call.get("name"))
+        || non_empty_str(call.get("arguments"))
+}
+
+async fn read_error_body(response: reqwest::Response, timing: &ApiAttemptTiming) -> String {
     match response.text().await {
         Ok(body) => {
+            if !body.is_empty() {
+                timing.first_chunk();
+            }
             let truncated = body.chars().take(8_192).collect::<String>();
             Redactor::redact_text(&truncated, None)
         }

@@ -16,6 +16,10 @@ pub mod trajectory;
 pub use compressor::{CompressionOutcome, ContextCompressor};
 pub use delegate::{IntoSessionId, SubagentOutcome, SubagentSpec, run_subagent};
 pub use engine::{AIAgent, AgentConfig, TurnOutcome};
+pub use hermes_providers::diagnostics::{
+    FirstOutputKind, TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace,
+    scope_without_turn_trace,
+};
 pub use interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, DenyAllApprovalHandler,
     NoopToolInterceptor, ToolInterceptor,
@@ -2007,5 +2011,43 @@ mod tests {
                 "compression must never produce adjacent User messages"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn outer_turn_trace_is_isolated_across_sessions_and_owned_by_outer_guard() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![final_response("nested-b"), final_response("parent-a")],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session_a = harness.agent.new_session("Parent", "cli").unwrap();
+        let session_b = harness.agent.new_session("Other", "cli").unwrap();
+
+        let guard = hermes_providers::diagnostics::TurnTraceGuard::new(session_a.id.to_string());
+        let outer = guard.trace();
+        hermes_providers::diagnostics::scope_turn_trace(outer.clone(), async {
+            // A nested call for a different session must not hijack or finish outer's trace.
+            let nested = harness
+                .agent
+                .run_turn(&session_b.id, "other session", watch::channel(false).1)
+                .await
+                .unwrap();
+            assert_eq!(nested.final_response, "nested-b");
+            assert!(outer.is_active());
+
+            // Same-session call adopts outer without finishing it prematurely.
+            let parent = harness
+                .agent
+                .run_turn(&session_a.id, "parent session", watch::channel(false).1)
+                .await
+                .unwrap();
+            assert_eq!(parent.final_response, "parent-a");
+            assert!(outer.is_active());
+        })
+        .await;
+        drop(guard);
+        assert!(!outer.is_active());
     }
 }

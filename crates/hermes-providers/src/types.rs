@@ -198,6 +198,7 @@ impl LlmProvider for MockProvider {
         req: &ChatRequest,
         stream_tx: Option<ChunkSender>,
     ) -> hermes_core::HermesResult<ChatResponse> {
+        let timing = crate::diagnostics::ApiAttemptTiming::new("mock", &req.model, req.stream);
         let response = {
             let mut state = self.state();
             state.recorded_requests.push(req.clone());
@@ -207,6 +208,10 @@ impl LlmProvider for MockProvider {
                 )
             })?
         };
+        timing.headers();
+        timing.first_chunk();
+        timing.response_output(&response);
+        drop(timing);
 
         if let Some(tx) = stream_tx {
             tx.send(StreamChunk::TextDelta(response.message.content.clone()))

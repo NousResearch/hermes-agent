@@ -10,6 +10,7 @@ use reqwest::Client;
 pub mod anthropic;
 pub mod catalog;
 pub mod credential_reload;
+pub mod diagnostics;
 pub mod openai;
 pub mod pool;
 pub mod router;
@@ -1262,6 +1263,106 @@ mod tests {
         assert_eq!(first, StreamChunk::TextDelta("stream me".to_owned()));
         let second = rx.try_recv().unwrap();
         assert!(matches!(second, StreamChunk::Done { .. }));
+    }
+
+    async fn complete_with_trace(
+        provider: &dyn LlmProvider,
+        request: &ChatRequest,
+    ) -> (diagnostics::TurnTrace, Result<ChatResponse, HermesError>) {
+        let trace = diagnostics::TurnTrace::new("refusal-test");
+        let guard = diagnostics::TurnTraceGuard::from_trace(trace.clone());
+        let result =
+            diagnostics::scope_turn_trace(trace.clone(), provider.complete(request, None)).await;
+        drop(guard);
+        (trace, result)
+    }
+
+    #[tokio::test]
+    async fn openai_refusal_only_json_and_streams_emit_one_turn_timing() {
+        let stream = sse_reply(concat!(
+            "data: {\"choices\":[{\"delta\":{\"refusal\":\"declined\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let server = spawn_server("/v1/chat/completions", vec![stream]).await;
+        let (trace, result) =
+            complete_with_trace(&openai(&server, &["stream-refusal-key"]), &request(true)).await;
+        assert_eq!(result.unwrap().message.content, "");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Refusal)
+        );
+        assert_eq!(trace.log_count(), 1);
+
+        for body in [
+            json!({"choices": [{
+                "finish_reason": "content_filter",
+                "message": {"role": "assistant", "content": null}
+            }]}),
+            json!({"choices": [{
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": null, "refusal": "declined"}
+            }]}),
+        ] {
+            let server = spawn_server("/v1/chat/completions", vec![json_reply(body)]).await;
+            let (trace, result) =
+                complete_with_trace(&openai(&server, &["json-refusal-key"]), &request(false)).await;
+            assert_eq!(result.unwrap().message.content, "");
+            assert_eq!(
+                trace.recorded_first_output(),
+                Some(diagnostics::FirstOutputKind::Refusal)
+            );
+            assert_eq!(trace.log_count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_refusal_only_json_and_stream_emit_one_turn_timing() {
+        let stream = sse_reply(concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ));
+        let server = spawn_server("/v1/messages", vec![stream]).await;
+        let (trace, result) =
+            complete_with_trace(&anthropic(&server, &["stream-refusal-key"]), &request(true)).await;
+        assert_eq!(result.unwrap().message.content, "");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Refusal)
+        );
+        assert_eq!(trace.log_count(), 1);
+
+        let server = spawn_server(
+            "/v1/messages",
+            vec![json_reply(json!({"content": [], "stop_reason": "refusal"}))],
+        )
+        .await;
+        let (trace, result) =
+            complete_with_trace(&anthropic(&server, &["json-refusal-key"]), &request(false)).await;
+        assert_eq!(result.unwrap().message.content, "");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Refusal)
+        );
+        assert_eq!(trace.log_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn openai_empty_tool_delta_does_not_stamp_before_text() {
+        let stream = sse_reply(concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"visible\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let server = spawn_server("/v1/chat/completions", vec![stream]).await;
+        let (trace, result) =
+            complete_with_trace(&openai(&server, &["empty-tool-delta-key"]), &request(true)).await;
+        assert_eq!(result.unwrap().message.content, "visible");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Text)
+        );
+        assert_eq!(trace.log_count(), 1);
     }
 
     #[test]

@@ -22,7 +22,9 @@ use axum::routing::{get, post};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt, stream};
-use hermes_agent::{AIAgent, ApprovalHandler, ApprovalRequest};
+use hermes_agent::{
+    AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
+};
 use hermes_core::{
     AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SessionId,
     SessionMetadata, TokenUsage,
@@ -673,6 +675,33 @@ async fn run_controlled_turn_inner(
     events: Option<mpsc::UnboundedSender<AgentEvent>>,
     prebooked: Option<(watch::Receiver<bool>, ActiveTurn)>,
 ) -> HermesResult<TurnOutput> {
+    let guard = TurnTraceGuard::new(session_id.to_string());
+    let trace = guard.trace();
+    trace.inbound();
+    scope_turn_trace(
+        trace,
+        run_controlled_turn_traced(
+            agent,
+            controls,
+            approval_broker,
+            session_id,
+            prompt,
+            events,
+            prebooked,
+        ),
+    )
+    .await
+}
+
+async fn run_controlled_turn_traced(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    prebooked: Option<(watch::Receiver<bool>, ActiveTurn)>,
+) -> HermesResult<TurnOutput> {
     match control_action(&prompt) {
         ControlAction::Stop => {
             controls.cancel(&session_id);
@@ -715,6 +744,9 @@ async fn run_controlled_turn_inner(
         return Err(HermesError::Cancelled(
             "turn cancelled before execution".to_owned(),
         ));
+    }
+    if let Some(trace) = current_turn_trace() {
+        trace.admitted();
     }
     if !agent.streams_events() {
         emit(

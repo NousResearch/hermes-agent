@@ -15,6 +15,7 @@ use crate::build_hardened_client;
 use crate::credential_reload::{
     CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
 };
+use crate::diagnostics::{ApiAttemptTiming, FirstOutputKind};
 use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
@@ -75,6 +76,26 @@ impl AnthropicProvider {
         credential: Option<&str>,
         stream_tx: Option<ChunkSender>,
     ) -> Result<ChatResponse, ProviderError> {
+        let timing = ApiAttemptTiming::new(
+            "anthropic",
+            model,
+            body.get("stream").and_then(Value::as_bool) == Some(true),
+        );
+        let result = self
+            .send_once_inner(model, body, credential, stream_tx, &timing)
+            .await;
+        drop(timing);
+        result
+    }
+
+    async fn send_once_inner(
+        &self,
+        model: &str,
+        body: &Value,
+        credential: Option<&str>,
+        stream_tx: Option<ChunkSender>,
+        timing: &ApiAttemptTiming,
+    ) -> Result<ChatResponse, ProviderError> {
         let mut request = self
             .client
             .post(&self.endpoint)
@@ -89,13 +110,14 @@ impl AnthropicProvider {
             .send()
             .await
             .map_err(|error| transport_error(&format!("Anthropic request failed: {error}")))?;
+        timing.headers();
         let status = response.status();
         if !status.is_success() {
-            let err_body = read_error_body(response).await;
+            let err_body = read_error_body(response, timing).await;
             return Err(status_error(status, &err_body));
         }
         if body.get("stream").and_then(Value::as_bool) == Some(true) {
-            parse_stream(model, response, stream_tx).await
+            parse_stream(model, response, stream_tx, timing).await
         } else {
             let value = response.json::<Value>().await.map_err(|error| {
                 protocol_error(format!(
@@ -103,7 +125,12 @@ impl AnthropicProvider {
                     Redactor::redact_text(&error.to_string(), None)
                 ))
             })?;
-            parse_response(model, &value)
+            timing.first_chunk();
+            let parsed = parse_response(model, &value);
+            if let Ok(response) = &parsed {
+                timing.response_output(response);
+            }
+            parsed
         }
     }
 
@@ -470,6 +497,7 @@ async fn parse_stream(
     default_model: &str,
     response: reqwest::Response,
     stream_tx: Option<ChunkSender>,
+    timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
     let mut bytes = response.bytes_stream();
     let mut buffer = Vec::<u8>::new();
@@ -486,6 +514,9 @@ async fn parse_stream(
                 Redactor::redact_text(&error.to_string(), None)
             ))
         })?;
+        if !incoming.is_empty() {
+            timing.first_chunk();
+        }
         if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
             return Err(sse_buffer_limit_error());
         }
@@ -523,12 +554,19 @@ async fn parse_stream(
                     if let Some(initial) = event.pointer("/message/usage") {
                         usage = merge_usage(usage, parse_anthropic_usage(Some(initial)));
                     }
+                    if let Some(reason) = event
+                        .pointer("/message/stop_reason")
+                        .and_then(Value::as_str)
+                    {
+                        timing.refusal_finish(reason);
+                    }
                 }
                 Some("content_block_start") => {
                     let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
                     if let Some(block) = event.get("content_block") {
                         match block.get("type").and_then(Value::as_str) {
                             Some("tool_use") => {
+                                timing.first_output(FirstOutputKind::Tool);
                                 let call = pending.entry(index).or_default();
                                 call.id = block
                                     .get("id")
@@ -551,7 +589,7 @@ async fn parse_stream(
                                     && !text.is_empty()
                                 {
                                     content.push_str(text);
-                                    emit_chunk(stream_tx.as_ref(), text, None, false).await;
+                                    emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
                                 }
                             }
                             Some("thinking") => {
@@ -559,7 +597,8 @@ async fn parse_stream(
                                     && !text.is_empty()
                                 {
                                     reasoning.push_str(text);
-                                    emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
+                                    emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false)
+                                        .await;
                                 }
                             }
                             _ => {}
@@ -575,19 +614,22 @@ async fn parse_stream(
                         Some("text_delta") => {
                             if let Some(text) = delta.get("text").and_then(Value::as_str) {
                                 content.push_str(text);
-                                emit_chunk(stream_tx.as_ref(), text, None, false).await;
+                                emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
                             }
                         }
                         Some("thinking_delta") => {
                             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                                 reasoning.push_str(text);
-                                emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
+                                emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false).await;
                             }
                         }
                         Some("input_json_delta") => {
                             if let Some(fragment) =
                                 delta.get("partial_json").and_then(Value::as_str)
                             {
+                                if !fragment.is_empty() {
+                                    timing.first_output(FirstOutputKind::Tool);
+                                }
                                 pending
                                     .entry(index)
                                     .or_default()
@@ -601,6 +643,11 @@ async fn parse_stream(
                 Some("message_delta") => {
                     if let Some(update) = event.get("usage") {
                         usage = merge_usage(usage, parse_anthropic_usage(Some(update)));
+                    }
+                    if let Some(reason) =
+                        event.pointer("/delta/stop_reason").and_then(Value::as_str)
+                    {
+                        timing.refusal_finish(reason);
                     }
                 }
                 Some("message_stop") => {
@@ -632,7 +679,7 @@ async fn parse_stream(
         }
     }
 
-    emit_chunk(stream_tx.as_ref(), "", None, true).await;
+    emit_chunk(stream_tx.as_ref(), timing, "", None, true).await;
     let tool_calls = pending
         .into_iter()
         .map(|(index, call)| ToolCall {
@@ -680,10 +727,17 @@ fn merge_usage(mut current: TokenUsage, update: TokenUsage) -> TokenUsage {
 
 async fn emit_chunk(
     sender: Option<&ChunkSender>,
+    timing: &ApiAttemptTiming,
     delta: &str,
     reasoning: Option<&str>,
     done: bool,
 ) {
+    if !delta.is_empty() {
+        timing.first_output(FirstOutputKind::Text);
+    }
+    if reasoning.is_some_and(|text| !text.is_empty()) {
+        timing.first_output(FirstOutputKind::Reasoning);
+    }
     if let Some(sender) = sender {
         if !delta.is_empty() {
             let _ = sender.send(StreamChunk::TextDelta(delta.to_owned())).await;
@@ -705,9 +759,12 @@ async fn emit_chunk(
     }
 }
 
-async fn read_error_body(response: reqwest::Response) -> String {
+async fn read_error_body(response: reqwest::Response, timing: &ApiAttemptTiming) -> String {
     match response.text().await {
         Ok(body) => {
+            if !body.is_empty() {
+                timing.first_chunk();
+            }
             let truncated = body.chars().take(8_192).collect::<String>();
             Redactor::redact_text(&truncated, None)
         }

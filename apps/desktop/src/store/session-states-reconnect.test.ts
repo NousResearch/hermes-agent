@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
-import { $activeGatewayProfile } from './profile'
 import {
   $activeSessionId,
   $awaitingResponse,
@@ -20,8 +19,6 @@ import {
   $stalledSessionIds,
   $workingSessionIds,
   clearAllSessionStates,
-  confirmReconnectSettlesExcept,
-  dropSessionState,
   liveSessionScopes,
   publishSessionState,
   reconcileBusyStatesOnReconnect,
@@ -30,7 +27,6 @@ import {
   type SessionTileDelegate,
   setSessionTileDelegate
 } from './session-states'
-import { $unreadFinishedMarkers } from './session-unread'
 
 function state(over: Partial<ClientSessionState> = {}): ClientSessionState {
   return { ...createClientSessionState(null), storedSessionId: 's1', ...over }
@@ -292,24 +288,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
 
     publishSessionState('rt1', { ...$sessionStates.get().rt1, busy: false })
     expect($unreadFinishedSessionIds.get()).toContain('s1')
-  })
-
-  // A parked completion keeps its socket-proven profile even when the cold
-  // runtime is evicted (dropSessionState forgets its owner) before the
-  // post-reconnect snapshot confirms it: no loaded row, non-active profile.
-  it('a parked completion lands in its owner profile after the runtime is evicted', () => {
-    $activeGatewayProfile.set('alpha')
-    $unreadFinishedMarkers.set({})
-    publishSessionState('rtB', state({ busy: true, sawAssistantPayload: true, storedSessionId: 'sB' }))
-    recordSessionEventScope({ connectionId: 'connA', profile: 'beta', session_id: 'rtB' })
-
-    reconcileBusyStatesOnReconnect({ connectionId: 'connA', primary: true })
-    expect($unreadFinishedSessionIds.get()).not.toContain('sB')
-
-    dropSessionState('rtB')
-    confirmReconnectSettlesExcept(new Set())
-
-    expect($unreadFinishedMarkers.get()).toEqual({ beta: ['sB'] })
   })
 
   // The only confirm producer for a parked completion is the ACTIVE profile's

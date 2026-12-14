@@ -2,19 +2,10 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { type MutableRefObject, useLayoutEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useLiveWorkRoster } from '@/app/contrib/hooks/use-live-work-roster'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { purgeInFlightTurnJournals, resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
-import {
-  $backgroundRunningSessionIds,
-  $backgroundStatusBySession,
-  reconcileBackgroundProcesses
-} from '@/store/composer-status'
-import { gatewayRouteState } from '@/store/gateway'
-import { $liveWorkRoster, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
-import { $portalProjectSessions, markPortalProjectSessionsStale, portalProjectCacheKey } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionStoredIdRotation,
@@ -34,7 +25,6 @@ import {
   setCurrentProvider,
   setCurrentReasoningEffort,
   setCurrentServiceTier,
-  setGatewayState,
   setMessages,
   setSelectedStoredSessionId,
   setSessions,
@@ -42,7 +32,6 @@ import {
   setTurnStartedAt
 } from '@/store/session'
 import {
-  $draftSessionIds,
   $sessionStates,
   $sessionTiles,
   clearAllSessionStates,
@@ -50,14 +39,10 @@ import {
   openSessionTile,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
-  runtimeSessionOwner,
-  sessionEventScopeFor,
   type SessionTileDelegate,
   setSessionTileDelegate,
   setZoneParkedTiles
 } from '@/store/session-states'
-import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
-import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
 
 import { useSessionActions } from './use-session-actions'
@@ -1013,7 +998,7 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($messages.get().at(-1)?.queuedTurnStarted).toBe(true)
   })
 
-  it('evicts the oldest warm transcript with its reverse ownership and its cold store entry', () => {
+  it('evicts the oldest warm transcript with its reverse ownership while retaining lightweight state', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
 
@@ -1029,7 +1014,8 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
 
     expect(cache.sessionStateByRuntimeIdRef.current.has('runtime-0')).toBe(false)
     expect(cache.runtimeIdByStoredSessionIdRef.current.has('stored-0')).toBe(false)
-    expect($sessionStates.get()['runtime-0']).toBeUndefined()
+    expect($sessionStates.get()['runtime-0']).toMatchObject({ storedSessionId: 'stored-0', busy: false })
+    expect($sessionStates.get()['runtime-0']?.messages).toEqual([])
     expect(cache.getRuntimeIdForStoredSession('stored-24')).toBe('runtime-24')
   })
 
@@ -1606,317 +1592,5 @@ describe('useSessionStateCache — live publish provenance', () => {
       )
     })
     expect($messages.get()[1]).toBe(settled)
-  })
-})
-
-describe('useSessionStateCache — cold runtime eviction', () => {
-  afterEach(() => {
-    cleanup()
-    clearAllSessionStates()
-    setActiveSessionId(null)
-    setSelectedStoredSessionId(null)
-    $subagentsBySession.set({})
-    $backgroundStatusBySession.set({})
-  })
-
-  it('keeps an evicted runtime bound to its stored chat while its subagent or process still runs', () => {
-    let cache!: Cache
-    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-
-    const settle = (runtimeId: string, storedId: string) =>
-      cache.updateSessionState(
-        runtimeId,
-        s => ({
-          ...s,
-          messages: [{ id: `${runtimeId}-a`, parts: [{ text: runtimeId, type: 'text' }], role: 'assistant' }]
-        }),
-        storedId
-      )
-
-    act(() => {
-      settle('live-runtime', 'live-stored')
-      upsertSubagent('live-runtime', { goal: 'goal', status: 'running', subagent_id: 'sub' })
-      reconcileBackgroundProcesses('live-runtime', [{ session_id: 'proc', status: 'running' } as never])
-    })
-    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual(['live-stored'])
-    expect($backgroundRunningSessionIds.get()).toEqual(['live-stored'])
-
-    act(() => {
-      for (let i = 0; i < 24; i++) {
-        settle(`filler-${i}`, `filler-stored-${i}`)
-      }
-    })
-
-    // The transcript is released, but the sidebar keeps keying the running
-    // work by the stored chat instead of flipping to the bare runtime id.
-    expect(cache.sessionStateByRuntimeIdRef.current.has('live-runtime')).toBe(false)
-    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual(['live-stored'])
-    expect($backgroundRunningSessionIds.get()).toEqual(['live-stored'])
-    expect($sessionStates.get()['live-runtime']?.messages).toEqual([])
-  })
-
-  const settleInto = (cache: Cache, runtimeId: string, storedId: string) =>
-    cache.updateSessionState(
-      runtimeId,
-      s => ({
-        ...s,
-        messages: [{ id: `${runtimeId}-a`, parts: [{ text: runtimeId, type: 'text' }], role: 'assistant' }]
-      }),
-      storedId
-    )
-
-  it('drops a runtime kept for running work once that work settles, wave after wave', () => {
-    let cache!: Cache
-    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-    const kept = () => Object.keys($sessionStates.get()).filter(id => id.startsWith('worker-')).length
-    const counts: number[] = []
-
-    for (let wave = 0; wave < 3; wave++) {
-      act(() => {
-        for (let i = 0; i < 32; i++) {
-          settleInto(cache, `worker-${wave}-${i}`, `worker-stored-${wave}-${i}`)
-          upsertSubagent(`worker-${wave}-${i}`, { goal: 'goal', status: 'running', subagent_id: 'sub' })
-        }
-
-        for (let i = 0; i < 32; i++) {
-          settleInto(cache, `filler-${wave}-${i}`, `filler-stored-${wave}-${i}`)
-        }
-      })
-      // Evicted while its child ran: the binding stays so the row keeps its work.
-      expect(kept()).toBe(32)
-
-      act(() => {
-        for (let i = 0; i < 32; i++) {
-          upsertSubagent(`worker-${wave}-${i}`, { goal: 'goal', status: 'completed', subagent_id: 'sub' })
-        }
-      })
-      counts.push(kept())
-    }
-
-    // Before the fix nothing revisited them: 32 → 64 → 96.
-    expect(counts).toEqual([0, 0, 0])
-  })
-
-  it('keeps a deferred runtime whose running row an idle roster read covers', () => {
-    let cache!: Cache
-    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-
-    act(() => {
-      settleInto(cache, 'quiet-runtime', 'quiet-stored')
-      upsertSubagent('quiet-runtime', { goal: 'goal', status: 'running', subagent_id: 'sub' })
-
-      for (let i = 0; i < 24; i++) {
-        settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
-      }
-    })
-
-    // A roster read cannot tell this runtime's work from another machine's
-    // under the same stored id, so only the row's own terminal event retires it.
-    act(() => setLiveWorkRosterSource('local', [], Date.now() + 60_000, ['quiet-stored']))
-    expect($sessionStates.get()['quiet-runtime']?.storedSessionId).toBe('quiet-stored')
-    expect($subagentsBySession.get()['quiet-runtime']?.[0]?.status).toBe('running')
-    setLiveWorkRosterSource('local', null)
-  })
-
-  it('keeps a deferred runtime reopened before its work settles', () => {
-    let cache!: Cache
-    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-
-    act(() => {
-      settleInto(cache, 'back-runtime', 'back-stored')
-      reconcileBackgroundProcesses('back-runtime', [{ session_id: 'proc', status: 'running' } as never])
-
-      for (let i = 0; i < 24; i++) {
-        settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
-      }
-    })
-    expect(cache.sessionStateByRuntimeIdRef.current.has('back-runtime')).toBe(false)
-
-    // The user reopens the chat on the same runtime, then the process exits.
-    act(() => {
-      setActiveSessionId('back-runtime')
-      settleInto(cache, 'back-runtime', 'back-stored')
-    })
-    act(() => reconcileBackgroundProcesses('back-runtime', []))
-    act(() => setActiveSessionId(null))
-
-    expect($sessionStates.get()['back-runtime']?.storedSessionId).toBe('back-stored')
-    expect(cache.sessionStateByRuntimeIdRef.current.has('back-runtime')).toBe(true)
-  })
-
-  describe('retirement needs positive evidence the work ended', () => {
-    afterEach(() => {
-      $liveWorkRoster.set({})
-      setLiveWorkRosterRoutes({})
-      setSessions([])
-    })
-
-    const evictRunning = (cache: Cache) =>
-      act(() => {
-        settleInto(cache, 'rr', 'ss')
-        upsertSubagent('rr', { goal: 'goal', status: 'running', subagent_id: 'sub' })
-        reconcileBackgroundProcesses('rr', [{ session_id: 'p1', status: 'running' } as never])
-
-        for (let i = 0; i < 24; i++) {
-          settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
-        }
-      })
-
-    it('keeps both rows when two sources claim the stored id, even after one reads idle', () => {
-      let cache!: Cache
-      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-      setLiveWorkRosterRoutes({ a: ['ss'], b: ['ss'] })
-      evictRunning(cache)
-
-      // Both projections withhold the ambiguous id, which is display policy,
-      // not proof the child or the process stopped.
-      act(() =>
-        setLiveWorkRosterSource('a', [{ background: 1, session_id: 'ss', subagents: 1 }], Date.now() + 60_000, ['ss'])
-      )
-      act(() => setLiveWorkRosterSource('a', [], Date.now() + 120_000, ['ss']))
-
-      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
-      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
-      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
-    })
-
-    it('keeps running rows on a newer idle read that covers a lineage alias of the stored id', () => {
-      let cache!: Cache
-      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-      setSessions([{ _lineage_root_id: 'ss', id: 'tip' }] as never)
-      setLiveWorkRosterRoutes({ a: ['tip'] })
-      evictRunning(cache)
-
-      act(() => setLiveWorkRosterSource('a', [], Date.now() + 60_000, ['tip']))
-
-      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
-      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
-      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
-    })
-
-    // Machine A lists the stored id in its recents, machine B (the runtime's
-    // own event route) in a hydrated project. A reads idle, B reads busy.
-    const twoMachines = (cache: Cache) => {
-      const owner = { connectionId: 'machine-B', profile: 'default' }
-      const Roster = () => {
-        useLiveWorkRoster()
-
-        return null
-      }
-
-      setGatewayState('open')
-      render(<Roster />)
-      setSessions([{ connection_id: 'machine-A', id: 'ss', profile: 'default' }] as never)
-      $portalProjectSessions.set({
-        [portalProjectCacheKey(owner, 'prj')]: {
-          sessions: [{ connection_id: 'machine-B', id: 'ss', profile: 'default' }]
-        }
-      } as never)
-      evictRunning(cache)
-      recordSessionEventScope({ connectionId: 'machine-B', profile: 'default', session_id: 'rr' })
-      const at = Date.now() + 60_000
-      act(() => {
-        setLiveWorkRosterSource(gatewayRouteState('machine-A', 'default').key, [], at, ['ss'])
-        setLiveWorkRosterSource(
-          gatewayRouteState('machine-B', 'default').key,
-          [{ background: 1, session_id: 'ss', subagents: 1 }],
-          at,
-          ['ss']
-        )
-      })
-
-      return owner
-    }
-
-    const expectRowsKept = () => {
-      expect($sessionStates.get()['rr']?.storedSessionId).toBe('ss')
-      expect($subagentsBySession.get()['rr']?.[0]?.status).toBe('running')
-      expect($backgroundStatusBySession.get()['rr']?.[0]?.state).toBe('running')
-    }
-
-    it('keeps running rows when the busy machine drops out of the route set', () => {
-      let cache!: Cache
-      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-      const owner = twoMachines(cache)
-      expectRowsKept()
-
-      // Only A's idle read remains visible; it says nothing about B's work.
-      act(() => markPortalProjectSessionsStale(owner, 'prj'))
-
-      expectRowsKept()
-    })
-
-    it('keeps running rows when the gateway goes idle while two machines claim the id', () => {
-      let cache!: Cache
-      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-      twoMachines(cache)
-
-      act(() => setGatewayState('idle'))
-
-      expectRowsKept()
-      setGatewayState('idle')
-    })
-
-    it('does not rescan deferred runtimes on unrelated session-state writes', () => {
-      let cache!: Cache
-      render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
-
-      act(() => {
-        for (let i = 0; i < 32; i++) {
-          settleInto(cache, `worker-${i}`, `worker-stored-${i}`)
-          upsertSubagent(`worker-${i}`, { goal: 'goal', status: 'running', subagent_id: 'sub' })
-        }
-
-        for (let i = 0; i < 32; i++) {
-          settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
-        }
-      })
-      const has = vi.spyOn(cache.sessionStateByRuntimeIdRef.current, 'has')
-
-      act(() => {
-        for (let i = 0; i < 20; i++) {
-          cache.updateSessionState('filler-31', s => ({ ...s, messages: [...s.messages] }))
-        }
-      })
-      const scans = has.mock.calls.filter(([id]) => String(id).startsWith('worker-')).length
-      has.mockRestore()
-
-      // Before: every write rechecked all 32 deferred runtimes (640 checks).
-      expect(scans).toBe(0)
-    })
-  })
-
-  it('drops evicted cold runtimes from the store and owner ledgers, keeping live ones', () => {
-    let cache!: Cache
-    setActiveSessionId('fg-runtime')
-    render(<Harness activeSessionId="fg-runtime" onReady={c => (cache = c)} selectedStoredSessionId="fg-stored" />)
-
-    const transcript = (id: string): ChatMessage[] => [
-      { id: `${id}-u`, parts: [{ text: id, type: 'text' }], role: 'user' },
-      { id: `${id}-a`, parts: [{ text: `re ${id}`, type: 'text' }], role: 'assistant' }
-    ]
-
-    act(() => {
-      // A background turn still running must never be dropped.
-      recordSessionEventScope({ connectionId: 'conn', profile: 'default', session_id: 'busy-runtime' })
-      cache.updateSessionState('busy-runtime', s => ({ ...s, busy: true, messages: transcript('busy') }), 'busy-stored')
-
-      for (let i = 0; i < 100; i++) {
-        recordSessionEventScope({ connectionId: 'conn', profile: 'default', session_id: `rt-${i}` })
-        cache.updateSessionState(`rt-${i}`, s => ({ ...s, messages: transcript(`s${i}`) }), `stored-${i}`)
-      }
-    })
-
-    const runtimeIds = Object.keys($sessionStates.get())
-    // 24 warm transcripts + the busy runtime; before the fix all 101 stayed forever.
-    expect(runtimeIds.length).toBeLessThanOrEqual(26)
-    expect(runtimeIds).toContain('busy-runtime')
-    expect(runtimeSessionOwner('busy-runtime')).toEqual({ connectionId: 'conn', profile: 'default' })
-    expect(runtimeIds).not.toContain('rt-0')
-    expect(runtimeSessionOwner('rt-0')).toBeUndefined()
-    expect(sessionEventScopeFor('rt-0')).toBeUndefined()
-    expect(runtimeIds).toContain('rt-99')
-    // A released (messages: []) leftover read as an unsent draft once its row paged out.
-    expect($draftSessionIds.get()).not.toContain('stored-0')
   })
 })

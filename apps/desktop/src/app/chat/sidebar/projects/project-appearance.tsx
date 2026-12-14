@@ -1,3 +1,7 @@
+// The font's generated name table (aliases included), as text: its module imports a helper the
+// package does not ship, so it is only read, never run.
+import codiconTable from '@vscode/codicons/dist/codiconsLibrary.ts?raw'
+
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
 import { Tip } from '@/components/ui/tooltip'
@@ -38,13 +42,20 @@ export const PROJECT_ICONS = [
   'home'
 ]
 
-const CODICON_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+let codiconNames: null | ReadonlySet<string> = null
 
-/** The stored icon when it names a codicon, else null. Projects made outside the picker (CLI,
- *  an agent) can hold any text, such as an emoji, which a codicon slot draws as nothing; null lets
- *  the caller fall back to its default glyph (HADESK-811). */
+/** Every glyph the codicon font defines, read from its name table once. */
+function isCodicon(name: string): boolean {
+  codiconNames ??= new Set([...codiconTable.matchAll(/register\('([a-z0-9-]+)'/g)].map(match => match[1]))
+
+  return codiconNames.has(name)
+}
+
+/** The stored icon when the codicon font can draw it, else null. Projects made outside the picker
+ *  (CLI, an agent) can hold any text, such as an emoji or a name the font lacks, which a codicon
+ *  slot draws as nothing; null lets the caller fall back to its default glyph (HADESK-811). */
 export function drawableProjectIcon(icon: null | string | undefined): null | string {
-  return icon && CODICON_NAME.test(icon) ? icon : null
+  return icon && isCodicon(icon) ? icon : null
 }
 
 interface ProjectAppearancePickerProps {

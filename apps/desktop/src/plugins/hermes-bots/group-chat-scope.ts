@@ -9,10 +9,10 @@
  *
  * Evidence that gateway G runs member M, strongest first:
  *  1. install_id: the gateway's own identity, the same on every Desktop.
- *  2. connection id: only for a room driven on THIS Desktop, whose members
- *     carry this Desktop's names for its connections. A mirrored room's
- *     members carry another Desktop's names (every Desktop calls its own
- *     machine `local`), so they never count there.
+ *  2. connection id: only for a room driven on THIS Desktop, and only for
+ *     members this Desktop seated. A member copied in from another Desktop's
+ *     mirror (`mirrored`) carries that Desktop's names for its connections
+ *     (every Desktop calls its own machine `local`), so it never counts.
  *  3. a served profile with M's name on G, except `default`, which every
  *     gateway has and so proves nothing.
  */
@@ -66,7 +66,7 @@ export function memberHostedOn(member: Partial<GroupMember>, gateway: GatewayHos
 export function roomHostedOn(room: Seated | null | undefined, gateway: GatewayHosting) {
   const own = drivenHere(room)
 
-  return (Array.isArray(room?.members) ? room.members : []).some(member => memberHostedOn(member, gateway, own))
+  return (Array.isArray(room?.members) ? room.members : []).some(member => memberHostedOn(member, gateway, own && !member?.mirrored))
 }
 
 /** The room as the mirror on `gateway` should carry it: a member this
@@ -80,7 +80,7 @@ export function stampMemberHosts<T extends Seated>(room: T, gateway: GatewayHost
   return {
     ...room,
     members: (room.members || []).map(member =>
-      !member?.installId && member?.connectionId && member.connectionId === gateway.connectionId
+      !member?.installId && !member?.mirrored && member?.connectionId && member.connectionId === gateway.connectionId
         ? { ...member, installId: gateway.installId }
         : member
     )

@@ -1269,12 +1269,20 @@ describe('sync worker', () => {
     const driven = (roomId: string, members: object[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
       log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
 
+    // Used here too, but a newer copy from another Desktop then replaced its
+    // seats: that Desktop's `mine` is not this Desktop's.
+    const imported = room.chat.mergeRemoteGroupChatSnapshotIntoRooms({ version: 3, rooms: { 'id:imp': {
+      name: 'Imported', roomId: 'imp', revision: 5, members: [{ name: 'default', connectionId: 'mine' }],
+      log: [{ at: 4, from: { kind: 'user', name: 'You' }, id: 'imp:1', text: 'theirs' }] } } } as never,
+    { Imported: driven('imp', [seat('default')]) } as unknown as Record<string, GroupChat>)
+
     room.chat.$groupChats.set({
+      ...imported,
       Private: driven('p1', [seat('raul-finance'), seat('raul-ops')]),
       Solo: driven('solo', [seat('default')]),
       Mixed: driven('mixed', [seat('default'), seat('coder', 'laptop')])
     } as unknown as Record<string, GroupChat>)
-    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private', 'Solo', 'Mixed'] })
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private', 'Solo', 'Mixed', 'Imported'] })
     await drain(() => gateways.mine.revision < 1 || gateways.team.revision < 2, 80)
 
     expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
@@ -1282,7 +1290,7 @@ describe('sync worker', () => {
     // The mirror names the machine, so other Desktops can check the room.
     expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.
-    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mixed', 'Private', 'Solo', 'Support'])
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Imported', 'Mixed', 'Private', 'Solo', 'Support'])
   })
 
   it('stops holding a leaked room it adopted, only with every gateway answering', async () => {

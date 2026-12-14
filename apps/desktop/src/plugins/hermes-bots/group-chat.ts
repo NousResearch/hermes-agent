@@ -844,7 +844,8 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       for (const member of Array.isArray(projected.members) ? projected.members : []) {
         members.set(groupChatSyncMemberKey(member), {
           ...member,
-          remoteSource: true
+          remoteSource: true,
+          mirrored: true
         })
       }
     }

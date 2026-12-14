@@ -461,6 +461,13 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
             installId: bot.installId
           }
         : {}),
+      // A descriptor another Desktop mirrored in keeps saying so: its
+      // connection id is that Desktop's name, not one of ours.
+      ...((bot as GroupMember).mirrored
+        ? {
+            mirrored: true
+          }
+        : {}),
       ...(route
         ? {
             route,

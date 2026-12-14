@@ -572,3 +572,34 @@ def test_one_login_reads_the_same_for_managed_stt_and_gpt_live(creds, monkeypatc
     gpt_live = live.gpt_live_status({"gpt_live": {"auth": "nous"}})["credentials"]["nous"]
 
     assert (stt, gpt_live) == (ready, ready)
+
+def test_an_expired_free_pool_login_keeps_managed_stt_but_not_gpt_live(creds, monkeypatch):
+    """An expired login is judged against the requested route's coverage: a free-pool account whose
+    pool covers ``openai-audio`` stays ready for managed speech-to-text (the next request refreshes
+    it), while GPT-Live, which the pool does not cover, stays unavailable. Neither read refreshes."""
+    import base64
+    import time as _time
+
+    from speech.transcription import transcriber
+
+    def part(payload):
+        return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+    claims = {"sub": "u1", "paid_access": False, "exp": int(_time.time()) - 600,
+              "tool_access": {"enabled": True, "coverage": {"openai-audio": True}}}
+    state = {"access_token": f"{part({'alg': 'none'})}.{part(claims)}.sig", "refresh_token": "rt-1",
+             "expires_at": "2020-01-01T00:00:00+00:00", "portal_base_url": "https://portal.test"}
+
+    def offline(*_a, **_kw):
+        raise AssertionError("a readiness read must not refresh or fetch")
+
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda _provider: state)
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", offline)
+    monkeypatch.setattr(nous_account, "_fetch_nous_account_info", offline)
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", _GET_ACCOUNT)
+    monkeypatch.setattr(nous_account, "local_nous_portal_account_info", _LOCAL_ACCOUNT)
+    monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", lambda: state["access_token"])
+    nous_account.reset_nous_portal_account_info_cache()
+
+    assert transcriber._nous_stt_ready() is True
+    assert live.gpt_live_status({"gpt_live": {"auth": "nous"}})["credentials"]["nous"] is False

@@ -512,9 +512,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A live call moved off the subscription onto the API key. */
       authFallbackQuota: (engine: string, account: string, vendor: string) => string
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
-      /** Nous could not take the call (refused it, or its route was unavailable or unreachable; the
-       *  notice detail says which) and Auto moved it to the plan (`onKey` false) or the API key. */
-      authFallbackFromNous: (engine: string, account: string, vendor: string, onKey: boolean) => string
+      /** The plan (`fromKey` false) or the API key could not take the call (refused it, ran out, or
+       *  was unavailable or unreachable; the notice detail says which) and Auto moved it to Nous. */
+      authFallbackToNous: (engine: string, account: string, vendor: string, fromKey: boolean) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
       useApiKey: (vendor: string) => string
@@ -3174,7 +3174,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessDescription: string
     voiceAccessUse: (engine: string) => string
     voiceAccessAuto: string
-    /** Auto on an engine with a Nous route: the Nous account first, then the plan, then the key. */
+    /** Auto on an engine with a Nous route: the plan first, then the key, then the Nous account. */
     voiceAccessAutoNous: string
     voiceAccessSubscriptionOnly: string
     voiceAccessApiKeyOnly: (vendor: string) => string

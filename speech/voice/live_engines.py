@@ -84,7 +84,7 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
 # Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
 # one many profiles already hold for TTS/STT, and auto must not start billing call minutes on it.
 # GPT-Live goes first and is ready on a Nous account with paid access alone (``live_auth``: Nous
-# credits first under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
+# credits last under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")
 VOICE_CHAT_MODES = (AUTO_MODE, CHAINED_MODE, *LIVE_ENGINES)
 _ALIASES = {alias: engine.mode for engine in LIVE_ENGINES.values() for alias in engine.aliases}

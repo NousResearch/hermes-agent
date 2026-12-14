@@ -136,17 +136,18 @@ def gateway(monkeypatch):
 
 
 # What the call button starts, per profile: (voice_chat_mode, gpt_live.auth, ChatGPT sign-in,
-# OpenAI key, Nous account) -> (mode, GPT-Live source). Signing in to Nous is the default the way
-# it is for speech-to-text/text-to-speech; an explicit pick always wins.
+# OpenAI key, Nous account) -> (mode, GPT-Live source). Under auto the user's own credentials go
+# first and Nous last, so a Nous sign-in alone still makes the call live; an explicit pick wins.
 _RESOLUTION = [
     # Fresh profile, nothing signed in: Voice Chat.
     (None, None, False, "", None, "chained", None),
     # Nous only (paid): the call button goes live on Nous.
     (None, None, False, "", "paid", "gpt-live", "Nous subscription"),
     ("auto", "auto", False, "", "paid", "gpt-live", "Nous subscription"),
-    # Nous next to the user's own key or ChatGPT sign-in: Nous first under auto.
-    (None, None, False, "sk-env", "paid", "gpt-live", "Nous subscription"),
-    (None, None, True, "sk-env", "paid", "gpt-live", "Nous subscription"),
+    # Nous next to the user's own ChatGPT sign-in or key: their own credential first under auto.
+    (None, None, True, "", "paid", "gpt-live", "ChatGPT subscription"),
+    (None, None, False, "sk-env", "paid", "gpt-live", "OpenAI API key"),
+    (None, None, True, "sk-env", "paid", "gpt-live", "ChatGPT subscription"),
     # The same profiles signed out of Nous keep today's order.
     (None, None, True, "sk-env", None, "gpt-live", "ChatGPT subscription"),
     (None, None, False, "sk-env", None, "gpt-live", "OpenAI API key"),
@@ -162,7 +163,7 @@ _RESOLUTION = [
 
 
 @pytest.mark.parametrize("mode, auth, signed_in, api_key, nous, expected_mode, source", _RESOLUTION)
-def test_signing_in_to_nous_makes_gpt_live_on_nous_the_default_unless_a_pick_was_made(
+def test_auto_runs_gpt_live_on_the_users_own_credential_first_and_on_nous_alone_too(
         creds, monkeypatch, mode, auth, signed_in, api_key, nous, expected_mode, source):
     creds.signed_in, creds.api_key, creds.nous = signed_in, api_key, nous
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
@@ -276,44 +277,99 @@ def test_gateway_refusals_say_why_in_the_users_words(creds, gateway, monkeypatch
     assert NOUS_TOKEN not in message
 
 
-@pytest.mark.parametrize("status, reason", [(402, "quota"), (403, "refused"), (429, "refused")])
-def test_a_nous_refusal_under_auto_moves_the_call_to_the_users_key(creds, gateway, monkeypatch, status, reason):
+# How the user's own credential fails: a rejected key, a spent allowance, a server error, or no
+# answer at all (0: the connection is refused).
+_OWN_FAILURES = [(401, "refused"), (429, "quota"), (500, "refused"), (503, "refused"), (0, "refused")]
+
+
+def _fail(gateway, fragment, status):
+    gateway.refuse[fragment] = (status, '{"error": {"message": "cannot take this call"}}')
+
+
+@pytest.mark.parametrize("status, reason", _OWN_FAILURES)
+def test_auto_moves_a_call_the_users_key_cannot_take_to_nous(creds, gateway, monkeypatch, status, reason):
     creds.api_key, creds.nous = "sk-env", "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "auto"})
-    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"message": "no"}}')
+    _fail(gateway, "api.openai.com", status)
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions", f"{GATEWAY}/v1/live/sessions"]
+    fallback = result["auth_fallback"]
+    assert (fallback["from"], fallback["to"], fallback["reason"], fallback["status"]) == (
+        "api_key", "nous", reason, status or None)
+    assert fallback["detail"] and NOUS_TOKEN not in json.dumps(result)
+    assert result["release_id"] == "olg_123"
+
+
+@pytest.mark.parametrize("status, reason", [(403, "refused"), (429, "quota"), (502, "refused"), (0, "refused")])
+def test_auto_moves_a_chatgpt_plan_that_cannot_take_the_call_to_the_key_then_nous(creds, gateway, monkeypatch,
+                                                                                  status, reason):
+    creds.signed_in, creds.nous = True, "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    _fail(gateway, "/realtime/calls", status)
+
+    to_nous = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{_CODEX_BASE}/realtime/calls",
+                                                               f"{GATEWAY}/v1/live/sessions"]
+    assert {k: to_nous["auth_fallback"][k] for k in ("from", "to", "reason")} == {
+        "from": "subscription", "to": "nous", "reason": reason}
+
+    # With a key as well, the key takes the call before Nous.
+    creds.api_key = "sk-env"
+    gateway.seen.clear()
+    to_key = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{_CODEX_BASE}/realtime/calls",
+                                                               "https://api.openai.com/v1/live/sessions"]
+    assert {k: to_key["auth_fallback"][k] for k in ("from", "to")} == {"from": "subscription", "to": "api_key"}
+
+
+def test_auto_reaches_nous_when_both_the_plan_and_the_key_fail(creds, gateway, monkeypatch):
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    _fail(gateway, "/realtime/calls", 429)
+    _fail(gateway, "api.openai.com", 401)
 
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
     assert [r["url"].split("?")[0] for r in gateway.seen] == [
-        f"{GATEWAY}/v1/live/sessions", "https://api.openai.com/v1/live/sessions"]
-    assert {k: result["auth_fallback"][k] for k in ("reason", "from", "to")} == {
-        "reason": reason, "from": "nous", "to": "api_key"}
-    assert "release_id" not in result
+        f"{_CODEX_BASE}/realtime/calls", "https://api.openai.com/v1/live/sessions", f"{GATEWAY}/v1/live/sessions"]
+    assert {k: result["auth_fallback"][k] for k in ("from", "to")} == {"from": "api_key", "to": "nous"}
 
 
-# A Nous route that cannot take the call: a refused (expired) login, a missing route, a server
-# error, or no answer at all (0: the connection is refused).
-_BROKEN_NOUS = [401, 404, 500, 503, 0]
+@pytest.mark.parametrize("auth, fragment, status", [
+    ("api_key", "api.openai.com", 401), ("api_key", "api.openai.com", 503), ("api_key", "api.openai.com", 0),
+    ("subscription", "/realtime/calls", 429), ("subscription", "/realtime/calls", 500)])
+def test_an_explicit_pick_never_moves_to_nous(creds, gateway, monkeypatch, auth, fragment, status):
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": auth}})
+    _fail(gateway, fragment, status)
+
+    with pytest.raises(RuntimeError):
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert len(gateway.seen) == 1 and fragment in gateway.seen[0]["url"]
+
+
+# A Nous route that cannot take the call: a refused (expired) login, no credits, no paid access, a
+# missing route, a server error, or no answer at all (0: the connection is refused).
+_BROKEN_NOUS = [401, 402, 403, 404, 500, 503, 0]
 
 
 @pytest.mark.parametrize("status", _BROKEN_NOUS)
-@pytest.mark.parametrize("signed_in, next_url, to", [
-    (True, f"{_CODEX_BASE}/realtime/calls", "subscription"),
-    (False, "https://api.openai.com/v1/live/sessions", "api_key"),
-])
-def test_auto_moves_a_call_off_a_broken_nous_route_to_the_next_credential(creds, gateway, monkeypatch, status,
-                                                                         signed_in, next_url, to):
-    creds.signed_in, creds.api_key, creds.nous = signed_in, "sk-env", "paid"
+def test_nous_is_the_last_credential_under_auto_so_its_failure_is_the_error(creds, gateway, monkeypatch, status):
+    creds.api_key, creds.nous = "sk-env", "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "auto"})
-    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"code": "x", "message": "route down"}}')
+    _fail(gateway, "api.openai.com", 500)
+    _fail(gateway, "/api/passthrough/openai-live/", status)
 
-    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
-    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{GATEWAY}/v1/live/sessions", next_url]
-    fallback = result["auth_fallback"]
-    assert (fallback["from"], fallback["to"], fallback["status"]) == ("nous", to, status or None)
-    assert fallback["detail"] and NOUS_TOKEN not in json.dumps(result)
-    assert "release_id" not in result
+    assert [r["url"] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions", f"{GATEWAY}/v1/live/sessions"]
+    assert str(err.value).startswith("GPT-Live: ") and NOUS_TOKEN not in str(err.value)
 
 
 @pytest.mark.parametrize("status", _BROKEN_NOUS)
@@ -322,7 +378,7 @@ def test_an_explicit_nous_pick_stays_on_nous_and_fails_with_a_readable_error(cre
     readable live-session error, never a raw ``URLError``."""
     creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "nous"}})
-    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"code": "x", "message": "route down"}}')
+    _fail(gateway, "/api/passthrough/openai-live/", status)
 
     with pytest.raises(RuntimeError) as err:
         create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
@@ -343,21 +399,16 @@ def test_a_nous_only_user_whose_gateway_is_unreachable_reads_a_live_session_erro
     assert "could not reach the Nous tool gateway" in str(err.value)
 
 
-@pytest.mark.parametrize("nous, notice", [("unknown", True), ("free", False)])
-def test_a_nous_login_that_could_not_be_checked_says_billing_moved_to_the_key(creds, gateway, monkeypatch,
-                                                                              nous, notice):
-    """A signed-in account whose paid access could not be confirmed is not "signed out": a call that
-    runs on the user's key instead says so. A plan known to lack paid access just uses the key."""
+@pytest.mark.parametrize("nous", ["unknown", "free"])
+def test_a_call_on_the_users_key_says_nothing_about_a_nous_login_it_never_needed(creds, gateway, monkeypatch, nous):
+    """Nous comes after the key, so a Nous login that is unchecked or unpaid moved no billing."""
     creds.api_key, creds.nous = "sk-env", nous
     _use_config(monkeypatch, {"voice_chat_mode": "auto"})
 
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
     assert [r["url"].split("?")[0] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions"]
-    fallback = result.get("auth_fallback")
-    assert (fallback is not None) is notice
-    if notice:
-        assert {k: fallback[k] for k in ("from", "to")} == {"from": "nous", "to": "api_key"} and fallback["detail"]
+    assert "auth_fallback" not in result
 
 
 def test_status_never_refreshes_the_nous_login(creds, monkeypatch):

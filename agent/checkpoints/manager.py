@@ -55,6 +55,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -326,6 +327,46 @@ def _hash_file(path: Path) -> Optional[str]:
         return h.hexdigest()
     except OSError:
         return None
+
+
+def _readable_bit(path: Path) -> bool:
+    """Cheap permission-bit test: can this process read *path*?
+
+    ``False`` is what makes ``git add -A`` bail out with
+    ``error: open("<path>"): Permission denied`` and ``fatal: adding files failed``, which
+    aborts the whole snapshot. Symlinks are always stageable (git writes the link text,
+    never the target) and a path that vanished between listing and checking is not a read
+    refusal, so both count as readable.
+    """
+    try:
+        st = path.lstat()
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return os.access(str(path), os.R_OK)
+
+
+def _opens_for_read(path: Path) -> bool:
+    """Actually open *path* for reading.
+
+    The permission bits can say readable while the open still fails: POSIX ACLs, a
+    root-squashed/``noexec``-style mount, an NFS server refusing the uid, or a file locked
+    by another process on Windows. Used as the second-pass probe so the first refusal does
+    not cost the snapshot.
+    """
+    try:
+        st = path.lstat()
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
+        return True
+    try:
+        with open(path, "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
 
 
 def _load_ledger(store: Path, dir_hash: str) -> dict[str, dict]:
@@ -991,9 +1032,9 @@ class CheckpointManager:
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
 
-        # Stage the current tree so the name-only diff sees new files too.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        # Stage the current tree so the name-only diff sees new files too. Oversize paths
+        # stay visible here: the safe-restore plan must report them as capped, not missing.
+        self._stage_worktree(store, abs_dir, index_file, exclude_oversize=False)
         ok, names_out, err = _run_git(
             ["diff", "--name-only", "-z", commit_hash, "--cached",
              *_exclude_store_args(store.parent, abs_dir)],
@@ -1175,9 +1216,9 @@ class CheckpointManager:
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
 
-        # Stage current state into the per-project index to compare.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        # Stage current state into the per-project index to compare. Oversize paths stay
+        # visible: a capped file must still show up as a change, not vanish from the diff.
+        self._stage_worktree(store, abs_dir, index_file, exclude_oversize=False)
 
         # A checkpoint taken before the store was excluded may still contain it; never
         # report the store as a change against such a checkpoint.
@@ -1601,7 +1642,7 @@ class CheckpointManager:
         if not _unstage_excluded(store, working_dir, index_file):
             logger.debug("Checkpoint could not drop newly excluded paths from the index")
             return False
-        ok, err = self._stage_with_oversize_preflight(store, working_dir, index_file)
+        ok, err = self._stage_worktree(store, working_dir, index_file)
         if not ok:
             logger.debug("Checkpoint git-add failed: %s", err)
             return False
@@ -1714,26 +1755,60 @@ class CheckpointManager:
         except OSError:
             return False
 
-    def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+    def _stage_worktree(
+        self, store: Path, working_dir: str, index_file: Path, *, exclude_oversize: bool = True,
     ) -> tuple[bool, str]:
-        """Stage the worktree without opening files already over the size cap."""
+        """Stage the worktree without opening files git must not or cannot read.
+
+        Two refusals abort a whole ``git add -A`` and cost the entire snapshot: a file over
+        ``max_file_size_mb``, and a file this process may not read (``error: open("<path>"):
+        Permission denied`` / ``fatal: adding files failed``). The second one is normal
+        operation, not a broken store — a root-owned script in ``/tmp``, a systemd-private
+        runtime dir, another daemon's spool — so both are excluded by pathspec and staging
+        succeeds for everything else instead of dropping the checkpoint.
+
+        *exclude_oversize* is ``False`` for the inspection callers (``diff`` and the safe
+        restore plan): they must still *see* an oversize change, because ``safe restore``
+        refuses to delete a file no checkpoint holds and reports it as ``skipped_oversize``.
+        Only the unreadable class is excluded there.
+
+        The permission-bit pass is cheap; when it misses a refusal the open-probe pass
+        carries the same exclusion set one level deeper (ACLs, root squash, locked files).
+        """
+        ok, err = self._stage_once(
+            store, working_dir, index_file,
+            probe_reads=False, exclude_oversize=exclude_oversize,
+        )
+        if ok:
+            return ok, err
+        return self._stage_once(
+            store, working_dir, index_file,
+            probe_reads=True, exclude_oversize=exclude_oversize,
+        )
+
+    def _stage_once(
+        self, store: Path, working_dir: str, index_file: Path, *,
+        probe_reads: bool, exclude_oversize: bool,
+    ) -> tuple[bool, str]:
+        """One ``git add -A`` with the current stage-exclusion set."""
         add_args = _stage_all_args(store.parent, working_dir)
-        oversize_pathspec: Optional[Path] = None
-        if self.max_file_size_mb > 0:
-            oversize = self._oversize_paths_for_staging(store, working_dir, index_file)
-            if oversize is None:
-                return False, "oversize preflight failed"
-            if oversize:
-                # git refuses command-line pathspecs beside --pathspec-from-file, so the
-                # store self-exclusion rides in the same file.
-                oversize_pathspec = self._write_oversize_pathspec(
-                    oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+        exclude_pathspec: Optional[Path] = None
+        excluded = self._unstageable_paths(
+            store, working_dir, index_file,
+            probe_reads=probe_reads, include_oversize=exclude_oversize,
+        )
+        if excluded is None:
+            return False, "stage preflight failed"
+        if excluded:
+            # git refuses command-line pathspecs beside --pathspec-from-file, so the
+            # store self-exclusion rides in the same file.
+            exclude_pathspec = self._write_oversize_pathspec(
+                excluded + _store_pathspecs(store.parent, working_dir))
+            add_args = ["add", "-A"]
+            add_args.extend([
+                f"--pathspec-from-file={exclude_pathspec}",
+                "--pathspec-file-nul",
+            ])
         try:
             ok, _, err = _run_git(
                 add_args, store, working_dir,
@@ -1741,13 +1816,19 @@ class CheckpointManager:
             )
             return ok, err
         finally:
-            if oversize_pathspec is not None:
-                _unlink_quiet(oversize_pathspec)
+            if exclude_pathspec is not None:
+                _unlink_quiet(exclude_pathspec)
 
-    def _oversize_paths_for_staging(
-        self, store: Path, working_dir: str, index_file: Path,
+    def _unstageable_paths(
+        self, store: Path, working_dir: str, index_file: Path, *,
+        probe_reads: bool = False, include_oversize: bool = True,
     ) -> Optional[list[str]]:
-        """Return tracked or untracked paths that Git must not open for staging."""
+        """Return tracked or untracked paths that Git must not open for staging.
+
+        Covers both refusal classes in one pass over the same listing: over the size cap
+        (unless *include_oversize* is ``False``), and unreadable (permission bits, or an
+        actual open failure when *probe_reads*).
+        """
         ok, stdout, _ = _run_git(
             ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
             store, working_dir, index_file=index_file,
@@ -1755,10 +1836,32 @@ class CheckpointManager:
         if not ok:
             return None
         abs_workdir = _normalize_path(working_dir)
-        return [
-            rel for rel in stdout.split("\x00")
-            if rel and self._exceeds_size_cap(abs_workdir / rel)
-        ]
+        readable = _opens_for_read if probe_reads else _readable_bit
+        unstageable: list[str] = []
+        for rel in stdout.split("\x00"):
+            if not rel:
+                continue
+            path = abs_workdir / rel
+            if (include_oversize and self.max_file_size_mb > 0
+                    and self._exceeds_size_cap(path)):
+                unstageable.append(rel)
+            elif not readable(path):
+                unstageable.append(rel)
+        return unstageable
+
+    def _oversize_paths_for_staging(
+        self, store: Path, working_dir: str, index_file: Path,
+    ) -> Optional[list[str]]:
+        """Return tracked or untracked paths over ``max_file_size_mb``.
+
+        Kept as the named size-only view of :meth:`_unstageable_paths`; staging excludes
+        both refusal classes at once.
+        """
+        paths = self._unstageable_paths(store, working_dir, index_file)
+        if paths is None:
+            return None
+        abs_workdir = _normalize_path(working_dir)
+        return [rel for rel in paths if self._exceeds_size_cap(abs_workdir / rel)]
 
     @staticmethod
     def _write_oversize_pathspec(paths: list[str]) -> Path:

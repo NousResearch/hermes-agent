@@ -1682,7 +1682,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image before the turn is sent.",
+      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
       "params": [
         {
           "name": "params",

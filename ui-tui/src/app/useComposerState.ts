@@ -332,7 +332,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       }
 
       for (const token of gone) {
-        if (token.kind === 'image' && !gw.isCanonical) {
+        // `image.detach` drops the path from the standalone queue of images AND clips.
+        if ((token.kind === 'image' || token.kind === 'media') && !gw.isCanonical) {
           void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
         }
       }
@@ -346,9 +347,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   const discardToken = useCallback(
     (token: ComposerToken) => {
       setComposerTokens(prev => prev.filter(t => t !== token))
-      const shared = tokensRef.current.some(t => t.kind === 'image' && t.path === token.path)
+      const queued = (t: ComposerToken) => t.kind === 'image' || t.kind === 'media'
+      const shared = tokensRef.current.some(t => t !== token && queued(t) && t.path === token.path)
 
-      if (token.kind === 'image' && !shared && !gw.isCanonical) {
+      if (queued(token) && !shared && !gw.isCanonical) {
         void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
       }
     },
@@ -458,7 +460,16 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         return null
       }
 
-      const label = mediaToken(attached.kind, attached.name || mediaBasename(attached.path))
+      // One label per chip, like `[[ Image N ]]`: two `clip.mp4`s read `clip.mp4` and `clip.mp4 (2)`,
+      // so deleting one chip drops exactly that clip.
+      const name = attached.name || mediaBasename(attached.path)
+      const taken = new Set(tokensRef.current.map(token => token.label))
+      let label = mediaToken(attached.kind, name)
+
+      for (let n = 2; taken.has(label); n++) {
+        label = mediaToken(attached.kind, `${name} (${n})`)
+      }
+
       const token: ComposerToken = {
         kind: 'media', label, media: attached.kind, path: attached.path, ...(attached.mime ? { mime: attached.mime } : {})
       }
@@ -506,7 +517,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
           for (const stale of staleAttachments.current.splice(0)) {
             if (
               isCurrentDestination(stale.destination) &&
-              tokensRef.current.some(token => token.kind === 'image' && token.path === stale.path)
+              tokensRef.current.some(token => (token.kind === 'image' || token.kind === 'media') && token.path === stale.path)
             ) {
               continue
             }

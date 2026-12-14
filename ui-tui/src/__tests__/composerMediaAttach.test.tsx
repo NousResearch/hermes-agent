@@ -149,3 +149,39 @@ it('/image with a video path attaches it through media.attach as a video chip', 
   expect(methods(h)).toEqual(['media.attach'])
   expect(h.composer.state.input).toBe('[[ Video: clip.mp4 ]]')
 })
+
+it('deleting a clip chip detaches that clip from the standalone queue', async () => {
+  const h = mount()
+  await settle()
+  h.paste('/tmp/beeps.wav')
+  await settle()
+
+  h.composer.actions.syncTokens('')
+  await settle()
+
+  expect(h.request).toHaveBeenCalledWith('image.detach', { path: '/tmp/beeps.wav', session_id: 'sess' })
+  expect(h.composer.refs.tokensRef.current).toEqual([])
+})
+
+it('two clips with one basename get distinct chips; deleting one detaches only that clip', async () => {
+  const h = mount()
+  await settle()
+  h.paste('/a/clip.mp4')
+  await settle()
+  h.paste('/b/clip.mp4')
+  await settle()
+
+  const labels = h.composer.refs.tokensRef.current.map(token => token.label)
+
+  expect(new Set(labels).size).toBe(2)
+
+  const [first, second] = h.composer.refs.tokensRef.current
+
+  h.composer.actions.syncTokens(second!.label)
+  await settle()
+
+  const detached = h.request.mock.calls.filter(([method]) => method === 'image.detach').map(([, params]) => params.path)
+
+  expect(detached).toEqual([first!.path])
+  expect(h.composer.refs.tokensRef.current).toEqual([second])
+})

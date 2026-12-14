@@ -102,11 +102,9 @@ def test_a_platform_configured_by_the_launch_environment_survives_a_reconcile(tm
 
 
 _SLOW_MCP_SERVER = """\
-import pathlib, sys, time
-here = pathlib.Path(sys.argv[1])
-(here / "discovering").touch()
-while not (here / "release").exists():
-    time.sleep(0.05)
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as hold:
+    hold.recv(1)  # discovery waits on this server until the test closes the connection
 """
 
 
@@ -121,9 +119,12 @@ def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path):
     root.mkdir(mode=0o700)
     mcp.mkdir()
     (mcp / "server.py").write_text(_SLOW_MCP_SERVER, encoding="utf-8")
+    gate = socket.create_server(("127.0.0.1", 0))
+    gate.settimeout(60)
     (root / "config.yaml").write_text(
         "gateway:\n  multiplex_profiles: false\n"
-        f"mcp_servers:\n  slow:\n    command: {sys.executable}\n    args: [{str(mcp / 'server.py')!r}, {str(mcp)!r}]\n"
+        f"mcp_servers:\n  slow:\n    command: {sys.executable}\n"
+        f"    args: [{str(mcp / 'server.py')!r}, '{gate.getsockname()[1]}']\n"
         "    connect_timeout: 60\n", encoding="utf-8")
     port = _free_port()
     repo = Path(__file__).resolve().parents[2]
@@ -133,14 +134,14 @@ def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path):
     booting = threading.Thread(target=lambda: mux.update(started=start_daemon(mux)), daemon=True)
     booting.start()
     try:
-        wait_until(lambda: (mcp / "discovering").exists(), timeout=60, interval=0.1, what="MCP discovery")
+        held, _peer = gate.accept()  # MCP discovery is running: boot has read its config
         (root / ".env").write_text(f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={port}\n", encoding="utf-8")
-        (mcp / "release").touch()
+        held.close()
         booting.join(timeout=120)
         assert "started" in mux, tail(mux)
         wait_until(lambda: _accepts(port), timeout=20, interval=0.1, what="webhook listening")
     finally:
-        (mcp / "release").touch()
+        gate.close()
         booting.join(timeout=120)
         if "started" in mux:
             stop(mux["started"][0], expect=None)

@@ -5,8 +5,10 @@ booked against today's allowance before the provider is called, then settled to 
 (or released when the call fails or is stopped). Money set aside for a named cron job (and the
 subagents it starts) is not available to ad hoc chats or other jobs. An optional per-run limit
 counts a whole delegation tree, retries included, through ``ctx.initiating_session_id()`` /
-``ctx.initiating_cron_execution()``. Auxiliary calls (titles, compression, vision) are booked
-after they run; they cannot be held first.
+``ctx.initiating_cron_execution()``. Auxiliary calls (titles, compression, vision, MoA, cache
+keep-alives) pass the same admission through ``auxiliary_execution`` middleware before they are
+sent; a stream settles when it ends. A held call never reaches the provider: the main loop ends
+the turn with the reason (``LocalReply``) and an auxiliary task fails with it.
 
 All amounts are local estimates from the rates configured under ``prices``. Nothing here
 reserves capacity at a provider or caps a provider bill.
@@ -14,9 +16,8 @@ reserves capacity at a provider or caps a provider bill.
 
 from __future__ import annotations
 
+import inspect
 import logging
-import time
-from types import SimpleNamespace
 from typing import Any, Optional
 
 from . import ledger as _ledger
@@ -33,7 +34,13 @@ def _connect():
     return plugin_db(PLUGIN_NAME, "ledger.db")
 
 
-LEDGER = _ledger.Ledger(_connect)
+def _owners_dir():
+    from plugins.plugin_storage import plugin_data_dir
+
+    return plugin_data_dir(PLUGIN_NAME) / "owners"
+
+
+LEDGER = _ledger.Ledger(_connect, _owners_dir)
 
 
 def _policy() -> _ledger.Policy:
@@ -41,7 +48,7 @@ def _policy() -> _ledger.Policy:
     if _CTX is not None:
         raw = {key: _CTX.get_config(key) for key in (
             "daily_usd", "per_task_usd", "reserves", "prices", "allow_unpriced",
-            "default_output_tokens", "hold_ttl_seconds") if _CTX.get_config(key) is not None}
+            "default_output_tokens") if _CTX.get_config(key) is not None}
     return _ledger.Policy.from_settings(raw)
 
 
@@ -114,57 +121,141 @@ def held_text(decision: _ledger.Decision, policy: _ledger.Policy, model: str) ->
             "(local estimates, not a provider bill)")
 
 
-def _held_response(text: str, model: str) -> Any:
-    try:
-        from openai.types.chat import ChatCompletion, ChatCompletionMessage
-        from openai.types.chat.chat_completion import Choice
-        from openai.types.completion_usage import CompletionUsage
-
-        return ChatCompletion(
-            id="spend-reserve-held", created=int(time.time()), model=model or PLUGIN_NAME,
-            object="chat.completion",
-            choices=[Choice(index=0, finish_reason="stop",
-                            message=ChatCompletionMessage(role="assistant", content=text))],
-            usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0))
-    except ImportError:
-        message = SimpleNamespace(role="assistant", content=text, tool_calls=None)
-        return SimpleNamespace(id="spend-reserve-held", created=int(time.time()), model=model,
-                               object="chat.completion", usage=None,
-                               choices=[SimpleNamespace(index=0, message=message, finish_reason="stop")])
+def _settle_response(entry_id: str, policy: _ledger.Policy, model: str, estimate: float, response: Any) -> None:
+    tokens = _usage_tokens(getattr(response, "usage", None))
+    actual = policy.cost(model, *tokens) if tokens else None
+    if actual is None:
+        LEDGER.settle(entry_id, estimate, basis="estimate")
+    else:
+        LEDGER.settle(entry_id, actual)
 
 
-def reserve_call(*, request: dict, next_call, session_id: str = "", model: str = "", **_: Any) -> Any:
-    """``llm_execution`` middleware: book, call, settle; or hold without calling the provider."""
+def _book(*, request: dict, session_id: str, model: str, kind: str):
+    """Admit one physical request: ``(policy, model, decision)``."""
     policy = _policy()
     model = str(request.get("model") or model or "")
     tree, job = _identity(session_id, policy)
-    decision = LEDGER.admit(policy=policy, tree=tree, job=job, model=model,
+    decision = LEDGER.admit(policy=policy, tree=tree, job=job, model=model, kind=kind,
                             estimate=_estimate(policy, request, model))
     if not decision.granted:
-        logger.info("spend-reserve held a call (%s) for %s", decision.reason, tree)
-        return _held_response(held_text(decision, policy, model), model)
+        logger.info("spend-reserve held a %s call (%s) for %s", kind, decision.reason, tree)
+    return policy, model, decision
+
+
+def reserve_call(*, request: dict, next_call, session_id: str = "", model: str = "", **_: Any) -> Any:
+    """``llm_execution`` middleware: book, call, settle; or end the call locally (``LocalReply``,
+    which the active transport renders) without contacting the provider."""
+    from hermes_cli.middleware import LocalReply
+
+    policy, model, decision = _book(request=request, session_id=session_id, model=model, kind="call")
+    if not decision.granted:
+        return LocalReply(held_text(decision, policy, model), reason=decision.reason)
     try:
         response = next_call(request)
     except BaseException as exc:
         LEDGER.release(decision.entry_id, "provider_exhausted" if _provider_exhausted(exc) else "stopped")
         raise
-    tokens = _usage_tokens(getattr(response, "usage", None))
-    actual = policy.cost(model, *tokens) if tokens else None
-    LEDGER.settle(decision.entry_id, decision.estimate if actual is None else actual)
+    _settle_response(decision.entry_id, policy, model, decision.estimate, response)
     return response
 
 
-def record_auxiliary(*, model: str = "", usage: Any = None, error: Any = None, session_id: str = "",
-                     **_: Any) -> None:
-    """``post_auxiliary_call``: book an auxiliary call's actual cost after the fact."""
-    tokens = _usage_tokens(usage) if error is None else None
-    if not tokens:
-        return
-    policy = _policy()
-    cost = policy.cost(model, *tokens)
-    if cost:
-        tree, job = _identity(session_id, policy)
-        LEDGER.record(tree=tree, job=job, kind="aux", model=model, amount=cost)
+class _SettlingStream:
+    """An auxiliary stream handed back to its caller unchanged, except that the booking settles
+    exactly once: on the last chunk (with the usage the stream reported, else the estimate), or
+    at the estimate when the caller stops early, closes it or drops it."""
+
+    def __init__(self, inner: Any, entry_id: str, policy: _ledger.Policy, model: str, estimate: float):
+        self._inner, self._iter = inner, None
+        self._entry, self._policy, self._model, self._estimate = entry_id, policy, model, estimate
+        self._usage: Any = None
+        self._done = False
+
+    def _finish(self, *, ended: bool, error: Optional[BaseException] = None) -> None:
+        if self._done:
+            return
+        self._done = True
+        if error is not None and _provider_exhausted(error):
+            LEDGER.release(self._entry, "provider_exhausted")
+            return
+        tokens = _usage_tokens(self._usage) if ended else None
+        actual = self._policy.cost(self._model, *tokens) if tokens else None
+        if actual is None:
+            LEDGER.settle(self._entry, self._estimate, basis="estimate")
+        else:
+            LEDGER.settle(self._entry, actual)
+
+    def __iter__(self):
+        self._iter = iter(self._inner)
+        return self
+
+    def __next__(self) -> Any:
+        if self._iter is None:
+            self._iter = iter(self._inner)
+        try:
+            chunk = next(self._iter)
+        except StopIteration:
+            self._finish(ended=True)
+            raise
+        except BaseException as exc:
+            self._finish(ended=False, error=exc)
+            raise
+        if getattr(chunk, "usage", None):
+            self._usage = chunk.usage
+        return chunk
+
+    def close(self) -> None:
+        try:
+            close = getattr(self._inner, "close", None)
+            if close is not None:
+                close()
+        finally:
+            self._finish(ended=False)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self._finish(ended=False)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def reserve_aux_call(*, request: dict, next_call, session_id: str = "", model: str = "",
+                     streaming: bool = False, **_: Any) -> Any:
+    """``auxiliary_execution`` middleware: the same admission as a main-loop call, before the
+    auxiliary request is sent. A held call ends with ``LocalReply`` (the auxiliary task sees an
+    ``AuxiliaryCallHeld`` error). A stream settles when it ends; an async attempt when awaited."""
+    from hermes_cli.middleware import LocalReply
+
+    policy, model, decision = _book(request=request, session_id=session_id, model=model, kind="aux")
+    if not decision.granted:
+        return LocalReply(held_text(decision, policy, model), reason=decision.reason)
+    entry, estimate = decision.entry_id, decision.estimate
+    try:
+        result = next_call(request)
+    except BaseException as exc:
+        LEDGER.release(entry, "provider_exhausted" if _provider_exhausted(exc) else "stopped")
+        raise
+    if inspect.isawaitable(result):
+        return _settle_when_awaited(result, entry, policy, model, estimate)
+    if streaming and not hasattr(result, "choices"):
+        return _SettlingStream(result, entry, policy, model, estimate)
+    _settle_response(entry, policy, model, estimate, result)
+    return result
+
+
+async def _settle_when_awaited(pending: Any, entry: str, policy: _ledger.Policy, model: str, estimate: float) -> Any:
+    try:
+        response = await pending
+    except BaseException as exc:
+        LEDGER.release(entry, "provider_exhausted" if _provider_exhausted(exc) else "stopped")
+        raise
+    _settle_response(entry, policy, model, estimate, response)
+    return response
 
 
 _REFUSAL_LABELS = {
@@ -185,6 +276,9 @@ def render_status(snap: dict, policy: _ledger.Policy) -> str:
         free = max(0.0, policy.daily_usd - snap["spent"] - snap["in_flight"] - snap["set_aside"])
         totals = [f"allowance {_money(policy.daily_usd)}", *totals, f"free for ad hoc work {_money(free)}"]
     lines.append(f"{snap['period']}  " + " | ".join(totals))
+    if snap["aux"] or snap["settled_at_estimate"]:
+        lines.append(f"Auxiliary calls (titles, compression, vision, ...) {_money(snap['aux'])} of the above; "
+                     f"{snap['settled_at_estimate']} call(s) reported no usage and count at their estimate")
     if policy.per_task_usd is not None:
         lines.append(f"Per-run limit {_money(policy.per_task_usd)}: one top-level session or cron run, "
                      "subagents and retries included")
@@ -222,6 +316,6 @@ def register(ctx) -> None:
     global _CTX
     _CTX = ctx
     ctx.register_middleware("llm_execution", reserve_call)
-    ctx.register_hook("post_auxiliary_call", record_auxiliary)
+    ctx.register_middleware("auxiliary_execution", reserve_aux_call)
     ctx.register_cli_command(PLUGIN_NAME, "Local spend allowance and job reserves", _setup_cli, _handle_cli,
                              description="Show the spend-reserve ledger for this profile.")

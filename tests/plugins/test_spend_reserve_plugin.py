@@ -1,11 +1,21 @@
-"""spend-reserve, loaded through real plugin discovery and driven through the real llm_execution
-middleware chain: a counting fake provider stands in for the network."""
+"""spend-reserve, loaded through real plugin discovery and driven through the real llm_execution and
+auxiliary_execution middleware chains: a counting fake provider stands in for the network."""
 
+import asyncio
 import contextvars
 import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "spend-reserve"
 
 
 @pytest.fixture
@@ -24,28 +34,32 @@ def plugin(tmp_path, monkeypatch, request):
     return home
 
 
+def _module():
+    return next(mod for mod in list(sys.modules.values()) if getattr(mod, "PLUGIN_NAME", None) == "spend-reserve")
+
+
 class Provider:
     """Counts calls that reached it; optionally fails them."""
 
     def __init__(self, fail=None):
         self.calls, self.fail, self.lock = 0, fail, threading.Lock()
 
-    def __call__(self, request):
+    def __call__(self, request=None):
         with self.lock:
             self.calls += 1
         if self.fail:
             raise self.fail
-        from types import SimpleNamespace
         return SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=0, completion_tokens=1000))
 
 
-def call(provider, session_id="chat"):
-    from hermes_cli.middleware import run_llm_execution_middleware
+REQUEST = {"model": "test-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}
 
-    request = {"model": "test-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}
-    response = run_llm_execution_middleware(request, provider, session_id=session_id, model="test-model")
-    content = response.choices[0].message.content if response.choices else ""
-    return "held" if content.startswith("Held") else "ran"
+
+def call(provider, session_id="chat"):
+    from hermes_cli.middleware import LocalReply, run_llm_execution_middleware
+
+    response = run_llm_execution_middleware(dict(REQUEST), provider, session_id=session_id, model="test-model")
+    return "held" if isinstance(response, LocalReply) else "ran"
 
 
 @pytest.mark.parametrize("plugin", [{"per_task_usd": 0.5}], indirect=True)
@@ -90,9 +104,7 @@ def test_a_reserved_job_keeps_its_share_while_ad_hoc_work_is_held(plugin):
     from cron.execution_identity import enter_cron_execution, exit_cron_execution
     from gateway.session_context import scoped_current_session_id
 
-    import importlib
-    sr = importlib.import_module(get_module_name())
-
+    sr = _module()
     provider = Provider()
     # Allowance $1.00 with $0.40 set aside for "brief": ad hoc chats get $0.60 (six calls).
     outcomes = []
@@ -118,8 +130,105 @@ def test_a_reserved_job_keeps_its_share_while_ad_hoc_work_is_held(plugin):
     assert provider.calls == 10
 
 
-def get_module_name():
-    import sys
+_HOLDER = textwrap.dedent("""
+    import importlib.util, sys
+    spec = importlib.util.spec_from_file_location("sr_holder", sys.argv[1] + "/__init__.py",
+                                                  submodule_search_locations=[sys.argv[1]])
+    sr = importlib.util.module_from_spec(spec); sys.modules["sr_holder"] = sr; spec.loader.exec_module(sr)
+    policy = sr._ledger.Policy.from_settings({"daily_usd": 0.12, "reserves": {"brief": 0.06},
+                                              "prices": {"test-model": {"input": 0, "output": 100}}})
+    decision = sr.LEDGER.admit(policy=policy, tree="session:long-stream", job="", model="test-model", estimate=0.06)
+    print("granted" if decision.granted else decision.reason, flush=True)
+    sys.stdin.read()  # an in-flight call: never settles until this process is killed
+""")
 
-    return next(name for name, mod in sys.modules.items()
-                if name.endswith("spend_reserve") or getattr(mod, "PLUGIN_NAME", None) == "spend-reserve")
+
+@pytest.mark.parametrize("plugin", [{"daily_usd": 0.12, "reserves": {"brief": 0.06}}], indirect=True)
+def test_a_running_call_keeps_its_booking_until_its_process_dies(plugin):
+    """A long call in another process keeps its booking however much time passes; once that
+    process dies without settling, its booking comes back."""
+    sr = _module()
+    holder = subprocess.Popen([sys.executable, "-c", _HOLDER, str(PLUGIN_DIR)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": str(PLUGIN_DIR.parents[1])})
+    try:
+        assert holder.stdout.readline().strip() == "granted"
+        # A day later by this process's clock, with the first call still running.
+        later = sr._ledger.Ledger(sr._connect, sr._owners_dir, clock=lambda: __import__("time").time() + 86400)
+        policy = sr._ledger.Policy.from_settings({"daily_usd": 0.12, "reserves": {"brief": 0.06}, "hold_ttl_seconds": 0.2,
+                                                  "prices": {"test-model": {"input": 0, "output": 100}}})
+        ad_hoc = later.admit(policy=policy, tree="session:second", job="", model="test-model", estimate=0.06)
+        assert (ad_hoc.granted, ad_hoc.reason, round(ad_hoc.in_flight, 2)) == (False, "reserve", 0.06)
+        brief = later.admit(policy=policy, tree="cron:run-1", job="brief", model="test-model", estimate=0.06)
+        assert brief.granted
+        later.settle(brief.entry_id, 0.06)
+        holder.send_signal(signal.SIGKILL)
+        holder.wait()
+        # The dead process's booking is given back; the allowance then has room for ad hoc work.
+        assert later.admit(policy=policy, tree="session:second", job="", model="test-model", estimate=0.06).granted
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
+
+
+class _Stream:
+    """A provider stream; the last chunk carries usage, as stream_options.include_usage makes it."""
+
+    def __init__(self, n=3, usage=SimpleNamespace(prompt_tokens=0, completion_tokens=500)):
+        self.chunks = [SimpleNamespace(usage=None)] * (n - 1) + [SimpleNamespace(usage=usage)]
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self.chunks)
+
+    def close(self):
+        self.closed = True
+
+
+def _aux(call, *, streaming=False, model="test-model"):
+    from agent.auxiliary_hooks import run_with_aux_hooks
+
+    return run_with_aux_hooks(call, aux_task="title_generation", metadata={}, client=None,
+                              kwargs={**REQUEST, "model": model}, provider="custom", model=model,
+                              api_mode="chat_completions", streaming=streaming)
+
+
+def _rows(sr):
+    import sqlite3
+
+    conn = sqlite3.connect(Path(os.environ["HERMES_HOME"]) / "plugin-data" / "spend-reserve" / "ledger.db")
+    return conn.execute("SELECT kind, state, reason, round(amount, 4), basis FROM entries ORDER BY created").fetchall()
+
+
+@pytest.mark.parametrize("plugin", [{"daily_usd": 1.0}], indirect=True)
+def test_auxiliary_calls_are_admitted_before_they_are_sent_and_settle_once(plugin):
+    from agent.auxiliary_hooks import AuxiliaryCallHeld, arun_with_aux_hooks
+
+    sr = _module()
+    provider = Provider()
+    # Unpriced auxiliary model: held before it is sent, nothing reaches the provider.
+    with pytest.raises(AuxiliaryCallHeld, match="no rate is configured"):
+        _aux(provider, model="mystery-model")
+    assert provider.calls == 0
+    # A plain call settles at the usage it reported ($0.10).
+    _aux(provider)
+    # A stream read to the end settles once, at its reported usage ($0.05).
+    stream = _aux(lambda: _Stream(), streaming=True)
+    assert len(list(stream)) == 3
+    stream.close()
+    # A stream the caller abandons after one chunk settles once, at its estimate ($0.10).
+    partial = _aux(lambda: _Stream(), streaming=True)
+    next(iter(partial))
+    partial.close()
+    # An async attempt settles when awaited.
+
+    async def acall():
+        return provider()
+
+    asyncio.run(arun_with_aux_hooks(acall, aux_task="compression", metadata={}, client=None, kwargs=dict(REQUEST),
+                                    provider="custom", model="test-model", api_mode="chat_completions"))
+    assert _rows(sr) == [("aux", "refused", "unpriced", 0.0, ""), ("aux", "settled", "", 0.1, "usage"),
+                         ("aux", "settled", "", 0.05, "usage"), ("aux", "settled", "", 0.1, "estimate"),
+                         ("aux", "settled", "", 0.1, "usage")]
+    snap = sr.LEDGER.snapshot(sr._policy())
+    assert round(snap["spent"], 2) == 0.35 and snap["settled_at_estimate"] == 1

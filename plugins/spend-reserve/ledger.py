@@ -3,8 +3,9 @@
 Every model call books its estimated cost as a ``held`` row inside one ``BEGIN IMMEDIATE``
 transaction that also re-reads what is already spent and in flight, so two callers (threads or
 processes) cannot both take the last of an allowance. The row is settled to the actual cost when
-the call returns, or released when it fails or is stopped. A held row whose process died is
-released after ``hold_ttl_seconds``.
+the call returns (or its stream ends), or released when it fails or is stopped. A held row stays
+held for as long as the process that booked it is alive (``owners.py``); only a row whose owner
+exited without settling is given back, however long ago it was booked.
 
 Amounts are local estimates from the rates the user configured. They are not a provider bill and
 reserving them reserves nothing at the provider.
@@ -17,7 +18,10 @@ import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+
+from . import owners as _owners
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
@@ -32,10 +36,14 @@ CREATE TABLE IF NOT EXISTS entries (
     state TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL,
-    updated REAL NOT NULL
+    updated REAL NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    basis TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS entries_period ON entries(period, state);
 """
+# Columns added after the first schema; an older ledger file gains them on open.
+_LATER_COLUMNS = {"owner": "TEXT NOT NULL DEFAULT ''", "basis": "TEXT NOT NULL DEFAULT ''"}
 
 # A held row counts at its estimate, a settled row at its actual amount; nothing else counts.
 _COUNTED = "CASE state WHEN 'held' THEN estimate WHEN 'settled' THEN amount ELSE 0 END"
@@ -51,7 +59,6 @@ class Policy:
     prices: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     allow_unpriced: bool = False
     default_output_tokens: int = 4096
-    hold_ttl_seconds: float = 900.0
 
     @property
     def limited(self) -> bool:
@@ -74,7 +81,6 @@ class Policy:
             daily_usd=money("daily_usd"), per_task_usd=money("per_task_usd"), reserves=reserves,
             prices=prices, allow_unpriced=bool(raw.get("allow_unpriced", False)),
             default_output_tokens=int(raw.get("default_output_tokens") or 4096),
-            hold_ttl_seconds=float(raw.get("hold_ttl_seconds") or 900.0),
         )
 
     def rates_for(self, model: str) -> Optional[Mapping[str, float]]:
@@ -107,10 +113,13 @@ def today() -> str:
 
 
 class Ledger:
-    """Check-and-book under one write transaction; *connect* opens the profile's ledger file."""
+    """Check-and-book under one write transaction; *connect* opens the profile's ledger file and
+    *owners_dir* names the directory of owner locks beside it."""
 
-    def __init__(self, connect: Callable[[], sqlite3.Connection], clock: Callable[[], float] = time.time):
+    def __init__(self, connect: Callable[[], sqlite3.Connection], owners_dir: Callable[[], Path],
+                 clock: Callable[[], float] = time.time):
         self._connect = connect
+        self._owners_dir = owners_dir
         self._clock = clock
 
     def _open(self) -> sqlite3.Connection:
@@ -118,12 +127,22 @@ class Ledger:
         conn.isolation_level = None  # explicit BEGIN IMMEDIATE below
         conn.execute("PRAGMA busy_timeout = 15000")
         conn.executescript(SCHEMA)
+        have = {row[1] for row in conn.execute("PRAGMA table_info(entries)")}
+        for name, decl in _LATER_COLUMNS.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE entries ADD COLUMN {name} {decl}")
         return conn
 
-    def _expire_stale(self, conn: sqlite3.Connection, ttl: float) -> None:
+    def _reclaim_abandoned(self, conn: sqlite3.Connection) -> None:
+        """Give back holds whose owning process exited without settling them (inside the caller's
+        write transaction). A live owner's hold is never touched, however old it is."""
+        owners_dir = self._owners_dir()
+        dead = [token for (token,) in conn.execute("SELECT DISTINCT owner FROM entries WHERE state = 'held'")
+                if not _owners.is_alive(owners_dir, token)]
         now = self._clock()
-        conn.execute("UPDATE entries SET state = 'released', reason = 'expired', updated = ? "
-                     "WHERE state = 'held' AND created < ?", (now, now - ttl))
+        for token in dead:
+            conn.execute("UPDATE entries SET state = 'released', reason = 'abandoned', updated = ? "
+                         "WHERE state = 'held' AND owner = ?", (now, token))
 
     @staticmethod
     def _sum(conn: sqlite3.Connection, where: str, args: tuple) -> float:
@@ -141,15 +160,17 @@ class Ledger:
         return total
 
     def admit(self, *, policy: Policy, tree: str, job: str, model: str, estimate: Optional[float],
-              period: Optional[str] = None) -> Decision:
-        """Book *estimate* for one call, or refuse it. *job* is the reserved job's name when the
-        call works for one (its subagents included), else ``""`` (discretionary work)."""
+              kind: str = "call", period: Optional[str] = None) -> Decision:
+        """Book *estimate* for one physical request, or refuse it. *job* is the reserved job's name
+        when the call works for one (its subagents included), else ``""`` (discretionary work);
+        *kind* is ``call`` (main loop) or ``aux`` (an auxiliary task)."""
         period = period or today()
         job = job if job in policy.reserves else ""
+        owner = _owners.claim(self._owners_dir())
         conn = self._open()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            self._expire_stale(conn, policy.hold_ttl_seconds)
+            self._reclaim_abandoned(conn)
             spent = self._sum(conn, "period = ? AND state = 'settled'", (period,))
             in_flight = self._sum(conn, "period = ? AND state = 'held'", (period,))
             set_aside = self._unspent_reserves(conn, period, policy, "", 0.0)
@@ -157,7 +178,7 @@ class Ledger:
             base = Decision(False, spent=spent, in_flight=in_flight, set_aside=set_aside, task_used=task_used)
             if estimate is None:
                 if policy.limited and not policy.allow_unpriced:
-                    self._record_refusal(conn, period, tree, job, model, 0.0, "unpriced")
+                    self._record_refusal(conn, period, tree, job, kind, model, 0.0, "unpriced")
                     conn.execute("COMMIT")
                     return replace(base, reason="unpriced")
                 estimate = 0.0
@@ -172,15 +193,15 @@ class Ledger:
                 elif after + protected > policy.daily_usd + 1e-12:
                     reason = "reserve"
             if reason:
-                self._record_refusal(conn, period, tree, job, model, estimate, reason)
+                self._record_refusal(conn, period, tree, job, kind, model, estimate, reason)
                 conn.execute("COMMIT")
                 return replace(base, reason=reason, estimate=estimate)
             entry_id = uuid.uuid4().hex
             now = self._clock()
             conn.execute(
                 "INSERT INTO entries (id, period, tree, job, kind, model, estimate, amount, state, "
-                "created, updated) VALUES (?, ?, ?, ?, 'call', ?, ?, 0, 'held', ?, ?)",
-                (entry_id, period, tree, job, model, estimate, now, now))
+                "created, updated, owner) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'held', ?, ?, ?)",
+                (entry_id, period, tree, job, kind, model, estimate, now, now, owner))
             conn.execute("COMMIT")
             return replace(base, granted=True, entry_id=entry_id, estimate=estimate)
         except BaseException:
@@ -190,12 +211,12 @@ class Ledger:
         finally:
             conn.close()
 
-    def _record_refusal(self, conn, period, tree, job, model, estimate, reason) -> None:
+    def _record_refusal(self, conn, period, tree, job, kind, model, estimate, reason) -> None:
         now = self._clock()
         conn.execute(
             "INSERT INTO entries (id, period, tree, job, kind, model, estimate, amount, state, reason, "
-            "created, updated) VALUES (?, ?, ?, ?, 'call', ?, ?, 0, 'refused', ?, ?, ?)",
-            (uuid.uuid4().hex, period, tree, job, model, estimate, reason, now, now))
+            "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'refused', ?, ?, ?)",
+            (uuid.uuid4().hex, period, tree, job, kind, model, estimate, reason, now, now))
 
     def _write(self, sql: str, args: tuple) -> None:
         conn = self._open()
@@ -206,31 +227,26 @@ class Ledger:
         finally:
             conn.close()
 
-    def settle(self, entry_id: str, amount: float) -> None:
-        """Replace a held estimate with the call's actual cost."""
-        self._write("UPDATE entries SET state = 'settled', amount = ?, updated = ? WHERE id = ?",
-                    (max(0.0, amount), self._clock(), entry_id))
+    def settle(self, entry_id: str, amount: float, basis: str = "usage") -> None:
+        """Replace a held estimate with the call's cost: ``basis`` is ``usage`` (the provider
+        reported tokens) or ``estimate`` (it did not, e.g. a stream that ended early). Only a held
+        row settles, so each physical request is counted once."""
+        self._write("UPDATE entries SET state = 'settled', amount = ?, basis = ?, updated = ? "
+                    "WHERE id = ? AND state = 'held'", (max(0.0, amount), basis, self._clock(), entry_id))
 
     def release(self, entry_id: str, reason: str) -> None:
         """Give a held estimate back (the call failed, was stopped, or the provider refused it)."""
         self._write("UPDATE entries SET state = 'released', reason = ?, updated = ? "
                     "WHERE id = ? AND state = 'held'", (reason, self._clock(), entry_id))
 
-    def record(self, *, tree: str, job: str, kind: str, model: str, amount: float,
-               period: Optional[str] = None) -> None:
-        """Book spend that could not be held first (auxiliary calls) at its actual cost."""
-        now = self._clock()
-        self._write(
-            "INSERT INTO entries (id, period, tree, job, kind, model, estimate, amount, state, created, "
-            "updated) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'settled', ?, ?)",
-            (uuid.uuid4().hex, period or today(), tree, job, kind, model, max(0.0, amount), now, now))
-
     def snapshot(self, policy: Policy, period: Optional[str] = None) -> dict[str, Any]:
         """Today's totals, per reserved job and per refusal reason, for the status report."""
         period = period or today()
         conn = self._open()
         try:
-            self._expire_stale(conn, policy.hold_ttl_seconds)
+            conn.execute("BEGIN IMMEDIATE")
+            self._reclaim_abandoned(conn)
+            conn.execute("COMMIT")
             jobs: dict[str, dict[str, Any]] = {}
             for name, reserve in policy.reserves.items():
                 used = self._sum(conn, "period = ? AND job = ?", (period, name))
@@ -248,6 +264,10 @@ class Ledger:
                 "spent": self._sum(conn, "period = ? AND state = 'settled'", (period,)),
                 "in_flight": self._sum(conn, "period = ? AND state = 'held'", (period,)),
                 "set_aside": sum(float(j["kept"]) for j in jobs.values()),
+                "aux": self._sum(conn, "period = ? AND kind = 'aux'", (period,)),
+                "settled_at_estimate": conn.execute(
+                    "SELECT COUNT(*) FROM entries WHERE period = ? AND state = 'settled' AND basis = 'estimate'",
+                    (period,)).fetchone()[0],
                 "jobs": jobs, "refusals": refusals,
             }
         finally:

@@ -9,9 +9,25 @@ from gateway.turn_executor import _UnboundedThreadExecutor
 
 # One registry for lazy construction, initialization and shutdown. Fresh probes
 # and budget reads keep default capacity but neither shares the background queue.
+def _housekeeping_executor_factory():
+    """Build the housekeeping pool, honouring the ``housekeeping_max_workers`` config knob.
+
+    The registry creates pools lazily with no runner handle, so the width is read from the
+    gateway config at first use. Falls back to the historical width (4) when the config is
+    unavailable (early import, tests without a loaded gateway), so the factory never fails.
+    """
+    workers = 4
+    try:
+        from gateway.config import load_gateway_config
+        workers = max(1, int(getattr(load_gateway_config(), "housekeeping_max_workers", 4) or 4))
+    except Exception:
+        pass
+    return ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hermes-gateway-hk")
+
+
 GATEWAY_POOLS = {
     "_executor": partial(_UnboundedThreadExecutor, thread_name_prefix="hermes-gateway"),
-    "_housekeeping_executor": partial(ThreadPoolExecutor, 4, thread_name_prefix="hermes-gateway-hk"),
+    "_housekeeping_executor": _housekeeping_executor_factory,
     "_turn_setup_executor": partial(ThreadPoolExecutor, 8, thread_name_prefix="hermes-gateway-setup"),
     # Resolving toolsets for display can wait on an auth refresh. Keep store slots free.
     "_display_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-display"),

@@ -35,6 +35,7 @@ import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
 import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
+import { attachTerminalSearch } from './terminal-search'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
 import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
@@ -309,6 +310,7 @@ export function useTerminalSession({
     term.loadAddon(new Unicode11Addon())
     term.loadAddon(terminalWebLinksAddon())
     term.unicode.activeVersion = '11'
+    cleanup.push(attachTerminalSearch(term, host))
 
     const stripBootGap = createBootGapFilter()
 

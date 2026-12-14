@@ -20,6 +20,7 @@ import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { isMacPlatform, resolveSurfaceColor, terminalTheme } from './selection'
 import { registerTerminalContextMenu } from './terminal-context-menu'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
+import { attachTerminalSearch } from './terminal-search'
 import { redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
@@ -92,6 +93,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
     term.loadAddon(new Unicode11Addon())
     term.loadAddon(terminalWebLinksAddon())
     term.unicode.activeVersion = '11'
+    const detachSearch = attachTerminalSearch(term, host)
 
     // Read-only mirror, but the output is exactly what people want to copy.
     // No paste path: this terminal has no PTY to paste into.
@@ -246,6 +248,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       unregister()
       unregisterReader()
       unregisterWebglRefresh()
+      detachSearch()
       selectionDisposable.dispose()
       contextMenuDisposable()
       observer?.disconnect()

@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { captureTerminalFind, type TerminalFind, type TerminalFindResult } from '@/app/right-sidebar/terminal/terminal-search'
 import { captureFindScope, currentFindScope, performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
 
 export interface FindInPageState {
@@ -15,6 +16,18 @@ export interface FindInPageState {
 const EMPTY: FindInPageState = { active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 }
 
 export const $findInPage = atom<FindInPageState>({ ...EMPTY })
+
+// Set when the bar opened over a focused terminal: the bar then searches that
+// terminal's scrollback instead of the chat view, until it closes.
+let terminalFind: null | TerminalFind = null
+
+function applyTerminalResults({ activeOrdinal, count }: TerminalFindResult): void {
+  const prev = $findInPage.get()
+
+  if (prev.active) {
+    $findInPage.set({ ...prev, matchOrdinal: activeOrdinal, matchCount: count })
+  }
+}
 
 /**
  * Open the find bar and capture the CURRENT VIEW as the search scope.
@@ -40,7 +53,11 @@ export function openFindBar(): void {
   }
 
   $findInPage.set({ ...EMPTY, active: true })
-  captureFindScope()
+  terminalFind = captureTerminalFind(applyTerminalResults)
+
+  if (!terminalFind) {
+    captureFindScope()
+  }
 }
 
 export function closeFindBar(): void {
@@ -52,6 +69,8 @@ export function closeFindBar(): void {
   }
 
   $findInPage.set({ ...EMPTY })
+  terminalFind?.release()
+  terminalFind = null
   // Strip highlights and the scope marker from the DOM we previously wrapped.
   releaseFindScope()
 }
@@ -63,6 +82,13 @@ export async function setFindQuery(query: string): Promise<void> {
   // close, but a timer that already fired (or any late caller) must not
   // re-wrap matches after the user pressed Escape.
   if (!prev.active) {
+    return
+  }
+
+  if (terminalFind) {
+    $findInPage.set({ ...prev, query })
+    terminalFind.run(query, 'first')
+
     return
   }
 
@@ -107,6 +133,12 @@ function step(forward: boolean): void {
   const { query } = $findInPage.get()
 
   if (!query) {
+    return
+  }
+
+  if (terminalFind) {
+    terminalFind.run(query, forward ? 'next' : 'previous')
+
     return
   }
 

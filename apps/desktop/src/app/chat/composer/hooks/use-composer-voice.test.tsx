@@ -243,6 +243,38 @@ describe('useComposerVoice voice submission', () => {
     expect(hook.result.current.voiceConversationActive).toBe(false)
   })
 
+  it.each(['switch', 'cancel', 'end'])('drops a pending Talk hand-off on %s', async action => {
+    mocks.voiceStatus = 'recording'
+    const pending = Promise.withResolvers<void>()
+    mocks.finishDictation.mockReturnValueOnce(pending.promise)
+    const hook = renderHook(
+      sessionKey =>
+        useComposerVoice({
+          busy: false,
+          clearDraft: mocks.clearDraft,
+          disabled: false,
+          focusInput: vi.fn(),
+          insertText: vi.fn(),
+          onSubmit: mocks.onSubmit,
+          onTranscribeAudio: vi.fn(),
+          sessionId: sessionKey,
+          sessionKey,
+          target: 'tile:test'
+        }),
+      { initialProps: 'session-a' }
+    )
+
+    act(() => hook.result.current.startConversation())
+    if (action === 'switch') {
+      hook.rerender('session-b')
+    } else {
+      act(() => (action === 'cancel' ? hook.result.current.cancelDictation() : hook.result.current.endConversation()))
+    }
+
+    await act(async () => pending.resolve())
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+  })
+
   it('Talk while dictating: dictation turns off and its words land first, then the call starts and keeps them', async () => {
     mocks.voiceStatus = 'recording'
     let landed!: () => void

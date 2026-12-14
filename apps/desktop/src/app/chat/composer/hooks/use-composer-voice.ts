@@ -169,7 +169,7 @@ export function useComposerVoice({
   }, [sessionId])
 
   const {
-    cancel: cancelDictation,
+    cancel: discardTake,
     dictate,
     finishDictation,
     stopAndSend,
@@ -572,7 +572,19 @@ export function useComposerVoice({
   // Talk while dictating: dictation turns off first (the mic is released and its words land in the
   // draft), then the call starts on a free mic. One hand-off at a time; a call the user ended or a
   // composer disabled meanwhile is not started.
-  const handingOffRef = useRef(false)
+  const handoffRef = useRef<symbol | null>(null)
+  const cancelDictation = () => {
+    handoffRef.current = null
+    discardTake()
+  }
+
+  useLayoutEffect(
+    () => () => {
+      handoffRef.current = null
+    },
+    []
+  )
+
   const dictatingRef = useRef(false)
   dictatingRef.current = voiceStatus !== 'idle'
   const finishDictationRef = useRef(finishDictation)
@@ -586,13 +598,18 @@ export function useComposerVoice({
       return
     }
 
-    if (handingOffRef.current) {
+    if (handoffRef.current) {
       return
     }
 
-    handingOffRef.current = true
+    const token = Symbol()
+    handoffRef.current = token
     void finishDictationRef.current().then(() => {
-      handingOffRef.current = false
+      if (handoffRef.current !== token) {
+        return
+      }
+
+      handoffRef.current = null
 
       if (!callAgainBlockedRef.current) {
         keepDraftRef.current = true
@@ -721,6 +738,7 @@ export function useComposerVoice({
   const startConversation = startCall
 
   const endConversation = useCallback(() => {
+    handoffRef.current = null
     setVoiceConversationActive(false)
     void conversation.end()
   }, [conversation])
@@ -738,8 +756,7 @@ export function useComposerVoice({
   const voiceActiveRef = useRef(voiceConversationActive)
   voiceActiveRef.current = voiceConversationActive
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-scope token for one-shot switch teardown, not an atom mirror
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = previousSessionKeyRef.current
     previousSessionKeyRef.current = sessionKey
 

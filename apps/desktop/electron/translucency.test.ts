@@ -151,7 +151,7 @@ describe('windowOpacityFor', () => {
   // is where reading gets hard. A linear ramp put that boundary at intensity 7,
   // leaving almost the whole lever unusable.
   it('spends a useful stretch of the lever on readable settings, not its first few percent', () => {
-    const readable = []
+    const readable: number[] = []
 
     for (let intensity = TRANSLUCENCY_MIN; intensity <= TRANSLUCENCY_MAX; intensity += 1) {
       if (windowOpacityFor(clear(intensity)) >= 0.95) {

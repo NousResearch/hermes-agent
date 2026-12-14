@@ -13,6 +13,12 @@ const focusedSessionWorkspaceScope = vi.fn<() => { workspaceMode: 'bots' | 'sess
 const openSessionInNewWindow = vi.fn()
 const canOpenSessionWindow = vi.fn(() => true)
 const workspaceIsPageGet = vi.fn(() => false)
+const noteSessionVisit = vi.fn()
+const focusedSession = { id: null as null | string }
+
+vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
+vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
+vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))
 
 vi.mock('@/store/session-states', () => ({
   focusedSessionNeedsRoute: (focused: 'main' | 'tile' | null, workspaceIsPage: boolean) =>
@@ -36,6 +42,8 @@ vi.mock('./routes', () => ({
 }))
 
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
+import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
 
@@ -83,14 +91,31 @@ describe('openSession', () => {
     $activeSessionId.set(null)
     $selectedStoredSessionId.set(null)
     $sessionResumeRequest.set(null)
+    noteSessionVisit.mockReset()
+    focusedSession.id = null
   })
 
-  it('in-place focuses an existing tile and does not navigate', () => {
+  it('in-place focuses an existing tile and records that visit', () => {
     focusOpenSession.mockReturnValue('tile')
+    focusedSession.id = 's0'
     openSession('s1', navigate)
     expect(focusOpenSession).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
     expect(navigate).not.toHaveBeenCalled()
     expect(openSessionTile).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: 's0',
+      focused: 'tile'
+    })
+  })
+
+  it('passes the chat it was working in, so a re-select can be ignored as a visit', () => {
+    focusOpenSession.mockReturnValue('tile')
+    focusedSession.id = 's1'
+    openSession('s1', navigate)
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: 's1',
+      focused: 'tile'
+    })
   })
 
   it('in-place focuses main when already selected and not on a page', () => {
@@ -106,10 +131,15 @@ describe('openSession', () => {
     expect(navigate).toHaveBeenCalledWith('/c/s1')
   })
 
-  it('in-place routes when the session is not on screen', () => {
+  it('in-place routes when the session is not on screen, leaving the route entry as the visit', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate)
     expect(navigate).toHaveBeenCalledWith('/c/s1')
+    // The visit helper declines a non-tab focus; the router entry IS the visit.
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: null,
+      focused: null
+    })
   })
 
   it('in-place fronts main when a Bot-scoped open targets the chat main already holds', () => {
@@ -152,11 +182,15 @@ describe('openSession', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('tab opens a stacked session tile when not on screen', () => {
+  it('tab opens a stacked session tile and records that visit', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'tab')
-    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center')
+    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
     expect(navigate).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 's1', { workspaceMode: 'sessions' }, {
+      before: null,
+      focused: 'tile'
+    })
   })
 
   it('threads an exact Bot owner into a new session tile', () => {
@@ -193,7 +227,7 @@ describe('openSession', () => {
     $selectedStoredSessionId.set('s0')
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'stack')
-    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center')
+    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -202,7 +236,7 @@ describe('openSession', () => {
     focusOpenSession.mockReturnValue(null)
     reuseBlankDraftTile.mockReturnValue(true)
     openSession('s1', navigate, 'stack')
-    expect(reuseBlankDraftTile).toHaveBeenCalledWith('s1')
+    expect(reuseBlankDraftTile).toHaveBeenCalledWith('s1', { workspaceMode: 'sessions' })
     expect(openSessionTile).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
   })
@@ -220,7 +254,7 @@ describe('openSession', () => {
     $activeSessionId.set('runtime-a')
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'stack')
-    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center')
+    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
   })
 
   it('stack loads into main when it holds only a blank draft', () => {
@@ -287,8 +321,21 @@ describe('openSession', () => {
 
   it('window pops out when the bridge supports it', () => {
     openSession('s1', navigate, 'window')
-    expect(openSessionInNewWindow).toHaveBeenCalledWith('s1')
+    expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
     expect(openSessionTile).not.toHaveBeenCalled()
+  })
+
+  // Main marks the row read and records its scope in this window before popping out; the
+  // redesign's cross-profile list leaves this window's same-id row untouched.
+  it.each([
+    [false, 1],
+    [true, 0]
+  ])('window pop-out touches this window’s row only in classic (redesign=%s)', (redesign, calls) => {
+    $shellChoice.set(redesign)
+    openSession('s1', navigate, 'window')
+    expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
+    expect(setSessionTileWorkspaceScope).toHaveBeenCalledTimes(calls)
+    $shellChoice.set(null)
   })
 
   it('window falls back to a tab when pop-out is unavailable', () => {
@@ -296,12 +343,37 @@ describe('openSession', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'window')
     expect(openSessionInNewWindow).not.toHaveBeenCalled()
-    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center')
+    expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
   })
 
   it('no-ops on an empty id', () => {
     openSession('', navigate)
     expect(navigate).not.toHaveBeenCalled()
     expect(focusOpenSession).not.toHaveBeenCalled()
+  })
+})
+
+// The launch restore yields to this revision (store/connections.ts), so a real
+// open has to move it at once, and a pop-out (another window) must not.
+describe('openSession marks a chat the person opened', () => {
+  const navigate = vi.fn()
+
+  beforeEach(() => {
+    _resetUserSessionOpenForTests()
+    focusOpenSession.mockReturnValue(null)
+    canOpenSessionWindow.mockReturnValue(true)
+  })
+
+  it('bumps the user-open revision synchronously for an in-window open', () => {
+    const before = currentUserSessionOpen()
+    openSession('s1', navigate)
+    expect(currentUserSessionOpen()).toBe(before + 1)
+  })
+
+  it('leaves it alone for a native pop-out', () => {
+    const before = currentUserSessionOpen()
+    openSession('s1', navigate, 'window')
+    expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
+    expect(currentUserSessionOpen()).toBe(before)
   })
 })

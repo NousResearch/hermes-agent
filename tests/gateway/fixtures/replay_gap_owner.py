@@ -25,23 +25,28 @@ class Owner:
         from gateway.session_authority import LiveSession, SessionAuthority
         from gateway.session_contract import SessionRef
         from gateway.session_controls import AuthorityConnection
-        from hermes_state import SessionDB
-        from hermes_state_runtime import begin_runtime_epoch
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
         self.loop, self.events, self.running = asyncio.get_running_loop(), asyncio.Queue(), threading.Event()
         self.pause, self.gaps, self.turns, self.ref = pause, [], [], SessionRef("owned", "s")
+        self.write_blocked = threading.Event()
+        self.failures: list[BaseException] = []  # from the writer and turn threads, raised by finish()
         self.running.set()
-        self.db = SessionDB(db_path=db_path)
-        self.db.create_session("s", source="test")
-        self.epoch = begin_runtime_epoch(self.db, instance_id="owner")
+        self.store = open_persistence(profile_scope(home=db_path.parent))
+        seed_session(self.store, "s", "test")
+        self.epoch = self.store.runtime.begin_epoch(instance_id="owner")
         self.authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id="owned",
-                                          instance_id="owner", db=self.db, epoch=self.epoch)
+                                          instance_id="owner", epoch=self.epoch, persistence=self.store)
         self.live = self.authority.sessions["s"] = LiveSession(None, "route")
         retire = self.authority._retire_overflowed
         self.authority._retire_overflowed = lambda sid, peer: (self.gaps.append(sid), retire(sid, peer))
         self.conn = AuthorityConnection(self.authority, self, {"user_id": "viewer"})
 
     def write(self, frame):  # the viewer's socket
-        self.running.wait(30)
+        if not self.running.is_set():
+            self.write_blocked.set()
+            if not self.running.wait(30):
+                self.failures.append(AssertionError("the viewer stayed paused 30 s: the turn never resumed it"))
         self.loop.call_soon_threadsafe(self.events.put_nowait, frame)
         return True
 
@@ -49,12 +54,12 @@ class Owner:
         return None
 
     async def rpc(self, method, _timeout=None, **params):
-        from hermes_state_runtime import admit_session_input, claim_session_input
+        from gateway.session_authority import admission_row
         if method == "prompt.submit":
-            admit_session_input(self.db, epoch=self.epoch, principal_id=self.conn.actor.subject, session_id="s",
-                                request_id=params.get("input_id") or params.get("submission_id"),
-                                payload={"text": params["text"]})
-            row = claim_session_input(self.db, epoch=self.epoch, session_id="s")
+            self.store.admissions.admit(epoch=self.epoch, principal_id=self.conn.actor.subject, session_id="s",
+                                        request_id=params.get("input_id") or params.get("submission_id"),
+                                        payload={"text": params["text"]})
+            row = admission_row(self.store.admissions.claim(epoch=self.epoch, session_id="s"))
             self.turns.append(threading.Thread(target=self._turn, args=(row, self.pause), daemon=True))
             self.pause = None
             self.turns[-1].start()
@@ -63,10 +68,22 @@ class Owner:
         return await getattr(self.conn, verb)(self.ref, {} if verb == "resume" else params) if verb else {}
 
     def _turn(self, row, pause):
+        # Runs on its own thread: a failure is recorded for finish() to raise in the test's thread.
+        try:
+            self._run_turn(row, pause)
+        except BaseException as exc:
+            self.failures.append(exc)
+        finally:
+            self.running.set()
+
+    def _run_turn(self, row, pause):
         from gateway.session_settlement_recovery import commit_and_publish
-        self.authority._stamp_claim(self.ref, self.live, row)
         if pause:
-            self.running.clear()  # Ctrl-Z mid-turn
+            self.running.clear()  # Ctrl-Z before message.start
+        self.authority._stamp_claim(self.ref, self.live, row)
+        # The writer takes a whole batch off the queue. Pin that batch before flooding it.
+        if pause and not self.write_blocked.wait(10):
+            raise AssertionError("the paused viewer's writer never blocked: the flood cannot overflow its batch")
         for index, delta in enumerate(DELTAS):
             if pause == "live" and index == 400:
                 self.running.set()  # fg mid-turn
@@ -77,10 +94,11 @@ class Owner:
         with self.live.event_stream.lock:
             self.authority.executing.pop("s", None)
         commit_and_publish(self.authority, self.live, self.ref, row, FINAL, "completed", None, {})
-        self.running.set()
 
     def finish(self):
         self.running.set()
         for turn in self.turns:
             turn.join(10)
-        self.db.close()
+        self.store.close()
+        if self.failures:
+            raise self.failures[0]

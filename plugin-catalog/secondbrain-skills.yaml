@@ -1,0 +1,18 @@
+name: secondbrain-skills
+title: Secondbrain Skills
+repo: https://github.com/GoBeromsu/secondbrain-skills
+sha: eda4b0755550af8434e63305994216cf6eed9d86
+subdir: plugin
+version: "0.37.1"
+description: "Agent Skills for running an Obsidian vault as a second brain: capture, ingest (articles, YouTube, books, documents), concept/entity/term notes, query, lint, verify and audit, plus Obsidian Bases, Canvas/Excalidraw visualization, Web Clipper templates, the Obsidian CLI and headless Sync. Agent Plugins v1 package (plugin.json + skills/): instructions and small helper scripts only, no MCP servers, tools, hooks or background processes of its own. Disclosure — the skills read, create, edit, move and delete notes in the user's Obsidian vault, through the obsidian command (which controls the running Obsidian desktop app, including obsidian eval, which runs JavaScript in the app) and through bundled Python scripts; lint spawns a local marksman language server when one is installed; obsidian-visualize keeps the Excalidraw plugin updated through Obsidian's plugin manager and runs curl against pages and image URLs to find preview images; ingest and capture fetch the URLs the user gives them with defuddle (or yt-dlp); obsidian-clipper runs npx -y knap@0.6.0 (downloaded from npm); obsidian-sync drives ob (npm obsidian-headless), which signs in to the user's Obsidian account, stores its own session, syncs vaults (a sync can delete notes), may be run as a user-supervised ob sync --continuous daemon, and its recovery steps reinstall a specific obsidian-headless version with npm install -g. defuddle, marksman, knap and obsidian-headless are not bundled. No telemetry. Partly derived from the obsidian entry (obsidianmd/obsidian-skills, MIT; file-by-file record in NOTICE)."
+maintainer: GoBeromsu
+tier: community
+category: tools
+docs_url: https://github.com/GoBeromsu/secondbrain-skills#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

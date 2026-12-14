@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
@@ -319,6 +320,8 @@ class OpenAIStreamer(StreamingTTSProvider):
             base_url = self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None
         client = OpenAI(api_key=api_key, base_url=base_url)
         extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
+        if managed:
+            extra["extra_headers"] = {"x-idempotency-key": str(uuid.uuid4())}
         if instructions := openai_tts_instructions(self.section, model):
             extra["instructions"] = instructions
         with client.audio.speech.with_streaming_response.create(

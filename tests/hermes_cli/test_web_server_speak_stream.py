@@ -40,35 +40,66 @@ def _url(token: str | None = None) -> str:
     return f"/api/audio/speak-stream?{urlencode({'token': token or web_server._SESSION_TOKEN})}"
 
 
-@pytest.mark.parametrize("direct_key", [None, "personal"])
-def test_nous_speak_stream_uses_only_the_managed_route(stream_client, monkeypatch, direct_key):
+def _managed_openai_stream(monkeypatch, config: str = ""):
+    """Select Nous TTS on a mocked managed route; returns (route, OpenAI mock, create mock, response)."""
     from speech.synthesis import openai_compatible
-    from speech.voice.client_config import resolve_client_voice_config
 
     monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", direct_key or "")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://personal.example/v1")
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
-        "tts:\n  provider: nous\n  openai:\n    model: custom-voice\n", encoding="utf-8"
+        "tts:\n  provider: nous\n" + config, encoding="utf-8"
     )
     route = ("managed", "https://audio.example/v1", True)
     monkeypatch.setattr(openai_compatible, "_managed_openai_audio_route", lambda: route)
-    assert resolve_client_voice_config()["tts"]["mode"] == "relay"
     client = MagicMock()
     monkeypatch.setattr("openai.OpenAI", client)
     create = client.return_value.audio.speech.with_streaming_response.create
     response = create.return_value.__enter__.return_value
     response.headers = {}
     response.iter_bytes.return_value = [b"\x01\x02"]
+    return route, client, create, response
 
+
+def _speak(stream_client, *sentences: str) -> dict:
     with stream_client.websocket_connect(_url()) as conn:
-        conn.send_json({"text": "Hello there.", "done": True})
-        assert conn.receive_json()["type"] == "start"
-        assert conn.receive_bytes() == b"\x01\x02"
-        assert conn.receive_json() == {"type": "end"}
+        for i, text in enumerate(sentences):
+            conn.send_json({"text": text, "done": i == len(sentences) - 1})
+        start = conn.receive_json()
+        assert start["type"] == "start"
+        audio = b""
+        while True:
+            frame = conn.receive()
+            if frame.get("bytes") is not None:
+                audio += frame["bytes"]
+            elif json.loads(frame["text"]) == {"type": "end"}:
+                break
+        assert audio == b"\x01\x02" * len(sentences)
+    return start
+
+
+@pytest.mark.parametrize("direct_key", [None, "personal"])
+def test_nous_speak_stream_uses_only_the_managed_route(stream_client, monkeypatch, direct_key):
+    from speech.synthesis import openai_compatible
+    from speech.voice.client_config import resolve_client_voice_config
+
+    monkeypatch.setenv("OPENAI_API_KEY", direct_key or "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://personal.example/v1")
+    route, client, create, _ = _managed_openai_stream(monkeypatch, "  openai:\n    model: custom-voice\n")
+    assert resolve_client_voice_config()["tts"]["mode"] == "relay"
+
+    _speak(stream_client, "Hello there.")
 
     client.assert_called_once_with(api_key=route[0], base_url=route[1])
     assert create.call_args.kwargs["model"] == openai_compatible.DEFAULT_OPENAI_MODEL
+
+
+def test_nous_speak_stream_sends_one_idempotency_key_per_sentence(stream_client, monkeypatch):
+    _, _, create, _ = _managed_openai_stream(monkeypatch)
+
+    _speak(stream_client, "The first sentence is long enough to stand alone. ",
+           "The second sentence is also long enough to stand alone.")
+
+    keys = [c.kwargs.get("extra_headers", {}).get("x-idempotency-key") for c in create.call_args_list]
+    assert len(keys) == 2 and all(keys) and keys[0] != keys[1]
 
 
 class _FakeStreamer:

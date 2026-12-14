@@ -21,3 +21,18 @@ it('while live, a long single line shows its newest words and moves as tokens ap
   // Settled, the block still summarises itself by its opening words.
   expect(reasoningSnippet(words(0, 90), false).startsWith('word0 word1')).toBe(true)
 })
+
+// A plain UTF-16 slice can cut a surrogate pair in half and leave a lone half as the first or
+// last character of the snippet.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const wellFormed = (text: string) => !LONE_SURROGATE.test(text)
+
+it('never splits an emoji or astral character at either cut', () => {
+  const live = reasoningSnippet(`**Intro 🚀${'界'.repeat(159)}**`, true)
+  const astral = '𝔘'.repeat(100)
+
+  expect(wellFormed(live)).toBe(true)
+  expect(wellFormed(reasoningSnippet(astral, true))).toBe(true)
+  expect(wellFormed(reasoningSnippet(astral, false))).toBe(true)
+  expect(wellFormed(reasoningSnippet(`x${astral}`, false))).toBe(true)
+})

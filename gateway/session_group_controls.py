@@ -96,6 +96,8 @@ async def dispatch_group_control(connection, method, params):
             try:
                 if method in peers.TARGET_METHODS:
                     return peers.dispatch_target(authority, method, supplied)
+                if method == 'groups.list_all':
+                    return _list_all_groups(authority, actor, supplied, host_scope=connection.host_scoped)
                 return _group(authority, actor, method, supplied, host_scope=connection.host_scoped)
             except AuthorityRefusal:
                 raise
@@ -140,8 +142,10 @@ def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[
             and same_owner(owner, subject)]
 
 
-def _list_all_groups(authority, actor, params):
-    """Merge the hosted room inventory of the local profiles this gateway serves."""
+def _list_all_groups(authority, actor, params, *, host_scope=False):
+    """Merge the hosted room inventory of the local profiles this gateway serves (host scope only)."""
+    if not host_scope:
+        raise AuthorityRefusal('permission_denied')
     from gateway import hosted_rooms as rooms
     from gateway.session_authorities import local_bots, served_profile_name
 
@@ -176,10 +180,6 @@ def _list_all_groups(authority, actor, params):
 
 
 def _group(authority, actor, method, params, *, host_scope=False):
-    if method == 'groups.list_all':
-        if not host_scope:
-            raise AuthorityRefusal('permission_denied')
-        return _list_all_groups(authority, actor, params)
     from gateway import hosted_rooms as rooms
     from gateway.hosted_room_context import groups_state_result, set_room_context
     if method == 'groups.disband':

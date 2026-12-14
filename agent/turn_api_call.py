@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.direct_audio import direct_audio_request
 from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
@@ -98,10 +99,12 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        with direct_audio_request(agent, next_api_kwargs, api_call_count):
+            return _send(next_api_kwargs)
+
+    def _send(next_api_kwargs):
         if _use_streaming:
-            return agent._interruptible_streaming_api_call(
-                next_api_kwargs, on_first_delta=_stop_spinner
-            )
+            return agent._interruptible_streaming_api_call(next_api_kwargs, on_first_delta=_stop_spinner)
         from agent import relay_llm
 
         return relay_llm.execute(

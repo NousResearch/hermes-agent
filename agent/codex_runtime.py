@@ -1335,7 +1335,13 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise ValueError(
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
+        from agent.direct_audio import attach_direct_audio
+
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
+        with_audio = attach_direct_audio(agent, active_client, stream_kwargs, api_kwargs)
+        if with_audio is not stream_kwargs and not _request_is_current():
+            raise TimeoutError("Codex Responses stream request retired during audio preparation")
+        stream_kwargs = with_audio
         stream_kwargs["stream"] = True
         return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
 

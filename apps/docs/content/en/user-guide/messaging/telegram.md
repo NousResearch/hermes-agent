@@ -515,11 +515,19 @@ A static sticker reaches the agent as a short text note: its emoji, its pack nam
 
 ### Incoming Voice (Speech-to-Text)
 
-Voice messages you send on Telegram are automatically transcribed by Hermes's configured STT provider and injected as text into the conversation.
+By default, voice messages you send on Telegram are transcribed by Hermes's configured STT provider and injected as text into the conversation.
 
 - `local` uses `faster-whisper` on the machine running Hermes — no API key required
 - `groq` uses Groq Whisper and requires `GROQ_API_KEY`
 - `openai` uses OpenAI Whisper and requires `VOICE_TOOLS_OPENAI_KEY`
+
+### Let Astra listen to microphone notes
+
+In a private chat with your Telegram bot, use `/voiceinput` to see the disclosure, then `/voiceinput on codex` to opt in. Select GPT-6.3 Astra through `openai-codex` using the official ChatGPT Codex Responses endpoint (not the Codex app-server). Record with Telegram's mic button as usual: the first model request for the voice note includes the audio, not a separate transcription. Hermes uses the same audio capability and attachment limits as for [audio files](../features/vision.md#audio-files-and-videos); converting Ogg/Opus requires `ffmpeg` and `ffprobe`.
+
+The recording goes to OpenAI Codex (`chatgpt.com`). Audio counts toward your Codex usage limits and may use more of the allowance than text. Hermes does not replay the recording in later turns. If the route changes or the audio cannot be attached, Hermes tells you and sends only any typed text, not the recording or an automatic transcript. Use `/voiceinput off` and resend if you want your configured STT provider to transcribe it instead.
+
+The setting belongs to this bot, chat, and Hermes profile, and is independent of `/voice` (spoken replies). It does not apply to groups, attached audio files or voice answers to gateway controls such as a pending clarification. Use `/voiceinput status` to check it or `/voiceinput off` to revoke it.
 
 #### Skipping STT: pass the raw audio file to the agent
 

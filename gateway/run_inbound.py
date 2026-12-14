@@ -38,6 +38,7 @@ from gateway.run_inbound_unauthorized import (
     unauthorized_owner_hint,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.telegram_voice_input import DIRECT_AUDIO_PROMPT, buffer_direct_voice
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -1814,7 +1815,10 @@ class GatewayInboundMixin(
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
-            message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+            if await buffer_direct_voice(self, event, session_key, audio_paths):
+                message_text = f"{message_text}\n\n{DIRECT_AUDIO_PROMPT}".strip()
+            else:
+                message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))

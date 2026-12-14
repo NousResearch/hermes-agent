@@ -1,0 +1,21 @@
+name: hermes-acc
+title: Hermes ACC
+repo: https://github.com/kooleelee/hermes-acc
+sha: "55c3dde88e74c9e33b925fbf68db2470d72f9cce"
+version: "1.4.0"
+description: >-
+  Check remaining Codex, Claude Code and Antigravity (Gemini) quotas in chat
+  with /accen (English) or /acc (Chinese). Shows 5-hour and weekly reset
+  countdowns on demand. On macOS 14+, compiles the bundled Swift source
+  locally with Swift 6 and runs signed-in vendor CLIs, which contact their
+  providers. Reports the gateway host's accounts, not the sender's.
+maintainer: kooleelee
+tier: community
+category: tools
+platforms: [macos]
+docs_url: https://github.com/kooleelee/hermes-acc/blob/55c3dde88e74c9e33b925fbf68db2470d72f9cce/README.en.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

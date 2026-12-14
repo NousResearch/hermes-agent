@@ -1141,12 +1141,22 @@ def test_legacy_null_extra_keeps_transferred_bots_off(homes, monkeypatch, discor
     assert bot.enabled and bot.token == "legacy"
 
 
-def test_host_assignments_follow_dotenv_spelling(homes, monkeypatch, capsys):
+@pytest.mark.parametrize("archive, host, expected", [
+    ('X=1\nNOUS_API_KEY="first\nsecond"\n', '', 'X=1\nsecond"\n'),
+    ('X=1\nNOUS_API_KEY=source\n', 'NOUS_API_KEY="first\nsecond"\n', 'X=1\nNOUS_API_KEY="first\n'),
+])
+def test_multiline_host_merge_keeps_original_line_policy(archive, host, expected):
+    from hermes_cli.backup_keep_host import merge_env
+
+    assert merge_env(archive, host) == expected
+
+
+def test_host_merge_keeps_exported_assignment_after_leading_bom(homes, monkeypatch, capsys):
     from hermes_cli.dotenv_parser import load_dotenv_dict
 
     src, dst, tmp = homes
-    _write(src, ".env", "OTHER=kept\n'NOUS_API_KEY'=source\n")
-    _write(dst, ".env", "\ufeffexport\tNOUS_API_KEY=host\n")
+    _write(src, ".env", "OTHER=kept\nNOUS_API_KEY=source\n")
+    _write(dst, ".env", "\ufeffexport NOUS_API_KEY=host\n")
     _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
     assert load_dotenv_dict(dst / ".env", lookup_env={}) == {"OTHER": "kept", "NOUS_API_KEY": "host"}
     assert ".env: NOUS_API_KEY" in capsys.readouterr().out

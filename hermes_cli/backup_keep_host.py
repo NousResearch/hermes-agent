@@ -143,8 +143,11 @@ def host_env_key(name: str) -> bool:
 
 
 def _env_name(line: str) -> str:
-    assignments = parse_dotenv_text(line.removeprefix("\ufeff"))
-    return assignments[0][0] if assignments and assignments[0][1] is not None else ""
+    # The host merge operates on physical lines, not complete dotenv documents.
+    body = line.removeprefix("\ufeff").strip()
+    if not body or body.startswith("#") or "=" not in body:
+        return ""
+    return body.removeprefix("export ").split("=", 1)[0].strip()
 
 
 def _host_lines(text: str) -> list[str]:

@@ -695,6 +695,59 @@ once it is live again — when it is resumed, or when new activity compresses it
 into a fresh continuation. A chat you archived yourself (sidebar, API, or
 `hermes sessions archive`) stays archived until you unarchive it.
 
+### File Chats from One Reviewed Plan
+
+To tidy many chats at once (rename them, move them into projects, archive the
+finished ones), write a plan and review it
+before anything changes. You can write the plan yourself, or ask the agent to
+draft one from what it finds with `session_search` and `hermes sessions list`.
+
+```json
+{"changes": [
+  {"session": "20261214_090101_a1b2c3", "title": "Acme: pricing page copy", "project": "Acme launch"},
+  {"session": "20261214_093003", "project": "Acme launch", "archived": true},
+  {"session": "20261214_094504", "project": ""}
+]}
+```
+
+`session` is an id or a unique id prefix; `title`, `project` (a project name,
+slug or id, `""` for no project) and `archived` are each optional. One plan
+holds at most 50 changes.
+
+```bash
+# Read-only: show what would change and save it under a plan id
+hermes sessions file preview plan.json
+
+# Make exactly the changes that preview showed
+hermes sessions file apply 3f9a1c0e7b21
+
+# Put back what that plan changed
+hermes sessions file undo 3f9a1c0e7b21
+```
+
+- **Preview writes nothing to your chats.** It leaves out, with the reason,
+  any chat this profile cannot change: an unknown id, a chat of another
+  profile, a chat a Kanban task runs, a hidden chat, an unknown or archived
+  project, a chat already as planned.
+- **The plan id is the exact diff.** It is a digest of every previewed change
+  and the values preview read, so `apply` refuses a plan file edited after
+  the preview.
+- **A chat changed after the preview is skipped, never overwritten.** Each
+  change goes to the gateway with the revision preview read; a rename,
+  move or new turn from Desktop, the TUI or another window in between makes
+  that chat report `skipped: changed or used since preview`, while the rest
+  are filed.
+- **Undo keeps later edits.** A chat changed or used after filing stays as it
+  is now (`kept`); the others get the title, project and archive state they
+  had before.
+- **Running it again finishes an interrupted run.** Changes already made are
+  not sent twice.
+
+`apply` and `undo` ask for confirmation on a terminal and need `--yes`
+otherwise. When the agent runs them through its terminal, you get the usual
+approval prompt for the command, so the agent can propose a filing but only
+you can approve it.
+
 ### Session Statistics
 
 ```bash

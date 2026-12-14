@@ -1,6 +1,6 @@
 name: openinvest
 repo: https://github.com/longsizhuo/openInvest
-sha: 3973dde8882ec399c639d66353a960f0d050036c
+sha: 16be9e2230d1b681d3c9aabda34f5a82bbf70de9
 subdir: plugin
 description: >-
   Personal portfolio ledger, market data and Agent-run research. Connect to the
@@ -22,7 +22,7 @@ tier: community
 category: tools
 title: openInvest
 docs_url: https://openinvest.involutionhell.com/docs/clients
-version: "0.37.1"
+version: "0.37.2"
 capabilities:
   provides_tools: []
   provides_hooks:

@@ -1949,6 +1949,7 @@ button.portal-section-title:hover {
 }
 
 .portal-session-more-row[data-paged='true'] > .portal-session-more:first-child {
+  flex: 1 0 auto;
   padding-inline: 0.5rem 0.25rem;
 }
 

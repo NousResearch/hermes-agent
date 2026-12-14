@@ -2,7 +2,10 @@ import type { AttachedMediaResult } from '@hermes/shared'
 
 import { pathLabel } from '@/lib/chat-runtime'
 import type { ComposerAttachment } from '@/store/composer'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 
+import type { SubmissionDestination } from './submission-destination'
+import { uploadServerOwnedImage } from './upload-server-image'
 import { friendlyRemoteAttachError, type GatewayRequest, readFileDataUrlForAttach, withSessionNotFoundResume } from './utils'
 
 /** The bytes of a clip read on this machine, for a gateway that cannot read its path. */
@@ -71,6 +74,7 @@ export async function attachMediaForSession(
 export async function uploadComposerMedia(
   attachment: ComposerAttachment,
   opts: {
+    destination: SubmissionDestination
     label: string
     onRecovered?: (sessionId: string) => void
     onSessionRecovered?: (sessionId: string) => void
@@ -82,6 +86,12 @@ export async function uploadComposerMedia(
   }
 ): Promise<ComposerAttachment> {
   const { label, path, requestGateway, sessionId } = opts
+
+  if (serverOwnsComposerQueue(opts.storedSessionId ?? sessionId)) {
+    // A server-owned queue admits clips as immutable prompt `attachments`, like images.
+    return await uploadServerOwnedImage(attachment, opts.destination, path, label, sessionId, true)
+  }
+
   const bytes = opts.uploadBytes ? await readMediaBytes(path, label) : null
 
   const { result, sessionId: usedSessionId } = await withSessionNotFoundResume(

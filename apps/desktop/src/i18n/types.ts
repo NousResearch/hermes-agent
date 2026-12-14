@@ -1,6 +1,20 @@
 import type { ErrorCodeKey } from '@/lib/error-surface'
 import type { TipId } from '@/lib/tips/catalog'
 
+/** `agent/prompt_cache_lifecycle/miss.py`: what the last prompt-cache miss is blamed on, and how sure. */
+export type PromptCacheMissCause =
+  | 'compaction'
+  | 'effort_changed'
+  | 'expired'
+  | 'history_changed'
+  | 'new_session'
+  | 'provider'
+  | 'route_change'
+  | 'system_changed'
+  | 'thinking_changed'
+  | 'tools_changed'
+export type PromptCacheMissConfidence = 'expected' | 'likely' | 'possible' | 'unknown'
+
 // health: allow FILE_LINES -- the copy contract for the usage-window plan keys every locale adds (allowance gauges, multiplier/Free chips, the limit card)
 // Desktop i18n type contract.
 //
@@ -4043,6 +4057,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       promptCacheLiveTitle: (until: string) => string
       promptCacheColdTitle: string
       togglePromptCache: string
+      promptCacheMissHeading: string
+      promptCacheMissNone: string
+      promptCacheMissUnreported: string
+      promptCacheMissCounts: (expected: number, surprises: number) => string
+      promptCacheMissRecached: (tokens: string) => string
+      promptCacheMissScope: string
+      promptCacheMissCause: Record<PromptCacheMissCause, string>
+      promptCacheMissConfidence: Record<PromptCacheMissConfidence, string>
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string

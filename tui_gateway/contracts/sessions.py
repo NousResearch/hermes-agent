@@ -8,8 +8,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage, VoiceAside)
+from .common import (OpenModel, PendingApproval, ProfileParams, PromptCacheMiss, SessionLiveInfo, SessionParams,
+                     TranscriptMessage, UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 

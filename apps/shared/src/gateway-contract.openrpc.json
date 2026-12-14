@@ -37848,6 +37848,107 @@
         "title": "ProjectsUpdateParams",
         "type": "object"
       },
+      "PromptCacheMiss": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.\n``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is\n``main`` or ``child`` (a subagent's own agent).",
+        "properties": {
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "surprises": {
+            "title": "Surprises",
+            "type": "integer"
+          },
+          "recached_tokens": {
+            "title": "Recached Tokens",
+            "type": "integer"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "scope",
+          "observed",
+          "requests",
+          "expected",
+          "surprises",
+          "recached_tokens"
+        ],
+        "title": "PromptCacheMiss",
+        "type": "object"
+      },
+      "PromptCacheMissReport": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free.\n``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` |\n``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "cause": {
+            "title": "Cause",
+            "type": "string"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "string"
+          },
+          "read_tokens": {
+            "title": "Read Tokens",
+            "type": "integer"
+          },
+          "write_tokens": {
+            "title": "Write Tokens",
+            "type": "integer"
+          },
+          "prompt_tokens": {
+            "title": "Prompt Tokens",
+            "type": "integer"
+          },
+          "diverged_at": {
+            "title": "Diverged At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "cause",
+          "confidence",
+          "read_tokens",
+          "write_tokens",
+          "prompt_tokens",
+          "diverged_at"
+        ],
+        "title": "PromptCacheMissReport",
+        "type": "object"
+      },
       "PromptCacheWindow": {
         "additionalProperties": false,
         "description": "``agent.prompt_cache_clock.cache_window``: until when the session's cached prompt prefix is warm.\n``guaranteed_until``: the whole prefix is warm before it (a documented minimum or a proven tier);\n``estimated_until``: certainly gone after it; between the two it may still be warm. ``coverage``\nmaps each cached tier to its deadline. ``confidence`` is ``proven`` | ``declared`` | ``assumed`` |\n``unknown``; times are epoch seconds.",
@@ -42912,6 +43013,17 @@
               }
             ],
             "default": null
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -45957,6 +46069,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -46544,6 +46667,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "SessionUsagePayload",
@@ -46794,6 +46928,17 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "credits_lines": {
             "anyOf": [
@@ -53591,6 +53736,17 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "Usage",

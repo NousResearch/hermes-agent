@@ -1,16 +1,24 @@
-"""Review pane: line notes bound to the diff revision, and viewed marks.
+"""Review pane: line notes bound to the diff revision, a chosen batch sent to the chat, viewed marks.
 
-Each leg gets its own scratch git repo with four uncommitted edits. The scenario leaves a note
-on an added line and on a removed line in two files, then rewrites the commented line on disk
-the way an agent would and refreshes the pane. It records whether the note is flagged outdated
-(head) or still pinned to the rewritten line (base), and the prompt Edit-in-composer produces.
-It then marks three files viewed, changes one of them and refreshes (only the two unchanged
-files stay viewed), and moves a viewed file to a new path (flagged, mark not carried).
+Each leg gets its own scratch git repo (with a local bare "origin") on branch ``feat/review-a``
+and four uncommitted edits. The scenario leaves a note on an added line, a removed line in
+another file and a two-line range, then rewrites the commented line on disk the way an agent
+would and refreshes the pane: head flags that note Outdated, base keeps it pinned to the new
+code. It holds one note back (head), sends the rest to the owning chat and waits for the
+model's reply; the held note stays listed.
+
+Viewed marks (legs that have them) run in the Branch scope: mark three files, close the pane,
+force-push an amended branch from a second clone, fetch it and reopen (only the files whose
+blob pair is unchanged stay viewed), jump to the next unviewed file, move a viewed file
+(flagged, mark not carried), then check out a second branch with identical content (nothing
+viewed there) and come back (marks return). Nothing leaves the scratch repos.
 
 A CDP screencast of the whole flow is saved as ``<run>/shots/<leg>-review-flow.mp4``.
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/review_notes_viewed.py --run <id> \\
-        --expect "rchead.note_stale=true" --expect "rchead.viewed_after_rewrite=2 of 4 viewed"
+        --expect "rchead.note_stale=true" --expect "rchead.viewed_after_force_push=2 of 4 viewed" \\
+        --expect "rchead.sent_has_held=false" --expect "rchead.renamed_flags=1" \\
+        --expect "rchead.viewed_other_branch_count=0"
 """
 
 from __future__ import annotations
@@ -45,15 +53,21 @@ def git(repo: Path, *args: str) -> None:
 
 
 def make_repo(leg) -> Path:
-    repo = Path(leg.out_dir).parent / f"repo-{leg.name}"
-    shutil.rmtree(repo, ignore_errors=True)
-    repo.mkdir(parents=True)
+    root = Path(leg.out_dir).parent / f"repo-{leg.name}"
+    shutil.rmtree(root, ignore_errors=True)
+    origin, repo = root / "origin.git", root / "work"
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     for rel, text in FILES.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "initial")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "feat/review-a")
     for rel, text in EDITS.items():
         (repo / rel).write_text(text)
     return repo
@@ -156,6 +170,110 @@ def refresh(leg) -> None:
     time.sleep(2.0)
 
 
+def note_rows(leg):
+    return leg.eval(f"(async () => {{ const r = {REVIEW}; return r.$reviewComments.get()"
+                    f".map(c => [c.path, c.line, c.endLine ?? null, !!c.stale, !!c.held]) }})()")
+
+
+def send_batch(leg, rec) -> None:
+    """Hold the docs/notes.md note back (where the build can), send the rest, wait for the reply."""
+    held = leg.eval("""(() => { const row = [...document.querySelectorAll('[data-slot="review-pane"] [role="checkbox"]')]
+        .find(b => b.closest('div.group')?.innerText.includes('docs/notes.md')); if (!row) return false; row.click(); return true })()""")
+    leg.record("held_one", str(bool(held)).lower())
+    rec.hold(0.8)
+    leg.record("batch_label", leg.eval("""(() => [...document.querySelectorAll('[data-slot="review-pane"] span')]
+        .map(e => e.innerText).find(t => /comment/.test(t) && /\\d/.test(t)) ?? '')()"""))
+    leg.shot("batch")
+    before = leg.eval("document.querySelectorAll('[data-role=\"assistant\"]').length")
+    leg.eval("""[...document.querySelectorAll('[data-slot="review-pane"] button')]
+        .find(b => b.innerText.trim() === 'Send comments to Hermes').click()""")
+    leg.wait_for("""[...document.querySelectorAll('[data-role="user"]')].some(e => e.innerText.includes('review comments'))""",
+                 30, "batch in the chat")
+    leg.wait_for(f"document.querySelectorAll('[data-role=\"assistant\"]').length > {before}", 60, "model reply")
+    rec.hold(2.0)
+    sent = leg.eval("""[...document.querySelectorAll('[data-role="user"]')].map(e => e.innerText)
+        .filter(t => t.includes('review comments')).pop() ?? ''""")
+    leg.record("sent_prompt", sent)
+    leg.record("sent_has_math", str("src/math.ts:2" in sent).lower())
+    leg.record("sent_has_held", str("docs/notes.md" in sent).lower())
+    leg.record("reply", leg.eval("[...document.querySelectorAll('[data-role=\"assistant\"]')].pop()?.innerText ?? ''"))
+    leg.record("notes_after_send", json.dumps(note_rows(leg)))
+    leg.shot("sent")
+
+
+def viewed_text(leg) -> str:
+    """The pane's "N of M viewed" line; the line is hidden while nothing is viewed."""
+    return leg.dom_text("[data-review-viewed-progress] span") if leg.eval(
+        "!!document.querySelector('[data-review-viewed-progress] span')") else "none viewed"
+
+
+def reload_list(leg, repo: Path) -> None:
+    leg.eval(f"""(async () => {{ await (await import('/src/store/coding-status.ts')).refreshRepoStatus({json.dumps(str(repo))});
+        const r = {REVIEW}; await r.refreshReview(); await r.refreshShipInfo(); return true }})()""")
+    time.sleep(2.0)
+
+
+def viewed_flow(leg, rec, repo: Path) -> None:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "review edits")
+    git(repo, "push", "-q", "origin", "feat/review-a")
+    leg.eval(f"(async () => {{ const r = {REVIEW}; r.$reviewScope.set('branch'); return true }})()")
+    reload_list(leg, repo)
+    leg.wait_for(f"(async () => ({REVIEW}).$reviewFiles.get().length === 4)()", 30, "4 branch files")
+    for rel in ("src/math.ts", "src/format.ts", "src/util.ts"):
+        open_file(leg, rel)
+        leg.wait_for("!document.querySelector('[data-review-viewed-toggle]')?.disabled", 10, f"{rel} viewed toggle")
+        leg.click(selector="[data-review-viewed-toggle]")
+        rec.hold(0.4)
+    leg.record("viewed_before", viewed_text(leg))
+    leg.shot("viewed-3")
+
+    # Pane closed; someone amends format.ts and force-pushes; we fetch it and reopen.
+    leg.eval(f"(async () => {{ ({REVIEW}).closeReview(); return true }})()")
+    other = repo.parent / "other"
+    shutil.rmtree(other, ignore_errors=True)
+    subprocess.run(["git", "clone", "-q", "-b", "feat/review-a", str(repo.parent / "origin.git"), str(other)],
+                   check=True, capture_output=True)
+    (other / "src/format.ts").write_text(EDITS["src/format.ts"] + "export const SEP = ', '\n")
+    git(other, "commit", "-qam", "review edits (amended)", "--amend")
+    git(other, "push", "-q", "--force", "origin", "feat/review-a")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "reset", "-q", "--hard", "origin/feat/review-a")
+    rec.hold(0.5)
+    leg.eval(f"(async () => {{ ({REVIEW}).revealReview({json.dumps(str(repo))}); return true }})()")
+    leg.wait_for(f"(async () => ({REVIEW}).$reviewFiles.get().length === 4)()", 30, "4 branch files after force-push")
+    reload_list(leg, repo)
+    rec.hold(1.0)
+    leg.record("viewed_after_force_push", viewed_text(leg))
+    leg.record("viewed_paths", json.dumps(sorted(leg.eval(f"(async () => [...({REVIEW}).$reviewViewedPaths.get()])()"))))
+    leg.shot("viewed-after-force-push")
+
+    leg.click(selector="[data-review-viewed-progress] button")
+    rec.hold(1.0)
+    leg.record("next_unviewed", leg.eval(f"(async () => ({REVIEW}).$reviewSelectedPath.get())()"))
+
+    # A viewed file moves: same content under a new path is flagged, the mark is not carried.
+    git(repo, "mv", "src/util.ts", "src/identity.ts")
+    git(repo, "commit", "-qm", "move util")
+    reload_list(leg, repo)
+    rec.hold(1.0)
+    leg.record("renamed_flags", leg.eval("document.querySelectorAll('[data-review-viewed-renamed]').length"))
+    leg.record("viewed_after_move", viewed_text(leg))
+    leg.shot("viewed-rename")
+
+    # Another branch (another PR) with identical content in the same worktree starts unread.
+    git(repo, "checkout", "-q", "-b", "feat/review-b")
+    reload_list(leg, repo)
+    rec.hold(1.0)
+    leg.record("viewed_other_branch", viewed_text(leg))
+    leg.record("viewed_other_branch_count", leg.eval(f"(async () => ({REVIEW}).$reviewViewedPaths.get().size)()"))
+    leg.shot("viewed-other-branch")
+    git(repo, "checkout", "-q", "feat/review-a")
+    reload_list(leg, repo)
+    rec.hold(1.0)
+    leg.record("viewed_back_on_branch", viewed_text(leg))
+
+
 def run(leg):
     leg.switch_machine(None)
     leg.dismiss_first_run()
@@ -167,12 +285,21 @@ def run(leg):
     # Fresh pane per attempt (a re-shoot reuses the running app): close it, forget marks from
     # an earlier attempt where the build has them, then reveal it on this leg's repo.
     leg.eval(f"""(async () => {{ const r = {REVIEW}; r.closeReview(); r.$reviewScope.set('uncommitted');
+        r.clearReviewComments?.();
         try {{ (await import('/src/store/review-viewed.ts')).$reviewViewedMarks.set({{}}) }} catch {{}}
         r.revealReview({json.dumps(str(repo))}); return true }})()""")
     leg.wait_for(f"(async () => {{ const r = {REVIEW}; return r.$reviewFiles.get().length === 4 }})()", 30, "4 changed files")
     rec.hold(1.0)
 
-    # Notes on an added line, a removed line in another file, and (head) a 2-line range.
+    commentable = leg.eval(f"(async () => 'addReviewComment' in ({REVIEW}))()")
+    leg.record("commentable", str(bool(commentable)).lower())
+    if not commentable:
+        open_file(leg, "src/math.ts")
+        leg.shot("pane")
+        leg.record("video", rec.stop(Path(leg.out_dir) / f"{leg.name}-review-flow.mp4"))
+        return
+
+    # Notes on an added line, a removed line in another file, and a 2-line range.
     comment(leg, "src/math.ts", "new:2", "Guard against NaN here.")
     comment(leg, "docs/notes.md", "old:3", "Why drop this line?")
     comment(leg, "src/format.ts", "new:1", "Return type, please.", extend_to="new:2")
@@ -184,8 +311,7 @@ def run(leg):
     (repo / "src/math.ts").write_text(EDITS["src/math.ts"].replace("  return a + b", "  return Number(a) + Number(b)"))
     refresh(leg)
     rec.hold(1.5)
-    notes = leg.eval(f"(async () => {{ const r = {REVIEW}; return r.$reviewComments.get()"
-                     f".map(c => [c.path, c.line, c.endLine ?? null, !!c.stale]) }})()")
+    notes = note_rows(leg)
     leg.record("notes", json.dumps(notes))
     leg.record("note_stale", str(bool(notes and notes[0][3])).lower())
     leg.record("diff_shows_rewrite", str(bool(leg.eval(f"(async () => ({REVIEW}).$reviewDiff.get()"
@@ -193,41 +319,12 @@ def run(leg):
     leg.record("outdated_badges", leg.eval("document.querySelectorAll('[data-review-comment-stale]').length"))
     leg.shot("after-rewrite")
 
-    leg.click(selector='[data-slot="review-pane"] button[aria-label="Edit in composer instead of sending"]')
-    leg.wait_for("[...document.querySelectorAll('[contenteditable=\"true\"]')].some(e => e.innerText.includes('review comments'))",
-                 15, "prompt in composer")
-    rec.hold(1.5)
-    leg.record("prompt", leg.eval("[...document.querySelectorAll('[contenteditable=\"true\"]')]"
-                                  ".map(e => e.innerText).find(t => t.includes('review comments'))"))
-    leg.shot("prompt-in-composer")
+    send_batch(leg, rec)
 
-    # Viewed marks: three files read, one of them changes, one moves.
     has_viewed = leg.eval(f"(async () => 'toggleReviewViewed' in ({REVIEW}))()")
     leg.record("has_viewed", str(bool(has_viewed)).lower())
     if has_viewed:
-        for rel in ("src/math.ts", "src/format.ts", "src/util.ts"):
-            open_file(leg, rel)
-            leg.click(selector="[data-review-viewed-toggle]")
-            rec.hold(0.4)
-        leg.record("viewed_before", leg.dom_text("[data-review-viewed-progress] span"))
-        leg.shot("viewed-3")
-
-        (repo / "src/format.ts").write_text(EDITS["src/format.ts"] + "export const SEP = ', '\n")
-        refresh(leg)
-        rec.hold(1.0)
-        leg.record("viewed_after_rewrite", leg.dom_text("[data-review-viewed-progress] span"))
-        leg.shot("viewed-after-rewrite")
-
-        leg.click(selector="[data-review-viewed-progress] button")
-        rec.hold(1.0)
-        leg.record("next_unviewed", leg.eval(f"(async () => ({REVIEW}).$reviewSelectedPath.get())()"))
-
-        git(repo, "add", "-A")
-        git(repo, "mv", "src/util.ts", "src/identity.ts")
-        refresh(leg)
-        rec.hold(1.0)
-        leg.record("renamed_flags", leg.eval("document.querySelectorAll('[data-review-viewed-renamed]').length"))
-        leg.shot("viewed-rename")
+        viewed_flow(leg, rec, repo)
 
     video = rec.stop(Path(leg.out_dir) / f"{leg.name}-review-flow.mp4")
     leg.record("video", video)

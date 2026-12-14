@@ -154,9 +154,8 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
       const collapsible = cfg.collapsible?.(tile)
       const current = registered.get(key)
 
-      // A retained tile coming back keeps its registration — re-registering
-      // would remount its body — and re-docks where it fits NOW (its old
-      // anchor may have left the tree), before the tiles leaving below go.
+      // Re-dock a returning tile where it fits now (its old anchor may have
+      // left the tree), before the tiles leaving below go.
       if (current && parked.delete(key)) {
         Object.assign(current.dock, dockFor(tile))
         setTreePaneParked(paneId(key), false)

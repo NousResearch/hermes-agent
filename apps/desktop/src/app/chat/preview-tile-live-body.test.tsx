@@ -7,8 +7,9 @@ import { group } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { declareDefaultTree, treePanesWithPrefix, watchContributedPanes } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $previewTabs, openPreview } from '@/store/preview'
+import { $previewTabs, newBrowserTab, openPreview } from '@/store/preview'
 import { $selectedStoredSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { watchPreviewTiles } from './preview-tile'
@@ -59,13 +60,15 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
 
 // The behaviour a user sees: switching A -> B -> A shows A's Browser with the
 // page they left — the same guest, never torn down in between — and B's drawer
 // does not show it.
-it("keeps a hidden session's live Browser body alive and shows the same one on return", () => {
+it('keeps the same live Browser across session switches and opening sibling tabs in Classic', () => {
+  $shellChoice.set(false)
   registry.register({
     area: 'panes',
     data: { placement: 'main', uncloseable: true },
@@ -105,4 +108,13 @@ it("keeps a hidden session's live Browser body alive and shows the same one on r
   expect(input.value).toBe('unsaved in A')
   expect(disconnected).not.toContain(aGuest)
   expect(mounts.get(aTab)).toBe(1)
+
+  // On the third open the first tab gains a sibling as its dock anchor.
+  act(newBrowserTab)
+  act(newBrowserTab)
+
+  expect(treePanesWithPrefix('preview-tile:')).toHaveLength(3)
+  expect(mounts.get(aTab)).toBe(1)
+  expect(disconnected).not.toContain(aGuest)
+  expect(guestFor(aTab)?.querySelector('input')?.value).toBe('unsaved in A')
 })

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { reasoningSnippet } from './message-parts'
 
@@ -35,4 +35,29 @@ it('never splits an emoji or astral character at either cut', () => {
   expect(wellFormed(reasoningSnippet(astral, true))).toBe(true)
   expect(wellFormed(reasoningSnippet(astral, false))).toBe(true)
   expect(wellFormed(reasoningSnippet(`x${astral}`, false))).toBe(true)
+})
+
+// A family emoji is one grapheme of several code points; a cut through it at either end must drop
+// the whole cluster, not leave a fragment.
+it('drops a multi-code-point grapheme whole at the cut', () => {
+  const family = '👨‍👩‍👧‍👦'
+  const live = reasoningSnippet(`${family}${'x'.repeat(159)}`, true)
+  const settled = reasoningSnippet(`${'x'.repeat(155)}${family}tail`, false)
+
+  expect(live.includes('\u200d')).toBe(false)
+  expect(settled).toBe(`${'x'.repeat(155)}…`)
+})
+
+// The snippet runs on every streamed token. Segmenting the whole line each time grew the work with
+// the thought; only a window near the cut may be segmented.
+it('segments only a small window of a long line', () => {
+  const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
+  const long = words(0, 20_000)
+
+  reasoningSnippet(long, true)
+  reasoningSnippet(long, false)
+
+  expect(segment).toHaveBeenCalled()
+  expect(Math.max(...segment.mock.calls.map(([input]) => String(input).length))).toBeLessThanOrEqual(200)
+  segment.mockRestore()
 })

@@ -43,6 +43,7 @@ const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label
   ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
+  ['cramped sidebar', SETTING_IDS.appearance.sidebarStyle, 'Sidebar view'],
   ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork']
 ]
 

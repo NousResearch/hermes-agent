@@ -10,15 +10,18 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
+import { Tip } from '@/components/ui/tooltip'
 import type { DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
-import { Check, Cloud, Globe, Loader2, Monitor, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
+import { Check, Cloud, Globe, Loader2, Monitor, MoreHorizontal, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
+import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts } from '@/store/machine-status'
+import { $machineVersions, refreshMachineVersion } from '@/store/machine-versions'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -31,6 +34,8 @@ import {
   STATUS_TONE
 } from './cloud-machines-state'
 import { connectionAddress, connectionAgentCount, type ConnectionStatus, connectionStatus } from './connection-status'
+import { MachineUpdateAction, machineVersionLine } from './machine-version'
+import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
@@ -125,7 +130,79 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   )
 }
 
-/** The Hermes Cloud machine's own lifecycle (Running, Sleeping, …) beside the reachability badge. */
+interface PortalConnectionRowProps extends ConnectionActions {
+  cloudOrigin?: CloudConnectionOrigin
+  isCurrent: boolean
+  kindMeta: ConnectionKindMeta
+  peerHint: null | string
+}
+
+/** The redesign's row (18563:12574): name and its one state tag, then where it lives, how many agents
+ *  it serves and its role (Primary); its one status and every action sit at the row's end. */
+function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...actions }: PortalConnectionRowProps) {
+  const { t } = useI18n()
+  const cloudCopy = useCloudMachinesCopy()
+  const s = t.settings.connections
+  const pages = useSettingsPagesCopy()
+  const roster = useStore($fleetRoster)
+  const gatewayState = useStore($gatewayState)
+  const activeConnectionId = useStore($activeConnectionId)
+  const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
+  const { conn, isPrimary } = actions
+  const Icon = KIND_ICONS[conn.kind]
+  const status = connectionStatus(conn.id, {
+    activeConnectionId,
+    gatewayState,
+    roster,
+    row: machineRowFacts(conn.id, { connections: [conn] }, failures, sockets)
+  })
+  const agents = connectionAgentCount(conn.id, roster)
+  const versionCopy = useMachineVersionCopy()
+  const version = useStore($machineVersions)[conn.id]
+
+  // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.
+  useEffect(() => void refreshFleetRoster(), [])
+  // Each machine's version is its own backend's answer, asked again whenever its row mounts.
+  useEffect(() => void refreshMachineVersion(conn), [conn])
+
+  const description = [
+    cloudOrigin
+      ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
+      : connectionAddress(conn) || kindMeta[conn.kind].desc,
+    machineVersionLine(version, versionCopy),
+    agents === null ? null : pages.gateway.agents(agents),
+    isPrimary ? s.primaryPill : null,
+    peerHint
+  ]
+    .filter((part): part is string => Boolean(part))
+    .map(part => part.replace(/\.$/, ''))
+    .join(' · ')
+
+  return (
+    <ListRow
+      action={
+        // The row's one status sits right-aligned before the row's own menu.
+        <>
+          <MachineUpdateAction row={conn} />
+          <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />
+          <ConnectionManageMenu {...actions} />
+        </>
+      }
+      description={description}
+      title={
+        // The one state tag a row carries: the window it is on. Its role (Primary) reads in the
+        // metadata line, so a name never wears a row of pills.
+        <span className="flex min-w-0 items-center gap-2" data-slot="connection-title">
+          <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{conn.label}</span>
+          {isCurrent && <Pill tone="primary">{versionCopy.thisWindow}</Pill>}
+        </span>
+      }
+    />
+  )
+}
+
 function CloudMachinePill({ origin }: { origin: CloudConnectionOrigin }) {
   const copy = useCloudMachinesCopy()
 
@@ -136,77 +213,55 @@ function CloudMachinePill({ origin }: { origin: CloudConnectionOrigin }) {
   )
 }
 
-interface PortalConnectionRowProps extends ConnectionActions {
-  cloudOrigin?: CloudConnectionOrigin
-  isCurrent: boolean
-  kindMeta: ConnectionKindMeta
-  peerHint: null | string
+/** Reachability as the shared status grammar: online green, pending amber, unreachable the soft red
+ *  that makes a machine Hermes cannot reach stand out. */
+const REACHABILITY_TONE: Record<ConnectionStatus, ConnectionTone> = {
+  offline: 'destructive',
+  online: 'success',
+  pending: 'warn'
 }
 
-/** The redesign's row (18563:12574): name, its live status badge and state pills, then where it lives
- *  and how many agents it serves; every action behind Manage. */
-function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...actions }: PortalConnectionRowProps) {
-  const { t } = useI18n()
+type ConnectionTone = 'destructive' | 'muted' | 'success' | 'warn'
+
+/** The one status a saved row shows (HADESK-627): a dot and its label, right-aligned before the
+ *  row menu. A Hermes Cloud row speaks its machine's lifecycle (Running, Sleeping, …), which is
+ *  what the sidebar and the machine's own page read; every other saved row speaks reachability. */
+function ConnectionStatusIndicator({
+  cloudOrigin,
+  status
+}: {
+  cloudOrigin?: CloudConnectionOrigin
+  status: ConnectionStatus | null
+}) {
+  const copy = useI18n().t.shell.gatewayMenu
   const cloudCopy = useCloudMachinesCopy()
-  const s = t.settings.connections
-  const pages = useSettingsPagesCopy()
-  const roster = useStore($fleetRoster)
-  const gatewayState = useStore($gatewayState)
-  const activeConnectionId = useStore($activeConnectionId)
-  const failures = useStore($cloudDialFailures)
-  const { conn, isPrimary } = actions
-  const Icon = KIND_ICONS[conn.kind]
-  const status = connectionStatus(conn.id, {
-    activeConnectionId,
-    gatewayState,
-    roster,
-    row: machineRowFacts(conn.id, { connections: [conn] }, failures)
-  })
-  const agents = connectionAgentCount(conn.id, roster)
 
-  // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.
-  useEffect(() => void refreshFleetRoster(), [])
+  if (cloudOrigin) {
+    return (
+      <ConnectionStatusReadout
+        label={cloudOrigin.machine.missing ? cloudCopy.missing : machineStatusLabel(cloudOrigin.machine, cloudCopy)}
+        tone={cloudOrigin.machine.missing ? 'warn' : STATUS_TONE[machineStatusKind(cloudOrigin.machine)]}
+      />
+    )
+  }
 
-  const description = [
-    cloudOrigin
-      ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
-      : connectionAddress(conn) || kindMeta[conn.kind].desc,
-    agents === null ? null : pages.gateway.agents(agents),
-    peerHint
-  ]
-    .filter((part): part is string => Boolean(part))
-    .map(part => part.replace(/\.$/, ''))
-    .join(' · ')
+  if (!status) {
+    return null
+  }
 
   return (
-    <ListRow
-      action={<ConnectionManageMenu {...actions} />}
-      description={description}
-      title={
-        // The pills wrap under a long name; the name keeps its icon and truncates.
-        <span className="flex min-w-0 flex-wrap items-center gap-2" data-slot="connection-title">
-          <span className="flex max-w-full min-w-0 items-center gap-2">
-            <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate">{conn.label}</span>
-          </span>
-          {status && <ConnectionStatusBadge status={status} />}
-          {cloudOrigin && <CloudMachinePill origin={cloudOrigin} />}
-          {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
-          {isPrimary && <Pill>{s.primaryPill}</Pill>}
-          {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
-        </span>
-      }
+    <ConnectionStatusReadout
+      label={{ offline: copy.offline, online: copy.connected, pending: copy.connecting }[status]}
+      tone={REACHABILITY_TONE[status]}
     />
   )
 }
 
-/** OFFLINE / CONNECTED (18563:12578): the status label on its fill, the sign-in screens' badge. */
-function ConnectionStatusBadge({ status }: { status: ConnectionStatus }) {
-  const copy = useI18n().t.shell.gatewayMenu
-  const label = { offline: copy.offline, online: copy.connected, pending: copy.connecting }[status]
-
+/** The dot wears the tone; a muted state (a sleeping Cloud machine) is a hollow ring, not a fill. */
+function ConnectionStatusReadout({ label, tone }: { label: string; tone: ConnectionTone }) {
   return (
-    <span className="gateway-status-badge" data-slot="connection-status" data-status={status}>
+    <span className="gateway-connection-status" data-slot="connection-status" data-tone={tone}>
+      <span aria-hidden className="gateway-connection-status-dot" />
       {label}
     </span>
   )
@@ -257,7 +312,7 @@ function ClassicConnectionActions({
   )
 }
 
-/** The redesign's single "Manage" control per saved connection (856:5142); it carries every action
+/** The redesign's one control per saved connection (856:5142): a quiet ··· that carries every action
  *  classic lays out as separate buttons. The app-managed local entry cannot be edited or removed. */
 function ConnectionManageMenu({
   busy,
@@ -276,12 +331,22 @@ function ConnectionManageMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button aria-label={`${pages.gateway.manage}: ${conn.label}`} disabled={busy} size="sm" variant="outline">
-          {busy || testing ? <Loader2 className="animate-spin" /> : null}
-          {pages.gateway.manage}
-        </Button>
-      </DropdownMenuTrigger>
+      {/* Radix marks the trigger `aria-expanded` through the tip's own trigger, so the open state
+          reads on both attributes (the CSS keys on either). */}
+      <Tip label={pages.gateway.manage}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={`${pages.gateway.manage}: ${conn.label}`}
+            className="gateway-connection-menu"
+            disabled={busy}
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+          >
+            {busy || testing ? <Loader2 className="animate-spin" /> : <MoreHorizontal className="size-4" />}
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem
           disabled={testing}

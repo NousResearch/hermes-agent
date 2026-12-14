@@ -554,10 +554,13 @@ def _drift_config_version(f: Finding, should_fix: bool, config_path) -> None:
         check_warn(f"Config version v{current_ver} is newer than this build (v{latest_ver})", "(read as is)")
         f.manual_issues.append(newer_stamp_message(current_ver))
         return
+    from hermes_cli.config_migrations import migration_due
     failing = _failing_boot_migration()
-    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})",
-                f"(the last start's migration stopped: {failing})" if failing else "(new settings available)")
-    if check_bool(current_ver >= latest_ver, f"Config version up to date (v{current_ver})", outdated):
+    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})" if current_ver < latest_ver
+                else f"Config v{current_ver} still holds keys a migration step retires",
+                f"(the last start's migration stopped: {failing})" if failing
+                else "(new settings available)" if current_ver < latest_ver else "(a migration step is due)")
+    if check_bool(not migration_due(current_ver, latest_ver), f"Config version up to date (v{current_ver})", outdated):
         return
     if not should_fix:
         f.issues.append("Run 'hermes doctor --fix' or 'hermes setup' to migrate config")

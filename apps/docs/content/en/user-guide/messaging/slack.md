@@ -330,16 +330,42 @@ with `!approve` / `!deny` — the form that works inside threads.
 
 ### Slash replies are ephemeral
 
-Replies to a native slash command (e.g. `/status`, `/help`) are delivered
-**ephemerally** — "Only visible to you" — so command output never spams the
-channel. The "Running /cmd…" placeholder is replaced with the real reply; long
-replies are chunked into follow-up ephemeral messages. Slack caps the reply
-flow at 5 posts, so extremely long output is closed with an explicit
-truncation notice rather than silently dropped. If the primary ephemeral path
-fails, Hermes retries via a second ephemeral API path — a slash reply is never
-posted publicly to the channel as a fallback. (Commands typed as regular
-messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible
-messages instead.)
+Live text replies to a native slash command (e.g. `/status`, `/help`) are
+delivered **ephemerally** — "Only visible to you" — so command output never
+spams the channel. The "Running /cmd…" placeholder is replaced with the real
+reply; long replies are chunked into follow-up ephemeral messages. Slack allows
+5 posts per command's response URL: a reply that does not fit in the posts left
+is closed with an explicit truncation notice rather than silently dropped, and
+replies after those posts go through `chat.postEphemeral`. If the response URL
+fails, Hermes sends the reply through `chat.postEphemeral` — a slash reply is
+never posted publicly to the channel as a fallback. In a channel this covers
+the replies Hermes delivers while the command runs, such as `/plan`'s
+acknowledgement and its answer, also when the answer is slow or other commands
+overlap, and a command that arrives while the gateway starts up and waits in
+memory until it is ready. Each command that waits in the session queue behind
+other turns uses its own private lane while the gateway runs, for the text its
+turn sends and for its answer, also when the queue runs it before the command's
+own handler resumes. A queued command the queue picks up before its lane data
+is recorded, in the brief moment right after it is queued, answers in the
+channel instead. A `/steer` that
+runs as its own queued turn answers privately to its sender; text steered into
+a turn that is already running is answered in that turn's lane, or in the
+channel when it runs after that turn as a turn of its own. When a gateway
+restart interrupts a channel slash command, also one the session queue is
+running in its private lane, the gateway's restart recovery does not resume it
+or redeliver its reply; run it again. A message that runs right after such a
+command in the same turn is not recovered after an unclean restart either;
+resend it. If the gateway cannot clear an earlier turn's restart record, a
+channel slash command that starts its own turn is not started and you are
+asked to resend it.
+Not covered, and they may post in the channel: a command still waiting in the
+session queue when the gateway restarted, a reply the session queue replays
+after a restart, a command Hermes runs again after the conversation ran out of
+room and could not be compressed, and files, streamed replies and interactive
+prompts the command sends. In a DM, which is already private, only a first
+reply within two minutes replaces the placeholder. (Commands typed as regular
+messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible messages
+instead.)
 
 ### Clarify prompts (one-tap buttons)
 

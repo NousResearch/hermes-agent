@@ -16,6 +16,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import http.client
 from pathlib import Path
 from typing import Optional
 
@@ -565,3 +566,39 @@ async def test_malformed_url_does_not_abort_later_attachments(monkeypatch):
     assert bad == "https://[::1/relay/media/x"  # not a re-host of ours: kept like any public URL
     assert local.is_file()
     local.unlink()
+
+
+@pytest.mark.asyncio
+async def test_inbound_unretrievable_attachment_leaves_a_note_beside_the_text():
+    adapter, _stub, fake = _adapter()
+
+    async def _download(url, *, suggested_name=None):
+        return "/tmp/relay_media_ok.png" if url.endswith("/good") else None
+
+    fake.download = _download  # type: ignore[method-assign]
+    event = _make_event(["https://conn.example/relay/media/good", "https://conn.example/relay/media/dead"])
+    await adapter._localize_inbound_media(event)
+    assert event.media_urls == ["/tmp/relay_media_ok.png"]
+    assert event.text == "look\n[The user sent an attachment (file) that could not be retrieved.]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"\x89P", http.client.IncompleteRead(b"")], ids=["short", "chunked"])
+async def test_download_rejects_a_truncated_body(monkeypatch, body):
+    class _Resp:
+        headers = {"Content-Type": "image/png", "Content-Length": "4"}
+
+        def read(self, *_a):
+            if isinstance(body, Exception):
+                raise body
+            return body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", lambda req, timeout=None: _Resp())
+    c = RelayMediaClient("https://conn.example", "gw1", "sec")
+    assert await c.download("https://conn.example/relay/media/short") is None

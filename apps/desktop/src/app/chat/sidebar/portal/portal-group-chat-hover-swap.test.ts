@@ -9,9 +9,10 @@ const CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'portal-s
   .replace(/\s+/g, ' ')
 
 /** Every style rule (top level or inside an at-rule) as [selector, body]. */
-const RULES: Array<[string, string]> = [
-  ...CSS.matchAll(/(?<=^|[{}])\s*([^{}@]+?)\s*\{([^{}]*)\}/g)
-].map(match => [match[1]!.trim(), match[2]!])
+const RULES: Array<[string, string]> = [...CSS.matchAll(/(?<=^|[{}])\s*([^{}@]+?)\s*\{([^{}]*)\}/g)].map(match => [
+  match[1]!.trim(),
+  match[2]!
+])
 
 /** The rules that style the Desktop group chat row's member count. */
 const META_RULES = RULES.filter(([selector]) => selector.includes("[data-slot='group-chat-meta']"))

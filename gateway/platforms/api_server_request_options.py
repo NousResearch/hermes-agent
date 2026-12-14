@@ -79,7 +79,7 @@ def resolve_agent_runtime(
     adapter: Any, *, session_id: Optional[str], gateway_session_key: Optional[str], requested_model: Optional[str],
     requested_provider: Optional[str], route: Optional[dict[str, Any]], session_model: Optional[str] = None,
     confirmed_runtime_lock: bool = False,
-) -> tuple[Any, ...]:
+) -> tuple:
     """The ``(model, runtime_kwargs, session_override, request_model, request_provider,
     primary_auth_failure, resolved_route)`` an agent for this request runs with; shared by
     ``_create_agent`` and admission checks that must judge the same runtime (e.g. audio input)."""

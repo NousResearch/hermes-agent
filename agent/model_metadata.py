@@ -36,6 +36,8 @@ from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and be
 )
 from session_rules.turns import _IMAGE_PART_TYPES
 
+_AUDIO_PART_TYPES = frozenset({"input_audio", "audio"})
+
 logger = logging.getLogger(__name__)
 
 # Snapshot for callers inspecting this constant; prefix routing queries the registry live.
@@ -2462,6 +2464,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
             shadow[k] = [
                 {"type": part.get("type"), "image": "[stripped]"}
                 if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+                else {"type": part.get("type"), "audio": "[stripped]"}
+                if isinstance(part, dict) and part.get("type") in _AUDIO_PART_TYPES
                 else part
                 for part in v
             ]
@@ -2487,8 +2491,15 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
-    """Token estimate for a message shadow with image payloads stripped."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg))
+    """Token estimate for a message shadow with image payloads stripped; audio parts are priced by
+    their duration (``media_input.audio_part_context_tokens``), never by their base64 text."""
+    text = estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg))
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list) or not any(isinstance(p, dict) and p.get("type") in _AUDIO_PART_TYPES for p in content):
+        return text
+    from agent.media_input import audio_part_context_tokens
+
+    return text + sum(audio_part_context_tokens(p) for p in content if isinstance(p, dict) and p.get("type") in _AUDIO_PART_TYPES)
 
 
 def estimate_request_tokens_rough(

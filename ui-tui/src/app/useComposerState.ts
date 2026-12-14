@@ -22,7 +22,7 @@ import { t } from '../i18n/runtime.js'
 import { isUsableClipboardText, readClipboardText } from '../lib/clipboard.js'
 import { resolveEditor } from '../lib/editor.js'
 import { stageClipboardImage, stageImagePath } from '../lib/imageAttachments.js'
-import { type AttachedMediaResult, mediaBasename, mediaKindOfDrop } from '../lib/mediaAttachments.js'
+import { type AttachedMediaResult, mediaBasename, mediaKindOfDrop, stageMediaPath } from '../lib/mediaAttachments.js'
 import { readOsc52Clipboard } from '../lib/osc52.js'
 import { isRemoteShellSession } from '../lib/terminalSetup.js'
 import { pasteTokenLabel, stripTrailingPasteNewlines } from '../lib/text.js'
@@ -459,7 +459,9 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       }
 
       const label = mediaToken(attached.kind, attached.name || mediaBasename(attached.path))
-      const token: ComposerToken = { kind: 'media', label, media: attached.kind, path: attached.path }
+      const token: ComposerToken = {
+        kind: 'media', label, media: attached.kind, path: attached.path, ...(attached.mime ? { mime: attached.mime } : {})
+      }
 
       setComposerTokens(prev => trimTokens([...prev, token]))
 
@@ -586,7 +588,9 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
             ? await resolveAttachment<AttachedMediaResult & { path?: string }>(
                 destination,
                 draft,
-                gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path: cleanedText, session_id: sid }),
+                gw.isCanonical
+                  ? stageMediaPath(cleanedText, gw, destination)
+                  : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path: cleanedText, session_id: sid }),
                 attached => (attached ? attachMediaToken(draft, attached, value, cursor) : null)
               )
             : await resolveAttachment<ImageAttachResponse & { path?: string; mime?: string }>(
@@ -782,9 +786,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
           ? await resolveAttachment<AttachedMediaResult & { path?: string }>(
               destination,
               draft,
-              gw
-                .request<AttachedMediaResult & { path?: string }>('media.attach', { path, session_id: destination.sid })
-                .catch((e: Error) => {
+              (gw.isCanonical
+                ? stageMediaPath(path, gw, destination)
+                : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path, session_id: destination.sid })
+              ).catch((e: Error) => {
                   if (current()) {
                     sys(`error: ${e.message}`)
                   }

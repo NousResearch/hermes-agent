@@ -497,7 +497,8 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         problem = kbw.worktree_request_problem(
             conn, workspace_kind=fields["workspace_kind"], workspace_path=fields["workspace_path"],
             project_id=fields["project_id"], board=board)
-        # An idempotent retry returns the existing task whatever the board looks like now.
+        # An idempotent retry returns the existing task even if the board's default or project
+        # changed since; like create_task on main, request-field and project-link errors reject it first.
         task_id = (kanban_db.find_task_id_by_idempotency_key(conn, payload.idempotency_key)
                    if payload.idempotency_key else None)
         if task_id is None:

@@ -29,7 +29,7 @@ PLUS = ("[...document.querySelectorAll('button[aria-haspopup=\"menu\"]')]"
 
 
 def _hud_ws(leg) -> str:
-    state = json.loads((leg.out_dir.parent / "state.json").read_text(encoding="utf-8"))
+    state = json.loads((leg.out_dir.parent / "state.json").read_text(encoding="utf-8-sig"))
     port = next(row["cdp_port"] for row in state["legs"] if row["name"] == leg.name)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:

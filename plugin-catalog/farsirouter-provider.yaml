@@ -1,0 +1,31 @@
+name: farsirouter-provider
+title: FarsiRouter
+repo: https://github.com/farsirouter-ai/hermes-farsirouter-provider
+sha: 6e84f388ab3dbd1fad13dec0636377179c3cd324
+description: >-
+  FarsiRouter as a Hermes model provider: one OpenAI-compatible key, billed in Toman, for 26 chat
+  models from Anthropic, OpenAI, Google, DeepSeek, Moonshot (Kimi), Z.ai (GLM), Alibaba (Qwen) and
+  MiniMax, each with its context window, tool support, reasoning and image input declared, and
+  reasoning effort sent as the top-level reasoning_effort clamped to each model's levels. Pick
+  FarsiRouter in `hermes model` or use `--provider farsirouter`.
+  Disclosure — registers one model provider at import and nothing else (no tools, hooks,
+  middleware, commands, background work or file access); chat requests (prompts, tool schemas and
+  results, attached images) and the model list go to https://api.farsirouter.ir/v1 (or
+  FARSIROUTER_BASE_URL) through Hermes's own client with FARSIROUTER_API_KEY, which Hermes reads;
+  usage is billed to your FarsiRouter credit; the plugin itself opens no connections.
+maintainer: FarsiRouter
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/farsirouter-ai/hermes-farsirouter-provider#readme
+version: "1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "The picker list is fixed per release. A new FarsiRouter chat model appears there after a reviewed SHA bump; any other FarsiRouter chat model id works with --model."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FARSIROUTER_API_KEY

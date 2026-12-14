@@ -177,7 +177,7 @@ async def test_a_slow_stored_read_never_holds_an_interrupt(rig, method):
 
 
 # Desktop's post-create burst, in the order it sends it, right before the chat's first prompt.submit.
-DESKTOP_BURST = ("subagent.list", "process.list", "session.control.read", "config.get", "commands.catalog",
+DESKTOP_BURST = ("subagent.list", "process.list", "config.get", "commands.catalog",
                  "model.options", "complete.path", "session.active_list")
 
 
@@ -199,6 +199,27 @@ async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig):
     finally:
         release.set()
     assert await settle(lambda: sum(e.startswith("done:r") for e in log) == len(DESKTOP_BURST)), log
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig):
+    """``session.control.read`` can save the goal it loaded (an expired wait cleared on read), and its
+    reply repaints a client's loop state: run beside a later ``/loop pause`` it would undo the
+    persisted pause or repaint 'active' over it. It stays in arrival order with the writes."""
+    sock, gates, log = rig
+    gates["session.control.read"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("read", "session.control.read"))
+    sock.inbound.put_nowait(rpc("pause", "command.dispatch"))
+    try:
+        assert await settle(lambda: "start:read" in log)
+        assert not await settle(lambda: "start:pause" in log, timeout=0.5), log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:pause" in log), log
+    assert log.index("done:read") < log.index("start:pause")
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
 

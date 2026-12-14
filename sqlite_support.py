@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+import sqlite_telemetry
 from hermes_constants import get_hermes_home
 from storage_errors import is_sqlite_lock_error
 
@@ -65,6 +66,24 @@ _CANNOT_VERIFY_DELETE_MSG = ("could not verify journal mode before applying conf
 def _mode_from_row(row) -> str:
     """Lower-cased mode from a ``PRAGMA journal_mode`` row, ``""`` if no row."""
     return str(row[0]).strip().lower() if row and row[0] is not None else ""
+
+
+def _probe_journal_mode(conn: sqlite3.Connection, *, busy_timeout_ms: int) -> str:
+    """Effective journal mode for a telemetry label, read without waiting on a contended store.
+
+    Only used by ``open_db(wal=False)``, where nothing in the open path has reported the mode yet.
+    The read itself takes a shared lock, so it runs inside a zero-busy-timeout window: on a busy
+    store it answers ``"unknown"`` immediately instead of adding a second busy_timeout's worth of
+    latency to opening the database.
+    """
+    try:
+        conn.execute("PRAGMA busy_timeout=0")
+        return _mode_from_row(conn.execute("PRAGMA journal_mode").fetchone()) or "unknown"
+    except sqlite3.OperationalError:
+        return "unknown"
+    finally:
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
 
 
 def _on_disk_journal_mode(conn: sqlite3.Connection) -> Optional[str]:
@@ -829,23 +848,49 @@ def open_db(
     fallback and the never-live-downgrade invariant; a raw ``PRAGMA journal_mode=WAL`` bypasses all
     three. Only the transient ``database is locked`` from that pragma is retried (``wal_lock_retries``):
     a first opener initializing a shared DB can make it ignore the busy timeout, notably on Windows.
+
+    With ``database.telemetry`` on, the connection is a ``sqlite_telemetry.TelemetryConnection``
+    stamped with this ``db_label`` and its resulting journal mode, and the journal-mode stack's lock
+    wait is recorded. That is instrumentation only: the journal-mode decision above is untouched.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    telemetry_on = sqlite_telemetry.enabled()
+    connect_kwargs: dict[str, Any] = {}
+    if telemetry_on:
+        connect_kwargs["factory"] = sqlite_telemetry.TelemetryConnection
     # Resolved at call time: fd-leak tests patch ``sqlite3.connect`` through the caller's module.
-    conn = sqlite3.connect(path, timeout=busy_timeout_ms / 1000, check_same_thread=check_same_thread)
+    conn = sqlite3.connect(path, timeout=busy_timeout_ms / 1000, check_same_thread=check_same_thread,
+                           **connect_kwargs)
     try:
         conn.row_factory = row_factory
+        if telemetry_on:
+            # Label first, mode later: every statement of the open stack below is attributed to this
+            # store instead of to "unknown", and the mode is knowable only after the pragma stack.
+            sqlite_telemetry.stamp(conn, db_label, "unknown")
         conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        journal_mode = "unknown"
         if wal:
+            started_ns = sqlite_telemetry.now_ns() if telemetry_on else 0
             for attempt in range(wal_lock_retries):
                 try:
-                    apply_wal_with_fallback(conn, db_label=db_label)
+                    journal_mode = apply_wal_with_fallback(conn, db_label=db_label)
                     break
                 except sqlite3.OperationalError as exc:
                     if str(exc).lower() != "database is locked" or attempt + 1 == wal_lock_retries:
                         raise
                     time.sleep(0.01 * (2**attempt))
+            if telemetry_on:
+                # Needs exclusivity to leave WAL: on a slow or contended store this single pragma
+                # can be the longest wait in the whole open. Book it against the mode it produced.
+                sqlite_telemetry.record_lock_wait(
+                    db_label, "journal_mode", (sqlite_telemetry.now_ns() - started_ns) / 1e9,
+                    journal_mode=journal_mode)
+        if telemetry_on:
+            if not wal:
+                journal_mode = _probe_journal_mode(conn, busy_timeout_ms=busy_timeout_ms)
+            # Stamped before ``initialize`` so the caller's schema work carries the right labels.
+            sqlite_telemetry.stamp(conn, db_label, journal_mode)
         if foreign_keys:
             conn.execute("PRAGMA foreign_keys=ON")
         if synchronous_full:

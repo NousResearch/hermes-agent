@@ -160,6 +160,14 @@ database:
   # Optional WAL sizing pragmas (integers). Unset = SQLite defaults.
   # wal_autocheckpoint: 1000     # pages between automatic checkpoints
   # journal_size_limit: 67108864 # cap the WAL/journal size in bytes
+
+  # In-process SQLite lock/latency telemetry, off by default. Turning it
+  # on also serves Prometheus text at GET /metrics on the API server port
+  # (Bearer API_SERVER_KEY): per-store lock waits, COMMIT/ROLLBACK cost,
+  # statement latency and busy-timeout expiries, labelled by db_label and
+  # journal mode. `HERMES_SQLITE_TELEMETRY=1` enables it for one process
+  # without touching config. See Monitoring for the series names.
+  # telemetry: true
 ```
 
 Hermes also warns (once per process per database) when an existing

@@ -469,6 +469,15 @@ The public `/health` route remains a cheap liveness probe and does not run
 readiness checks. A degraded readiness result still uses HTTP 200; inspect the
 top-level `status` and `readiness.checks` fields.
 
+### GET /metrics
+
+Prometheus text exposition of the in-process SQLite telemetry, served only when
+`database.telemetry: true` (Bearer `API_SERVER_KEY`, like `/health/detailed`).
+It reports lock waits, `COMMIT`/`ROLLBACK` cost, statement latency and
+busy-timeout expiries per `db_label` and journal mode; see
+[Gateway Monitoring](../../developer-guide/gateway-monitoring.md) for the series
+names and what each one answers.
+
 ## Runs API (streaming-friendly alternative)
 
 In addition to `/v1/chat/completions` and `/v1/responses`, the server exposes a **runs** API for long-form sessions where the client wants to subscribe to progress events instead of managing streaming themselves.

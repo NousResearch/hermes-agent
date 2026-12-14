@@ -109,6 +109,44 @@ Works identically under systemd/launchd/s6 supervision, containers, tmux, or
 a plain `hermes gateway run`: the exporter lives in the gateway process, so
 no sidecar, agent, or collector is required on the host.
 
+## SQLite lock and latency telemetry (a scrape, not OTLP)
+
+The OTLP plane answers "is the gateway alive and busy". It cannot answer "this
+agent turn spent four seconds waiting for a SQLite lock", because that cost is
+inside the process and attributed to one store. `database.telemetry: true`
+turns on that second, narrower plane:
+
+```yaml
+# config.yaml
+database:
+  telemetry: true
+```
+
+`HERMES_SQLITE_TELEMETRY=1` does the same for one process without editing
+config. With it on, every connection `open_db` hands out is a
+`sqlite_telemetry.TelemetryConnection` stamped with its `db_label` and the
+journal mode that stack produced, and the API server additionally serves
+**GET /metrics** (Prometheus text, Bearer `API_SERVER_KEY`). Off by default:
+the instrumentation is skipped entirely and the route is not registered.
+
+| Series | Type | Labels | Answers |
+| --- | --- | --- | --- |
+| `sqlite_lock_wait_seconds` | histogram | `db_label`, `journal_mode`, `op` | Time inside the statement that takes a lock: `begin_immediate` (write lock, including the failed attempt when the busy handler gives up), `journal_mode` (leaving WAL needs exclusivity), and `execute` for a plain statement that timed out waiting for its lock — the only place a blocked read is visible |
+| `sqlite_commit_seconds` | histogram | `db_label`, `journal_mode`, `op` (`commit`/`rollback`) | The journal + fsync cost of that store, rather than of a probe store on the same mount |
+| `sqlite_stmt_seconds` | histogram | `db_label`, `journal_mode`, `op` (`execute`) | `Connection.execute` latency. Never labelled by SQL text: bounded cardinality beats per-query detail |
+| `sqlite_busy_timeout_total` | counter | `db_label`, `journal_mode`, `op` | One increment per `database is locked`/`busy` after `busy_timeout` expired. `op=journal_mode` at `busy_timeout=0` is the immediate "not exclusively owned" refusal, not a timeout |
+
+A `journal_mode` other than `wal`/`delete`, or `db_label="unknown"`, means the
+statement ran before `open_db` stamped the connection (or on a connection built
+outside that funnel); it is a bug in coverage, not a mode.
+
+Cost: the record path takes no lock — one `perf_counter_ns()` and a dict update
+into the calling thread's own accumulator, merged under a single lock only when
+`/metrics` is scraped. `hermes client`-side poking is not required: scrape
+`:8642/metrics` from your existing collector and put
+`histogram_quantile(0.95, rate(sqlite_lock_wait_seconds_bucket[5m]))` on the
+dashboard next to the mount-level numbers.
+
 ## Collecting into DataDog
 
 Run a customer-owned OpenTelemetry Collector and forward:

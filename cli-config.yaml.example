@@ -31,6 +31,12 @@ database:
   # floor, not a pin: values below FULL are refused because Darwin's fsync()
   # does not guarantee write ordering, while EXTRA is honored normally.
   # synchronous: FULL
+  #
+  # In-process SQLite lock/latency telemetry (off by default). Also serves
+  # Prometheus text at GET /metrics on the API server port. Series:
+  # sqlite_lock_wait_seconds, sqlite_commit_seconds, sqlite_stmt_seconds,
+  # sqlite_busy_timeout_total. HERMES_SQLITE_TELEMETRY=1 enables it per process.
+  # telemetry: false
 
 # =============================================================================
 # Runtime Limits

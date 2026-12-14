@@ -36,6 +36,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # WAL sizing pragmas (ints). None = SQLite defaults (autocheckpoint 1000 pages, no limit).
         "wal_autocheckpoint": None,
         "journal_size_limit": None,
+        # In-process SQLite lock-wait / commit / busy telemetry, served at GET /metrics on the
+        # gateway API port (see sqlite_telemetry). False = no instrumentation and no endpoint.
+        "telemetry": False,
     },
     # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
     "runtime": {"nofile_soft_limit": 4096, "malloc_arena_max": 4},

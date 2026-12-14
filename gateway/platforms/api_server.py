@@ -1,8 +1,9 @@
 """OpenAI-compatible API server platform adapter (aiohttp).
 
 Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and
-/health* (full table: ``APIServerAdapter._http_route_table``); any OpenAI-compatible frontend connects at
-http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles`` secondary profiles live at ``/p/<profile>/...``.
+/health* (full table: ``APIServerAdapter._http_route_table``), plus /metrics when ``database.telemetry`` is on; any
+OpenAI-compatible frontend connects at http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles``
+secondary profiles live at ``/p/<profile>/...``.
 """
 
 from __future__ import annotations
@@ -1581,6 +1582,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
+        # SQLite lock/latency telemetry (``database.telemetry``): registered only when the gate is on,
+        # so the route — like the instrumentation behind it — costs nothing on a default install.
+        from sqlite_telemetry import enabled as _sqlite_telemetry_enabled
+
+        if _sqlite_telemetry_enabled():
+            routes.append(("GET", "/metrics", self._handle_metrics))
         if _CRON_AVAILABLE:
             # Chronos fire webhook (NAS -> agent): authenticated by a NAS-minted JWT.
             routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
@@ -2264,6 +2271,20 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     async def _handle_health(self, request: web.Request) -> web.Response:
         """GET /health — simple health check."""
         return web.json_response({"status": "ok", "platform": "hermes-agent", "version": _hermes_version()})
+
+    @_require_auth
+    async def _handle_metrics(self, request: web.Request) -> web.Response:
+        """GET /metrics — Prometheus text exposition of in-process SQLite telemetry (Bearer auth).
+
+        Registered only when ``database.telemetry`` is on; the series are described in
+        ``sqlite_telemetry`` (lock wait, commit/rollback, statement latency, busy-timeout expiries).
+        Rendered off the event loop: a scrape merges the per-thread accumulators under one lock.
+        """
+        from sqlite_telemetry import render_prometheus
+
+        body = await asyncio.to_thread(render_prometheus)
+        return web.Response(text=body, content_type="text/plain", charset="utf-8",
+                            headers={"Cache-Control": "no-store"})
 
     @_require_auth
     async def _handle_health_detailed(self, request: web.Request) -> web.Response:

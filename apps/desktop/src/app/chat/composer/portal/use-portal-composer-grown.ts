@@ -191,7 +191,9 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       const style = getComputedStyle(editor)
       const width = trackWidth(editor, style)
 
-      if (width > 0 && width !== singleRowWidthRef.current) {
+      // While dictating the body is a full-width column: that width is not the 1-row track's, and
+      // latching it would let a transcript that only fits the wide field collapse the grown row.
+      if (width > 0 && width !== singleRowWidthRef.current && !editor.closest('[data-dictating]')) {
         singleRowWidthRef.current = width
         tooWidePrefixRef.current = null
       }

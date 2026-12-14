@@ -145,19 +145,30 @@ describe('usePortalComposerGrown', () => {
     expect(result.current).toBe(false)
   })
 
-  it('still collapses a short draft whose only <br> is the empty-editor placeholder', () => {
-    const editor = makeEditor('x'.repeat(40), LINE * 2)
+  it('a width measured while dictating (the field spans the whole card) never becomes the 1-row width', () => {
+    const card = window.document.createElement('div')
+    const editor = makeEditor('', LINE)
+
+    card.appendChild(editor)
+    window.document.body.appendChild(card)
+
     const { result } = mount(editor)
 
+    // Dictation: the body is a full-width column, and the transcript lands while it still is.
+    act(() => {
+      card.dataset.dictating = ''
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 600 })
+      typeInto(editor, 'y'.repeat(40), LINE * 2)
+    })
     expect(result.current).toBe(true)
 
+    // Dictation over, back in the narrow track: 400px of text still does not fit 200px.
     act(() => {
-      editor.innerHTML = '<br>'
-      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: LINE })
+      delete card.dataset.dictating
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
       editor.dispatchEvent(new Event('input'))
     })
-
-    expect(result.current).toBe(false)
+    expect(result.current).toBe(true)
   })
 
   it('grows for attachments and returns to measurement after they are removed', () => {

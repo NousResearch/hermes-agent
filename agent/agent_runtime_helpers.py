@@ -600,8 +600,7 @@ def recover_with_credential_pool(
             **({"credential_id": credential_id} if credential_id else {}),
             **({"bench": True} if bench else {}),
         }
-        # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
-        # need opposite cooldowns.
+        # Classified semantics, not just the status: billing and edge-throttle 403s need opposite cooldowns.
         if effective_reason is not None:
             from agent.credential_pool_model_cooldowns import pool_failure_reason
             kwargs["failure_reason"] = pool_failure_reason(effective_reason, error_context, billing_unverified)
@@ -612,15 +611,13 @@ def recover_with_credential_pool(
         if next_entry is None:
             return False
         if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None)):
-            # Mixed same-provider pool (#68237): the entry serves another endpoint and _swap_credential
-            # would rebind this session to it. Treat as no recovery, like a rotation that yields nothing.
+            # Mixed same-provider pool (#68237): swapping to an entry for another endpoint rebinds the session; no recovery.
             _ra().logger.info(
                 "Credential %s (%s) — pool entry %s serves another endpoint; not swapping",
                 rotate_status, label, getattr(next_entry, "id", "?"),
             )
             return False
-        from agent.route_acceptance import rotation_refused
-        if rotation_refused(agent, next_entry):
+        if __import__("agent.route_acceptance", fromlist=["_"]).rotation_refused(agent, next_entry):
             return False  # a payer not accepted under auth.require_paid_route_acceptance: no swap, no call
         _ra().logger.info(
             "Credential %s (%s) — rotated to pool entry %s",

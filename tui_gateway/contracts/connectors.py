@@ -387,6 +387,11 @@ class ConnectorCheckStatus(WireEnum):
     unconfirmed = "unconfirmed"
     # The read returned no item.
     empty = "empty"
+    # The read returned an item, but not the one asked for.
+    wrong_item = "wrong_item"
+    # An unnamed account while another account of the app is signed in: nothing was read, because the
+    # gateway could not say which one answered.
+    ambiguous_account = "ambiguous_account"
 
 
 class ConnectorCheckRecord(Result):

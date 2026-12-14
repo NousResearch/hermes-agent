@@ -2,8 +2,9 @@
 (``connectors.check`` / ``connectors.checks`` / ``connectors.draft``).
 
 - nothing is read without consent, and only a tool that reads ONE item by id can run a check
-- a check is a success only when an item came back as the named account; the response never reaches
-  the reply, the stored record or the log
+- a check is a success only when the requested item came back (by the tool's id field, with content)
+  as the chosen account; the response never reaches the reply, the stored record or the log
+- an unnamed account is read only as the app's one signed-in account, and any named answer is refused
 - proof belongs to the account's connection id: a replacement account with the same alias, or another
   unnamed account, never inherits it; concurrent checks never drop each other's rows
 - a draft reads the same item as the same account, calls no write tool and is never stored; a failed
@@ -59,12 +60,17 @@ def _account(connection_id, alias, status="active"):
             "label": alias or "Gmail", "active": True, "createdAt": "", "updatedAt": ""}
 
 
+def _message(message_id="m1", **extra):
+    """The vendor envelope a single-message fetch answers with."""
+    return {"successful": True, "data": {"messageId": message_id, "threadId": "t1", "messageText": SECRET, **extra}}
+
+
 @pytest.fixture
 def gmail(monkeypatch):
     """A signed-in profile with two gmail accounts, work (c-work) and home (c-home)."""
     state = SimpleNamespace(
         dispatched=[],
-        reply={"response": {"messages": [{"id": "m1", "snippet": SECRET}]}, "account": "work"},
+        reply={"response": _message(), "account": "work"},
         accounts=[_account("c-work", "work"), _account("c-home", "home")],
         drafted=[],
     )
@@ -79,7 +85,8 @@ def gmail(monkeypatch):
 
     def handle(name, args, **_ids):
         state.dispatched.append((name, args))
-        return json.dumps(state.reply)
+        reply = state.reply(args) if callable(state.reply) else state.reply
+        return json.dumps(reply)
 
     def call_llm(**kwargs):
         state.drafted.append(kwargs["messages"][-1]["content"])
@@ -114,9 +121,9 @@ def test_check_proves_one_item_as_one_account_and_keeps_only_its_status(gmail, c
 
     gmail.reply = {"response": {"messages": []}, "account": "work"}
     assert _check()["result"]["status"] == "empty"
-    gmail.reply = {"response": {"id": "m1", "snippet": SECRET}}
+    gmail.reply = {"response": _message()}
     assert _check()["result"]["status"] == "unconfirmed"
-    gmail.reply = {"response": {"id": "m1", "snippet": SECRET}, "account": "home"}
+    gmail.reply = {"response": _message(), "account": "home"}
     wrong = _check()["result"]
     assert wrong["status"] == "wrong_account" and wrong["answered_by"] == "home"
     # None of those moved the last success.
@@ -135,24 +142,26 @@ def test_proof_belongs_to_the_connection_not_the_alias(gmail):
     assert _check()["result"]["status"] == "not_signed_in"
     records = {r["connection_id"]: r for r in _rpc("connectors.checks", slug="gmail")["result"]["records"]}
     assert "c-new" not in records and records["c-work"]["last_status"] == "not_signed_in"
-    # Two unnamed accounts never share a record either.
+    # Two unnamed accounts: nothing says which one would answer, so neither is read (and no row is shared).
+    gmail.dispatched.clear()
     gmail.accounts = [_account("c-a", None), _account("c-b", None)]
-    gmail.reply = {"response": {"id": "m1"}}
-    assert _check(connection_id="c-a")["result"]["status"] == "ok"
+    gmail.reply = {"response": _message()}
+    assert _check(connection_id="c-a")["result"]["status"] == "ambiguous_account"
+    assert gmail.dispatched == []
     records = {r["connection_id"]: r for r in _rpc("connectors.checks", slug="gmail")["result"]["records"]}
-    assert records["c-a"]["last_success_at"] is not None and "c-b" not in records
+    assert records["c-a"]["last_success_at"] is None and "c-b" not in records
 
 
 def test_concurrent_checks_keep_every_account_row(gmail):
-    gmail.reply = {"response": {"id": "m1"}}
-    gmail.accounts = [_account(f"c-{n}", None) for n in range(8)]
+    gmail.reply = lambda args: {"response": _message(), "account": args["connector_alias"]}
+    gmail.accounts = [_account(f"c-{n}", f"a{n}") for n in range(8)]
     threads = [threading.Thread(target=_check, kwargs={"connection_id": f"c-{n}"}) for n in range(8)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
     records = _rpc("connectors.checks", slug="gmail")["result"]["records"]
-    assert sorted(r["connection_id"] for r in records) == [f"c-{n}" for n in range(8)]
+    assert sorted((r["connection_id"], r["last_status"]) for r in records) == [(f"c-{n}", "ok") for n in range(8)]
 
 
 def test_draft_reads_as_the_picked_account_sends_nothing_and_never_switches(gmail):
@@ -161,7 +170,7 @@ def test_draft_reads_as_the_picked_account_sends_nothing_and_never_switches(gmai
     assert drafted["check"]["status"] == "wrong_account" and drafted["draft"] is None
     assert gmail.drafted == [] and [args["connector_alias"] for _, args in gmail.dispatched] == ["home"]
 
-    gmail.reply["account"] = "home"
+    gmail.reply = {"response": _message(), "account": "home"}
     drafted = _check("connectors.draft", connection_id="c-home")["result"]
     assert drafted["check"]["status"] == "ok" and drafted["check"]["account"] == "home"
     assert drafted["draft"] == "Thanks, see you Friday." and SECRET in gmail.drafted[0]
@@ -176,3 +185,81 @@ def test_an_app_with_no_single_item_tool_is_refused_before_any_call(gmail):
                    item="x", consent=True)["result"]
     assert refused["status"] == "refused" and refused["record"]["last_success_at"] is None
     assert gmail.dispatched == []
+
+
+@pytest.mark.parametrize("response", [
+    {"successful": True, "data": {}},                                # an empty envelope
+    {"successful": True, "data": {"messageId": "m1"}},               # the id alone, no content
+    {"successful": False, "data": {"messageId": "m1", "messageText": SECRET}, "error": "not found"},
+    {"successful": True, "data": {"message": "Message not found", "messageId": None}},
+    {"messages": [{"messageId": "m1", "messageText": SECRET}]},      # a list, not the one item
+])
+def test_metadata_or_a_list_is_not_the_item(gmail, response):
+    gmail.reply = {"response": response, "account": "work"}
+    assert _check()["result"]["status"] == "empty"
+    drafted = _check("connectors.draft")["result"]
+    assert drafted["check"]["status"] == "empty" and drafted["draft"] is None and gmail.drafted == []
+
+
+def test_another_item_is_not_the_item(gmail):
+    assert _check()["result"]["status"] == "ok"
+    for response in ({"id": "other", "messageText": SECRET}, _message("other"),
+                     {"successful": True, "data": json.dumps({"messageId": "other", "messageText": SECRET})}):
+        gmail.reply = {"response": response, "account": "work"}
+        wrong = _check()["result"]
+        assert wrong["status"] == "wrong_item" and SECRET not in json.dumps(wrong)
+    drafted = _check("connectors.draft")["result"]
+    assert drafted["check"]["status"] == "wrong_item" and drafted["draft"] is None and gmail.drafted == []
+    # The success before stays the last one; a wrapped, JSON-text answer for the right id is the item.
+    gmail.reply = {"response": {"successful": True, "data": json.dumps({"message": {"messageId": "m1", "messageText": "x"}})},
+                   "account": "work"}
+    assert _check()["result"]["status"] == "ok"
+
+
+def test_an_unnamed_account_is_read_only_as_the_apps_one_account(gmail):
+    # The app's only signed-in account may be unnamed: no selector is sent and an unnamed answer is it.
+    gmail.accounts = [_account("c-only", None), _account("c-gone", "work", status="expired")]
+    gmail.reply = {"response": _message()}
+    assert _check(connection_id="c-only")["result"]["status"] == "ok"
+    assert gmail.dispatched == [("connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": "m1"})]
+    # An answer under any name is another account's: refused, and no draft is written from it.
+    gmail.reply = {"response": _message(), "account": "work"}
+    drafted = _check("connectors.draft", connection_id="c-only")["result"]
+    assert drafted["check"]["status"] == "wrong_account" and drafted["check"]["answered_by"] == "work"
+    assert drafted["draft"] is None and gmail.drafted == []
+    # Beside a named account, the unnamed one is refused before anything is sent.
+    gmail.dispatched.clear()
+    gmail.accounts = [_account("c-only", None), _account("c-work", "work")]
+    assert _check(connection_id="c-only")["result"]["status"] == "ambiguous_account"
+    assert _check("connectors.draft", connection_id="c-only")["result"]["draft"] is None
+    assert gmail.dispatched == [] and gmail.drafted == []
+
+
+def test_an_account_signing_in_during_an_unnamed_read_voids_it(gmail):
+    gmail.accounts = [_account("c-only", None)]
+
+    def answer(args):
+        gmail.accounts = [_account("c-only", None), _account("c-new", None)]
+        return {"response": _message()}
+
+    gmail.reply = answer
+    drafted = _check("connectors.draft", connection_id="c-only")["result"]
+    assert drafted["check"]["status"] == "ambiguous_account" and drafted["draft"] is None and gmail.drafted == []
+
+
+@pytest.mark.parametrize(("app", "tool", "item", "answer", "status"), [
+    ("linear", "LINEAR_GET_LINEAR_ISSUE", "ENG-12", {"issue": {"id": "uuid-1", "identifier": "eng-12", "title": "t"}}, "ok"),
+    ("linear", "LINEAR_GET_LINEAR_ISSUE", "ENG-12", {"issue": None, "message": "Issue not found"}, "empty"),
+    ("linear", "LINEAR_GET_LINEAR_ISSUE", "ENG-12", {"issue": {"id": "uuid-2", "identifier": "ENG-13", "title": "t"}}, "wrong_item"),
+    ("notion", "NOTION_RETRIEVE_PAGE", "59833787-2cf9-4fdf-8782-e53db20768a5",
+     {"object": "page", "id": "598337872cf94fdf8782e53db20768a5", "properties": {"title": "t"}}, "ok"),
+    ("notion", "NOTION_RETRIEVE_PAGE", "59833787-2cf9-4fdf-8782-e53db20768a5",
+     {"object": "page", "id": "00000000000000000000000000000000", "properties": {"title": "t"}}, "wrong_item"),
+])
+def test_each_tool_finds_its_item_by_its_own_id_field(gmail, monkeypatch, app, tool, item, answer, status):
+    gmail.accounts = [{**_account("c-x", "work"), "connector": app}]
+    gmail.reply = {"response": {"successful": True, "data": answer}, "account": "work"}
+    monkeypatch.setattr(reads.tools_cache, "read_tools",
+                        lambda slug, client: SimpleNamespace(tools=[SimpleNamespace(slug=tool, facet="read")]))
+    assert _rpc("connectors.check", slug=app, tool=tool, connection_id="c-x", item=item,
+                consent=True)["result"]["status"] == status

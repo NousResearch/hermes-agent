@@ -1478,7 +1478,7 @@ export interface ConnectorCheckRecord {
   last_success_at?: number | null
   expires_at?: number | null
 }
-export type ConnectorCheckStatus = 'ok' | 'not_signed_in' | 'refused' | 'failed' | 'wrong_account' | 'unconfirmed' | 'empty'
+export type ConnectorCheckStatus = 'ok' | 'not_signed_in' | 'refused' | 'failed' | 'wrong_account' | 'unconfirmed' | 'empty' | 'wrong_item' | 'ambiguous_account'
 export interface ConnectorCheckParams {
   profile?: string | null
   slug: string

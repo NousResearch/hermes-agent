@@ -16179,7 +16179,9 @@
           "failed",
           "wrong_account",
           "unconfirmed",
-          "empty"
+          "empty",
+          "wrong_item",
+          "ambiguous_account"
         ],
         "title": "ConnectorCheckStatus",
         "type": "string"

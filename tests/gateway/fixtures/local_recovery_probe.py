@@ -53,9 +53,18 @@ CHILD_ENV_KEYS = ('PATH', 'LANG', 'TZ', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', '
 
 
 def child_env():
-    return hermes_child_env(CHILD_ENV_KEYS)
-
-
+    env = hermes_child_env(CHILD_ENV_KEYS)
+    # Child daemons are outside pytest's network fence; fail remote HTTP locally.
+    env.update(HTTP_PROXY='http://127.0.0.1:1', HTTPS_PROXY='http://127.0.0.1:1',
+               NO_PROXY='127.0.0.1,localhost', HERMES_DISABLE_LAZY_INSTALLS='1',
+               UV_OFFLINE='1', PYTHONDONTWRITEBYTECODE='1')
+    # Keep scratch/cache in the test runner's private roots.
+    # HOME and HERMES_HOME are supplied by each daemon's concrete owner below.
+    for key in ('TMPDIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
+                'XDG_STATE_HOME'):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
 
 
 async def rpc(ws, method, **params):
@@ -67,8 +76,8 @@ async def rpc(ws, method, **params):
                 return reply
 
 
-def websocket(home, desc, **kw):
-    grant = control(home, 'session-ticket', {'profile_id': str(home), 'instance_id': desc['instance_id'], 'purpose': 'interactive'})
+def websocket(home, desc, *, control_home=None, **kw):
+    grant = control(control_home or home, 'session-ticket', {'profile_id': str(home), 'instance_id': desc['instance_id'], 'purpose': 'interactive'})
     # Callers read only their RPC replies while the session streams events to the same socket.
     # Past websockets' default max_queue (16 frames) the client stops reading, never sees the
     # server's close frame, and close() sits out its 10 s close_timeout.

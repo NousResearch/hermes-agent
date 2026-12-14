@@ -199,6 +199,8 @@ async def _admit_once(authority, event, webhook, hooks, live, committed):
         if consumed:
             await _release_preparation(authority, committed[0])
             return None
+    if getattr(event.source, '_webhook_target_pin', None) is not None:
+        admitted.source._webhook_target_pin = event.source._webhook_target_pin
     return await _admit_native(authority, admitted)
 
 
@@ -283,8 +285,14 @@ def _same_delivery(row, payload, event):
     or an earlier build's row lacks are dropped from it)."""
     from gateway.session_ingress_media import ingress_fingerprint
     retained = row['payload']['native_text_v1']
+    # A duplicate is the SAME admission and its original pin, not an opportunity to
+    # recapture today's incarnation (including first-store creation while queued).
+    if 'webhook_target' in retained:
+        payload['native_text_v1']['webhook_target'] = retained['webhook_target']
+    else:
+        payload['native_text_v1'].pop('webhook_target', None)
     if _IDENTITY_MARK not in retained:
-        payload['native_text_v1'].pop(_IDENTITY_MARK)
+        payload['native_text_v1'].pop(_IDENTITY_MARK, None)
     if 'ingress_sha256' in retained:
         # Committed rewritten: the provider resends the delivery as received.
         return retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
@@ -388,4 +396,11 @@ async def recover_webhook_finalizations(authority):
                 authority, authority._receipt(row)) else 'unchanged'
         except (KeyError, AuthorityRefusal):
             results[sid] = 'unavailable'
+    await recover_bot_chat_finals(authority)
     return results
+
+
+async def recover_bot_chat_finals(authority):
+    """Boot/hot-serve and active housekeeping use the same bounded reconciliation."""
+    from gateway.webhooks.reconcile import reconcile_finals
+    await reconcile_finals(authority)

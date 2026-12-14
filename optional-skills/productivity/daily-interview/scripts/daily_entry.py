@@ -10,7 +10,10 @@ not in the model's judgement:
   sha256; ``append`` writes only a block whose hash matches that preview.
 * ``append`` never rewrites the note: it opens it for appending, creates it
   when missing, skips an entry id already present, and reads the file back to
-  prove the earlier bytes are unchanged.
+  prove the earlier bytes are unchanged. A lock on the note spans the read,
+  the id check and the write, so overlapping runs append an entry once.
+* A daily note that is a symlink, or an entry file inside a protected folder,
+  is refused before it is opened.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
 Stdlib only; runs on Linux, macOS and Windows.
@@ -21,6 +24,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +54,8 @@ def _note_path(note_dir: str, date: str, protected: list[Path]) -> Path:
         raise Refused(f"date must be YYYY-MM-DD, got {date!r}") from exc
     folder = _resolve(note_dir)
     note = folder / f"{date}.md"
+    if note.is_symlink():
+        raise Refused(f"daily note {note} is a symlink; point --note-dir at the real folder")
     root = _protected_by(note, protected)
     if root is not None:
         raise Refused(f"daily note {note} is inside protected folder {root}")
@@ -75,15 +81,20 @@ def gather(note_dir: str, date: str, sources: list[str], protected: list[Path]) 
         elif not path.is_file():
             entry["refused"] = "not a file"
         else:
-            data = path.read_bytes()
+            with path.open("rb") as handle:
+                data = handle.read(MAX_SOURCE_BYTES + 1)
             entry["truncated"] = len(data) > MAX_SOURCE_BYTES
             entry["text"] = data[:MAX_SOURCE_BYTES].decode("utf-8-sig", errors="replace")
         result["sources"].append(entry)
     return result
 
 
-def _load_entry(path: str) -> dict:
-    entry = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+def _load_entry(path: str, protected: list[Path]) -> dict:
+    resolved = _resolve(path)
+    root = _protected_by(resolved, protected)
+    if root is not None:
+        raise Refused(f"entry file {resolved} is inside protected folder {root}")
+    entry = json.loads(resolved.read_text(encoding="utf-8-sig"))
     if not str(entry.get("id", "")).strip():
         raise Refused("entry needs a non-empty id (one per interview)")
     answers = entry.get("answers")
@@ -102,12 +113,15 @@ def render(entry: dict) -> str:
     for item in entry["answers"]:
         lines.append(f"**{item['question'].strip()}**")
         answer = item.get("answer")
-        lines.append(answer.strip() if isinstance(answer, str) and answer.strip() else "_(skipped)_")
+        lines.append(answer if isinstance(answer, str) and answer.strip() else "_(skipped)_")
         lines.append("")
-    agent = [text.strip() for text in entry.get("agent", []) if str(text).strip()]
+    agent = [str(text).strip() for text in entry.get("agent", []) if str(text).strip()]
     if agent:
         lines.append("> [!note] Added by Hermes")
-        lines += [f"> - {text}" for text in agent]
+        for text in agent:
+            first, *rest = text.splitlines()
+            lines.append(f"> - {first}")
+            lines += [f">   {line}" if line.strip() else ">" for line in rest]
         lines.append("")
     lines.append(f"<!-- {MARK}:{entry_id} end -->")
     return "\n".join(lines) + "\n"
@@ -123,27 +137,59 @@ def preview(note_dir: str, date: str, entry: dict, protected: list[Path]) -> dic
     return {"note": str(note), "creates_note": not note.is_file(), "sha256": _digest(block), "block": block}
 
 
+def _read_all(fd: int) -> bytes:
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks = []
+    while chunk := os.read(fd, 1 << 16):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _lock(fd: int) -> None:
+    """Block until this process holds the note's cross-process lock."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:  # LK_LOCK gives up after ~10 s; keep waiting
+                continue
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+
 def append(note_dir: str, date: str, entry: dict, protected: list[Path], confirm: str) -> dict:
     note = _note_path(note_dir, date, protected)
     block = render(entry)
     if confirm != _digest(block):
         raise Refused("entry differs from the previewed block; preview again and confirm the new sha256")
-    before = note.read_bytes() if note.is_file() else None
     marker = f"<!-- {MARK}:{str(entry['id']).strip()} start -->".encode()
-    if before is not None and marker in before:
-        return {"note": str(note), "status": "already-appended"}
-    if before is None:
-        payload = f"# {date}\n\n{block}".encode()
-    else:
-        sep = b"" if before.endswith(b"\n\n") or not before else (b"\n" if before.endswith(b"\n") else b"\n\n")
-        payload = sep + block.encode()
     note.parent.mkdir(parents=True, exist_ok=True)
-    with open(note, "ab") as handle:  # append-only: earlier bytes are never rewritten
-        handle.write(payload)
-    after = note.read_bytes()
-    if not after.startswith(before or b"") or not after.endswith(block.encode()):
+    # O_NOFOLLOW closes the gap between the symlink check and the open; the lock
+    # spans read, id check and write. O_APPEND: earlier bytes are never rewritten.
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(note, flags, 0o644)
+    try:
+        _lock(fd)  # released when fd closes
+        before = _read_all(fd)
+        if marker in before:
+            return {"note": str(note), "status": "already-appended"}
+        if not before:
+            payload = f"# {date}\n\n{block}".encode()
+        else:
+            sep = b"" if before.endswith(b"\n\n") else (b"\n" if before.endswith(b"\n") else b"\n\n")
+            payload = sep + block.encode()
+        os.write(fd, payload)
+        after = _read_all(fd)
+    finally:
+        os.close(fd)
+    if not after.startswith(before) or not after.endswith(block.encode()):
         raise RuntimeError(f"read-back of {note} does not match the append")
-    return {"note": str(note), "status": "created" if before is None else "appended"}
+    return {"note": str(note), "status": "created" if not before else "appended"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,9 +212,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "gather":
             out = gather(args.note_dir, args.date, args.source, protected)
         elif args.command == "preview":
-            out = preview(args.note_dir, args.date, _load_entry(args.entry), protected)
+            out = preview(args.note_dir, args.date, _load_entry(args.entry, protected), protected)
         else:
-            out = append(args.note_dir, args.date, _load_entry(args.entry), protected, args.confirm)
+            out = append(args.note_dir, args.date, _load_entry(args.entry, protected), protected, args.confirm)
     except (Refused, json.JSONDecodeError, KeyError, OSError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2 if not isinstance(exc, OSError) else 1

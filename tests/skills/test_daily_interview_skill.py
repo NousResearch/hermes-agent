@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = (Path(__file__).resolve().parents[2]
           / "optional-skills/productivity/daily-interview/scripts/daily_entry.py")
 
@@ -61,6 +63,52 @@ def test_interview_reads_only_chosen_files_and_appends_once(tmp_path):
     assert _preview_and_append(vault, private, second)[1]["status"] == "appended"
     final = note.read_bytes()
     assert final.startswith(user_text) and final.count(b"morning-1 start") == 1
+
+
+def test_render_keeps_answers_verbatim_and_every_agent_line_in_the_callout(tmp_path):
+    entry = tmp_path / "e.json"
+    entry.write_text(json.dumps({"id": "m", "answers": [{"question": "Code?", "answer": "    indented()  "}],
+                                 "agent": ["First line\n\nThird line"]}), encoding="utf-8")
+    rc, shown = _run("preview", "--note-dir", tmp_path / "daily", "--date", "2026-12-14", "--entry", entry)
+    assert rc == 0 and "\n    indented()  \n" in shown["block"]
+    callout = shown["block"].split("> [!note] Added by Hermes\n", 1)[1].split("\n\n", 1)[0]
+    assert callout.splitlines() == ["> - First line", ">", ">   Third line"]
+
+
+@pytest.mark.platforms("posix")
+def test_protected_targets_are_refused_before_access(tmp_path):
+    vault = tmp_path / "vault"
+    private = vault / "Private"
+    private.mkdir(parents=True)
+    diary = private / "diary.md"
+    diary.write_bytes(b"secret\n")
+    (vault / "daily").mkdir()
+    (vault / "daily" / "2026-12-14.md").symlink_to(diary)
+    entry = _entry(tmp_path, "morning-1", [{"question": "Q1?", "answer": "A."}])
+    common = ("--note-dir", vault / "daily", "--date", "2026-12-14", "--entry", entry, "--protect", private)
+    rc, err = _run("preview", *common)
+    assert rc == 2 and "error" in err
+    rc, err = _run("append", *common, "--confirm", "0" * 64)
+    assert rc == 2 and diary.read_bytes() == b"secret\n"
+    private_entry = private / "entry.json"
+    private_entry.write_bytes(entry.read_bytes())
+    rc, err = _run("preview", "--note-dir", vault / "other", "--date", "2026-12-14",
+                   "--entry", private_entry, "--protect", private)
+    assert rc == 2 and "protected" in err["error"]
+
+
+def test_simultaneous_appends_of_one_entry_write_it_once(tmp_path):
+    entry = _entry(tmp_path, "morning-1", [{"question": "Q1?", "answer": "A."}])
+    common = ("--note-dir", tmp_path / "daily", "--date", "2026-12-14", "--entry", entry)
+    _, shown = _run("preview", *common)
+    argv = [sys.executable, str(SCRIPT), *map(str, ("append", *common, "--confirm", shown["sha256"]))]
+    note = tmp_path / "daily" / "2026-12-14.md"
+    for _ in range(4):  # unlocked, ~40% of 16-way rounds duplicated on the base helper
+        note.unlink(missing_ok=True)
+        procs = [subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(16)]
+        assert all(proc.wait(timeout=60) == 0 for proc in procs)
+        text = note.read_text(encoding="utf-8-sig")
+        assert text.count("# 2026-12-14\n") == 1 and text.count("morning-1 start") == 1
 
 
 def test_append_refuses_unpreviewed_entry_and_protected_note(tmp_path):

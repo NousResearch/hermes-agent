@@ -72,7 +72,8 @@ _REQUEST_RESULTS_MAX = 4096
 
 def _valid_request(value: Any) -> bool:
     """A ``usage.main`` request-ledger payload: ``None``, or ``{"recorded_at": <finite epoch>, "results":
-    [[call_id, tool, skill, connector], ...]}`` with bounded string fields and a non-empty call id."""
+    [[call_id, tool, skill, connector, chars], ...]}`` with bounded strings, a non-empty call id and a
+    non-negative integer size."""
     if value is None:
         return True
     if not isinstance(value, dict) or set(value) - {'recorded_at', 'results'}:
@@ -82,8 +83,8 @@ def _valid_request(value: Any) -> bool:
         return False
     if not isinstance(results, list) or len(results) > _REQUEST_RESULTS_MAX:
         return False
-    return all(isinstance(r, list) and len(r) == 4 and all(isinstance(f, str) and len(f) <= 512 for f in r) and r[0]
-               for r in results)
+    return all(isinstance(r, list) and len(r) == 5 and all(isinstance(f, str) and len(f) <= 512 for f in r[:4]) and r[0]
+               and type(r[4]) is int and 0 <= r[4] <= 2**53 for r in results)
 
 
 def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):

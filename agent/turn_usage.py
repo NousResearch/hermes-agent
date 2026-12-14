@@ -358,7 +358,7 @@ def record_response_usage(
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",
-                request=request_record(agent, request_messages) if request_messages is not None else None,
+                request=request_record(request_messages) if request_messages is not None else None,
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

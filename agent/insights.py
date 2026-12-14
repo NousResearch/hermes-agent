@@ -611,8 +611,8 @@ class InsightsEngine:
             if not rows:
                 continue
             lines += ["", f"  {label:<28} {'Requests':>8} {'Shared':>11} {'Sole':>11}"]
-            lines += [f"  {r['name'][:28]:<28} {r['requests']:>8,} {_fmt_est_cost(r['shared_charge']):>11} {_fmt_est_cost(r['sole_charge']):>11}"
-                      for r in rows[:10]]
+            lines += [f"  {r['name'][:28]:<28} {r['requests']:>8,} {_fmt_est_cost(r['shared_charge']):>11} "
+                      f"{_fmt_est_cost(r['sole_charge']) if r['sole_charge'] else '—':>11}" for r in rows[:10]]
         return lines + ["  Shared overlaps when one request carried several results; only the total above is a bill.", ""]
 
     def format_gateway(self, report: dict) -> str:

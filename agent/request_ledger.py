@@ -1,15 +1,15 @@
 """Which tool results one model request actually carried, as identifiers only.
 
-``request_record(agent, api_messages)`` reads the messages a main-loop request is about to send (the
-OpenAI-format list every wire is converted from) and names each tool result it carries at full size:
-the call id, the producing tool, the skill a ``skill_view`` loaded and the connector (MCP server or
-hosted app) that served it. Content never leaves this function; the request ledger stores the names.
+``request_record(api_messages)`` reads the messages a main-loop request is about to send (the
+OpenAI-format list every wire is converted from) and names each tool result it carries: the call id,
+the producing tool, the skill a ``skill_view`` loaded, the connector (MCP server or hosted app) that
+served it, and the size of the body carried. Content never leaves this function; the request ledger
+stores the names and the size.
 
-A result counts for a request only while that request carries its body as first sent. Context
-management replaces old bodies in place (the pruned placeholder, the duplicate marker, a one-line
-summary or an excerpt): those forms are smaller than the body this agent first sent for the same call
-id, so the request no longer counts toward that result. That is the rule that keeps a cleared result
-from being charged for every later turn.
+The size is what keeps a cleared result from being charged for every later turn: context management
+replaces old bodies in place (the pruned placeholder, the duplicate marker, a one-line summary or an
+excerpt), always smaller than the body first sent, and the store skips a result carried smaller than
+the body its spans first recorded. The rule lives in the store, so it holds across a resumed process.
 """
 
 from __future__ import annotations
@@ -94,9 +94,8 @@ def _call_index(messages: Iterable[dict]) -> dict[str, tuple[str, str, str]]:
     return index
 
 
-def included_results(first_sizes: dict[str, int], messages: list[dict]) -> tuple[IncludedResult, ...]:
-    """The tool results *messages* carry at full size. *first_sizes* is the caller's memo of the body
-    size each call id was first sent with; it gains newcomers and drops ids no longer carried."""
+def included_results(messages: list[dict]) -> tuple[IncludedResult, ...]:
+    """Each tool result *messages* carry, once per call id, with the size of the body carried."""
     calls = _call_index(messages)
     carried: list[IncludedResult] = []
     seen: set[str] = set()
@@ -107,19 +106,11 @@ def included_results(first_sizes: dict[str, int], messages: list[dict]) -> tuple
         if not isinstance(call_id, str) or not call_id or call_id in seen:
             continue
         seen.add(call_id)
-        size = _carried_size(msg.get("content"))
-        if size < first_sizes.setdefault(call_id, size):
-            continue  # replaced in place by a smaller stand-in: no longer the result
         tool_name, skill, connector = calls.get(call_id, (msg.get("tool_name") or "", "", ""))
-        carried.append(IncludedResult(call_id, tool_name or "", skill, connector))
-    for gone in set(first_sizes) - seen:
-        del first_sizes[gone]
+        carried.append(IncludedResult(call_id, tool_name or "", skill, connector, _carried_size(msg.get("content"))))
     return tuple(carried)
 
 
-def request_record(agent: Any, messages: Optional[list[dict]]) -> RequestRecord:
-    """The request-ledger detail of the main-loop request *agent* just sent with *messages*."""
-    memo = getattr(agent, "_request_result_sizes", None)
-    if not isinstance(memo, dict):
-        memo = agent._request_result_sizes = {}
-    return RequestRecord(recorded_at=time.time(), results=included_results(memo, list(messages or ())))
+def request_record(messages: Optional[list[dict]]) -> RequestRecord:
+    """The request-ledger detail of a main-loop request sent with *messages*, recorded now."""
+    return RequestRecord(recorded_at=time.time(), results=included_results(list(messages or ())))

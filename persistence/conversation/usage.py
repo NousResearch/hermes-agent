@@ -65,29 +65,32 @@ class TokenCounts:
 
 @dataclass(frozen=True, slots=True)
 class IncludedResult:
-    """One tool result a model request carried, by identifier only (never its content): the call id, the tool that produced it, the skill a ``skill_view`` result loaded and the connector (MCP server) that served it, each ``''`` when not applicable."""
+    """One tool result a model request carried, by identifier only (never its content): the call id, the tool that produced it, the skill a ``skill_view`` result loaded, the connector (MCP server or hosted app) that served it (each ``''`` when not applicable) and ``carried_chars``, the size of the body the request carried."""
 
     tool_call_id: str
     tool_name: str = ""
     skill: str = ""
     connector: str = ""
+    carried_chars: int = 0
 
     def __post_init__(self) -> None:
         if not self.tool_call_id:
             raise ValueError("IncludedResult.tool_call_id must be non-empty")
+        if self.carried_chars < 0:
+            raise ValueError("IncludedResult.carried_chars must be >= 0")
 
 
 @dataclass(frozen=True, slots=True)
 class RequestRecord:
-    """Request-ledger detail of one main-loop API call: when its response was recorded (epoch seconds) and the tool results its messages actually carried at full size. A delta carrying one is never merged with another; it appends one ledger row (the next per-session ``seq``) priced with the delta's own counters and costs, and extends each result's span of consecutive requests."""
+    """Request-ledger detail of one main-loop API call: when its response was recorded (epoch seconds) and the tool results its messages actually carried at full size. A delta carrying one is never merged with another; it appends one ledger row (the next per-session ``seq``) priced with the delta's own counters and costs, and extends each result's span of consecutive requests. A result carried smaller than the body its session's spans first recorded for it is a context-management stand-in (cleared, summarised, excerpted), so it extends and opens no span."""
 
     recorded_at: float
     results: tuple[IncludedResult, ...] = ()
 
     def as_payload(self) -> dict:
-        """The plain-data form a usage queue or worker receipt carries: ``{"recorded_at", "results": [[call id, tool, skill, connector], ...]}``."""
+        """The plain-data form a usage queue or worker receipt carries: ``{"recorded_at", "results": [[call id, tool, skill, connector, carried chars], ...]}``."""
         return {"recorded_at": self.recorded_at,
-                "results": [[r.tool_call_id, r.tool_name, r.skill, r.connector] for r in self.results]}
+                "results": [[r.tool_call_id, r.tool_name, r.skill, r.connector, r.carried_chars] for r in self.results]}
 
 
 @dataclass(frozen=True, slots=True)

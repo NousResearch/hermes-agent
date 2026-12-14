@@ -293,7 +293,7 @@ class InMemoryUsageAnalytics:
         return self._ledger("requests", started_since, source)
 
     def insight_request_result_spans(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
-        return self._ledger("result_spans", started_since, source)
+        return [{k: v for k, v in row.items() if k != "carried_chars"} for row in self._ledger("result_spans", started_since, source)]
 
 
     def requests_between(self, *, start: float, end: float) -> list[dict[str, Any]]:

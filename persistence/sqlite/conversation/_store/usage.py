@@ -114,7 +114,7 @@ def update_token_counts(
     ``task`` names a per-turn route (``voice_chat``): its calls count in the session totals and
     land in ``session_model_usage`` under that task, but never become the session's recorded route.
     ``prompt_cache_clock`` (JSON of the latest prompt-cache event) replaces the stored one when given.
-    ``request`` (``{"recorded_at": epoch, "results": [[call_id, tool, skill, connector], ...]}``) appends
+    ``request`` (``{"recorded_at": epoch, "results": [[call_id, tool, skill, connector, chars], ...]}``) appends
     the call's request-ledger row and result spans in the same transaction (incremental path only)."""
     values = dict(locals())
     values.pop('holder')
@@ -256,9 +256,10 @@ def _record_request(
 ) -> None:
     """Append one request-ledger row and extend its carried results' spans (caller's write txn).
 
-    A main-loop row (no ``task``) takes the session's next ``seq``; a result whose open span ended at
-    the previous request extends it, any other result opens a span at this request. An auxiliary
-    row (``task`` set) has no ``seq`` and never touches a span, so it cannot break a main-loop run."""
+    A main-loop row (no ``task``) takes the session's next ``seq``. A result carried smaller than the
+    largest body its spans recorded is a context-management stand-in and is skipped; otherwise a span
+    that ended at the previous request extends, else a span opens here. An auxiliary row (``task``
+    set) has no ``seq`` and never touches a span, so it cannot break a main-loop run."""
     seq = None
     if not task:
         seq = int(conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM request_usage WHERE session_id = ?",
@@ -270,15 +271,19 @@ def _record_request(
         actual_cost_usd, cost_status))
     if seq is None:
         return
-    for call_id, tool_name, skill, connector in request.get("results") or ():
+    for call_id, tool_name, skill, connector, chars in request.get("results") or ():
+        full = conn.execute("SELECT MAX(carried_chars) FROM request_result_spans WHERE session_id = ? AND tool_call_id = ?",
+                            (session_id, call_id)).fetchone()[0]
+        if full is not None and chars < full:
+            continue  # a cleared or summarised stand-in, not the result
         extended = conn.execute(
             "UPDATE request_result_spans SET last_seq = ? WHERE session_id = ? AND tool_call_id = ? AND last_seq = ?",
             (seq, session_id, call_id, seq - 1)).rowcount
         if not extended:
             conn.execute(
                 "INSERT OR IGNORE INTO request_result_spans (session_id, tool_call_id, tool_name, skill, connector,"
-                " first_seq, last_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (session_id, call_id, tool_name or "", skill or "", connector or "", seq, seq))
+                " first_seq, last_seq, carried_chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, call_id, tool_name or "", skill or "", connector or "", seq, seq, chars))
 
 
 def record_auxiliary_usage(

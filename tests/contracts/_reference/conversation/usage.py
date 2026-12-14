@@ -449,6 +449,10 @@ class InMemoryUsageRepository:
         if seq is None or delta.request is None:
             return
         for result in delta.request.results:
+            recorded = [sp["carried_chars"] for sp in spans
+                        if sp["session_id"] == session_id and sp["tool_call_id"] == result.tool_call_id]
+            if recorded and result.carried_chars < max(recorded):
+                continue  # a cleared or summarised stand-in, not the result
             open_span = next((sp for sp in spans if sp["session_id"] == session_id
                               and sp["tool_call_id"] == result.tool_call_id and sp["last_seq"] == seq - 1), None)
             if open_span is not None:
@@ -457,7 +461,7 @@ class InMemoryUsageRepository:
                          and sp["first_seq"] == seq for sp in spans):
                 spans.append({"session_id": session_id, "tool_call_id": result.tool_call_id,
                               "tool_name": result.tool_name, "skill": result.skill, "connector": result.connector,
-                              "first_seq": seq, "last_seq": seq})
+                              "first_seq": seq, "last_seq": seq, "carried_chars": result.carried_chars})
 
     @staticmethod
     def _attribute(tables: dict, session_id: str, task: Optional[str], delta: UsageDelta, *, gated: bool = True) -> None:

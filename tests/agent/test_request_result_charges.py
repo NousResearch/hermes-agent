@@ -8,8 +8,6 @@ before ``InsightsEngine`` reads the report back from the same ``state.db``.
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
-
 import pytest
 
 from agent.context_compressor import _PRUNED_TOOL_PLACEHOLDER
@@ -39,7 +37,6 @@ def store(tmp_path):
 
 def test_a_cleared_result_is_charged_to_the_two_requests_that_carried_it_and_shares_never_add_up_to_a_second_bill(store):
     seed_session(store, session_id="s1", source="cli", model="m-a")
-    agent = SimpleNamespace()
     messages: list[dict] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"},
                             {"role": "assistant", "content": "", "tool_calls": [_call("c-big", "web_extract", urls=["u"])]},
                             _tool("c-big", BIG)]
@@ -48,7 +45,7 @@ def test_a_cleared_result_is_charged_to_the_two_requests_that_carried_it_and_sha
     def send() -> None:
         store.usage.queue_usage("s1", UsageDelta(
             tokens=TokenCounts(input_tokens=1000), api_call_count=1, estimated_cost_usd=next(charges),
-            route=BillingRoute("m-a", "p-1"), request=request_record(agent, [dict(m) for m in messages])))
+            route=BillingRoute("m-a", "p-1"), request=request_record([dict(m) for m in messages])))
 
     send()  # 1: carries the large result
     messages += [{"role": "assistant", "content": "", "tool_calls": [

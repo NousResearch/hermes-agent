@@ -341,8 +341,9 @@ CREATE TABLE IF NOT EXISTS request_usage (
 );
 
 -- Which main-loop requests carried a tool result at full size: requests ``first_seq..last_seq``
--- of the session. A result dropped or cleared from context ends its span; one that comes back
--- opens a new span, so a later request is never counted unless it actually carried the result.
+-- of the session, ``carried_chars`` the body size the span opened with. A result dropped from
+-- context, or carried as a smaller stand-in (cleared, summarised), ends its span; one carried again
+-- at full size opens a new span, so a later request is never counted unless it carried the result.
 CREATE TABLE IF NOT EXISTS request_result_spans (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     tool_call_id TEXT NOT NULL,
@@ -351,6 +352,7 @@ CREATE TABLE IF NOT EXISTS request_result_spans (
     connector TEXT NOT NULL DEFAULT '',
     first_seq INTEGER NOT NULL,
     last_seq INTEGER NOT NULL,
+    carried_chars INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, tool_call_id, first_seq)
 );
 

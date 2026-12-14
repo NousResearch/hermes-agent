@@ -428,15 +428,16 @@ def test_request_ledger_keeps_each_call_and_the_requests_that_carried_each_resul
     store = backend.open(scope_a)
     requests, spans = _reads(store, "insight_requests", "insight_request_result_spans")
     _session(backend, scope_a, store, "r-1", C + 1)
-    big = IncludedResult("call-big", "web_extract")
-    skill = IncludedResult("call-skill", "skill_view", skill="alpha")
-    mcp = IncludedResult("call-mcp", "mcp_github_search", connector="github")
+    big = IncludedResult("call-big", "web_extract", carried_chars=40_000)
+    big_stand_in = IncludedResult("call-big", "web_extract", carried_chars=300)  # the same result, cleared or summarised
+    skill = IncludedResult("call-skill", "skill_view", skill="alpha", carried_chars=900)
+    mcp = IncludedResult("call-mcp", "mcp_github_search", connector="github", carried_chars=500)
     # Five main-loop calls queued back to back (one writer pass), an auxiliary call after the first.
     _request(store, "r-1", C + 10, 1.0, big)
     store.usage.record_auxiliary_usage(SessionId("r-1"), "vision", model="m-v", tokens=TokenCounts(input_tokens=5))
     _request(store, "r-1", C + 20, 2.0, big, skill, mcp)
     _request(store, "r-1", C + 30, 4.0, skill, mcp)
-    _request(store, "r-1", C + 40, 8.0)
+    _request(store, "r-1", C + 40, 8.0, big_stand_in)
     _request(store, "r-1", C + 50, 16.0, big)
     assert store.usage.flush_usage()
     rows = requests(started_since=C)
@@ -448,7 +449,8 @@ def test_request_ledger_keeps_each_call_and_the_requests_that_carried_each_resul
     (aux,) = [r for r in rows if r["seq"] is None]
     assert (aux["task"], aux["model"], aux["input_tokens"]) == ("vision", "m-v", 5)
     # CONTRACT: a result's span covers exactly the consecutive main-loop calls that carried it (an auxiliary call in
-    # between does not end it); a result carried again after a gap opens a new span instead of covering the gap.
+    # between does not end it); a call carrying it smaller than first recorded (a cleared or summarised stand-in)
+    # neither extends nor opens a span; a result carried again at full size after a gap opens a new span.
     assert _bag(spans(started_since=C)) == _bag([
         {"session_id": "r-1", "tool_call_id": "call-big", "tool_name": "web_extract", "skill": "", "connector": "",
          "first_seq": 1, "last_seq": 2},

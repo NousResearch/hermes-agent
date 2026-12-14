@@ -651,13 +651,16 @@ def fetch_openrouter_models(
 
     A list from the current manifest refreshes in the background on expiry. ``cache_only``
     also avoids waiting when the manifest changed or the list is missing."""
+    from agent.models_dev import catalog_network_allowed
     snapshot = _read_openrouter_catalog_disk()
+    networked = catalog_network_allowed()
     if snapshot is not None and snapshot.matches_manifest and not force_refresh:
-        if not snapshot.in_ttl:
+        if not snapshot.in_ttl and networked:
             _spawn_swr_refresh("openrouter")
         return list(snapshot.curated)
-    if cache_only:
-        _spawn_swr_refresh("openrouter")
+    if cache_only or not networked:
+        if networked:
+            _spawn_swr_refresh("openrouter")
         return list(snapshot.curated if snapshot is not None else OPENROUTER_MODELS)
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter

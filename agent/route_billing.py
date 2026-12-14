@@ -1,17 +1,19 @@
 """Who pays for each configured route, previewed before any request is sent.
 
 ``route_billing`` classifies one route: a plan seat (Claude Pro/Max OAuth, a ChatGPT Codex login,
-the Nous plan, other OAuth seats) is ``INCLUDED``; an API key on a host with a published price
-list (OpenRouter, the OpenAI / Anthropic / Google APIs) is ``METERED``; a local endpoint or a
-``:free`` model is ``FREE``; everything else (custom endpoints, coding plans sold as API keys) is
-``UNKNOWN`` and makes no claim either way.
+the Nous plan, other OAuth seats) is ``INCLUDED``; an API key on the provider's own host with a
+published price list (OpenRouter, the OpenAI / Anthropic / Google APIs) is ``METERED``; a local
+endpoint or a ``:free`` model is ``FREE``; everything else (custom endpoints, relays in front of a
+vendor, coding plans sold as API keys) is ``UNKNOWN`` and makes no claim either way.
 
-``build_route_preview`` resolves the primary, the delegation worker and every fallback entry the
-way a session would (same resolvers, no inference request) and says, per route, which account
-pays, whether the route is usable, and what happens at a plan limit. ``preview_fingerprint`` is a
-digest of what was shown, so a changed route or account no longer matches a preview someone
-already reviewed (``hermes usage --routes --expect``). Credentials never leave this module: rows
-carry an account label (credential-pool label or the source name), never a key.
+``build_route_preview`` names the primary, the delegation worker and every fallback entry with the
+session's own route rules (startup ``provider:model`` decoding, worker inheritance, the Codex
+app-server opt-in) but reads only STORED state: registry providers go through the read-only auth
+status builders that ``hermes status`` / ``doctor`` use, never the runtime credential resolver, so a
+preview sends nothing, refreshes nothing and writes nothing. ``preview_fingerprint`` digests what was
+shown (endpoint and payer included), so a changed route or account no longer matches a preview
+someone already reviewed (``hermes usage --routes --expect``). Credentials never leave this module:
+rows carry an account label, never a key.
 """
 
 from __future__ import annotations
@@ -38,11 +40,31 @@ _SEAT_AUTH_TYPES = frozenset({"oauth_device_code", "oauth_external", "oauth_mini
 _LOCAL_PROVIDERS = frozenset({"lmstudio", "ollama", "local", "llamacpp", "llama.cpp", "vllm"})
 # resolve_billing_route modes that price per token from a published list.
 _METERED_MODES = frozenset({"official_models_api", "official_docs_snapshot"})
+# Billing classes that may spend money per request (``auth.require_paid_route_acceptance``).
+PAID_CLASSES = frozenset({RouteBilling.METERED, RouteBilling.UNKNOWN})
 
 
-def _registry_auth_type(provider: str) -> str:
+def _registry_entry(provider: str) -> Any:
     from hermes_cli.auth import PROVIDER_REGISTRY
-    return str(getattr(PROVIDER_REGISTRY.get(provider), "auth_type", "") or "")
+    return PROVIDER_REGISTRY.get(provider)
+
+
+def _has_status_builder(provider: str) -> bool:
+    """A provider ``hermes status`` reports on: a registry row or a bespoke builder (OpenRouter)."""
+    from hermes_cli.auth import _BESPOKE_STATUS_FUNCTIONS
+    return bool(provider) and (_registry_entry(provider) is not None or provider in _BESPOKE_STATUS_FUNCTIONS)
+
+
+def _on_provider_host(provider: str, base_url: str) -> bool:
+    """True when ``base_url`` is the provider's own inference host (or unset = its default). A
+    relay in front of a vendor bills on its own terms, so a price list for the vendor proves nothing."""
+    from utils import base_url_hostname
+    if not base_url:
+        return True
+    default = str(getattr(_registry_entry(provider), "inference_base_url", "") or "")
+    if provider == "openrouter":
+        default = default or "https://openrouter.ai/api/v1"
+    return bool(default) and base_url_hostname(base_url) == base_url_hostname(default)
 
 
 def route_billing(provider: str, model: str, base_url: str = "", api_key: Any = None) -> RouteBilling:
@@ -55,14 +77,16 @@ def route_billing(provider: str, model: str, base_url: str = "", api_key: Any = 
     model = (model or "").strip()
     if provider in _LOCAL_PROVIDERS or (base_url and is_local_endpoint(base_url)) or model.endswith(":free"):
         return RouteBilling.FREE
-    if provider == "nous" or _registry_auth_type(provider) in _SEAT_AUTH_TYPES:
+    if provider == "nous" or str(getattr(_registry_entry(provider), "auth_type", "") or "") in _SEAT_AUTH_TYPES:
         return RouteBilling.INCLUDED
     if provider == "anthropic" and anthropic_route_is_oauth(base_url, api_key, provider=provider):
         return RouteBilling.INCLUDED
     mode = resolve_billing_route(model, provider=provider, base_url=base_url).billing_mode
     if mode == "subscription_included":
         return RouteBilling.INCLUDED
-    return RouteBilling.METERED if mode in _METERED_MODES else RouteBilling.UNKNOWN
+    if mode in _METERED_MODES and _on_provider_host(provider, base_url):
+        return RouteBilling.METERED
+    return RouteBilling.UNKNOWN
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,8 +101,11 @@ class RoutePreviewRow:
     available: bool = False
     reason: str = ""
     inherits_primary: bool = False
-    # sha256 of the credential: folded into preview_fingerprint only (a swapped key under the same
-    # label is a changed account), never shown or serialized.
+    endpoint: str = ""
+    note: str = ""
+    # sha256 of the payer (credential, or the seat's account label): folded into
+    # preview_fingerprint and payer_key only (a swapped key under the same label is a changed
+    # account), never shown or serialized.
     credential_digest: str = dataclasses.field(default="", repr=False)
 
     def document(self) -> dict[str, Any]:
@@ -88,7 +115,8 @@ class RoutePreviewRow:
 
 
 # What a plan limit does, per billing class. Nous usage-window limits never fall back
-# (agent.error_classifier::_classify_402); other seats' rate limits walk the fallback chain.
+# (agent.error_classifier::_classify_402); other seats' rate limits walk the fallback chain and
+# stay there while the primary's cooldown lasts (agent.agent_runtime_helpers::restore_primary_runtime).
 _AT_LIMIT = {
     RouteBilling.METERED: ("No plan allowance: every token is billed to this account. Any spending cap is set on "
                            "the provider account and is unknown here."),
@@ -99,8 +127,8 @@ _AT_LIMIT_NOUS = ("Past the plan allowance, the Nous account's Keep going on cre
                   "credits pay (change it in /billing). A Nous plan limit never switches routes; included "
                   "usage resumes on the same model after the reset.")
 _AT_LIMIT_SEAT = ("The {provider} account decides whether usage past the plan is billed (set with the vendor; "
-                  "Hermes cannot change it). A rate limit moves the turn to the next ready fallback; the "
-                  "primary is tried again at the start of each turn.")
+                  "Hermes cannot change it). A rate limit moves the turn to the next ready fallback, and later "
+                  "turns stay there while the primary's cooldown lasts; the primary is retried once it ends.")
 
 
 def at_limit(row: RoutePreviewRow) -> str:
@@ -110,39 +138,85 @@ def at_limit(row: RoutePreviewRow) -> str:
     return _AT_LIMIT_NOUS if row.provider == "nous" else _AT_LIMIT_SEAT.format(provider=row.provider)
 
 
-def _account_label(runtime: dict[str, Any], provider: str) -> str:
-    """The credential-pool label of the entry this route would use, else its source name."""
-    api_key = runtime.get("api_key")
-    pool = runtime.get("credential_pool")
-    if pool is None and api_key:
-        try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(provider)
-        except Exception:  # health: allow BLE001 -- label lookup only; the source name still identifies the account
-            logger.debug("route preview: no pool for %s", provider, exc_info=True)
-    if pool is None or not api_key:
-        return str(runtime.get("source") or "")
-    entry_id = pool.entry_id_for_api_key(api_key)
-    label = next((e.label for e in pool.entries() if e.id == entry_id), "") if entry_id else ""
-    return str(label or runtime.get("source") or "")
+def _digest(value: Any) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest() if isinstance(value, str) and value else ""
 
 
-def _credential_digest(api_key: Any) -> str:
-    return hashlib.sha256(api_key.encode("utf-8")).hexdigest() if isinstance(api_key, str) and api_key else ""
+def payer_key(provider: str, credential_digest: str, endpoint: str = "") -> str:
+    """Stable id of who pays: provider + credential (or seat label) digest, else the endpoint."""
+    basis = credential_digest or endpoint
+    return hashlib.sha256(f"{(provider or '').strip().lower()}|{basis}".encode()).hexdigest()[:16] if basis else ""
 
 
-def _row_from_runtime(role: str, model: str, runtime: dict[str, Any], requested: str) -> RoutePreviewRow:
+def _read_only_status(provider: str) -> dict[str, Any]:
+    """The auth status builders ``hermes status`` uses: read-only by contract (#68004). Nous's
+    default builder validates by resolving runtime credentials, so its local snapshot is used."""
+    if provider == "nous":
+        from hermes_cli.auth_nous import get_nous_auth_status_local
+        return get_nous_auth_status_local()
+    from hermes_cli.auth import get_auth_status
+    return get_auth_status(provider)
+
+
+def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
+    """A runtime-shaped dict for one route from stored state only (``resolve_runtime_provider`` kwargs in)."""
+    from hermes_cli.config import get_env_value
+    from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_cli.runtime_readiness import runtime_has_credentials
 
-    provider = str(runtime.get("provider") or requested or "").strip().lower()
-    base_url = str(runtime.get("base_url") or "")
+    provider = str(request.get("requested") or "").strip().lower()
+    base_url = str(request.get("explicit_base_url") or "")
+    explicit_key = request.get("explicit_api_key")
+    if _has_status_builder(provider):
+        if explicit_key:
+            return {"provider": provider, "base_url": base_url, "api_key": explicit_key,
+                    "source": "configured key", "available": True}
+        status = _read_only_status(provider)
+        source = str(status.get("key_source") or status.get("source") or status.get("credential_source") or "")
+        env_key = get_env_value(source) if source.isupper() else None
+        ready = bool(status.get("logged_in") or status.get("configured"))
+        reason = "" if ready else str(status.get("error") or f"No usable credentials for {provider}.")
+        if ready and status.get("rate_limited"):
+            ready, reason = False, str(status.get("error") or f"{provider} is rate limited until its reset.")
+        return {"provider": provider, "base_url": base_url or str(status.get("base_url") or ""),
+                "api_key": env_key or "", "seat": "" if env_key else source, "source": source,
+                "available": ready, "reason": reason.splitlines()[0][:200] if reason else ""}
+    # Custom / named-custom / alias endpoints: their key comes from config or a named env var, never
+    # from an OAuth seat, so the session resolver itself has nothing to refresh on this path.
+    runtime = resolve_runtime_provider(**request)
     ready = runtime_has_credentials(runtime)
+    return {**runtime, "requested": provider, "available": ready,
+            "reason": "" if ready else f"No usable credentials for {provider}."}
+
+
+def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *, inherits: bool = False,
+         note: str = "") -> RoutePreviewRow:
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_provider import _maybe_apply_codex_app_server_runtime
+
+    provider = str(route.get("provider") or "").strip().lower()
+    base_url = str(route.get("base_url") or "")
+    available = bool(route.get("available"))
+    api_key = route.get("api_key")
+    billing = route_billing(provider, model, base_url, api_key)
+    if provider == "anthropic" and not api_key and route.get("seat") and available:
+        billing = RouteBilling.INCLUDED  # a Claude Code / Hermes OAuth login file, never an API key
+    account = str(route.get("source") or "")
+    raw_model = config.get("model")
+    model_cfg: dict[str, Any] = raw_model if isinstance(raw_model, dict) else {}
+    requested = str(route.get("requested") or provider)
+    if _maybe_apply_codex_app_server_runtime(provider=provider, api_mode="", model_cfg=model_cfg,
+                                             requested_provider=requested) == "codex_app_server":
+        # model.openai_runtime=codex_app_server: the app-server signs in with its own Codex login and
+        # the key/endpoint above are unused, so that login (not this key) is the payer.
+        billing, account = RouteBilling.UNKNOWN, "Codex app-server login"
+        note = "model.openai_runtime is codex_app_server: the app-server's own login pays; Hermes cannot see which."
+        api_key, route = "", {**route, "seat": "codex-app-server"}
+    digest = _digest(api_key) or _digest(route.get("seat"))
     return RoutePreviewRow(
-        role=role, provider=provider, model=model,
-        billing=route_billing(provider, model, base_url, runtime.get("api_key")),
-        account=_account_label(runtime, provider) if ready else "", available=ready,
-        reason="" if ready else f"No usable credentials for {provider}.",
-        credential_digest=_credential_digest(runtime.get("api_key")) if ready else "")
+        role=role, provider=provider, model=model, billing=billing, account=account if available else "",
+        available=available, reason=str(route.get("reason") or ""), inherits_primary=inherits,
+        endpoint=normalize_route_base_url(base_url), note=note, credential_digest=digest if available else "")
 
 
 def _unavailable(role: str, provider: str, model: str, exc: BaseException, base_url: str = "") -> RoutePreviewRow:
@@ -155,75 +229,97 @@ def _unavailable(role: str, provider: str, model: str, exc: BaseException, base_
                            reason=_redacted(exc) or type(exc).__name__)
 
 
-def _resolve_row(role: str, requested: str, model: str, kwargs: dict[str, Any]) -> RoutePreviewRow:
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+def _resolved(role: str, request: dict[str, Any], config: dict[str, Any]) -> tuple[RoutePreviewRow, dict[str, Any]]:
+    model = str(request.get("target_model") or "")
     try:
-        runtime = resolve_runtime_provider(**kwargs)
+        route = _stored_route(request)
     except Exception as exc:  # health: allow BLE001 -- per-route diagnostic boundary, shown as unavailable
-        logger.debug("route preview: %s %s/%s did not resolve", role, requested, model, exc_info=True)
-        return _unavailable(role, requested, model, exc, str(kwargs.get("explicit_base_url") or ""))
-    return _row_from_runtime(role, model, runtime, requested)
+        logger.debug("route preview: %s %s did not resolve", role, request.get("requested"), exc_info=True)
+        provider = str(request.get("requested") or "")
+        return _unavailable(role, provider, model, exc, str(request.get("explicit_base_url") or "")), {}
+    return _row(role, model, route, config), route
 
 
-def _primary_request(config: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
-    model_cfg = config.get("model")
-    if not isinstance(model_cfg, dict):
-        return "", str(model_cfg or "").strip(), {}
-    provider = str(model_cfg.get("provider") or "").strip()
-    model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
-    kwargs: dict[str, Any] = {"requested": provider or None, "target_model": model or None}
-    if model_cfg.get("base_url"):
-        kwargs["explicit_base_url"] = model_cfg["base_url"]
-    return provider, model, kwargs
+def _primary_request(config: dict[str, Any]) -> dict[str, Any]:
+    """The primary's request through the startup decoder every session uses (``provider:model``,
+    aliases, configured ``provider/model``), else ``model.provider`` / ``model.base_url``."""
+    from agent.subagents.routes import _profile_model_request
+    request = _profile_model_request(config)
+    raw_model = config.get("model")
+    model_cfg: dict[str, Any] = raw_model if isinstance(raw_model, dict) else {}
+    if not request.get("requested"):
+        request["requested"] = str(model_cfg.get("provider") or "").strip() or None
+        if model_cfg.get("base_url") and not request.get("explicit_base_url"):
+            request["explicit_base_url"] = model_cfg["base_url"]
+    return request
 
 
-def _worker_row(config: dict[str, Any], primary: RoutePreviewRow) -> RoutePreviewRow:
-    """The delegation worker, resolved by the subagent spawn's own credential resolver."""
-    from agent.subagents.config import _resolve_delegation_credentials
-
+def _worker_row(config: dict[str, Any], primary: RoutePreviewRow, primary_route: dict[str, Any]) -> RoutePreviewRow:
+    """The delegation worker under ``agent.subagents.config::_resolve_child_runtime``'s inheritance: a
+    ``delegation.provider`` brings its own route and key; a bare ``delegation.base_url`` keeps the
+    parent's provider and key (unless ``delegation.api_key``); otherwise the parent's route, with only
+    ``delegation.model`` possibly differing (re-classified: a paid model on a free route is paid)."""
     raw = config.get("delegation")
-    cfg: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    if not (cfg.get("provider") or cfg.get("base_url")):
-        # Inherits the parent's provider and credential; only a delegation.model override differs.
-        model = str(cfg.get("model") or "").strip() or primary.model
-        billing = RouteBilling.FREE if model.endswith(":free") else primary.billing
-        return dataclasses.replace(primary, role="worker", model=model, billing=billing, inherits_primary=True)
-    provider, model = str(cfg.get("provider") or "custom"), str(cfg.get("model") or "")
-    try:
-        bundle = _resolve_delegation_credentials(cfg, None)
-    except ValueError as exc:
-        return _unavailable("worker", provider, model, exc, str(cfg.get("base_url") or ""))
-    return _row_from_runtime("worker", str(bundle.get("model") or model), bundle, provider)
+    cfg = {k: str(v or "").strip() for k, v in (raw if isinstance(raw, dict) else {}).items()
+           if k in ("provider", "model", "base_url", "api_key")}
+    model = cfg.get("model") or primary.model
+    if cfg.get("provider"):
+        request = {"requested": cfg["provider"], "target_model": model,
+                   "explicit_base_url": cfg.get("base_url") or None, "explicit_api_key": cfg.get("api_key") or None}
+        return _resolved("worker", request, config)[0]
+    if cfg.get("base_url"):
+        key = cfg.get("api_key") or primary_route.get("api_key") or ""
+        route = {**primary_route, "base_url": cfg["base_url"], "api_key": key,
+                 "seat": "" if key else primary_route.get("seat"),
+                 "source": "delegation.api_key" if cfg.get("api_key") else f"{primary.account or 'primary'} (inherited)"}
+        return _row("worker", model, route, config)
+    if not primary_route:
+        return dataclasses.replace(primary, role="worker", model=model, inherits_primary=True)
+    return _row("worker", model, primary_route, config, inherits=True)
 
 
 def build_route_preview(config: dict[str, Any]) -> list[RoutePreviewRow]:
-    """Primary, delegation worker and each fallback entry, resolved without any inference request."""
+    """Primary, delegation worker and each fallback entry from stored state, without any request."""
     from hermes_cli.fallback_config import fallback_entry_runtime_kwargs, get_fallback_chain
     from hermes_cli.left_core_migration import installs_held
 
-    with installs_held():  # a preview must not install a provider plugin that left core
-        provider, model, kwargs = _primary_request(config)
-        primary = _resolve_row("primary", provider, model, kwargs)
-        rows = [primary, _worker_row(config, primary)]
+    from agent.models_dev import catalogs_cache_only
+    # A preview must not install a provider plugin that left core, nor refresh a model catalog.
+    with installs_held(), catalogs_cache_only():
+        primary, primary_route = _resolved("primary", _primary_request(config), config)
+        rows = [primary, _worker_row(config, primary, primary_route)]
         for index, entry in enumerate(get_fallback_chain(config), 1):
-            rows.append(_resolve_row(f"fallback {index}", str(entry.get("provider") or ""),
-                                     str(entry.get("model") or ""), fallback_entry_runtime_kwargs(entry)))
+            rows.append(_resolved(f"fallback {index}", fallback_entry_runtime_kwargs(entry), config)[0])
     return rows
 
 
-def paid_crossing(rows: list[RoutePreviewRow]) -> Optional[RoutePreviewRow]:
-    """The fallback a plan-limited primary would move to when that fallback bills per token, else None.
+def _identity(row: RoutePreviewRow) -> Any:
+    from agent.backend_identity import BackendIdentity
+    return BackendIdentity.build(provider=row.provider, model=row.model, base_url=row.endpoint)
 
-    Only seat primaries other than Nous reach a fallback on a plan limit; the walk takes the first
-    ready entry, so that entry alone decides whether the switch crosses into paid usage."""
+
+def paid_crossing(rows: list[RoutePreviewRow]) -> Optional[RoutePreviewRow]:
+    """The fallback a plan-limited primary would move to when that fallback may bill, else None.
+
+    Only seat primaries other than Nous reach a fallback on a plan limit. The chat walk skips an entry
+    that is the same backend as the failed primary (``agent.backend_identity::should_skip_candidate``)
+    and takes the first ready one after it, so that entry alone decides the crossing."""
+    from agent.backend_identity import should_skip_candidate
     primary = rows[0] if rows else None
     if primary is None or primary.billing is not RouteBilling.INCLUDED or primary.provider == "nous":
         return None
-    first_ready = next((r for r in rows if r.role.startswith("fallback") and r.available), None)
-    return first_ready if first_ready is not None and first_ready.billing is RouteBilling.METERED else None
+    failed = _identity(primary)
+    first_ready = next((r for r in rows if r.role.startswith("fallback") and r.available
+                        and not should_skip_candidate(_identity(r), failed)), None)
+    return first_ready if first_ready is not None and first_ready.billing in PAID_CLASSES else None
+
+
+def row_payer_key(row: RoutePreviewRow) -> str:
+    return payer_key(row.provider, row.credential_digest, row.endpoint)
 
 
 def preview_fingerprint(rows: list[RoutePreviewRow]) -> str:
-    """12-hex digest of every shown field: any change of route, billing class, account or availability differs."""
+    """12-hex digest of every shown field plus endpoint and payer: any change of route, endpoint,
+    billing class, account or availability differs."""
     payload = json.dumps([dataclasses.asdict(r) | {"billing": r.billing.value} for r in rows], sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]

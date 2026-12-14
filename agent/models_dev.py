@@ -8,6 +8,7 @@ pass ``allow_network=False`` and never do I/O. A corrupt/empty disk cache is
 quarantined, never served as ``{}``. ``models_dev.url`` in config.yaml = mirror."""
 
 import contextlib
+import contextvars
 import copy
 import json
 import logging
@@ -26,6 +27,24 @@ import requests
 
 logger = logging.getLogger(__name__)
 MODELS_DEV_URL = "https://models.dev/api.json"
+# Set by :func:`catalogs_cache_only`: every catalog read in this context is served from memory/disk and
+# no foreground or background refresh starts (a read-only preview must send nothing).
+_CATALOGS_CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("catalogs_cache_only", default=False)
+
+
+@contextlib.contextmanager
+def catalogs_cache_only():
+    """Serve model catalogs (models.dev, the OpenRouter list) from cache only, refreshing nothing."""
+    token = _CATALOGS_CACHE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CATALOGS_CACHE_ONLY.reset(token)
+
+
+def catalog_network_allowed() -> bool:
+    return not _CATALOGS_CACHE_ONLY.get()
+
 _MODELS_DEV_CACHE_TTL = 4 * 3600  # 4 hours — ETag conditional GET makes refresh cheap
 _MODELS_DEV_RETRY_DELAY = 300  # 5 minutes after a failed refresh
 _MODELS_DEV_FETCH_DEADLINE = 15.0  # whole download; ~600 KB gzipped fits at ~40 KB/s
@@ -498,7 +517,7 @@ def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True)
     ``force_refresh=True`` bypasses the cache fast paths and the backoff, falling back to cached data
     only if the call fails. ``allow_network=False`` returns any memory/disk cache and never makes a request."""
     global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
-    if not allow_network:
+    if not allow_network or not catalog_network_allowed():
         if not _models_dev_cache and (disk_data := _load_disk_cache()):
             _models_dev_cache = disk_data
             disk_age = _disk_cache_age_seconds()

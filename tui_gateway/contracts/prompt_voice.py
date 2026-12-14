@@ -7,6 +7,8 @@ and voice / wake-word control (``methods_voice.py``).
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -137,6 +139,43 @@ class ImageAttachBytesParams(SessionParams):
 
 method("image.attach_bytes", params=ImageAttachBytesParams, result=AttachedImageResult,
        doc="Queue an image uploaded as base64 (remote client); reply mirrors image.attach.")
+
+
+class AttachedMediaResult(Result):
+    """``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn
+    (``agent/media_input.py`` decides native parts vs a path note at submit)."""
+
+    attached: bool
+    kind: Literal["audio", "video"] | None = None
+    path: str | None = None
+    name: str | None = None
+    count: int | None = None
+    bytes: int | None = None
+    remainder: str | None = None
+    text: str | None = None
+    message: str | None = None
+
+
+class MediaAttachParams(SessionParams):
+    path: str  # a host path, optionally followed by remainder text (drop syntax accepted)
+
+
+method("media.attach", params=MediaAttachParams, result=AttachedMediaResult,
+       doc="Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.")
+
+
+class MediaAttachBytesParams(SessionParams):
+    """``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` /
+    ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams)."""
+
+    content_base64: str | None = None
+    data: str | None = None
+    filename: str | None = None
+    ext: str | None = None
+
+
+method("media.attach_bytes", params=MediaAttachBytesParams, result=AttachedMediaResult,
+       doc="Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.")
 
 
 class PdfAttachParams(SessionParams):

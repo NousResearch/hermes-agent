@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render as renderUi, screen, waitFor } from '@t
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
@@ -120,7 +121,10 @@ describe('PendingApprovalStack', () => {
         command: 'rm -rf ~/scratch',
         description: 'dangerous command',
         sessionId: 'sess-1',
-        ...approvalKindFields({ command: 'rm -rf ~/scratch', runs_on })
+        // The canonical gateway's `approval.request` event, as the renderer turns it into request params.
+        ...approvalKindFields(
+          canonicalPromptParams('approval', 'sess-1', { command: 'rm -rf ~/scratch', prompt_id: 'p1', runs_on })
+        )
       })
       render(<PendingApprovalStack />)
 

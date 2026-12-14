@@ -120,6 +120,17 @@ class CLICommandsSessionToolsMixin:
             self.undo_last(prefill=False)
             print(f"  {_t('rollback.chat_turn_undone')}")
 
+    # ---- /research --------------------------------------------------------------------------
+    def _handle_research_command(self, cmd_original: str) -> None:
+        """``/research``: the shared brief dispatcher; an approval queues the brief as the next turn."""
+        from hermes_cli.research_command import dispatch_research_command
+        parts = cmd_original.strip().split(maxsplit=1)
+        result = dispatch_research_command(getattr(self, "session_id", None), parts[1] if len(parts) > 1 else "")
+        for line in result.output.splitlines():
+            _cp(f"  {line}")
+        if result.prompt:
+            self._pending_input.put(result.prompt)
+
     # ---- /stop, /agents -------------------------------------------------------------------
     def _handle_stop_command(self):
         """Handle /stop — kill all running background processes and background (async) delegations.

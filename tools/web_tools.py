@@ -20,6 +20,9 @@ from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecra
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from utils.url_safety import async_is_safe_url
+from tools.research_brief import (
+    active_brief, merge_preferred, policy_entry as brief_policy_entry, quarantine_pages, restrict_results, review_refusal, url_host as _url_host,
+)
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
@@ -330,6 +333,9 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
+        brief = active_brief()
+        if (paused := review_refusal(brief)) is not None:
+            return tool_error(paused, success=False)
         # Sync only — every provider's search() is sync.
         _ensure_web_plugins_loaded()
         from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
@@ -348,7 +354,8 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             response_data = {"success": False, "error": _no_provider_error("search", fallback)}
         else:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
-            response_data = _memoized_search(provider, query, limit)
+            response_data = (_memoized_search(provider, query, limit) if brief is None
+                             else _brief_search(brief, provider, query, limit))
 
         data_block = response_data.get("data")
         debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
@@ -360,15 +367,39 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         return _finish_debug("web_search_tool", debug_call_data, f"Error searching web: {e!s}")
 
 
-def _memoized_search(provider, query: str, limit: int) -> dict:
+def _brief_search(brief, provider, query: str, limit: int) -> dict:
+    """Search under an approved research brief (``tools/research_brief.py``). ``only`` is a hard limit
+    that needs the backend's native domain filter — refused, never broadened, without one; ``prefer``
+    adds a preferred-domain pass merged into the same result budget. Denials always win."""
+    filtered = provider.supports_domain_filter()
+    if brief.only:
+        if not filtered:
+            return {"success": False, "error": (
+                f"The research brief limits sources to {', '.join(brief.only)}, but the {provider.name} search "
+                "backend cannot restrict results to domains, so nothing was searched. Ask the user to pick a "
+                "backend with a domain filter (Tavily, or Exa with an API key) in `hermes tools`, or to edit "
+                "the brief's domains with /research.")}
+        return restrict_results(_memoized_search(provider, query, limit, brief.only), brief, limit)
+    general = _memoized_search(provider, query, limit)
+    if not brief.prefer:
+        return merge_preferred(None, general, brief, limit)
+    preferred = _memoized_search(provider, query, limit, brief.prefer) if filtered else None
+    return merge_preferred(preferred, general, brief, limit)
+
+
+def _memoized_search(provider, query: str, limit: int, domains: tuple[str, ...] = ()) -> dict:
     """TTL memo + single-flight around the paid vendor call (tools/web_result_cache.py); sits after every
     safety/config check. The provider is asked for the BUCKETED count so near-identical limits share an entry;
     the caller's count is sliced out. Only successful, non-rescued responses are cached — caching a rescue
-    would make the one-shot ring fallback sticky for a whole TTL."""
+    would make the one-shot ring fallback sticky for a whole TTL. A *domains* search is keyed apart and
+    never rescued: every fallback route searches the whole web."""
     from tools.web_result_cache import bucket_limit, search_memo, slice_search_response
+    memo_name = f"{provider.name}|within={','.join(domains)}" if domains else provider.name
 
     def _paid_search() -> tuple[dict, bool]:
         fetch_limit = bucket_limit(limit)
+        if domains:
+            return provider.search_within(query, fetch_limit, list(domains)), False
         try:
             resp = provider.search(query, fetch_limit)
         except Exception as exc:
@@ -390,15 +421,15 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
             return fallback
         return _rescue_search(provider.name, error, query, fetch_limit) if _rescue_eligible(provider) else None
 
-    response_data = search_memo.lookup(provider.name, query, limit)
+    response_data = search_memo.lookup(memo_name, query, limit)
     if response_data is None:
-        with search_memo.flight_lock(provider.name, query, limit):
+        with search_memo.flight_lock(memo_name, query, limit):
             # Re-check inside the lock: a concurrent identical call may have stored.
-            response_data = search_memo.lookup(provider.name, query, limit)
+            response_data = search_memo.lookup(memo_name, query, limit)
             if response_data is None:
                 response_data, was_rescued = _paid_search()
                 if not was_rescued:
-                    search_memo.store(provider.name, query, limit, response_data)
+                    search_memo.store(memo_name, query, limit, response_data)
     return slice_search_response(response_data, limit)
 
 
@@ -412,6 +443,16 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
     normalized_urls, normalized_indices, invalid_urls, blocked = _validate_extract_urls(urls)
     if blocked is not None:
         return blocked
+    brief = active_brief()
+    if (paused := review_refusal(brief)) is not None:
+        return tool_error(paused, success=False)
+    if brief is not None:  # off-brief URLs are refused before any fetch, like the website blocklist
+        for index, url in list(zip(normalized_indices, normalized_urls)):
+            if reason := brief.host_refusal(_url_host(url)):
+                invalid_urls[index] = _result_entry(url, f"Blocked by research brief revision {brief.revision}: {reason}")
+                invalid_urls[index]["blocked_by_policy"] = brief_policy_entry(brief, url, "refused before fetch")
+                normalized_indices.remove(index)
+                normalized_urls.remove(url)
     debug_call_data = {
         "parameters": {"urls": normalized_urls, "format": format, "char_limit": char_limit}, "error": None,
         "pages_extracted": 0, "pages_truncated": 0, "original_response_size": 0, "final_response_size": 0,
@@ -445,6 +486,8 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
             fixed = {**ssrf_blocked, **invalid_urls}
             results = _merge_in_order(len(urls), fixed, safe_indices, safe_urls, results)
 
+        if brief is not None:
+            results = quarantine_pages(results)  # the brief may have been amended while pages were fetched
         logger.info("Extracted content from %d pages", len(results))
         debug_call_data["pages_extracted"] = len(results)
         debug_call_data["original_response_size"] = len(json.dumps({"results": results}))

@@ -3163,15 +3163,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
                            stop_event: asyncio.Event | None = None) -> None:
-        """Refresh the typing indicator every ``interval`` seconds until cancelled (platform typing
-        state expires after ~5s). Chats in ``_typing_paused`` are skipped (approval waits — Slack's
-        setStatus disables the compose box). Each ``send_typing`` is bounded by a sub-interval timeout."""
+        """Refresh until stopped, respecting shared approval pauses and this producer's stream pause."""
         _send_typing_timeout = max(0.25, min(1.5, interval - 0.25))
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
                     return
-                if chat_id not in self._typing_paused and typing_pause_key(chat_id, metadata) not in self._typing_paused:
+                if (chat_id not in self._typing_paused
+                        and typing_pause_key(chat_id, metadata) not in self._typing_paused
+                        and getattr(stop_event, 'stream_paused', False) is not True):
                     try:  # asyncio.timeout: 3.11's wait_for swallows a same-tick cancel (stuck "typing")
                         async with asyncio.timeout(_send_typing_timeout):
                             await self.send_typing(chat_id, metadata=metadata)

@@ -19,8 +19,12 @@ admission's own adapter task already brackets it):
 """
 import asyncio
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from functools import partial
 
+from gateway.config import Platform
 from gateway.platforms.event import ProcessingOutcome
+from gateway.platforms.helpers import typing_metadata_for_turn
 
 
 def _turns(authority):
@@ -49,17 +53,33 @@ def _observed(authority):
     return observed
 
 
+class _RefreshStop(asyncio.Event):
+    """Stop ends this loop. A stream pause lasts only until its producer continues."""
+
+    stream_paused: bool = False
+
+
 class _Bracket:
     def __init__(self, adapter, event, hooks):
         from gateway.platforms.base import _reply_anchor_for_event, _thread_metadata_for_event
-        from gateway.platforms.helpers import typing_metadata_for_turn
         self.adapter, self.event, self.hooks = adapter, event, hooks
         # The status anchor is this turn's: a message that reaches the chat later must not move it.
         self.metadata = typing_metadata_for_turn(
             adapter, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata_for_event(event))
-        self.stop = asyncio.Event()
+        self.stop = _RefreshStop()
         self.typing = None
         self.closed = False
+        self.stream_generation = 0
+
+    def pause_stream_typing(self, generation):
+        # A delayed consumer can outlive its turn, even within the same admission.
+        if generation != self.stream_generation or self.typing is None or self.typing.done():
+            return
+        self.stop.stream_paused = True
+
+    def advance_stream(self):
+        self.stream_generation += 1
+        self.stop.stream_paused = False
 
     async def stop_typing(self):
         task, self.typing = self.typing, None
@@ -74,6 +94,40 @@ class _Bracket:
         await self.stop_typing()
         if self.hooks:
             await self.adapter._run_processing_hook('on_processing_complete', self.event, outcome)
+
+
+_active_producer: ContextVar[_Bracket | None] = ContextVar('active_producer', default=None)
+
+
+def _refresh_owner(source, adapter):
+    owner = _active_producer.get()
+    if owner is not None and owner.adapter is adapter and owner.event.source.chat_id == source.chat_id:
+        return owner
+    return None
+
+
+def advance_relay_stream(source, adapter):
+    """An accepted in-band follow-up reuses the producer and its original status anchor."""
+    if getattr(source, 'delivered_via_upstream_relay', False) is True:
+        owner = _refresh_owner(source, adapter)
+        if owner is not None:
+            owner.advance_stream()
+
+
+def stream_typing_pause(source, adapter):
+    """Capture this turn's refresh owner when constructing the stream, before delivery."""
+    pause = getattr(adapter, 'pause_typing_for_chat', None)
+    if not callable(pause):
+        return None
+    if getattr(source, 'delivered_via_upstream_relay', False) is True:
+        # Several producers can share one status anchor. Only the owning loop should pause.
+        # Adapters managing their own loop expose only the public pause method.
+        if hasattr(adapter, '_typing_paused'):
+            owner = _refresh_owner(source, adapter)
+            return partial(owner.pause_stream_typing, owner.stream_generation) if owner is not None else None
+    elif source.platform != Platform.TELEGRAM:
+        return None
+    return partial(pause, source.chat_id)
 
 
 async def _open(authority, row, event):
@@ -125,17 +179,18 @@ def _executed_outcome(captured):
 async def producer_turn(authority, row, event, captured):
     """Around ``execute_admission``'s run of *row*: ``captured`` is its ``execution_result``."""
     bracket = await _open(authority, row, event)
-    if bracket is None:
-        yield
-        return
+    token = _active_producer.set(bracket)
     outcome = ProcessingOutcome.FAILURE
     try:
         yield
-        outcome = _executed_outcome(captured)
+        if bracket is not None:
+            outcome = _executed_outcome(captured)
     finally:
-        await bracket.stop_typing()
-        if outcome is not ProcessingOutcome.SUCCESS:
-            await close_producer_turn(authority, row['admission_id'], outcome)
+        _active_producer.reset(token)
+        if bracket is not None:
+            await bracket.stop_typing()
+            if outcome is not ProcessingOutcome.SUCCESS:
+                await close_producer_turn(authority, row['admission_id'], outcome)
 
 
 async def close_producer_turn(authority, admission_id, outcome):

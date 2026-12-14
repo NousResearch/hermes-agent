@@ -600,17 +600,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._eager_reopen_seed()
                     continue
 
-                if tick.got_done:
-                    self._flush_think_buffer()
-                    # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
-                    # gateway's whole-response filter runs too late for a streamed
-                    # preview, so retract it here instead of finalizing.
-                    if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
-                        await self._suppress_silence_marker()
-                        return
-                    # Drop a closing marker before any overflow split: cut off on its own, it
-                    # would read as a bare marker the cleaner keeps. The transcript keeps it.
-                    self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+                if tick.got_done and not await self._prepare_final_delivery():
+                    return
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)
@@ -675,6 +666,23 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             self._wake_flush_waiters()
 
     # ── run() collaborators ─────────────────────────────────────────────
+
+    async def _prepare_final_delivery(self) -> bool:
+        """Retract silence before finalizing. Even a split first send can finish the turn."""
+        self._flush_think_buffer()
+        if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+            await self._suppress_silence_marker()
+            return False
+        # A closing marker cut off by an overflow split would appear as a bare marker.
+        self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+        # On the edit transport an unsplit first send can still be a preview.
+        # _finalize_turn pauses before its required closing edit. A split can return earlier.
+        first_preview = (self._adapter_requires_finalize and self._message_id is None
+                         and not self._use_native_streaming and not self._use_draft_streaming
+                         and not self._overflows())
+        if self._accumulated and not first_preview:
+            await self._notify_before_finalize()
+        return True
 
     def _resolve_length_budget(self) -> tuple[Callable[[str], int], int]:
         """Per-chat length function (relay adapters differ per chat, e.g. utf16) + budget.

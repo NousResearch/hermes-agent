@@ -955,6 +955,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         else:
             logger.info("✓ %s reconnected successfully", platform.value)
         self._schedule_restart_notice_replay()
+        if platform is Platform.DISCORD and not _degraded:
+            # A Discord bot offline at boot leaves the previous process's committed replies unclaimed: the
+            # startup sweep has no adapter to claim them for. This connection is that adapter, and this bot
+            # is the only owner it may claim for.
+            with _log_suppressed(logging.WARNING, "Discord late reply recovery failed", exc_info=True):
+                await self._redeliver_pending_obligations(primary_platform=platform)
         # Responses rejected while down are owned by this live process (startup recovery cannot claim them).
         with _log_suppressed(
             logging.DEBUG, "failed-obligation redelivery after %s reconnect failed",
@@ -968,8 +974,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with suppress(Exception):
             from gateway.channel_directory import build_channel_directory
             await build_channel_directory(self.adapters)
-        # A late Relay connection must retry the durable FIFO, not only legacy resume_pending rows.
-        if platform == Platform.RELAY:
+        # Rebind durable queued work left waiting for its transport at startup: a late Relay connection,
+        # and a late Discord bot, whose queued native admissions could not bind to any adapter.
+        if platform is Platform.RELAY or (platform is Platform.DISCORD and not _degraded):
             from gateway.session_native_recovery_routes import recover_after_late_connection
             await recover_after_late_connection(self)
         # A platform offline at startup skipped its restart-interrupted sessions; resume them now.

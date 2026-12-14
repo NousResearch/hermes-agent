@@ -27,6 +27,19 @@ def isolated_machine_home(request, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
 
+@pytest.fixture
+def isolated_store(tmp_path, monkeypatch):
+    """An empty, unsealed PM store under tmp_path for tests that select packages.
+
+    Package selection asks whether the store is sealed (a ``manifest.json`` beside it). Unpinned,
+    the store resolves from the checkout, whose parent is probed for a payload manifest: in a
+    worktree under the hermes home that read is the real home, which the I/O guard refuses.
+    """
+    store = tmp_path / "store" / "tools"
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    return store
+
+
 @pytest.fixture(autouse=True)
 def checkout_venvs_are_not_an_install(monkeypatch):
     """The checkout running the suite is never a test's pre-PM install.

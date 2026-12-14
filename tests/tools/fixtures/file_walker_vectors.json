@@ -1,0 +1,196 @@
+[
+  {
+    "schema": {
+      "$defs": {
+        "x/y": {
+          "type": "string"
+        }
+      },
+      "properties": {
+        "a/b": {
+          "$ref": "#/$defs/x~1y",
+          "file_uploadable": true
+        },
+        "dest": {
+          "file_download_target": "directory"
+        }
+      }
+    },
+    "arguments": {
+      "a/b": "x",
+      "dest": "z"
+    },
+    "expected": [
+      {
+        "pointer": "/a~1b",
+        "kind": "upload",
+        "mode": "file"
+      },
+      {
+        "pointer": "/dest",
+        "kind": "download",
+        "mode": "directory"
+      }
+    ]
+  },
+  {
+    "schema": {
+      "$defs": {
+        "multi": {
+          "items": {
+            "$ref": "#/definitions/f%20x"
+          }
+        }
+      },
+      "definitions": {
+        "f x": {
+          "file_uploadable": true
+        }
+      },
+      "properties": {
+        "attachments": {
+          "anyOf": [
+            {
+              "file_uploadable": true
+            },
+            {
+              "type": "array",
+              "$ref": "#/$defs/multi"
+            }
+          ]
+        }
+      }
+    },
+    "arguments": {
+      "attachments": [
+        "a",
+        "b"
+      ]
+    },
+    "expected": [
+      {
+        "pointer": "/attachments/0",
+        "kind": "upload",
+        "mode": "file"
+      },
+      {
+        "pointer": "/attachments/1",
+        "kind": "upload",
+        "mode": "file"
+      }
+    ]
+  },
+  {
+    "schema": {
+      "properties": {
+        "tuple": {
+          "prefixItems": [
+            {
+              "file_download_target": "directory"
+            },
+            {
+              "file_uploadable": "directory"
+            }
+          ]
+        },
+        "map": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "file_uploadable": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    "arguments": {
+      "tuple": [
+        "a",
+        "b"
+      ],
+      "map": {
+        "a~b": "c"
+      }
+    },
+    "expected": [
+      {
+        "pointer": "/tuple/0",
+        "kind": "download",
+        "mode": "directory"
+      },
+      {
+        "pointer": "/tuple/1",
+        "kind": "upload",
+        "mode": "directory"
+      },
+      {
+        "pointer": "/map/a~0b",
+        "kind": "upload",
+        "mode": "file"
+      }
+    ]
+  },
+  {
+    "schema": {
+      "allOf": [
+        {
+          "properties": {
+            "src": {
+              "file_uploadable": "directory"
+            }
+          }
+        },
+        {
+          "properties": {
+            "other": {
+              "file_uploadable": true
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "unused": {
+          "file_uploadable": true
+        }
+      }
+    },
+    "arguments": {
+      "src": "site",
+      "bogus": "a"
+    },
+    "expected": [
+      {
+        "pointer": "/src",
+        "kind": "upload",
+        "mode": "directory"
+      }
+    ]
+  },
+  {
+    "schema": {
+      "properties": {
+        "text": {
+          "description": "file_uploadable: true"
+        }
+      },
+      "$defs": {
+        "unused": {
+          "file_uploadable": true
+        }
+      }
+    },
+    "arguments": {
+      "text": "abc"
+    },
+    "expected": []
+  },
+  {
+    "schema": { "properties": { "src": { "file_uploadable": "directory" } } },
+    "arguments": { "src": [{ "name": "a.txt" }] },
+    "expected": [{ "pointer": "/src", "kind": "upload", "mode": "directory" }]
+  }
+]

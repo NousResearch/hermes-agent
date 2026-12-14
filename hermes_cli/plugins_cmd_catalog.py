@@ -14,13 +14,14 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from hermes_cli.plugin_catalog import (
-    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, filter_entries,
-    find_removed, get_live_catalog_entry, load_catalog_live, match_removed, resolved_removed_entries,
+    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
+    filter_entries,
+    find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
+    resolved_removed_entries,
     _NAME_RE, _normalize_repo,
 )
 from pm.filesystem import is_junction
@@ -55,7 +56,7 @@ def raise_if_removed(*candidates: str) -> None:
 def resolve_catalog_name(identifier: str, console) -> PluginCatalogEntry:
     """Bare name → live catalog entry, or exit 1 with a pointer to ``search``."""
     from hermes_cli.plugins_cmd import _fail
-    entry = get_live_catalog_entry(identifier)
+    entry = find_catalog_entry_for_user(identifier)
     if entry is None:
         _fail(console, (
             f"[red]Error:[/red] '{identifier}' is not in the Hermes plugin catalog and is not a Git URL or "
@@ -74,8 +75,12 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
         "installed_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         .replace("+00:00", "Z"),
     }
+    path = target / CATALOG_SIDECAR
     try:
-        (target / CATALOG_SIDECAR).write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+        # The repo may ship this name (even as a symlink): drop the entry and create a fresh file.
+        path.unlink(missing_ok=True)
+        with path.open("x", encoding="utf-8") as f:
+            f.write(json.dumps(sidecar, indent=2) + "\n")
     except OSError as exc:
         logger.warning("Failed to write catalog sidecar in %s: %s", target, exc)
 
@@ -89,9 +94,14 @@ def write_catalog_sidecar(target: Path, entry: PluginCatalogEntry, sha: Optional
 
 
 def _install_record(plugin_dir: Path) -> Optional[dict]:
-    """The installer-owned ``.install-metadata.json`` record for a dir under the plugins dir, else ``None``."""
+    """The installer-owned ``.install-metadata.json`` record for a dir under the plugins dir, else ``None``.
+    The parent is compared as a directory: discovery records a linked profile's plugins under its resolved
+    directory, while the plugins dir is spelled through the name the profile was opened by."""
     from hermes_cli.plugins_cmd import PluginOperationError, _plugins_dir, _read_install_metadata
-    if plugin_dir.parent != _plugins_dir():
+    plugins_dir = _plugins_dir()
+    # Canonical paths, not samefile: a filesystem that reports file id 0 (FAT) gives every directory one id.
+    if plugin_dir.parent != plugins_dir and (os.path.normcase(os.path.realpath(plugin_dir.parent))
+                                             != os.path.normcase(os.path.realpath(plugins_dir))):
         return None
     try:
         record = _read_install_metadata().get(plugin_dir.name)
@@ -146,7 +156,10 @@ _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holograp
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     source = str(record.get("source") or "").split("#", 1)[0]
-    entry = get_live_catalog_entry(_HANDOFF_REPOS.get(_normalize_repo(source), ""))
+    name = _HANDOFF_REPOS.get(_normalize_repo(source))
+    if not name:
+        return None
+    entry = get_live_catalog_entry(name)
     if entry is None:
         return None
     sha = str(record.get("revision") or "").lower()
@@ -196,6 +209,31 @@ def at_catalog_pin(sidecar: dict, entry_sha: str) -> bool:
     object the installer verified). Neither matches after a re-pin or for an off-pin ``--ref`` install."""
     return bool(entry_sha) and entry_sha in (
         str(sidecar.get("sha") or "").lower(), str(sidecar.get("pin") or "").lower())
+
+
+def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[str]:
+    """Why moving the catalog install at *plugin_dir* to *entry*'s pin may be a downgrade, else ``None``.
+
+    When the live catalog cannot be read only this checkout's catalog answers (``shipped_fallback``), and
+    a release's copy is frozen at release time: an install made later from the live catalog is then NEWER
+    than the pin it offers (#153636). Such a pin is trusted only when this checkout's catalog changed
+    after the install (the ``hermes update`` that bumped it, dated by its catalog commit); a release or
+    pip copy has no such date and its file mtimes say only when it was unpacked, so it is never trusted
+    here. The install time is when its catalog sidecar was written, else the plugin folder's mtime."""
+    if not entry.shipped_fallback:
+        return None
+    from hermes_cli import plugin_catalog
+    try:  # no sidecar: an install that predates it, or a URL install adopted as its catalog entry
+        installed_at: Optional[float] = next(p.stat().st_mtime for p in (
+            Path(plugin_dir) / CATALOG_SIDECAR, Path(plugin_dir)) if p.exists())
+    except (OSError, StopIteration):
+        installed_at = None
+    tree_time = plugin_catalog.in_tree_catalog_time()
+    if tree_time is not None and installed_at is not None and tree_time > installed_at:
+        return None
+    return (f"the live plugin catalog could not be read, and the catalog shipped with this Hermes is not newer "
+            f"than this install, so its pin {entry.sha[:8]} may be older than the installed version. Nothing "
+            "was changed; the update is checked again once the live catalog is reachable.")
 
 
 def catalog_install_record(plugin_dir) -> Optional[dict]:
@@ -319,21 +357,24 @@ def refuse_incompatible_catalog_entry(entry: PluginCatalogEntry) -> None:
 def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Optional[str] = None,
                           allow_removed: bool = False, scan_decision_cb=None, python_deps: bool = True,
                           assume_deps_consent: bool = False, before_swap=None,
-                          inspected_sha: Optional[str] = None) -> tuple:
+                          inspected_sha: Optional[str] = None, scan_notes: Optional[list] = None,
+                          capability_consent: Optional[dict] = None) -> tuple:
     """``_install_plugin_core`` at the catalog pin (an explicit *ref* wins) + provenance recorded on the
     install-metadata record at the sha ACTUALLY checked out (a ``--ref`` install is not at the reviewed
     pin, so ``update_available`` must say so). *inspected_sha*: the commit an install dialog showed; the
-    checkout must be that commit. Returns the core's ``(target, manifest, installed_name)``."""
+    checkout must be that commit. *scan_notes* collects the maintainer-reviewed findings the scan let through.
+    Returns the core's ``(target, manifest, installed_name)``."""
     from hermes_cli.plugins_cmd import _install_plugin_core
     if not allow_removed:
         raise_if_removed(entry.name, entry.repo)
     refuse_incompatible_catalog_entry(entry)
     target, manifest, installed_name = _install_plugin_core(
         entry.install_identifier, force=force, ref=ref or entry.sha, scan_decision_cb=scan_decision_cb,
-        reviewed_pin=entry.sha, python_deps=python_deps, assume_deps_consent=assume_deps_consent,
+        reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings, scan_notes=scan_notes,
+        python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
-        inspected_sha=inspected_sha)
+        inspected_sha=inspected_sha, capability_consent=capability_consent)
     return target, manifest, installed_name
 
 
@@ -645,18 +686,15 @@ def repin_catalog_plugin(
 
     A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
     is a new grant. ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. The immutable catalog pin is
-    previewed separately because the PM update transaction owns and publishes its own staged clone.
+    :class:`RepinConsentRequired` with the installed tree untouched. The gate runs on the update
+    transaction's own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
+    A pin that may be older than the install (:func:`stale_catalog_pin`) is refused.
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
-        _clone_plugin_repo,
         _plugins_dir,
         _read_install_metadata,
         _read_manifest,
-        _read_manifest_for_install,
-        _resolve_git_url,
-        _resolve_subdir_within,
     )
 
     catalog_name = str(sidecar["catalog_name"])
@@ -668,6 +706,9 @@ def repin_catalog_plugin(
     refuse_if_installed_removed(catalog_name, target)
     if at_catalog_pin(sidecar, entry.sha):
         return RepinResult(entry.sha, False, target.name, [])
+    stale = stale_catalog_pin(target, entry)
+    if stale:
+        raise PluginOperationError(f"Update of {catalog_name} not applied: {stale}")
     held = catalog_hermes_error(entry)
     if held:
         # The pin moved past what this Hermes can run: keep the installed tree, name the way forward.
@@ -681,31 +722,27 @@ def repin_catalog_plugin(
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
 
+    # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
+    backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
+
     def _consent_gate(manifest: dict, tree: Path) -> None:
+        # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
+        # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
         delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
         if delta and not (consent_cb is not None and consent_cb(delta)):
             raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        _stash_local_files(target, modified, backup)
 
-    # The catalog pin is immutable. Preview it before PM begins publication so a widened surface can
-    # be declined without touching the live tree or writing a backup; update_plugin clones the same pin
-    # again and owns validation, dependency preparation, metadata and code publication as one handoff.
-    with tempfile.TemporaryDirectory(prefix=".repin-preview-", dir=_plugins_dir()) as preview_tmp:
-        preview_root = Path(preview_tmp) / "plugin"
-        git_url, subdir = _resolve_git_url(entry.install_identifier)
-        _clone_plugin_repo(preview_root, git_url, entry.sha)
-        preview_target = _resolve_subdir_within(preview_root, subdir) if subdir else preview_root
-        _consent_gate(_read_manifest_for_install(preview_target), preview_target)
-
-    # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
-    backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
-    _stash_local_files(target, modified, backup)
     from hermes_cli.plugins_transaction import update_plugin
 
+    scan_notes: list[str] = []
     update_plugin(
         target,
         catalog_entry=entry,
         interactive=interactive,
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
+        surface_gate=_consent_gate,
+        scan_notes=scan_notes,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():
@@ -724,7 +761,7 @@ def repin_catalog_plugin(
         )
     installed_name = matches[0]
     new_target = target.parent / installed_name
-    warnings: list[str] = []
+    warnings = scan_notes
     if modified:
         warnings.append(f"Local edits to {len(modified)} tracked file(s) were not carried over; copies are under "
                         f"{backup} (the previous version's files, re-apply by hand).")
@@ -752,6 +789,7 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
     :class:`RepinConsentRequired` / ``PluginOperationError`` with nothing changed (the caller reports them)."""
     from hermes_cli.plugins_cmd import (
         _ask_yes, _declared_capabilities_from_manifest, _is_tty, _read_manifest, _run_capability_consent)
+    from rich.markup import escape
     console.print(f"[dim]Checking catalog pin for {name}...[/dim]")
 
     def _confirm_widening(delta: dict[str, list[str]]) -> bool:
@@ -768,7 +806,8 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
     verb = "updated to" if result.changed else "is already at catalog pin"
     console.print(f"[green]✓[/green] Plugin [bold]{result.installed_name}[/bold] {verb} {result.sha[:8]}.")
     for warning in result.warnings:
-        console.print(f"[yellow]⚠ {warning}[/yellow]")
+        # A warning may quote catalog text (a reviewed finding's reason): never parsed as Rich markup.
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if result.changed:
         # PM admitted Python dependencies before publishing the replacement. Host capabilities use
         # their separate grant store, so additions stay ungranted until the user consents here.
@@ -840,7 +879,7 @@ def cmd_search(term: str = "", *, json_output: bool = False) -> None:
 def cmd_info(name: str) -> None:
     """Full catalog entry for *name*; falls back to installed-plugin details for non-catalog names."""
     from hermes_cli.plugins_cmd import _console, cmd_show
-    entry = get_live_catalog_entry(name)
+    entry = find_catalog_entry_for_user(name)
     if entry is None:
         cmd_show(name)
         return
@@ -877,11 +916,27 @@ def cmd_info(name: str) -> None:
     console.print()
 
 
-def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False) -> None:
+def _entry_from_file(path: str) -> PluginCatalogEntry:
+    """The catalog entry YAML at *path*, parsed as installs parse it; exits 2 when it is not one."""
+    import hermes_yaml as yaml
+    try:
+        entry = entry_from_mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8-sig")), path)
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
+        sys.exit(f"--catalog-entry {path}: {exc}")
+    if entry is None:
+        sys.exit(f"--catalog-entry {path}: not a valid catalog entry")
+    return entry
+
+
+def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
+                 catalog_entry: Optional[str] = None) -> None:
     """Catalog-admission validation of a plugin directory (the CI gate); exits 0/1. *install_deps*
-    installs the declared Python deps first so the capability probe imports what an install would."""
+    installs the declared Python deps first so the capability probe imports what an install would.
+    *catalog_entry* is the entry YAML being admitted (CI passes it): its maintainer-reviewed scanner
+    findings apply when *path* is checked out at the entry's sha, as they do for a catalog install."""
     from hermes_cli.plugin_validate import validate_plugin_dir
     from hermes_cli.plugins_cmd import _console
+    entry = _entry_from_file(catalog_entry) if catalog_entry else None
     probe = None
     if install_deps:
         import pm
@@ -897,23 +952,26 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False) -
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe)
+    report = validate_plugin_dir(Path(path), probe, entry)
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)
+    from rich.markup import escape
     console = _console()
     console.print()
+    # Details, warnings and notes quote plugin and catalog-entry text (a reviewed finding's reason):
+    # printed literally, never parsed as Rich markup.
     for check_name, ok, detail in report.checks:
-        console.print(f"{'[green]✓[/green]' if ok else '[red]✗[/red]'} {check_name}"
-                      + (f" [dim]— {detail}[/dim]" if detail else ""))
+        console.print(f"{'[green]✓[/green]' if ok else '[red]✗[/red]'} {escape(check_name)}"
+                      + (f" [dim]— {escape(detail)}[/dim]" if detail else ""))
     for warning in report.warnings:
-        console.print(f"[yellow]⚠ {warning}[/yellow]")
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if report.isolation:
         from hermes_cli.plugin_isolation_audit import IsolationReport
         iso = IsolationReport(report.isolation["verdict"], report.isolation["reasons"], report.isolation["notes"])
         console.print(f"{'[green]◆[/green]' if iso.host_ready else '[dim]◇[/dim]'} Isolation [dim]— {iso.summary()}[/dim]")
         for note in iso.notes:
-            console.print(f"  [dim]· {note}[/dim]")
+            console.print(f"  [dim]· {escape(note)}[/dim]")
     console.print()
     console.print("[green bold]Validation passed.[/green bold]" if report.ok else "[red bold]Validation failed.[/red bold]")
     sys.exit(report.exit_code)

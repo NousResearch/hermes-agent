@@ -6,8 +6,10 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_compressor import (
-    ContextCompressor, HISTORICAL_TASK_HEADING, _NO_USER_TASK_SENTINEL, _summarize_tool_result,
+    COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor, HISTORICAL_TASK_HEADING,
+    _NO_USER_TASK_SENTINEL, _summarize_tool_result,
 )
+from agent.media_input import VIDEO_GROUP_LABEL_PREFIX
 
 
 def _summary(turns, mode="lean", path="fallback"):
@@ -45,6 +47,14 @@ def test_removal_notice_names_pruned_outputs_and_skills_without_inventing_other_
     ([{"role": "assistant", "content": "Done.", "reasoning_content": "draft"}], "reasoning"),
     ([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "synthetic-image"}}]}], "older images"),
     ([{"role": "tool", "content": "[screenshot removed to save context]"}], "older images"),
+    ([{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "AAAA", "format": "mp3"}}]}], "older audio/video"),
+    ([{"role": "user", "content": [
+        {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}clip.mp4 | 1 frame; with audio]"},
+        {"type": "image_url", "image_url": {"url": "synthetic-frame"}},
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "mp3"}},
+    ]}], "older audio/video"),
+    ([{"role": "tool", "content": "[audio omitted: removed at context compaction; file at /" + "a" * 220 + ".mp3]"}], "older audio/video"),
+    ([{"role": "user", "content": "[video omitted: removed at context compaction; file at clip.mp4]"}], "older audio/video"),
 ])
 def test_removal_notice_only_names_classes_present_in_the_region(turns, removed):
     summary = _summary(turns)
@@ -53,6 +63,55 @@ def test_removal_notice_only_names_classes_present_in_the_region(turns, removed)
     else:
         notice = summary.split("\nRemoved from context: ", 1)[1]
         assert notice == f"{removed}; quoted user text records what was said, not verified fact."
+
+
+def test_removal_notice_stays_under_300_chars_with_all_classes():
+    turns = [
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "synthetic-image"}},
+            {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "mp3"}},
+        ]},
+        {"role": "assistant", "content": "", "reasoning": "private draft", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": '{"command": "echo done"}'}},
+            {"id": "c2", "type": "function", "function": {"name": "skill_view", "arguments": '{"name": "example-skill"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": "BODY_BYTES " * 100},
+        {"role": "tool", "tool_call_id": "c2", "content": "SKILL_BODY " * 100},
+    ]
+    notice = _summary(turns).split("\nRemoved from context: ", 1)[1]
+    assert notice == (
+        "older tool outputs replaced by stubs, reasoning, older images, older audio/video, "
+        "skill bodies replaced by reload markers; quoted user text records what was said, not verified fact."
+    )
+    assert len("Removed from context: " + notice) <= 300
+
+
+def test_compress_names_unpruned_tool_outputs_passed_via_summary_view(tmp_path, monkeypatch):
+    """compress() feeds unpruned originals via summary_view and archives after; the notice still names tool stubs."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read them"}]
+    for i in range(16):
+        cid = f"call_{i}"
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": cid, "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": f"f{i}.py"})}}
+        ]})
+        msgs.append({"role": "tool", "tool_call_id": cid, "content": f"line {i}\n" + "x" * 12_000})
+    msgs += [{"role": "assistant", "content": "all read"}, {"role": "user", "content": "now summarize"}]
+
+    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+        compressor = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=2, protect_last_n=4)
+    compressor._session_id = "test-session"
+    body = f"{HISTORICAL_TASK_HEADING}\n{_NO_USER_TASK_SENTINEL}\n\n## Goal\nRead the files."
+    with patch.object(compressor, "_call_summary_llm", return_value=body):
+        compressed = compressor.compress(msgs, current_tokens=compressor.threshold_tokens + 1)
+
+    summary_rows = [m for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
+    assert len(summary_rows) == 1
+    assert (
+        "\nRemoved from context: older tool outputs replaced by stubs; "
+        "quoted user text records what was said, not verified fact."
+    ) in summary_rows[0]["content"]
 
 
 def test_an_echoed_previous_notice_is_replaced_not_repeated():

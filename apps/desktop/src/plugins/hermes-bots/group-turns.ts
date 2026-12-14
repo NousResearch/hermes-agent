@@ -573,6 +573,22 @@ async function retainGroupTurnRoute(member: GroupMember): Promise<() => void> {
   return (route ? await retainRouteSocket(route, { spawnPriority: 'foreground' }) : null) ?? (() => undefined)
 }
 
+// Matches gateway/session_ingress_media.py::_ATTACHMENT_LIMIT — canonical
+// `prompt.submit` rejects `attachments` with more than 10 items (invalid_params).
+const MAX_GROUP_IMAGE_ATTACHMENTS = 10
+
+interface StagedImageAttachment {
+  mime: string
+  path: string
+}
+
+interface ImageAttachBytesResult {
+  attached?: boolean
+  message?: string
+  mime?: string
+  path?: string
+}
+
 /** prompt.submit with one belt-and-braces retry: when the runtime session was
  *  reaped between minting and submitting (4001 class), re-resume via the
  *  STORED id — the durable identity — to mint a fresh runtime id, and submit
@@ -582,13 +598,17 @@ async function submitGroupTurnPrompt(
   member: GroupMember,
   runtime: string,
   stored: null | string | true | undefined,
-  text: string
+  text: string,
+  attachments: StagedImageAttachment[] = []
 ): Promise<string> {
+  const submitParams = (sessionId: string) => ({
+    session_id: sessionId,
+    text,
+    ...(attachments.length ? { attachments } : {})
+  })
+
   try {
-    await requestForBot(member, 'prompt.submit', {
-      session_id: runtime,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(runtime))
 
     return runtime
   } catch (error: any) {
@@ -608,10 +628,7 @@ async function submitGroupTurnPrompt(
       throw error
     }
 
-    await requestForBot(member, 'prompt.submit', {
-      session_id: fresh,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(fresh))
 
     return fresh
   }
@@ -916,12 +933,17 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
   // Stage this delta's attachments into the member's session so the model
   // receives the actual payload with the prompt — the same attach RPCs the
   // 1:1 chat uses (they also work cross-connection, where the member's
-  // gateway can't see this machine's files). Images queue as vision tiles.
-  // PDFs and other files materialize in the session workspace via file.attach
-  // so file tools can read them; pdf.attach only rasterizes pages and needs
-  // pdftoppm, so a swallowed miss left the member with a filename and no file.
+  // gateway can't see this machine's files). On canonical gateways (including
+  // relayed `hermes serve`), `image.attach_bytes` only writes bytes to the
+  // profile image cache and returns `{ attached: true, path, mime }` for
+  // `prompt.submit`'s `attachments` field; legacy `hermes serve` queues onto
+  // the session directly and omits `mime`. PDFs and other files materialize in
+  // the session workspace via file.attach so file tools can read them;
+  // pdf.attach only rasterizes pages and needs pdftoppm, so a swallowed miss
+  // left the member with a filename and no file.
   const fileRefs: string[] = []
   const failed: string[] = []
+  const imageAttachments: StagedImageAttachment[] = []
 
   for (const img of Array.isArray(images) ? images : []) {
     if (!img || typeof img.data !== 'string' || !img.data) {
@@ -945,11 +967,23 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
           failed.push(label)
         }
       } else {
-        await requestForBot(member, 'image.attach_bytes', {
+        if (imageAttachments.length >= MAX_GROUP_IMAGE_ATTACHMENTS) {
+          failed.push(label)
+
+          continue
+        }
+
+        const res = (await requestForBot(member, 'image.attach_bytes', {
           session_id: runtime,
           content_base64: img.data,
           filename: label
-        })
+        })) as ImageAttachBytesResult | null | undefined
+
+        if (!res?.attached) {
+          failed.push(label)
+        } else if (typeof res.path === 'string' && res.path && typeof res.mime === 'string' && res.mime) {
+          imageAttachments.push({ mime: res.mime, path: res.path })
+        }
       }
     } catch (error) {
       failed.push(label)
@@ -957,7 +991,7 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
     }
   }
 
-  return { failed, fileRefs }
+  return { failed, fileRefs, imageAttachments }
 }
 
 interface GroupTurnPollContext {
@@ -1230,7 +1264,7 @@ async function runGroupChatMemberTurnLeased(
     // prompt lands after them.
     mirrorExternalGroupWrites(group, member, thread, snapshot?.messages)
 
-    const { failed, fileRefs } = await stageGroupTurnAttachments(member, runtime, images)
+    const { failed, fileRefs, imageAttachments } = await stageGroupTurnAttachments(member, runtime, images)
 
     if (!binding.isLive()) {
       return null
@@ -1248,7 +1282,7 @@ async function runGroupChatMemberTurnLeased(
     // #93602: one-shot recovery when the runtime session was reaped between
     // minting and submitting. Tracks the runtime id the submit landed on so
     // the poll fallback below targets a live session.
-    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText)
+    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText, imageAttachments)
 
     if (!binding.isLive()) {
       return null

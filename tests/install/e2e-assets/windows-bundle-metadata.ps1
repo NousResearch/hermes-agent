@@ -72,3 +72,48 @@ function Read-BundleSmokeMetadata([string]$Artifact, [string]$Arch, $Expected) {
         }
     } finally { $zip.Dispose() }
 }
+
+function Suspend-SmokeAppInstallerOnLaunch(
+    [string]$PackageFamilyName,
+    [string]$PackageFullName,
+    [scriptblock]$ReadInfo = $null,
+    [scriptblock]$ApplyPause = $null
+) {
+    if (-not $ReadInfo) {
+        $ReadInfo = {
+            param([string]$fullName)
+            [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null
+            $pm = New-Object Windows.Management.Deployment.PackageManager
+            $deployed = $pm.FindPackageForUser('', $fullName)
+            if ($deployed) { return $deployed.GetAppInstallerInfo() }
+            return $null
+        }
+    }
+    $ai = & $ReadInfo $PackageFullName
+    if (-not $ai -or -not $ai.Uri) { return $null }
+    $uri = if ($ai.Uri -is [uri]) { $ai.Uri.AbsoluteUri } else { [string]$ai.Uri }
+    $summary = [ordered]@{
+        uri = $uri
+        onLaunch = [bool]$ai.OnLaunch
+        hoursBetweenUpdateChecks = [int]$ai.HoursBetweenUpdateChecks
+        pausedForSmoke = $false
+    }
+    if ($ai.OnLaunch) {
+        if (-not $ApplyPause) {
+            $ApplyPause = {
+                param([string]$familyName, [string]$feedUri)
+                # Pre-publication smoke tests a newer candidate before the live feed
+                # advances. Clear launch-time checks and pause updates so Windows
+                # Server 2025 App Installer does not intercept activation with a modal
+                # "A newer version is already installed. To run, click Launch." dialog.
+                Set-AppxPackageAutoUpdateSettings -PackageFamilyName $familyName `
+                    -AppInstallerUri $feedUri -ClearPreviousSettings -CheckOnLaunch $false -ErrorAction Stop
+                Set-AppxPackageAutoUpdateSettings -PackageFamilyName $familyName `
+                    -PauseUpdates -HoursToPause 24 -ErrorAction Stop
+            }
+        }
+        & $ApplyPause $PackageFamilyName $uri
+        $summary['pausedForSmoke'] = $true
+    }
+    return [pscustomobject]$summary
+}

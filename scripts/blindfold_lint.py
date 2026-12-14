@@ -40,12 +40,13 @@ Site = tuple[int, str]  # (line, kind)
 Nodes = list[ast.AST]  # every node of one file, ``ast.walk`` order
 
 
-def parse(path: Path) -> ast.Module | None:
-    """The module ``path`` holds; None when it is unreadable, unparsable, or a generated move shim (which
-    re-exports another module, scanned in its own right)."""
+def parse(path: Path) -> tuple[ast.Module, bool] | None:
+    """``(module, is a generated move shim)`` for ``path``, read and parsed once for every rule of the scan;
+    None when it is unreadable or unparsable. A shim re-exports another module, which these rules scan in
+    its own right."""
     try:
         text = path.read_text(encoding="utf-8-sig")
-        return None if _SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3]) else ast.parse(text)
+        return ast.parse(text), _SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3])
     except (OSError, SyntaxError, ValueError):
         return None
 
@@ -146,21 +147,26 @@ RULES: dict[str, Callable[[Nodes, bool], Iterable[Site]]] = {
 }
 
 
-def blindfold(core: Iterable[tuple[Path, str]]) -> dict[str, list[str]]:
-    """``{rule: ["<rel>:<line> <kind>", ...]}`` over ``core`` (``(path, pre-move rel)`` pairs)."""
-    found: dict[str, list[str]] = {rule: [] for rule in RULES}
-    turn_files = 0
-    for path, rel in core:
+class Sites:
+    """``{rule: ["<rel>:<line> <kind>", ...]}``, added one parsed core file at a time (``rel`` pre-move)."""
+
+    def __init__(self) -> None:
+        self._found: dict[str, list[str]] = {rule: [] for rule in RULES}
+        self._turn_files = 0
+
+    def add(self, tree: ast.Module, rel: str) -> None:
         turn = any(fnmatch(rel, pattern) for pattern in TURN_RUNTIME)
-        turn_files += turn
-        nodes = list(ast.walk(tree)) if (tree := parse(path)) is not None else []
+        self._turn_files += turn
+        nodes = list(ast.walk(tree))
         for rule, check in RULES.items():
-            found[rule] += (f"{rel}:{line} {kind}" for line, kind in check(nodes, turn))
-    if not turn_files:
-        _nothing_to_scan("no core file matches TURN_RUNTIME, so the turn-runtime gate")
-    return {rule: sorted(sites) for rule, sites in found.items()}
+            self._found[rule] += (f"{rel}:{line} {kind}" for line, kind in check(nodes, turn))
+
+    def result(self) -> dict[str, list[str]]:
+        if not self._turn_files:
+            nothing_to_scan("no core file matches TURN_RUNTIME, so the turn-runtime gate")
+        return {rule: sorted(sites) for rule, sites in self._found.items()}
 
 
-def _nothing_to_scan(what: str) -> NoReturn:
-    print(f"{what} would scan nothing: a moved scan root would be skipped in silence", file=sys.stderr)
+def nothing_to_scan(what: str) -> NoReturn:
+    print(f"{what}: a scan root that moved would be skipped in silence", file=sys.stderr)
     raise SystemExit(2)

@@ -128,6 +128,7 @@ class ReloadMcpParams(Params):
 
 class ReloadMcpStatus(WireEnum):
     confirm_required = "confirm_required"
+    cancelled = "cancelled"  # the typed answer was a cancel: nothing reloaded
     reloaded = "reloaded"
 
 

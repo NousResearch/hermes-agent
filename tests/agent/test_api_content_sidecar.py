@@ -733,7 +733,7 @@ class TestWireInvariant:
 
 
 # ---------------------------------------------------------------------------
-# Review fixes: re-anchoring, in-place compaction backfill, override
+# Sidecar edge cases: re-anchoring, in-place compaction backfill, override
 # guard, sanitize-divergence capture, max-iterations replay, replay cleanup
 # ---------------------------------------------------------------------------
 

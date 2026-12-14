@@ -320,6 +320,7 @@ gateway:
     none_connected: "Geen MCP-bedieners verbind nie."
     tools_available: "\n🔧 {tools} gereedskap beskikbaar van {servers} bediener(s)"
     failed: "❌ MCP-herlaai het misluk: {error}"
+    not_connected: "⚠️ Het nie verbind nie: {names}"
   reload_skills:
     header: "🔄 **Vaardighede herlaai**\n"
     no_new: "Geen nuwe vaardighede opgespoor nie."

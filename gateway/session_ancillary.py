@@ -419,10 +419,13 @@ async def reload_mcp(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     if 'session:control' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    from approval.slash_confirm import mcp_reload_opt_out, mcp_reload_refusal
+    from approval.slash_confirm import mcp_reload_choice, mcp_reload_opt_out, mcp_reload_refusal
     home = Path(connection.authority.profile_id)
-    if (refusal := await asyncio.to_thread(_in_profile_scope, home, mcp_reload_refusal, params)) is not None:
+    consent = mcp_reload_choice(params)
+    if (refusal := await asyncio.to_thread(_in_profile_scope, home, mcp_reload_refusal, consent)) is not None:
         return refusal
+    # ``always`` is the user's answer to the prompt, kept whether or not a server then connects.
+    opted_out = await asyncio.to_thread(_in_profile_scope, home, mcp_reload_opt_out, consent)
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp import manager as discovery
 
@@ -436,9 +439,8 @@ async def reload_mcp(connection, ref, params):
             if 'rev' not in params:
                 from tools.mcp.runtime import wake_disconnected_mcp_servers  # health: allow PLC0415 -- keep mcp lazy
                 wake_disconnected_mcp_servers()
-            return (reconciled, discovery.mcp_servers_not_connected(),
-                    discovery.mcp_servers_ready())
-    result, failed, ready = await asyncio.to_thread(reconcile)
+            return reconciled, *discovery.mcp_reload_outcome()
+    result, ready, failed = await asyncio.to_thread(reconcile)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
     result = {**result, 'added': [name for name in result.get('added', []) if name not in failed]}
     from gateway.session_authorities import served_profile_name
@@ -461,7 +463,6 @@ async def reload_mcp(connection, ref, params):
     unavailable = f'; did not connect: {", ".join(failed)}' if failed else ''
     selected = {'session_servers': await asyncio.to_thread(_session_servers, connection.authority, ref.session_id,
                                                            ready)} if session else {}
-    opted_out = await asyncio.to_thread(_in_profile_scope, home, mcp_reload_opt_out, params)
     return {'status': 'reloaded', 'message': f'MCP servers reconciled ({changed}){note}{unavailable}',
             **({'opted_out': True} if opted_out else {}), **({'loaded_rev': held_rev} if held_rev else {}),
             **({'session': session} if session else {}), **({'unavailable': failed} if failed else {}), **selected}

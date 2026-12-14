@@ -320,6 +320,7 @@ gateway:
     none_connected: "没有连接的 MCP 服务器。"
     tools_available: "\n🔧 来自 {servers} 个服务器的 {tools} 个工具可用"
     failed: "❌ MCP 重新加载失败：{error}"
+    not_connected: "⚠️ 未连接：{names}"
   reload_skills:
     header: "🔄 **技能已重新加载**\n"
     no_new: "未检测到新技能。"

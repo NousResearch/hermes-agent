@@ -16,8 +16,9 @@ import functools
 import json
 import os
 import time
-from agent.i18n import DEFAULT_LANGUAGE, t
+from agent.i18n import t
 from agent.session_activity import format_iteration_progress
+from approval.slash_confirm import approval_input_words
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -30,22 +31,6 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
-
-
-def approval_input_words(input_key: str) -> tuple[str, ...]:
-    """Typed-reply synonyms for ``approval.inputs.<input_key>`` (comma-lists): the English words
-    ALWAYS match, plus the active language's list, so a Polish pack can add "tak" without losing
-    "yes". Lower-cased, de-duplicated, order preserved (English first)."""
-    seen: dict[str, None] = {}
-    key = f"approval.inputs.{input_key}"
-    for raw in (t(key, lang=DEFAULT_LANGUAGE), t(key)):
-        if raw == key:  # catalog miss: t() echoes the key
-            continue
-        for word in raw.split(","):
-            word = word.strip().lower()
-            if word:
-                seen.setdefault(word, None)
-    return tuple(seen)
 
 
 # Log-record parity with the origin module.
@@ -1851,12 +1836,7 @@ class GatewayBusySessionMixin:
         ``once`` runs it, ``always`` persists the opt-out then runs it, ``cancel`` skips it.
         """
         from approval.slash_confirm import gate_on
-        try:
-            confirm_required = gate_on(self._read_user_config(), "destructive_slash_confirm")
-        except Exception:
-            logger.warning("Could not read approvals.destructive_slash_confirm; asking first", exc_info=True)
-            confirm_required = True
-        if not confirm_required:
+        if not gate_on(self._read_user_config(), "destructive_slash_confirm"):
             return await execute()
 
         session_key = self._session_key_for_source(event.source)

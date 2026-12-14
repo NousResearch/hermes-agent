@@ -37854,6 +37854,7 @@
       "ReloadMcpStatus": {
         "enum": [
           "confirm_required",
+          "cancelled",
           "reloaded"
         ],
         "title": "ReloadMcpStatus",

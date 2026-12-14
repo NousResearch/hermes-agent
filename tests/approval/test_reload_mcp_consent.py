@@ -1,5 +1,6 @@
-"""``/reload mcp`` consent is decided once, in ``approval.slash_confirm``: the word typed after the command,
-the ``approvals.mcp_reload_confirm`` gate and the ``always`` opt-out. The canonical gateway's ``reload.mcp``
+"""Typed confirm answers have one parser (``approval.slash_confirm.typed_choice``), and ``/reload mcp`` consent
+is decided there once: the word typed after the command, the ``approvals.mcp_reload_confirm`` gate and the
+``always`` opt-out. The canonical gateway's ``reload.mcp``
 reads that gate from the authority's own profile like the TUI gateway does, instead of refusing every call
 that lacks ``confirm``."""
 
@@ -21,39 +22,61 @@ def _confirm_gate(on: bool) -> None:
         f"approvals:\n  mcp_reload_confirm: {'true' if on else 'false'}\n", encoding="utf-8")
 
 
-@pytest.mark.parametrize(("params", "gate", "refused"), [
-    ({}, True, True),
-    ({"answer": "later"}, True, True),
-    ({"answer": "cancel"}, True, True),
-    ({"answer": "now"}, True, False),
-    ({"answer": " Approve "}, True, False),
-    ({"answer": "always"}, True, False),
-    ({"confirm": True}, True, False),
-    ({"always": True}, True, False),
-    ({}, False, False),
+@pytest.mark.parametrize(("raw", "allowed", "choice"), [
+    (" Approve ", None, "once"),
+    ("y", None, "once"),
+    ("approve once", None, "once"),
+    ("remember", None, "always"),
+    ("n", None, "cancel"),
+    ("deny", None, "cancel"),
+    ("2", None, None),  # a chat reply has no numbered rows
+    ("2", ["once", "always", "cancel"], "always"),
+    ("yes", ["cancel", "yes"], "yes"),  # a modal's own id wins over a word that names a choice it lacks
+    ("1", ["cancel", "yes"], None),
+    ("later", None, None),
 ])
-def test_one_parser_decides_reload_consent(params, gate, refused):
+def test_one_parser_reads_every_typed_confirm_answer(raw, allowed, choice):
+    assert slash_confirm.typed_choice(raw, allowed) == choice
+
+
+@pytest.mark.parametrize(("params", "choice"), [
+    ({}, None),
+    ({"answer": "later"}, None),
+    ({"answer": "now"}, "once"),
+    ({"answer": "cancel"}, "cancel"),
+    ({"answer": "always"}, "always"),
+    ({"confirm": True}, "once"),
+    ({"always": True, "answer": "cancel"}, "always"),
+])
+def test_reload_consent_is_parsed_from_the_call(params, choice):
+    assert slash_confirm.mcp_reload_choice(params) == choice
+
+
+@pytest.mark.parametrize(("choice", "gate", "status"), [
+    (None, True, "confirm_required"),
+    ("cancel", True, "cancelled"),
+    ("cancel", False, "cancelled"),  # a typed cancel is a cancel even with the prompt off
+    ("once", True, None),
+    ("always", True, None),
+    (None, False, None),
+])
+def test_reload_consent_decides_the_refusal(choice, gate, status):
     _confirm_gate(gate)
 
-    refusal = slash_confirm.mcp_reload_refusal(params)
+    refusal = slash_confirm.mcp_reload_refusal(choice)
 
-    assert (refusal is not None) is refused
-    if refused:
+    assert (refusal or {}).get("status") == status
+    if status == "confirm_required":
         assert refusal == {"status": "confirm_required", "message": slash_confirm.MCP_RELOAD_CONFIRM_MESSAGE}
 
 
-@pytest.mark.parametrize(("params", "opted_out"), [
-    ({"answer": "always"}, True),
-    ({"always": True}, True),
-    ({"answer": "now"}, False),
-    ({"confirm": True}, False),
-])
-def test_an_always_consent_writes_the_opt_out_to_the_profile_config(params, opted_out):
+@pytest.mark.parametrize(("choice", "opted_out"), [("always", True), ("once", False), (None, False)])
+def test_an_always_consent_writes_the_opt_out_to_the_profile_config(choice, opted_out):
     _confirm_gate(True)
 
-    assert slash_confirm.mcp_reload_opt_out(params) is opted_out
+    assert slash_confirm.mcp_reload_opt_out(choice) is opted_out
     # The next bare /reload mcp asks again only when the opt-out was not written.
-    assert (slash_confirm.mcp_reload_refusal({}) is None) is opted_out
+    assert (slash_confirm.mcp_reload_refusal(None) is None) is opted_out
 
 
 def test_an_always_consent_that_could_not_be_saved_does_not_report_the_opt_out(monkeypatch):
@@ -61,10 +84,10 @@ def test_an_always_consent_that_could_not_be_saved_does_not_report_the_opt_out(m
     _confirm_gate(True)
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
 
-    assert slash_confirm.mcp_reload_opt_out({"answer": "always"}) is False
+    assert slash_confirm.mcp_reload_opt_out("always") is False
 
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
-    assert slash_confirm.mcp_reload_refusal({}) is not None
+    assert slash_confirm.mcp_reload_refusal(None) is not None
 
 
 def _connection():

@@ -320,6 +320,7 @@ gateway:
     none_connected: "Não há servidores MCP ligados."
     tools_available: "\n🔧 {tools} ferramenta(s) disponíveis de {servers} servidor(es)"
     failed: "❌ Falha ao recarregar MCP: {error}"
+    not_connected: "⚠️ Não ligaram: {names}"
   reload_skills:
     header: "🔄 **Skills recarregadas**\n"
     no_new: "Não foram detetadas novas skills."

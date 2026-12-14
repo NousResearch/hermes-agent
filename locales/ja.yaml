@@ -320,6 +320,7 @@ gateway:
     none_connected: "接続中の MCP サーバーはありません。"
     tools_available: "\n🔧 {servers} 台のサーバーから {tools} 個のツールが利用可能"
     failed: "❌ MCP の再読み込みに失敗しました: {error}"
+    not_connected: "⚠️ 接続できなかったサーバー: {names}"
   reload_skills:
     header: "🔄 **スキルを再読み込みしました**\n"
     no_new: "新しいスキルは検出されませんでした。"

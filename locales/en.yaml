@@ -20,9 +20,9 @@ approval:
     deny: "deny,no,reject,cancel,n"
     always: "always,approve always,always approve"
     session: "session,approve session,session approve"
-    confirm_once: "approve,approve once,once,yes,ok,confirm"
+    confirm_once: "approve,approve once,once,yes,y,ok,confirm"
     confirm_always: "always,always approve,remember"
-    confirm_cancel: "cancel,nevermind,no,deny"
+    confirm_cancel: "cancel,nevermind,no,n,deny"
 
   summary:
     denied: "You denied this {noun} — it did not run."
@@ -324,6 +324,7 @@ gateway:
     none_connected: "No MCP servers connected."
     tools_available: "\n🔧 {tools} tool(s) available from {servers} server(s)"
     failed: "❌ MCP reload failed: {error}"
+    not_connected: "⚠️ Did not connect: {names}"
   reload_skills:
     header: "🔄 **Skills Reloaded**\n"
     no_new: "No new skills detected."

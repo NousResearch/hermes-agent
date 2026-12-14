@@ -46,6 +46,10 @@ class DeviceEnvironment(BaseEnvironment):
         super().__init__(cwd=cwd or str(route.descriptor.get("cwd") or "~"), timeout=timeout)
         self.init_session()
 
+    @property
+    def uses_windows_native_paths(self) -> bool:
+        return self._route.descriptor.get("os") == "windows"
+
     def get_temp_dir(self) -> str:
         return self._temp_dir
 

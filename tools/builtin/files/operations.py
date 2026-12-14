@@ -23,7 +23,7 @@ from pathlib import Path
 
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
 from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
-from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path
+from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -421,9 +421,9 @@ class Shell:
         """Quote a path for a NATIVE Windows binary (rg, node, git ...): those don't
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
-        is accepted by every layer. Identical to ``quote`` off Windows."""
-        if _IS_WINDOWS and arg:
-            arg = _msys_to_windows_path(arg).replace("\\", "/")
+        is accepted by every layer. The device running the binary can differ from the gateway."""
+        if getattr(self.env, "uses_windows_native_paths", _IS_WINDOWS) and arg:
+            arg = msys_drive_to_windows(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 
     def expand_path(self, path: str) -> str:

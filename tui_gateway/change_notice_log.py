@@ -8,8 +8,10 @@ profile- and chat-scoped without adding DB writes or schema migrations:
 - Only when a profile's session projection actually moves (and outside the broadcast floor) do we
   read its compact projection fingerprints via a tracked read-only SQLite connection (HX015), diff
   against the last-broadcast snapshot for that profile, and assign a monotonic per-profile ``seq``.
-- Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), changes outside the
-  10,000 most recently active rows of a larger store, and compression-lineage rotations cleanly fall back to ``full_refresh=True``.
+- A store over 10,000 rows diffs its most recently active rows, and names writes to older rows from the
+  trigger-written change journal (the rows each revision bump touched since the last broadcast).
+- Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), a journal that does not cover the
+  revision span, crossing the 10,000-row window, and compression-lineage rotations fall back to ``full_refresh=True``.
 """
 
 from __future__ import annotations
@@ -24,7 +26,11 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from hermes_cli.sqlite_safe_read import UntrackableConnectionError, connect_tracked
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from persistence.housekeeping.maintenance import (
+    SESSION_CHANGE_JOURNAL,
+    SESSION_PROJECTION_FIELDS,
+    SESSIONS_LIST_REVISION_KEY,
+)
 from sqlite_support import read_only_db_uri
 
 MAX_TRACKED_ROWS = 10_000
@@ -58,6 +64,13 @@ class ProfileSessionSig:
     db_identity: tuple[int, int] | None
     sig: Any
     fingerprints: dict[str, RowFingerprint] | None = field(default=None, compare=False)
+    # Read in the same snapshot as ``fingerprints``: the list revision they reflect (None when the store keeps
+    # no change journal) and whether they are only the recent window of a larger store.
+    revision: int | None = field(default=None, compare=False)
+    truncated: bool = field(default=False, compare=False)
+
+    def inherit_baseline(self, prev: ProfileSessionSig) -> None:
+        self.fingerprints, self.revision, self.truncated = prev.fingerprints, prev.revision, prev.truncated
 
 
 def _digest_tuple(values: tuple[Any, ...]) -> bytes:
@@ -70,9 +83,12 @@ class _SessionWindow(NamedTuple):
     """Fingerprints of the most recently active rows, plus rows that left that window since the last read."""
 
     rows: dict[str, RowFingerprint]
-    # Previously tracked rows outside ``rows`` that still exist; ``None`` when too many left to recheck.
+    # Previously tracked or journaled rows outside ``rows`` that still exist; ``None`` when too many to recheck.
     left: dict[str, RowFingerprint] | None
     truncated: bool
+    revision: int | None = None
+    # Rows the journal says changed since the caller's revision; ``None`` when it cannot prove the whole span.
+    touched: frozenset[str] | None = None
 
 
 def read_session_fingerprints(
@@ -91,9 +107,18 @@ def read_session_fingerprints(
     return None if window is None else window.rows
 
 
+def seed_session_baseline(sig: ProfileSessionSig) -> None:
+    """Populate ``sig``'s fingerprints, revision and overflow state from one snapshot (watcher seed)."""
+    window = None if sig.sig is None else _read_session_window(sig.db_path, ())
+    sig.fingerprints = {} if sig.sig is None else None if window is None else window.rows
+    sig.revision = None if window is None else window.revision
+    sig.truncated = window is not None and window.truncated
+
+
 def _read_session_window(
     db_path: Path | None,
     tracked_ids: Collection[str],
+    since_revision: int | None = None,
     *,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
@@ -111,7 +136,7 @@ def _read_session_window(
             fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
             if not fields:
                 return None
-            return _scan_window(conn, fields, available, tracked_ids, max_rows)
+            return _scan_window(conn, fields, available, tracked_ids, since_revision, max_rows)
     except (sqlite3.Error, OSError, UntrackableConnectionError):
         return None
 
@@ -121,6 +146,24 @@ def _has_overflow_row(conn: sqlite3.Connection, max_rows: int) -> bool:
     return conn.execute(
         "SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max(0, max_rows),),
     ).fetchone() is not None
+
+
+def _journal_revision(conn: sqlite3.Connection) -> int | None:
+    """The list revision, when the store also keeps the change journal that names what each bump touched."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (SESSION_CHANGE_JOURNAL,)).fetchone() is None:
+        return None
+    row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def _journaled_ids(conn: sqlite3.Connection, since: int | None, revision: int | None) -> frozenset[str] | None:
+    """Rows touched in revisions ``(since, revision]``; None unless every bump in that span is still journaled."""
+    if since is None or revision is None or revision < since:
+        return None
+    rows = conn.execute(
+        f"SELECT session_id FROM {SESSION_CHANGE_JOURNAL} WHERE revision > ? AND revision <= ?", (since, revision),
+    ).fetchall()
+    return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
 
 
 def _fingerprint_rows(rows: Iterable[tuple], fields: tuple[str, ...]) -> dict[str, RowFingerprint]:
@@ -152,6 +195,7 @@ def _scan_window(
     fields: tuple[str, ...],
     available: set[str],
     tracked_ids: Collection[str],
+    since_revision: int | None,
     max_rows: int,
 ) -> _SessionWindow | None:
     started_txn = not conn.in_transaction
@@ -159,9 +203,10 @@ def _scan_window(
         conn.execute("BEGIN")
     try:
         columns = ", ".join(fields)
+        revision = _journal_revision(conn)
         if not _has_overflow_row(conn, max_rows):
             rows = _fingerprint_rows(conn.execute(f"SELECT {columns} FROM sessions"), fields)
-            return _SessionWindow(rows, {}, False)
+            return _SessionWindow(rows, {}, False, revision)
         if not {"last_activity_at", "started_at"} <= available:
             return None  # Legacy store without the activity index columns: no stable window to diff.
         # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
@@ -170,14 +215,16 @@ def _scan_window(
             "ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
             (max_rows,),
         ), fields)
-        # A row that left the window is usually just older than newer activity, not deleted.
-        missing = [sid for sid in tracked_ids if sid not in rows]
+        # A row that left the window is usually just older than newer activity, not deleted; a journaled
+        # row outside it is a write the window cannot see.
+        touched = _journaled_ids(conn, since_revision, revision)
+        missing = sorted({sid for sid in (*tracked_ids, *(touched or ())) if sid not in rows})
         if len(missing) > MAX_DELTA_SESSION_IDS:
-            return _SessionWindow(rows, None, True)
+            return _SessionWindow(rows, None, True, revision, touched)
         left = _fingerprint_rows(conn.execute(
             f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(missing))})", missing,
         ), fields) if missing else {}
-        return _SessionWindow(rows, left, True)
+        return _SessionWindow(rows, left, True, revision, touched)
     finally:
         if started_txn and conn.in_transaction:
             conn.rollback()
@@ -268,30 +315,35 @@ def diff_profile_sessions(
 ) -> dict[str, Any] | None:
     """Compute one ``ProfileSessionsChangePayload`` dict for a moved profile and update ``after``'s baseline.
 
-    Profiles over ``MAX_TRACKED_ROWS`` diff their most recently active rows; a change the window
-    cannot attribute (only rows outside it moved, or too many left it) falls back to a full refresh.
+    Profiles over ``MAX_TRACKED_ROWS`` diff their most recently active rows plus every row the change
+    journal names since the baseline's revision; when the journal cannot cover that span, the store
+    crosses the window size, or too many rows left the window, this falls back to a full refresh.
     """
     before_fps = before.fingerprints if before is not None else None
     window = (
-        _read_session_window(after.db_path, before_fps or ()) if after is not None else None
+        _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
+        if after is not None else None
     )
-    after_fps = None if window is None else window.rows
     if after is not None:
-        after.fingerprints = after_fps
+        after.fingerprints = None if window is None else window.rows
+        after.revision = None if window is None else window.revision
+        after.truncated = window is not None and window.truncated
 
     full_refresh = {"profile": profile, "full_refresh": True, "tree_changed": True}
-    if _requires_full_refresh(before, after) or window is None or window.left is None:
+    if (
+        _requires_full_refresh(before, after)
+        or window is None
+        or window.left is None
+        or (window.truncated and window.touched is None)
+    ):
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     assert before_fps is not None
     current = {**window.left, **window.rows}
     changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
-    deleted_ids = sorted(sid for sid in before_fps if sid not in current)
+    deleted_ids = sorted({sid for sid in (*before_fps, *(window.touched or ())) if sid not in current})
 
     if not changed_ids and not deleted_ids:
-        if window.truncated:
-            # The revision moved, so a row outside the tracked window changed.
-            return {**full_refresh, "seq": log.next_sessions_seq(profile)}
         # Revision moved and reverted within the floor window; nothing visible differs.
         return None
 

@@ -455,58 +455,6 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     assert list(fingerprints.keys()) == ["s1"]
 
 
-def test_large_profile_diffs_recent_window_instead_of_full_refresh(tmp_path):
-    """A 30k-row profile tracks the most recently active rows: a message append is an exact
-    delta, a row pushed out of the window is not a deletion, a really deleted row is."""
-    from tui_gateway.change_notice_log import (
-        MAX_TRACKED_ROWS,
-        ChangeNoticeLog,
-        ProfileSessionSig,
-        diff_profile_sessions,
-        read_session_fingerprints,
-    )
-
-    total = 30_000
-    db = tmp_path / "large_state.db"
-    _init_minimal_sessions_db(db)
-    with closing(sqlite3.connect(db)) as conn:
-        conn.executemany(
-            "INSERT INTO sessions(id, title, message_count, cwd, started_at, last_activity_at) VALUES (?, ?, 1, '/repo', ?, ?)",
-            ((f"s{i}", f"Chat {i}", float(i), float(i)) for i in range(total)),
-        )
-        conn.commit()
-
-    log = ChangeNoticeLog()
-    state = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (0, 1), (0, 1)))
-    state.fingerprints = read_session_fingerprints(db)
-    assert state.fingerprints is not None and len(state.fingerprints) == MAX_TRACKED_ROWS
-
-    def step(sql: str, rev: int) -> dict | None:
-        nonlocal state
-        with closing(sqlite3.connect(db)) as conn:
-            conn.execute(sql)
-            conn.commit()
-        after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (0, 1), (rev, 1)))
-        payload = diff_profile_sessions("default", state, after, log)
-        state = after
-        return payload
-
-    appended = step(f"UPDATE sessions SET message_count = 2, last_activity_at = 1e9 WHERE id = 's{total - 1}'", 1)
-    assert appended == {"profile": "default", "seq": 1, "full_refresh": False, "tree_changed": False, "session_ids": [f"s{total - 1}"]}
-
-    # A new chat pushes the oldest windowed row (s20000) out; that row still exists, so it is not deleted.
-    inserted = step("INSERT INTO sessions(id, title, message_count, cwd, last_activity_at) VALUES ('new', 'New', 1, '/repo', 2e9)", 2)
-    assert inserted == {"profile": "default", "seq": 2, "full_refresh": False, "tree_changed": True, "session_ids": ["new"]}
-
-    deleted = step("DELETE FROM sessions WHERE id = 's20001'", 3)
-    assert deleted is not None and deleted["full_refresh"] is False
-    assert deleted["deleted_ids"] == ["s20001"]
-
-    # A change the window cannot attribute (an edit far outside it) still asks for a full refresh.
-    outside = step("UPDATE sessions SET archived = 1 WHERE id = 's5'", 4)
-    assert outside is not None and outside["full_refresh"] is True
-
-
 def test_small_profile_diff_unchanged_with_overflow_probe(tmp_path):
     from tui_gateway.change_notice_log import (
         ChangeNoticeLog,

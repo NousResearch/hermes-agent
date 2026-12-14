@@ -139,18 +139,18 @@ def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
 def _nous_credits(read_only: bool) -> Optional[LiveCredential]:
     """The profile's Nous login on the ``openai-live`` gateway route, or None. Paid access only (the
     gateway refuses the free tier): the same entitlement, URL and token readers every managed tool
-    uses. ``read_only`` (status) never refreshes or rewrites the Nous login: it reads the cached
-    account snapshot (else the account with the stored token as it is) and peeks at the token."""
+    uses. ``read_only`` (status) never refreshes, rewrites or fetches: the account as this machine
+    knows it (cached snapshot, else the stored token's claims) and a peek at the token."""
     try:
         if read_only:
-            account = nous_account.cached_nous_portal_account_info(any_age=True) or nous_account.stored_token_account_info()
+            account = nous_account.local_nous_portal_account_info()
             origin = managed_tool_gateway.build_vendor_gateway_url(NOUS_GATEWAY_VENDOR)
             token = managed_tool_gateway.peek_nous_access_token()
         else:
             account = nous_account.get_nous_portal_account_info()
             gateway = managed_tool_gateway.resolve_managed_tool_gateway(NOUS_GATEWAY_VENDOR)
             origin, token = (gateway.gateway_origin, gateway.nous_user_token) if gateway else ("", None)
-    except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME, the portal unreachable: no Nous credits
+    except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME or an unreadable auth store: no Nous credits
         logger.warning("GPT-Live: Nous credits are unavailable (%s)", exc)
         return None
     if not (account and account.logged_in and account.tool_gateway_entitled_for(NOUS_GATEWAY_VENDOR)

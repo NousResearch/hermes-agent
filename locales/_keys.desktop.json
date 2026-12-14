@@ -1231,6 +1231,7 @@
     "composer.voiceAccessNextNous",
     "composer.voiceAccessNextPinned",
     "composer.voiceAccessNextSubscription",
+    "composer.voiceAccessNextSubscriptionThenNous",
     "composer.voiceAccessNoSubscription",
     "composer.voiceAccessNotSignedIn",
     "composer.voiceAccessNous",

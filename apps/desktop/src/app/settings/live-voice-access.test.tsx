@@ -272,6 +272,34 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'nous')
   })
 
+  it("names Nous credits as the plan's backup only on a chosen GPT-Live with no key", async () => {
+    const signedIn: VoiceLiveStatus = {
+      ...nousOnly,
+      engines: {
+        ...nousOnly.engines,
+        'gpt-live': {
+          ...nousOnly.engines['gpt-live']!,
+          credentials: { apiKey: false, nous: true, subscription: true },
+          pickedByAuto: true,
+          source: 'ChatGPT subscription'
+        }
+      }
+    }
+
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...signedIn, selected: 'gpt-live' })
+    renderPanel({})
+    expect(
+      (await row('gpt-live')).getByText(
+        'Next call: your ChatGPT plan, then your Nous credits if it runs out (billed per second)'
+      )
+    ).toBeTruthy()
+    cleanup()
+
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...signedIn, selected: 'auto' })
+    renderPanel({})
+    expect((await row('gpt-live')).getByText('Next call: your ChatGPT plan')).toBeTruthy()
+  })
+
   it('offers no Nous choice against a backend that does not report Nous credits', async () => {
     renderPanel({})
     const gpt = await row('gpt-live')

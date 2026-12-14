@@ -55,6 +55,7 @@ export const arChat = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `المكالمة التالية: خطة ${account}، ثم مفتاح API إذا نفدت` : `المكالمة التالية: خطة ${account}`),
     voiceAccessNextApiKey: vendor => `المكالمة التالية: مفتاح ${vendor} API (يُحتسب بالدقيقة)`,
     voiceAccessNextNous: 'المكالمة التالية: رصيد Nous (يُحتسب بالثانية)',
+    voiceAccessNextSubscriptionThenNous: account => `المكالمة التالية: خطة ${account}، ثم رصيد Nous عند نفادها (يُحتسب بالثانية)`,
     voiceAccessNextNone: 'المكالمة التالية: غير متاحة بعد.',
     voiceAccessNextPinned: 'المكالمة التالية: غير متاحة مع هذا الاختيار. سجّل الدخول أو اختر خيارًا آخر أعلاه.',
     voiceEngineGeminiLiveShort: 'Gemini Live',

@@ -65,11 +65,22 @@ function renderColumn() {
   )
 
   const pinned = section()
-  box(pinned, { offsetHeight: PINNED_PX, offsetWidth: 0 })
-  pinned.getBoundingClientRect = () => ({ height: PINNED_PX * SCALE }) as DOMRect
+  const agents = view.container.querySelector<HTMLElement>("[data-slot='agent-section']")!
+  const pinnedHeight = () => {
+    const explicit = Number.parseFloat(pinned.style.maxHeight)
+
+    return Number.isFinite(explicit) ? explicit : PINNED_PX
+  }
+
+  Object.defineProperty(pinned, 'offsetHeight', { configurable: true, get: pinnedHeight })
+  Object.defineProperty(pinned, 'offsetWidth', { configurable: true, get: () => 0 })
+  pinned.getBoundingClientRect = () => ({ height: pinnedHeight() * SCALE }) as DOMRect
   box(pinned.querySelector('.portal-section-header'), { offsetHeight: CAPTION_PX })
   box(pinned.querySelector('.portal-session-row'), { offsetHeight: ROW_PX })
-  box(view.container.querySelector("[data-slot='agent-section']"), { offsetHeight: AGENTS_PX })
+  Object.defineProperty(agents, 'offsetHeight', {
+    configurable: true,
+    get: () => Math.max(AGENTS_FLOOR_PX, PINNED_PX + AGENTS_PX - pinnedHeight())
+  })
 
   return view
 }
@@ -170,7 +181,13 @@ describe('Pinned ↔ Agents divider', () => {
     expect(saved()).toBe(STOP_PX)
 
     fireEvent.keyDown(handle(), { key: 'ArrowUp' })
-    expect(saved()).toBe(PINNED_PX - 16)
+    expect(saved()).toBe(STOP_PX - 16)
+
+    fireEvent.keyDown(handle(), { key: 'ArrowUp' })
+    expect(saved()).toBe(STOP_PX - 32)
+
+    fireEvent.keyDown(handle(), { key: 'ArrowDown' })
+    expect(saved()).toBe(STOP_PX - 16)
 
     fireEvent.keyDown(handle(), { key: 'End' })
     expect(saved()).toBe(STOP_PX)
@@ -219,13 +236,14 @@ describe('Pinned ↔ Agents divider', () => {
     moveTo(140)
     fireEvent(handle(), new Event('lostpointercapture'))
 
-    expect(saved()).toBe(PINNED_PX + (140 - 100) / SCALE)
+    const afterCapture = PINNED_PX + (140 - 100) / SCALE
+    expect(saved()).toBe(afterCapture)
 
     press(100)
     moveTo(120)
     fireEvent.blur(window)
 
-    expect(saved()).toBe(PINNED_PX + (120 - 100) / SCALE)
+    expect(saved()).toBe(afterCapture + (120 - 100) / SCALE)
   })
 
   it('keeps the sash tooltip shut for the whole drag, including Escape and cancel', () => {

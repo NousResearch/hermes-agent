@@ -465,10 +465,27 @@
    strip instead, so the target touches neither. Pinned measures the strip as part of its saved
    height, so the column still stops where it looks like it stops. */
 @media (hover: none), (pointer: coarse) {
-  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
-    padding-block-end: var(--portal-touch-target);
+  /* When the section floors no longer fit, scroll the column instead of losing rows. */
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
+    min-height: 0;
+    overflow-y: auto;
+    --portal-section-floor: calc(
+      var(--portal-sidebar-label-top) + var(--portal-touch-target) + var(--portal-sidebar-label-bottom)
+    );
   }
 
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'] {
+    min-height: var(--portal-section-floor);
+  }
+
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'][data-open='true'] {
+    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row));
+  }
+
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row) + var(--portal-touch-target));
+    padding-block-end: var(--portal-touch-target);
+  }
   .portal-sidebar .portal-pinned-resize {
     bottom: 0;
     height: var(--portal-touch-target);

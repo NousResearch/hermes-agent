@@ -64,6 +64,8 @@ JSON with `read_file`.
 | Append notes | `pptx_edit.py deck.pptx --append-notes N TEXT` |
 | Fill template | `pptx_from_template.py tpl.pptx out.pptx --values v.json` |
 | Render slide PNGs | `pptx_render.py deck.pptx --outdir DIR` |
+| Contact sheet + review | `pptx_render.py deck.pptx --outdir DIR --contact-sheet sheet.png` |
+| Order/masters/titles kept | `office_invariants.py check orig.pptx edited.pptx` |
 
 ## Procedure
 
@@ -135,6 +137,18 @@ each with `vision_analyze`. When either tool is missing the script exits
 the JSON outline from `pptx_read.py`, which verifies content and
 structure, just not visuals.
 
+Every run also prints a `review`: one row per slide (`number`,
+`slide_index` as `pptx_edit.py` takes it, `slide_id`, `title`, `png`,
+`status`) with `flags` naming any shape whose text likely overflows its
+box. The flag is an estimate from font size, box size and text length,
+not a pixel check. Review `status` is `unchecked` when nothing rendered,
+`needs_attention` when a slide is flagged, and
+`rendered_needs_visual_review` otherwise. `--contact-sheet sheet.png`
+writes one grid of all slides labelled the same way (flagged tiles red,
+unrendered tiles grey) to show the user before delivery. Repair a flag on
+its slide (shorten the text with `--replace-text`, or move content to
+another slide) and render again.
+
 ## Pitfalls
 
 - **Run splitting**: PowerPoint fragments paragraph text into runs at
@@ -179,6 +193,7 @@ structure, just not visuals.
 3. Render every slide with `pptx_render.py deck.pptx --outdir ./render`
    and review each PNG with `vision_analyze` — this catches overlapping
    shapes, truncated text, and color problems the outline cannot. If the
-   render tools are missing, the script says so; rely on the outline.
+   render tools are missing, the script says so; rely on the outline and
+   tell the user the deck is unchecked.
 4. The bundled test suite is the full contract:
    `python -m pytest tests/ -q` (requires python-pptx + pytest).

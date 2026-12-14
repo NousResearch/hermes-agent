@@ -27,6 +27,7 @@ not be read at all) are reported separately.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 from pathlib import Path
@@ -135,12 +136,19 @@ def _load_baseline(arg):
     return inventory(path)
 
 
-def cmd_capture(args):
+def _read(role, arg, reader, errors):
     try:
-        data = inventory(args.file)
-    except Exception as exc:
-        print(json.dumps({"status": "unreadable", "parse_errors":
-                          [{"file": args.file, "error": str(exc)}]}))
+        return reader(arg)
+    except Exception as exc:  # health: allow BLE001 -- any reader failure is reported as a parse error, never a deviation
+        errors.append({"file": arg, "role": role, "error": f"{type(exc).__name__}: {exc}"})
+        return {}
+
+
+def cmd_capture(args):
+    errors = []
+    data = _read("original", args.file, inventory, errors)
+    if errors:
+        print(json.dumps({"status": "unreadable", "parse_errors": errors}))
         return 2
     text = json.dumps(data, indent=2, ensure_ascii=False, default=str)
     if args.out:
@@ -152,14 +160,6 @@ def cmd_capture(args):
     else:
         print(text)
     return 0
-
-
-def _read(role, arg, reader, errors):
-    try:
-        return reader(arg)
-    except Exception as exc:
-        errors.append({"file": arg, "role": role, "error": f"{type(exc).__name__}: {exc}"})
-        return {}
 
 
 def cmd_check(args):
@@ -191,7 +191,7 @@ def cmd_check(args):
 
 
 def main(argv=None):
-    if hasattr(sys.stdout, "reconfigure"):
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0],
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -206,7 +206,7 @@ def main(argv=None):
     chk.add_argument("--allow", action="append", default=[], metavar="WHERE",
                      help="a location the user meant to change, e.g. Budget!A3")
     args = ap.parse_args(argv)
-    return {"capture": cmd_capture, "check": cmd_check}[args.cmd](args)
+    return cmd_capture(args) if args.cmd == "capture" else cmd_check(args)
 
 
 if __name__ == "__main__":

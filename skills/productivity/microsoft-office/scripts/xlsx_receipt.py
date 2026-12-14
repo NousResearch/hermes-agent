@@ -31,6 +31,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.formula import Tokenizer
+from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import range_boundaries, get_column_letter
 
 from xlsx_recalc import RecalcError, engine_version, recalc_copy, soffice_path
@@ -64,7 +65,7 @@ def _cells(sheet, ref):
 def _precedents(sheet, formula):
     try:
         tokens = Tokenizer(formula).items
-    except Exception:
+    except TokenizerError:
         return []
     refs = []
     for tok in tokens:

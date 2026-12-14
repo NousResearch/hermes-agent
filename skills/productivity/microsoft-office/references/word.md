@@ -160,5 +160,8 @@ All helpers live in the skill's `scripts/` directory. Run them with the
 - `docx_validate.py out.docx` exits 0 with `"ok": true` on a healthy
   package — run it after any revision/comment/field manipulation.
 - For templates run with `--strict`, or check `unfilled_tokens == []`.
+- After editing someone else's document, `office_invariants.py check
+  original.docx edited.docx` confirms headings, table shapes and sections
+  are unchanged (body text edits are not flagged).
 - Structure checks: `--structure` should show the expected heading
   outline and table shapes; `--styles` confirms custom styles applied.

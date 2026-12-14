@@ -54,6 +54,17 @@ export function isFallbackSwitchStatus(kind: string | undefined, text: string): 
   return /model fallback|provider fallback|switched to fallback|switching to fallback/i.test(text)
 }
 
+/** A status line that stays in the transcript as a system row: a provider/model switch, or the final
+ *  outcome of an agent-requested rollover (`continue_chat`) that did not commit, which would otherwise
+ *  only reach the daemon log and leave the chat believing it had continued. */
+export function isTranscriptStatusLine(kind: string | undefined, text: string): boolean {
+  return (kind === 'rollover' && text.trim() !== '') || isFallbackSwitchStatus(kind, text)
+}
+
+export function transcriptStatusLineId(kind: string | undefined, occurredAt: number | undefined): string {
+  return `${kind === 'rollover' ? 'rollover-outcome' : 'fallback-switch'}-${occurredAt}`
+}
+
 /** The toast for a gateway `error`, raised only when the card can't fully say it: a session off
  *  screen, or a bare error (no recovered code) whose card copy is generic — the server's own
  *  sentence is often the fix (e.g. which process holds a lock). On screen, a recovered code's
@@ -194,27 +205,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
-    } else if (sessionId && payload?.kind === 'rollover') {
-      // An agent-requested rollover (continue_chat) that did not commit: the final outcome is a
-      // persistent line in the open chat, not only a daemon log, so nobody believes it continued.
-      const text = coerceGatewayText(payload?.text).trim()
-
-      if (text) {
-        flushQueuedDeltas(sessionId)
-        updateSessionState(sessionId, state => ({
-          ...state,
-          messages: [
-            ...state.messages,
-            {
-              id: `rollover-outcome-${occurredAt ?? Date.now()}`,
-              role: 'system',
-              parts: [textPart(text, occurredAt)],
-              timestamp: occurredAt
-            }
-          ]
-        }))
-      }
-    } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
+    } else if (sessionId && isTranscriptStatusLine(payload?.kind, coerceGatewayText(payload?.text))) {
       // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
       // used to swallow every non-compaction status.update, so the reply came from a different
       // model with no indication.
@@ -226,7 +217,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
         messages: [
           ...state.messages,
           {
-            id: `fallback-switch-${occurredAt}`,
+            id: transcriptStatusLineId(payload?.kind, occurredAt),
             role: 'system',
             parts: [textPart(text, occurredAt)],
             timestamp: occurredAt

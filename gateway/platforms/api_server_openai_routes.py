@@ -19,6 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from session_rules.api_payloads import history_without_audio
 
 try:
     from aiohttp import web
@@ -375,7 +376,8 @@ class _ResponsesStream:
         return env
 
     def _history_with_user(self) -> list[dict[str, Any]]:
-        return list(self.conversation_history) + [{"role": "user", "content": self.user_message}]
+        # Only snapshots (in-progress, incomplete) read this: same no-inline-audio rule as the terminal one.
+        return history_without_audio(list(self.conversation_history) + [{"role": "user", "content": self.user_message}])
 
     async def persist_snapshot(self, response_env: dict[str, Any], *, history=None, session_id=None):
         if self.store:
@@ -1574,7 +1576,8 @@ class OpenAICompatRoutesMixin:
                 history = prior + [current_user] + agent_messages
         else:
             history = prior + [current_user, {"role": "assistant", "content": final_response}]
-        return _cap_history_tool_outputs(history, tool_output_max_chars)
+        # A stored snapshot keeps no inline audio: chaining replays the omission marker instead.
+        return _cap_history_tool_outputs(history_without_audio(history), tool_output_max_chars)
 
     @staticmethod
     def _response_messages_turn_start_index(

@@ -54,6 +54,22 @@ def _without_audio(content):
     return [dict(AUDIO_OMITTED) if isinstance(p, dict) and p.get('type') == 'input_audio' else p for p in content]
 
 
+def history_without_audio(history):
+    """``history`` with every message's inline ``input_audio`` (``content`` and the ``api_content``
+    sidecar) replaced by :data:`AUDIO_OMITTED`; unchanged rows are the same objects. Applies to a
+    settled admission's kept history and to every stored Responses snapshot: a chained follow-up
+    replays the marker, since the model already answered about that clip."""
+    if not isinstance(history, list):
+        return history
+    out = []
+    for m in history:
+        if isinstance(m, dict):
+            changes = {k: s for k in ('content', 'api_content') if (s := _without_audio(m.get(k))) is not None}
+            m = {**m, **changes} if changes else m
+        out.append(m)
+    return out
+
+
 def compacted_api_payload(payload, request_id):
     """A TERMINAL API admission's stored payload without what it no longer needs, or ``None`` when
     nothing changes:
@@ -70,9 +86,7 @@ def compacted_api_payload(payload, request_id):
     text = _without_audio(payload.get('text') if text is None else text) or text
     history = data.get('history')
     drop = isinstance(history, list) and not request_id.startswith('responses:')
-    kept = None if drop or not isinstance(history, list) else [
-        {**m, 'content': stripped} if isinstance(m, dict) and (stripped := _without_audio(m.get('content'))) else m
-        for m in history]
+    kept = None if drop or not isinstance(history, list) else history_without_audio(history)
     if kept == history:
         kept = None
     if text is None and not drop and kept is None:

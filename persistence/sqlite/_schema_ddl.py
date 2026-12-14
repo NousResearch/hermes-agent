@@ -7,6 +7,7 @@ from typing import Sequence
 
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
+    SESSIONS_LIST_REVISION_TRIGGERS,
 )
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
@@ -556,9 +557,6 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
         cursor.execute(sql)
 
-SESSIONS_LIST_REVISION_TRIGGERS = (
-    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
-)
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
 

@@ -1,7 +1,7 @@
 """Per-profile change-notice attribution and monotonic sequencing (S5).
 
 Keeps ``tui_gateway/change_watcher.py``'s ``sessions.changed`` and ``projects.changed`` payloads
-profile- and chat-scoped without adding DB writes or schema migrations:
+profile- and chat-scoped; the only DB writes it relies on are the revision triggers' change journal:
 
 - Idle watch ticks stay O(profiles) stat-only (handled by ``change_watcher._db_content_sig``).
 - Heartbeat-only writes hit ``session_projection_revision()`` and never reach this module.
@@ -11,7 +11,7 @@ profile- and chat-scoped without adding DB writes or schema migrations:
 - A store over 10,000 rows diffs its most recently active rows, and names writes to older rows from the
   trigger-written change journal (the rows each revision bump touched since the last broadcast).
 - Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), a journal that does not cover the
-  revision span, crossing the 10,000-row window, and compression-lineage rotations fall back to ``full_refresh=True``.
+  revision span (pruned, or a revision trigger missing on either side), crossing the 10,000-row window, and compression-lineage rotations fall back to ``full_refresh=True``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL,
     SESSION_PROJECTION_FIELDS,
     SESSIONS_LIST_REVISION_KEY,
+    SESSIONS_LIST_REVISION_TRIGGERS,
 )
 from sqlite_support import read_only_db_uri
 
@@ -149,8 +150,12 @@ def _has_overflow_row(conn: sqlite3.Connection, max_rows: int) -> bool:
 
 
 def _journal_revision(conn: sqlite3.Connection) -> int | None:
-    """The list revision, when the store also keeps the change journal that names what each bump touched."""
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (SESSION_CHANGE_JOURNAL,)).fetchone() is None:
+    """The list revision, when the store keeps the change journal and every trigger that bumps and journals it."""
+    names = (SESSION_CHANGE_JOURNAL, *SESSIONS_LIST_REVISION_TRIGGERS)
+    found = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_schema WHERE name IN ({', '.join('?' * len(names))})", names,
+    ).fetchone()[0]
+    if found != len(names):  # an older build or an interrupted trigger replacement: bumps may go unjournaled
         return None
     row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
     return 0 if row is None else int(row[0])
@@ -334,8 +339,12 @@ def diff_profile_sessions(
         _requires_full_refresh(before, after)
         or window is None
         or window.left is None
-        or (window.truncated and window.touched is None)
         or before is None
+        # A window only sees what the journal names, so both sides need a trigger-kept revision; entering or
+        # leaving the digest fallback (a missing trigger) cannot vouch for writes to older rows.
+        or (window.truncated and (
+            window.touched is None or _revision_cookie(before.sig) is None or _revision_cookie(after.sig) is None
+        ))
         or window.truncated != before.truncated  # crossing the window size: the old baseline cannot vouch for it
     ):
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}

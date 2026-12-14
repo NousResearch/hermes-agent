@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { createScreenshotCapture } from './command-screenshot-capture'
+import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
+import type { EnumeratedWindow } from './window-below'
+
+const SELF = 100
+const png = new Uint8Array([137, 80, 78, 71])
+const bounds = { x: 0, y: 0, width: 800, height: 600 }
+
+const win = (id: number, app: string, title: string, pid: number, size = bounds): EnumeratedWindow => ({
+  app,
+  bounds: size,
+  id,
+  pid,
+  title
+})
+
+const screenWindows = [
+  win(1, 'Hermes', 'Quick Entry', SELF),
+  win(11, 'Preview', 'Invoice 2041.pdf', 201),
+  win(12, 'Mail', 'Invoice 2041.pdf', 202),
+  win(13, 'Preview', 'Invoice 2041.pdf', 201),
+  win(14, 'Dock', '', 203),
+  win(15, 'Ghost', 'Offscreen', 204, { x: 0, y: 0, width: 0, height: 0 })
+]
+
+const source = (id: string) => ({ id, thumbnail: { isEmpty: () => false, toPNG: () => png } })
+
+function setup(sources = [source('window:11:0'), source('window:12:0'), source('window:13:0')]) {
+  let clock = 1_000
+  const getSources = vi.fn(async () => sources)
+  const save = vi.fn(async () => '/composer-images/window.png')
+
+  const picker = createQuickEntryWindowPicker({
+    capture: createScreenshotCapture({ getSources, hasScreenPermission: () => true }),
+    enumerate: async () => screenWindows,
+    now: () => clock,
+    preview: () => 'data:image/png;base64,AA==',
+    save,
+    selfPid: SELF
+  })
+
+  return { advance: (ms: number) => (clock += ms), getSources, picker, save }
+}
+
+describe('Quick Entry window picker', () => {
+  it('names each window by app, binds a pick to its renderer and window, and hands the image to one submit', async () => {
+    const { advance, getSources, picker } = setup()
+    const listed = await picker.list(7)
+
+    expect(listed.ok && listed.windows.map(w => w.label)).toEqual([
+      'Preview \u2014 Invoice 2041.pdf (1)',
+      'Mail \u2014 Invoice 2041.pdf',
+      'Preview \u2014 Invoice 2041.pdf (2)'
+    ])
+
+    const [, mail, preview2] = listed.ok ? listed.windows : []
+
+    // Another renderer cannot spend this renderer's pick.
+    expect(await picker.capture(8, mail.id)).toEqual({ ok: false, reason: 'expired' })
+    expect(getSources).not.toHaveBeenCalled()
+
+    const shot = await picker.capture(7, mail.id)
+    expect(shot).toMatchObject({ label: 'Mail \u2014 Invoice 2041.pdf', ok: true })
+    expect(await picker.capture(7, mail.id)).toEqual({ ok: false, reason: 'expired' })
+
+    const attachmentId = shot.ok ? shot.attachmentId : ''
+    expect(picker.claim(8, attachmentId)).toBeNull()
+    expect(picker.claim(7, attachmentId)).toEqual({ label: 'Mail \u2014 Invoice 2041.pdf', path: '/composer-images/window.png' })
+    expect(picker.claim(7, attachmentId)).toBeNull()
+
+    advance(61_000)
+    expect(await picker.capture(7, preview2.id)).toEqual({ ok: false, reason: 'expired' })
+  })
+
+  it('fails a closed window without falling back to a display or a same-titled window', async () => {
+    // Window 12 closed after listing; a display and the other "Invoice" windows remain.
+    const { picker, save } = setup([source('screen:0:0'), source('window:11:0'), source('window:13:0')])
+    const listed = await picker.list(7)
+    const mail = listed.ok ? listed.windows.find(w => w.app === 'Mail')! : null
+
+    expect(await picker.capture(7, mail?.id)).toEqual({ ok: false, reason: 'unavailable' })
+    expect(save).not.toHaveBeenCalled()
+  })
+})

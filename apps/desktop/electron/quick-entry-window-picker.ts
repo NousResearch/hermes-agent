@@ -1,0 +1,174 @@
+// quick-entry-window-picker.ts — choose another app's window by name in Quick
+// Entry, capture exactly that window, and hand the image to one submit.
+//
+// Device-local: enumeration and pixels never leave main except as the one
+// image the user picked and saw. Every step is bound to the Quick Entry
+// renderer that asked (owner) and expires, and capture reuses
+// createScreenshotCapture, which matches the exact OS window id and never
+// falls back to a display or a similarly named window.
+
+import { randomUUID } from 'node:crypto'
+
+import type { createScreenshotCapture } from './command-screenshot-capture'
+// Types only: window-below imports Electron, and this module stays pure.
+import type { EnumeratedWindow, EnumerationFailure } from './window-below'
+
+export interface QuickEntryWindowChoice {
+  app: string
+  id: string
+  label: string
+  title: string
+}
+
+export type QuickEntryWindowList = { ok: false; reason: string } | { ok: true; windows: QuickEntryWindowChoice[] }
+
+export type QuickEntryWindowCaptureResult =
+  | { attachmentId: string; label: string; ok: true; preview: string }
+  | { ok: false; reason: 'expired' | 'screen-permission' | 'unavailable' }
+
+interface LabelledWindow {
+  label: string
+  window: EnumeratedWindow
+}
+
+/**
+ * Windows a person can pick by name, front-to-back, labelled "App — Title".
+ * Our own windows, zero-size windows and untitled ones are left out. A title
+ * repeated within one app gets an ordinal so two "Invoice" windows stay
+ * distinguishable; the same title in two apps is already told apart by app.
+ */
+export function labelPickableWindows(windows: EnumeratedWindow[], selfPid: number): LabelledWindow[] {
+  const pickable = windows.filter(
+    w => w.pid !== selfPid && w.bounds.width > 0 && w.bounds.height > 0 && w.title.trim()
+  )
+
+  const base = (w: EnumeratedWindow) => `${w.app.trim() || '?'} \u2014 ${w.title.trim()}`
+  const totals = new Map<string, number>()
+
+  for (const w of pickable) {
+    totals.set(base(w), (totals.get(base(w)) ?? 0) + 1)
+  }
+
+  const seen = new Map<string, number>()
+
+  return pickable.map(window => {
+    const label = base(window)
+    const n = (seen.get(label) ?? 0) + 1
+    seen.set(label, n)
+
+    return { label: (totals.get(label) ?? 0) > 1 ? `${label} (${n})` : label, window }
+  })
+}
+
+interface PickerDependencies {
+  capture: ReturnType<typeof createScreenshotCapture>
+  enumerate(): Promise<EnumeratedWindow[] | EnumerationFailure>
+  /** Short preview for the chip the user reviews before sending. */
+  preview(png: Uint8Array): string
+  /** Persist the PNG where composer images live; '' when the write failed. */
+  save(png: Uint8Array): Promise<string>
+  selfPid: number
+  now?: () => number
+}
+
+// A listed choice stays pickable this long; a captured image waits this long
+// for its one submit. Both are owner-bound and single-use.
+const CHOICE_TTL_MS = 60_000
+const ATTACHMENT_TTL_MS = 10 * 60_000
+
+export function createQuickEntryWindowPicker(deps: PickerDependencies) {
+  const now = deps.now ?? Date.now
+  const choices = new Map<string, { expires: number; label: string; owner: number; window: EnumeratedWindow }>()
+  const attachments = new Map<string, { expires: number; label: string; owner: number; path: string }>()
+
+  const dropOwner = <T extends { owner: number }>(map: Map<string, T>, owner: number) => {
+    for (const [id, entry] of map) {
+      if (entry.owner === owner) {
+        map.delete(id)
+      }
+    }
+  }
+
+  return {
+    /** A fresh list replaces this owner's earlier one, so stale rows die with it. */
+    async list(owner: number): Promise<QuickEntryWindowList> {
+      dropOwner(choices, owner)
+      const windows = await deps.enumerate()
+
+      if (!Array.isArray(windows)) {
+        return { ok: false, reason: windows.reason }
+      }
+
+      const expires = now() + CHOICE_TTL_MS
+
+      return {
+        ok: true,
+        windows: labelPickableWindows(windows, deps.selfPid).map(({ label, window }) => {
+          const id = randomUUID()
+          choices.set(id, { expires, label, owner, window })
+
+          return { app: window.app, id, label, title: window.title }
+        })
+      }
+    },
+
+    async capture(owner: number, choiceId: unknown): Promise<QuickEntryWindowCaptureResult> {
+      const choice = typeof choiceId === 'string' ? choices.get(choiceId) : undefined
+
+      if (!choice || choice.owner !== owner || choice.expires <= now()) {
+        return { ok: false, reason: 'expired' }
+      }
+
+      choices.delete(choiceId as string)
+      const { bounds, id: windowId } = choice.window
+      const request = deps.capture.request(owner, { windowId, width: bounds.width, height: bounds.height })
+
+      if (!request) {
+        return { ok: false, reason: 'unavailable' }
+      }
+
+      const shot = await deps.capture.take(owner, request)
+
+      if (!shot.ok) {
+        return shot
+      }
+
+      const path = await deps.save(shot.png)
+
+      if (!path) {
+        return { ok: false, reason: 'unavailable' }
+      }
+
+      const attachmentId = randomUUID()
+      attachments.set(attachmentId, { expires: now() + ATTACHMENT_TTL_MS, label: choice.label, owner, path })
+
+      return { attachmentId, label: choice.label, ok: true, preview: deps.preview(shot.png) }
+    },
+
+    /** The image this owner reviewed, once; anything else is null. */
+    claim(owner: number, attachmentId: unknown): { label: string; path: string } | null {
+      const entry = typeof attachmentId === 'string' ? attachments.get(attachmentId) : undefined
+
+      if (!entry || entry.owner !== owner) {
+        return null
+      }
+
+      attachments.delete(attachmentId as string)
+
+      return entry.expires > now() ? { label: entry.label, path: entry.path } : null
+    },
+
+    release(owner: number, attachmentId: unknown) {
+      const entry = typeof attachmentId === 'string' ? attachments.get(attachmentId) : undefined
+
+      if (entry?.owner === owner) {
+        attachments.delete(attachmentId as string)
+      }
+    },
+
+    clear(owner: number) {
+      dropOwner(choices, owner)
+      dropOwner(attachments, owner)
+    }
+  }
+}

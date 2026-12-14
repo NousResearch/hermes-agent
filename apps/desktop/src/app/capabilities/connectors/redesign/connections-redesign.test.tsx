@@ -467,6 +467,13 @@ describe('ConnectionSheet', () => {
     expect(onToggleForMe).toHaveBeenCalledWith(false)
   })
 
+  it('counts a single tool in the singular on the tool permissions card', async () => {
+    renderSheet()
+
+    expect(await screen.findByText('1 tool · Permanent deletion')).toBeTruthy()
+    expect(screen.getByText(/^2 tools · /)).toBeTruthy()
+  })
+
   it('describes a local server switch as this agent only, with no sign-in claim', () => {
     const local: ConnectorCardModel = {
       inCatalog: false,

@@ -1054,7 +1054,7 @@ export const ru: ConnectionsCopy = {
     off: 'Выключено',
     on: 'Включено',
     pageSummary: (on, total, app) =>
-      `${on} из ${total} инструментов включено. Изменения применяются ко всем агентам, использующим ${app}.`,
+      `${on} из ${total} ${total % 10 === 1 && total % 100 !== 11 ? 'инструмента' : 'инструментов'} включено. Изменения применяются ко всем агентам, использующим ${app}.`,
     pageTitle: app => `Инструменты ${app}`,
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,

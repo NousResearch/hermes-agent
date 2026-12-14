@@ -380,7 +380,7 @@ export const en: ConnectionsCopy = {
     startsOn: 'Starts on',
     toolPermissions: 'Tool permissions',
     tools: 'Tools',
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     waiting: 'Waiting for sign-in',
     waitingFor: app => `Waiting for ${app}…`
   },
@@ -445,12 +445,12 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
     searchPlaceholder: 'Search tools',
-    showTools: count => `Show ${count} tools`,
+    showTools: count => `Show ${count} ${count === 1 ? 'tool' : 'tools'}`,
     subtitle: name => `Choose what ${name} can do.`,
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',

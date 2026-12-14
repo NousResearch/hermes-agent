@@ -246,7 +246,7 @@ export const fr: ConnectionsCopy = {
     off: 'Désactivé',
     on: 'Activé',
     pageSummary: (on, total, app) =>
-      `${on} outils sur ${total} activés. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
+      `${on} outil${total === 1 ? '' : 's'} sur ${total} activé${total === 1 ? '' : 's'}. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
     pageTitle: app => `Outils ${app}`,
     permissionChipLabel: 'Autorisation',
     searchAppTools: app => `Rechercher dans les outils ${app}`,
@@ -510,7 +510,7 @@ export const de: ConnectionsCopy = {
     off: 'Aus',
     on: 'An',
     pageSummary: (on, total, app) =>
-      `${on} von ${total} Werkzeugen an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
+      `${on} von ${total} ${total === 1 ? 'Werkzeug' : 'Werkzeugen'} an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
     pageTitle: app => `${app}-Werkzeuge`,
     permissionChipLabel: 'Berechtigung',
     searchAppTools: app => `${app}-Werkzeuge durchsuchen`,
@@ -774,7 +774,7 @@ export const es: ConnectionsCopy = {
     off: 'Desactivada',
     on: 'Activada',
     pageSummary: (on, total, app) =>
-      `${on} de ${total} herramientas activas. Los cambios se aplican a cada agente que use ${app}.`,
+      `${on} de ${total} ${total === 1 ? 'herramienta activa' : 'herramientas activas'}. Los cambios se aplican a cada agente que use ${app}.`,
     pageTitle: app => `Herramientas de ${app}`,
     permissionChipLabel: 'Permiso',
     searchAppTools: app => `Buscar en las herramientas de ${app}`,

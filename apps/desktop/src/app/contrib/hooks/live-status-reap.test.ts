@@ -38,6 +38,25 @@ describe('rehydrateLiveSessionStatuses — reaping vanished runtimes', () => {
     $activeSessionId.set(null)
   })
 
+  // The snapshot lists every non-finalized session, quiet ones as idle. Those
+  // rows never enter the warm transcript LRU, so creating them here grew
+  // $sessionStates by one cold entry per listed session for good (#169813).
+  it('does not create entries for idle sessions it has no state for', () => {
+    publishSessionState('runtime-known', createClientSessionState('stored-old'))
+    const sessions = Array.from({ length: 32 }, (_, i) => ({
+      id: `runtime-cold-${i}`,
+      session_key: `stored-cold-${i}`,
+      status: i % 2 ? ('idle' as const) : ('starting' as const)
+    }))
+
+    rehydrateLiveSessionStatuses({
+      sessions: [...sessions, { id: 'runtime-known', session_key: 'stored-new', status: 'idle' }]
+    })
+
+    expect(Object.keys($sessionStates.get())).toEqual(['runtime-known'])
+    expect($sessionStates.get()['runtime-known'].storedSessionId).toBe('stored-new')
+  })
+
   it('clears a working session that disappears from the live snapshot', () => {
     rehydrateLiveSessionStatuses({
       sessions: [{ id: 'runtime-a', session_key: 'stored-a', status: 'working' }]

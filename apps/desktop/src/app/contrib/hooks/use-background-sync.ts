@@ -960,12 +960,14 @@ export function rehydrateLiveSessionStatuses(
 
     // Avoid re-arming the watchdog on every poll. Publish only when the
     // authoritative live snapshot differs from the renderer mirror; normal
-    // gateway events continue to own subsequent transitions.
+    // gateway events continue to own subsequent transitions. A quiet session
+    // with no mirror entry stays absent: the snapshot lists every unfinalized
+    // session, and those cold rows never reach the transcript LRU that bounds
+    // $sessionStates (#169813).
     if (
-      !existing ||
-      existing.storedSessionId !== storedSessionId ||
-      existing.busy !== busy ||
-      existing.needsInput !== needsInput
+      existing
+        ? existing.storedSessionId !== storedSessionId || existing.busy !== busy || existing.needsInput !== needsInput
+        : working
     ) {
       publishSessionState(runtimeSessionId, {
         ...(existing ?? createClientSessionState(storedSessionId)),

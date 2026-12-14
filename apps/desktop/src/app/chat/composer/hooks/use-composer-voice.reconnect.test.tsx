@@ -121,6 +121,7 @@ vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     cancel: vi.fn(),
     dictate: vi.fn(),
+    hasDictation: () => false,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },

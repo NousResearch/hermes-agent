@@ -1,0 +1,123 @@
+"""A throttled usage endpoint shows a dated last reading, never a live gauge or nothing.
+
+Real path: a single-account provider with its credential in ``auth.json`` on disk, the picker's
+background refresh (``agent.account_usage_cache.refresh_account_usage_async`` →
+``agent.account_usage.fetch_account_usage``) and the catalog row builder
+(``hermes_cli/inventory.py::_apply_usage``). Only the provider's usage fetcher is replaced: it
+answers, then answers HTTP 429 with ``retry-after`` the way a throttled usage endpoint does.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from agent import account_usage
+from agent import account_usage_cache as cache
+from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+from hermes_cli.inventory import _apply_usage
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    tables = [getattr(cache, name) for name in ("_snapshots", "_started", "_last_try", "_failed",
+                                                "_rate_limited_until", "_logins") if hasattr(cache, name)]
+    for table in tables:
+        table.clear()
+    yield
+    for worker in __import__("threading").enumerate():
+        if "hermes-account-usage-refresh" in worker.name:
+            worker.join(10)
+    for table in tables:
+        table.clear()
+
+
+def _login(home, token: str) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    entry = {"id": "c1", "label": "c1", "auth_type": "api_key", "priority": 0, "source": "manual",
+             "access_token": token}
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [entry]}}),
+                                    encoding="utf-8")
+
+
+def _answers(monkeypatch, answer) -> None:
+    def fetcher(_base_url, _api_key):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", fetcher)
+
+
+def _good(used: float) -> AccountUsageSnapshot:
+    return AccountUsageSnapshot(
+        provider="openrouter", source="test", fetched_at=datetime.now(UTC),
+        windows=(AccountUsageWindow(label="Session", used_percent=used,
+                                    reset_at=datetime.now(UTC) + timedelta(hours=3)),))
+
+
+def _throttled() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://usage.invalid/")
+    response = httpx.Response(429, request=request, headers={"retry-after": "600"})
+    return httpx.HTTPStatusError("429", request=request, response=response)
+
+
+def _refresh() -> None:
+    cache._last_try.clear()
+    getattr(cache, "_rate_limited_until", {}).clear()
+    for worker in cache.refresh_account_usage_async(["openrouter"]):
+        worker.join(10)
+
+
+def _row_usage():
+    row = {"slug": "openrouter", "name": "OpenRouter", "models": ["m"], "authenticated": True}
+    _apply_usage([row])
+    return row.get("usage")
+
+
+def test_throttled_refresh_shows_last_reading_with_its_age_and_retry_until_the_age_bound(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _login(tmp_path / "home", "tok-a")
+    _answers(monkeypatch, _good(20.0))
+    _refresh()
+    assert _row_usage()["windows"][0]["used_percent"] == 20.0
+
+    _answers(monkeypatch, _throttled())
+    _refresh()
+    usage = _row_usage()
+
+    # Not a live gauge: the live windows are empty and the reading is a dated reference.
+    assert usage["windows"] == []
+    last = usage["last_known"]
+    assert last["reason"] == "throttled"
+    assert last["windows"][0]["used_percent"] == 20.0
+    assert datetime.now(UTC) - datetime.fromisoformat(last["as_of"]) < timedelta(minutes=1)
+    # The endpoint asked for 10 minutes; no retry is promised before then.
+    assert datetime.fromisoformat(last["retry_at"]) - datetime.now(UTC) > timedelta(minutes=9)
+
+    # Past the bound, the old reading is dropped rather than shown at any age.
+    key = cache._key("openrouter")
+    old = cache._snapshots[key]
+    cache._snapshots[key] = dataclasses.replace(
+        old, fetched_at=old.fetched_at - timedelta(hours=6, minutes=1))
+    assert _row_usage() is None
+
+
+def test_switching_login_drops_the_prior_accounts_reading_at_once(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _login(tmp_path / "home", "tok-a")
+    _answers(monkeypatch, _good(20.0))
+    _refresh()
+    assert _row_usage()["windows"][0]["used_percent"] == 20.0
+
+    # A different account signs in; its first usage read has not landed (throttled).
+    _login(tmp_path / "home", "tok-b")
+    _answers(monkeypatch, _throttled())
+
+    assert _row_usage() is None
+    _refresh()
+    assert _row_usage() is None

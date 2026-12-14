@@ -425,7 +425,9 @@ def test_failed_background_refresh_reports_unavailable_through_the_real_cache(mo
     assert read(error=RuntimeError("transport"))[0] == unavailable  # (c) never the stale 40%
     usage, _ = read(snapshot=_snapshot(55.0))  # (d) a later success restores the gauge
     assert usage["windows"][0]["used_percent"] == 55.0 and "unavailable" not in usage
-    codex["result"] = RuntimeError("codex down")  # (e) undeclared rows keep the cached gauge
+    codex["result"] = RuntimeError("codex down")  # (e) undeclared rows keep the cached reading, dated
     _, codex_usage = read(snapshot=_snapshot(55.0))
-    assert codex_usage["windows"][0]["used_percent"] == 15.0
+    assert codex_usage["windows"] == [] and "unavailable" not in codex_usage
+    assert codex_usage["last_known"]["windows"][0]["used_percent"] == 15.0
+    assert codex_usage["last_known"]["reason"] == "failed"
     assert account_usage_cache.cached_account_usage("openai-codex").windows[0].used_percent == 15.0

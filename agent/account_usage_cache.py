@@ -18,7 +18,9 @@ from __future__ import annotations
 import threading
 import time
 from contextvars import copy_context
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Optional
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -29,6 +31,9 @@ REFRESH_AFTER_S = 120.0
 # credential's windows stop updating, and reporting stale numbers as live would mislabel an
 # account that may have recovered (or worsened) in the meantime.
 SNAPSHOT_STALE_AFTER_S = 15 * 60.0
+# After a failed or throttled refresh, the last good reading of the single-account slot is still
+# shown as a dated reference (never as a live gauge) for at most this long after it was fetched.
+LAST_KNOWN_MAX_AGE_S = 6 * 3600.0
 
 _lock = threading.Lock()
 # slot key (home, provider, identity_id, base_url) → snapshot
@@ -45,6 +50,9 @@ _inflight: set[tuple[str, str, str, str]] = set()
 # legacy slot key → monotonic start of the latest background refresh that failed (raised, or got
 # no windows); cleared once a fetch that started later lands windows in that slot
 _failed: dict[tuple[str, str, str, str], float] = {}
+# legacy slot key → the login it was fetched under (``_login_id``): a reading never outlives a
+# switch to another account
+_logins: dict[tuple[str, str, str, str], Optional[str]] = {}
 
 
 def _key(provider: str, identity_id: Optional[str] = None, base_url: Optional[str] = None) -> tuple[str, str, str, str]:
@@ -93,10 +101,23 @@ def _identity_id_for(provider: str, entry: Any) -> str:
     return f"fp:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _login_id(provider: str) -> Optional[str]:
+    """The non-secret identity of the provider's current single login (``_identity_id_for`` of
+    its one pool entry), or None when it has none. Read from the auth store each time, so a login
+    written by another process (``hermes auth``) is seen too."""
+    from agent.credential_pool import load_pool
+
+    try:
+        entries = list(load_pool(provider).entries())
+    except Exception:  # health: allow BLE001 -- an unreadable pool binds the reading to no login
+        return None
+    return _identity_id_for(provider, entries[0]) if len(entries) == 1 else None
+
+
 def remember_account_usage(
     provider: Optional[str], snapshot: Optional[AccountUsageSnapshot],
     *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
-    started_monotonic: Optional[float] = None,
+    started_monotonic: Optional[float] = None, login_id: Optional[str] = None,
 ) -> None:
     """Land one fetch result.
 
@@ -111,11 +132,15 @@ def remember_account_usage(
 
     A snapshot without windows is never stored: a failed or empty fetch must not erase a fresher
     snapshot. A fetch that STARTED before the freshest stored one cannot replace it either
-    (``started_monotonic``), however late its response arrives.
+    (``started_monotonic``), however late its response arrives. ``login_id`` is the login the
+    fetch ran under (read now when the caller did not capture it); the legacy slot keeps it so a
+    reading is only ever read back for that login.
     """
     if not provider or snapshot is None or not snapshot.available or not snapshot.windows:
         return
     started = time.monotonic() if started_monotonic is None else started_monotonic
+    if identity_id is None and login_id is None:
+        login_id = _login_id(provider)
     with _lock:
         targets = []
         snapshot_identity = getattr(snapshot, "identity", None)
@@ -130,6 +155,8 @@ def remember_account_usage(
                 continue  # a fresher fetch already landed; this late result must not replace it
             _snapshots[key] = snapshot
             _started[key] = started
+            if key[2] == "":
+                _logins[key] = login_id
             if _failed.get(key, float("inf")) <= started:
                 del _failed[key]
 
@@ -137,8 +164,55 @@ def remember_account_usage(
 def cached_account_usage(
     provider: str, *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
 ) -> Optional[AccountUsageSnapshot]:
+    """The slot's snapshot. The single-account (legacy) slot answers only while the login it was
+    fetched under is still the provider's login: another account signing in drops the old reading
+    at once instead of letting it pose as the new account's until a fetch lands."""
+    key = _key(provider, identity_id, base_url)
     with _lock:
-        return _snapshots.get(_key(provider, identity_id, base_url))
+        if key not in _snapshots or identity_id is not None:
+            return _snapshots.get(key)
+        fetched_under = _logins.get(key)
+    if fetched_under == _login_id(provider):
+        with _lock:
+            return _snapshots.get(key)
+    with _lock:
+        if _logins.get(key) == fetched_under:
+            for table in (_snapshots, _started, _failed, _logins):
+                table.pop(key, None)
+    return None
+
+
+@dataclass(frozen=True)
+class LastKnownUsage:
+    """The single-account slot's last good reading after its latest refresh failed: a dated
+    reference for display only (inventory never routes on usage)."""
+
+    snapshot: AccountUsageSnapshot
+    reason: Literal["throttled", "failed"]
+    # Wall clock of the next background refresh the cache will allow (rate-limit deadline included).
+    retry_at: datetime
+
+
+def last_known_account_usage(provider: str, snapshot: Optional[AccountUsageSnapshot]) -> Optional[LastKnownUsage]:
+    """*snapshot* (the slot's current-login reading) as a last-known reference when a refresh
+    that started after it failed, and it is no older than ``LAST_KNOWN_MAX_AGE_S``; else None."""
+    if snapshot is None:
+        return None
+    key = _key(provider)
+    with _lock:
+        failed = _failed.get(key)
+        if failed is None or failed <= _started.get(key, float("-inf")):
+            return None
+        limited_until = _rate_limited_until.get(key, float("-inf"))
+        retry_mono = max(_last_try.get(key, float("-inf")) + REFRESH_AFTER_S, limited_until)
+    try:
+        age = time.time() - snapshot.fetched_at.timestamp()
+    except (AttributeError, TypeError, ValueError, OSError, OverflowError):
+        return None
+    if age < 0 or age > LAST_KNOWN_MAX_AGE_S:
+        return None
+    retry_at = datetime.now(UTC) + timedelta(seconds=max(0.0, retry_mono - time.monotonic()))
+    return LastKnownUsage(snapshot, "throttled" if limited_until >= failed else "failed", retry_at)
 
 
 def account_usage_refresh_failed(provider: str) -> bool:

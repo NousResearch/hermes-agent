@@ -44,6 +44,16 @@ class AccountUsageRateLimited(Exception):
         )
 
 
+def _as_rate_limited(exc: BaseException) -> Optional[AccountUsageRateLimited]:
+    """*exc* as a rate limit when it is one: a fetcher's own ``AccountUsageRateLimited``, or any
+    usage endpoint's HTTP 429 (built-in fetchers and plugin hooks alike raise ``httpx`` errors)."""
+    if isinstance(exc, AccountUsageRateLimited):
+        return exc
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return AccountUsageRateLimited(_retry_after_seconds(exc.response) or DEFAULT_RATE_LIMIT_S)
+    return None
+
+
 # No ``retry-after`` header (or an unparseable one): fall back to the picker's normal
 # refresh interval instead of hammering the endpoint on every picker open.
 DEFAULT_RATE_LIMIT_S = 120.0
@@ -740,13 +750,7 @@ def _fetch_anthropic_account_usage(
         # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
         # exactly that row through the pool (locked, single-use-safe, persisted) and retry once.
         # An explicit credential belongs to its caller's refresh path and is never rotated here.
-        # A 429 is a rate limit, not a missing credential: surface the retry-after
-        # deadline instead of collapsing to None (which every surface reports as
-        # "no credential is configured").
-        if exc.response.status_code == 429:
-            raise AccountUsageRateLimited(
-                _retry_after_seconds(exc.response) or DEFAULT_RATE_LIMIT_S
-            ) from exc
+        # A 429 propagates: ``fetch_account_usage`` reports it as a rate limit for every fetcher.
         if exc.response.status_code != 401 or explicit:
             raise
         refreshed = _refresh_anthropic_usage_token(token)
@@ -875,7 +879,12 @@ def fetch_account_usage(
         fetcher = _USAGE_FETCHERS.get(slug)
     import time as _time
 
+    from agent.account_usage_cache import _login_id
+
     started = _time.monotonic()
+    # The login this fetch reads under, captured before it starts: the single-account slot keeps
+    # the reading for that login only.
+    login_id = _login_id(slug) if identity_id is None and not api_key else None
     try:
         if fetcher:
             snapshot = fetcher(base_url, api_key)
@@ -884,23 +893,18 @@ def fetch_account_usage(
 
             profile = get_provider_profile(slug)
             snapshot = _call_plugin_usage_hook(profile, base_url, api_key) if profile else None
-    except AccountUsageRateLimited as exc:
-        # Rate-limited, not credential-less: record the deadline so the background
-        # refresh does not re-poll before it (each 429 would restart the penalty),
-        # and report it honestly instead of "no credential is configured". The last
-        # good snapshot stays cached — a windowless snapshot is never stored.
-        from agent.account_usage_cache import note_rate_limited
-
-        note_rate_limited(
-            provider, exc.retry_after_s, identity_id=identity_id, base_url=base_url
-        )
-        return _snapshot(
-            slug, "oauth_usage_api", [], [],
-            unavailable_reason=(
-                f"Rate limited by Anthropic; retry after {_format_reset(exc.reset_at)}"
-            ),
-        )
     except Exception as exc:  # health: allow BLE001 -- fail-open /usage boundary; no exc_info: a plugin traceback can carry an opaque credential
+        limited = _as_rate_limited(exc)
+        if limited is not None:
+            # Rate-limited, not credential-less: record the deadline so the background
+            # refresh does not re-poll before it (each 429 would restart the penalty),
+            # and report it honestly instead of "no credential is configured". The last
+            # good snapshot stays cached — a windowless snapshot is never stored.
+            from agent.account_usage_cache import note_rate_limited
+
+            note_rate_limited(provider, limited.retry_after_s, identity_id=identity_id, base_url=base_url)
+            return _snapshot(slug, slug, [], [],
+                             unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the
         # CLI's one-line contract, while the caller still gets the cause through ``on_error``.
         # A pool in cooldown is an expected state, not a failure: every background refresh would
@@ -920,7 +924,7 @@ def fetch_account_usage(
     # keeps both the legacy gauge slot and (when the fetcher identifies the account) that
     # account's slot current.
     remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
-                           started_monotonic=started)
+                           started_monotonic=started, login_id=login_id)
     return snapshot
 
 

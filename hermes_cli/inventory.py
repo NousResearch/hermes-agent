@@ -297,11 +297,12 @@ def _apply_usage(rows: list[dict]) -> None:
     from agent.account_usage import declared_account_usage_policy
     from agent.account_usage_cache import (
         account_usage_refresh_failed, cached_account_usage, has_account_usage,
-        refresh_account_usage_async, refresh_account_usage_entries_async, snapshot_is_stale,
+        last_known_account_usage, refresh_account_usage_async, refresh_account_usage_entries_async,
+        snapshot_is_stale,
     )
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.model_picker_usage import (
-        persistent_background_usage, usage_display_config, wire_usage_windows as _wire_windows,
+        persistent_background_usage, usage_display_config, wire_last_known, wire_usage_windows as _wire_windows,
     )
 
     def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
@@ -349,6 +350,12 @@ def _apply_usage(rows: list[dict]) -> None:
                     refresh_failed=account_usage_refresh_failed(slug))
                 if usage is not None:
                     row["usage"] = usage
+                continue
+            # After a failed or throttled refresh the last good reading travels apart from the
+            # live windows, dated and with its retry time, never as a live gauge.
+            last_known = wire_last_known(last_known_account_usage(slug, snapshot))
+            if last_known:
+                row["usage"] = {"windows": [], "last_known": last_known}
                 continue
             windows = _wire_windows(snapshot)
             if windows and not snapshot_is_stale(snapshot):

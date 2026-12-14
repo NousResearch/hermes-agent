@@ -36868,6 +36868,17 @@
             "default": null,
             "title": "Accounts"
           },
+          "last_known": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderUsageLastKnown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "on_demand": {
             "anyOf": [
               {
@@ -37035,6 +37046,43 @@
           "state"
         ],
         "title": "ProviderUsageAccount",
+        "type": "object"
+      },
+      "ProviderUsageLastKnown": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/model_picker_usage.py::wire_last_known`` \u2014 the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO). Dropped past a bounded age.",
+        "properties": {
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderUsageWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "throttled",
+              "failed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "retry_at": {
+            "title": "Retry At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "windows",
+          "as_of",
+          "reason",
+          "retry_at"
+        ],
+        "title": "ProviderUsageLastKnown",
         "type": "object"
       },
       "ProviderUsageShare": {

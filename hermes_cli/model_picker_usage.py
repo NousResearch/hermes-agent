@@ -17,6 +17,7 @@ import math
 import time
 from dataclasses import dataclass
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,21 @@ def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
                 "resets_at": w.reset_at.isoformat() if w.reset_at else None, "scope": w.scope,
             })
     return rows
+
+
+def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
+    """``usage.last_known`` for an ``account_usage_cache.LastKnownUsage``: its windows whose reset
+    has not passed, when it was read, why the refresh after it failed and when it may retry. None
+    when there is nothing current left to show."""
+    if last_known is None:
+        return None
+    now = datetime.now(UTC)
+    windows = [row for row in wire_usage_windows(last_known.snapshot)
+               if not row["resets_at"] or datetime.fromisoformat(row["resets_at"]) > now]
+    if not windows:
+        return None
+    return {"windows": windows, "as_of": last_known.snapshot.fetched_at.isoformat(),
+            "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat()}
 
 
 def wire_model_shares(snapshot: Any) -> list[dict[str, Any]]:

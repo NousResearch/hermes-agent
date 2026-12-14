@@ -1,0 +1,122 @@
+"""/review second: a frozen packet, explicit consent, one read-only call on the named route.
+
+Real git repository, real loopback OpenAI-compatible server, real provider resolution through the
+profile's ``providers:`` config, driven through the shared ``/review`` seam every surface calls.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent.review_engine import format_dispatch_note, start_review
+
+REPLY = {
+    "verdict": "Incomplete: a trailing dash survives.",
+    "second_fix": "Add .strip('-').",
+    "agreements": [{"point": "Match runs, not single characters.", "evidence": ["D10", "P"]}],
+    "disagreements": [{"point": "Trailing separators", "primary": "Collapsing is enough.",
+                       "second": "'Hi!' ends in '-'.", "evidence": ["T2", "D404"]}],
+    "cheapest_check": {"command": "python -c \"import slug; print(slug.slugify('Hi!'))\"", "why": "'hi-' vs 'hi'",
+                       "evidence": ["T2"]},
+}
+
+
+@pytest.fixture
+def route(tmp_path, monkeypatch):
+    """A loopback route named ``reviewprov`` plus the request bodies it received."""
+    seen: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"id": "r", "object": "chat.completion", "model": "review-model", "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": json.dumps(REPLY)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text(
+        "providers:\n  reviewprov:\n"
+        f"    base_url: http://127.0.0.1:{server.server_port}/v1\n    api_key: sk-loopback\n    default_model: review-model\n",
+        encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "slug.py").write_text("import re\n\n\ndef slugify(s):\n    s = s.lower()\n    return re.sub(r'[^a-z0-9]', '-', s)\n",
+                                  encoding="utf-8")
+    subprocess.run([*git, "add", "slug.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "slug"], check=True)
+    (repo / "slug.py").write_text((repo / "slug.py").read_text().replace("9]'", "9]+'"), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("TERMINAL_CWD", str(repo))
+    yield SimpleNamespace(seen=seen, repo=repo)
+    server.shutdown()
+
+
+PARENT = SimpleNamespace(provider="mainprov", model="main-model", ephemeral_system_prompt="")
+MESSAGES = [
+    {"role": "user", "content": "fix slugify"},
+    {"role": "tool", "tool_call_id": "c1", "content": "FAILED test_slug.py::test_collapse - assert 'a--b' == 'a-b'"},
+    {"role": "assistant", "content": "Changed the regex to [^a-z0-9]+; test_collapse passes."},
+]
+ARG = "second reviewprov:review-model --test test_collapse --test test_trailing --constraint 'keep the signature'"
+
+
+def _review(arg: str) -> str:
+    return format_dispatch_note(start_review(PARENT, MESSAGES, arg), arg)
+
+
+def test_nothing_is_sent_without_consent_and_the_report_links_evidence(route):
+    declined = _review(ARG)
+    capped = _review(ARG + " --max-cost 0.01 --yes")  # loopback route has no known price
+    assert route.seen == [], "a declined or over-budget second opinion must not reach the route"
+    packet_id = declined.split("--packet ")[1].split()[0]
+    assert f"--packet {packet_id}" in capped
+
+    report = _review(ARG + " --yes")
+    assert len(route.seen) == 1
+    request = route.seen[0]
+    assert request["model"] == "review-model" and "tools" not in request  # the named route, no tools at all
+    packet_text = request["messages"][-1]["content"]
+    assert hashlib.sha256(packet_text.encode()).hexdigest().startswith(packet_id)
+    assert "[T2] test test_trailing: NOT RUN" in packet_text
+    assert "D10 `+    return re.sub(r'[^a-z0-9]+', '-', s)`" in report  # each claim shows the line it cites
+    assert "test_trailing" in report.split("Not run in this session")[1]
+    assert "D404" in report.split("Unlinked citations")[1]
+    assert "primary stays mainprov:main-model" in report
+    assert (PARENT.provider, PARENT.model) == ("mainprov", "main-model")
+
+
+def test_a_frozen_packet_is_resent_byte_for_byte_after_the_tree_moves(route):
+    packet_id = _review(ARG).split("--packet ")[1].split()[0]
+    (route.repo / "slug.py").write_text("def slugify(s):\n    return s\n", encoding="utf-8")
+    _review(f"second reviewprov:review-model --packet {packet_id} --yes")
+    _review(f"second reviewprov:other-model --packet {packet_id} --yes")
+    first, second = (r["messages"][-1]["content"] for r in route.seen)
+    assert first == second and "[^a-z0-9]+" in first
+    assert [r["model"] for r in route.seen] == ["review-model", "other-model"]
+
+    stored = Path(os.environ["HERMES_HOME"]) / "cache" / "second_opinion" / f"{packet_id}.json"
+    stored.write_text(stored.read_text().replace("[^a-z0-9]+", "[^a-z]+"), encoding="utf-8")
+    with pytest.raises(ValueError, match=packet_id):
+        _review(f"second reviewprov:review-model --packet {packet_id} --yes")
+    assert len(route.seen) == 2

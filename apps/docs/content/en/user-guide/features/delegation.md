@@ -381,6 +381,21 @@ Credentials resolve exactly like a `delegation.provider` pin (full runtime-provi
 
 `/review` is deliberately separate from `/refine`: `/refine` reviews the conversation to update memory and skills, `/review` reviews the *work product* the conversation created.
 
+### Second opinion on another route (`/review second`)
+
+When you want a second model's take on a fix without switching your session's model (which changes model, context and workspace all at once), ask for a second opinion on one route you name:
+
+```
+/review second openrouter:some/model --test test_slug_trailing --constraint "keep the public API"
+```
+
+1. **Frozen packet.** Hermes snapshots the repository HEAD, the diff (`--diff <revision or range>`; by default the working tree against HEAD), every `--test` you name together with the newest output this session already captured for it, your `--constraint`s and the primary agent's latest answer. Each line gets an anchor (`D12` for a diff line, `T1` for a test, `C1` for a constraint, `P` for the primary's answer). The packet id is the first 12 hex characters of its SHA-256. The packet is saved in the profile (`cache/second_opinion/<id>.json`), so `--packet <id>` sends exactly the same revision to another route later, even after the working tree has moved. A packet file edited on disk is refused.
+2. **Consent first.** Without `--yes` nothing is sent. You see the route, the packet summary, the estimated size and cost, and the packet id. `--max-cost <usd>` also blocks the call when the estimate is above the cap, or when the route's price is unknown.
+3. **One read-only call.** The named route gets a single completion with no tools, so it cannot read files, run commands or change anything. It is called directly, with no auxiliary fallback chain, so a failing route never moves to another provider. Your session's model, tools and prompt cache are left alone.
+4. **Comparison.** The reply lists agreements and disagreements with the primary's fix, plus the cheapest check that would tell the two fixes apart. Every point is shown with the packet lines it cites. Citations that are not in the packet are listed as unlinked. Tests with no captured output are listed as not run; that list comes from the packet, not from the model.
+
+The diff is limited to 80,000 characters (narrow it with `--diff`). Untracked files are not part of `git diff`, so stage or commit a new file you want reviewed. A conversation holding connector data with use restrictions is refused, because the packet would go to another provider. The diff is read with the local `git` (hardened against repository config) in the session's working directory, so remote terminal backends are not covered.
+
 ## Inherited Tool Access
 
 `delegate_task` does not accept a model-facing `toolsets` parameter. Each subagent inherits the parent's enabled toolsets so the model cannot grant a child capabilities that the parent does not have. Configure the parent's tools before starting the conversation if delegated work needs additional capabilities.

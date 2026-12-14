@@ -36,9 +36,18 @@ _SAFE_RANGE = re.compile(r"^[A-Za-z0-9_./~^@{}:+-]+$")
 _ANCHOR = re.compile(r"^(P|D\d+|T\d+|C\d+)$")
 
 USAGE = (
-    "Usage: /review second <provider>:<model> [--diff <range>] [--test <id>]... "
+    "/review second <provider>:<model> [--diff <range>] [--test <id>]... "
     "[--constraint <text>]... [--packet <id>] [--max-cost <usd>] [--yes] [focus]"
 )
+
+
+def _t(key: str, **kwargs: Any) -> str:
+    from agent.i18n import t
+    return t(f"gateway.review.so_{key}", **kwargs)
+
+
+def _refuse(key: str, **kwargs: Any) -> ValueError:
+    return ValueError(_t(key, usage=USAGE, **kwargs))
 
 _SYSTEM_PROMPT = (
     "You are a second, independent code reviewer. You get a frozen review packet: numbered diff lines (D<n>), "
@@ -104,9 +113,9 @@ class FrozenPacket:
 
     def anchors(self) -> dict[str, str]:
         """Anchor -> the packet text it points at (what a citation is shown with)."""
-        out = {"P": "primary proposal"}
+        out = {"P": _t("anchor_primary")}
         out.update({f"C{i}": text for i, text in enumerate(self.constraints, 1)})
-        out.update({f"T{i}": f"{t.test_id} ({'ran' if t.ran else 'not run'})" for i, t in enumerate(self.tests, 1)})
+        out.update({f"T{i}": _t("anchor_ran" if t.ran else "anchor_not_run", test=t.test_id) for i, t in enumerate(self.tests, 1)})
         out.update({f"D{i}": text for i, text in enumerate(self.diff_lines, 1)})
         return out
 
@@ -122,12 +131,12 @@ def parse_request(arg: str) -> SecondOpinionRequest:
     try:
         words = shlex.split(arg or "")
     except ValueError as exc:
-        raise ValueError(f"{exc}. {USAGE}") from None
+        raise _refuse("bad_quoting", error=exc) from None
     if len(words) < 2 or ":" not in words[1] or words[1].startswith("-"):
-        raise ValueError(f"Name the second route explicitly. {USAGE}")
+        raise _refuse("need_route")
     provider, _, model = words[1].partition(":")
     if not provider.strip() or not model.strip():
-        raise ValueError(f"Name the second route explicitly. {USAGE}")
+        raise _refuse("need_route")
     opts: dict[str, Any] = {"tests": [], "constraints": [], "focus": []}
     rest = iter(words[2:])
     for word in rest:
@@ -136,10 +145,10 @@ def parse_request(arg: str) -> SecondOpinionRequest:
         elif word in _VALUE_FLAGS:
             value = next(rest, None)
             if value is None:
-                raise ValueError(f"{word} needs a value. {USAGE}")
+                raise _refuse("needs_value", option=word)
             _VALUE_FLAGS[word](opts, value)
         elif word.startswith("--"):
-            raise ValueError(f"Unknown option {word}. {USAGE}")
+            raise _refuse("unknown_option", option=word)
         else:
             opts["focus"].append(word)
     return SecondOpinionRequest(
@@ -151,7 +160,7 @@ def parse_request(arg: str) -> SecondOpinionRequest:
 
 def _set_diff(opts: dict[str, Any], value: str) -> None:
     if value.startswith("-") or not _SAFE_RANGE.match(value):
-        raise ValueError(f"--diff takes a revision or range such as HEAD~1 or main...HEAD, not {value!r}.")
+        raise _refuse("bad_diff", value=value)
     opts["diff_range"] = value
 
 
@@ -159,15 +168,15 @@ def _set_max_cost(opts: dict[str, Any], value: str) -> None:
     try:
         amount = Decimal(value.lstrip("$"))
     except InvalidOperation:
-        raise ValueError(f"--max-cost takes a dollar amount, not {value!r}.") from None
+        raise _refuse("bad_max_cost", value=value) from None
     if amount < 0:
-        raise ValueError("--max-cost cannot be negative.")
+        raise _refuse("bad_max_cost", value=value)
     opts["max_cost_usd"] = amount
 
 
 def _set_packet(opts: dict[str, Any], value: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{12}", value):
-        raise ValueError(f"--packet takes the 12-character id a previous second opinion printed, not {value!r}.")
+        raise _refuse("bad_packet", value=value)
     opts["packet_id"] = value
 
 
@@ -197,7 +206,7 @@ def _primary_answer(messages: list[dict[str, Any]]) -> str:
             text = _text_of(message).strip()
             if text:
                 return text if len(text) <= _PRIMARY_CHAR_CAP else text[:_PRIMARY_CHAR_CAP] + "\n[... truncated ...]"
-    raise ValueError("No primary answer to compare yet — ask the primary agent for a fix first.")
+    raise _refuse("no_primary")
 
 
 def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence:
@@ -220,11 +229,11 @@ def _git(cwd: Path, args: list[str]) -> str:
 
     guarded = workspace_git(cwd)
     if guarded is None:
-        raise ValueError(f"git is unavailable for {cwd}.")
+        raise _refuse("git_failed", path=cwd, error="git unavailable")
     git, env = guarded
     result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
     if result.returncode != 0:
-        raise ValueError(f"git {' '.join(args[:2])} failed in {cwd}: {(result.stderr or '').strip()[:300]}")
+        raise _refuse("git_failed", path=cwd, error=(result.stderr or "").strip()[:300])
     return result.stdout
 
 
@@ -234,10 +243,9 @@ def freeze_packet(request: SecondOpinionRequest, messages: list[dict[str, Any]],
     head = _git(repo, ["rev-parse", "HEAD"]).strip()
     diff = _git(repo, ["diff", "--no-color", *([request.diff_range] if request.diff_range else ["HEAD"]), "--"])
     if not diff.strip():
-        raise ValueError(f"Nothing to review: the diff ({request.diff_range or 'working tree vs HEAD'}) is empty.")
+        raise _refuse("empty_diff", diff=request.diff_range or _t("working_tree"))
     if len(diff) > _MAX_DIFF_CHARS:
-        raise ValueError(f"The diff is {len(diff):,} characters (limit {_MAX_DIFF_CHARS:,}); "
-                         "narrow it with --diff <range>.")
+        raise _refuse("diff_too_large", size=f"{len(diff):,}", limit=f"{_MAX_DIFF_CHARS:,}")
     packet = FrozenPacket(
         repo=str(repo), head=head, diff_range=request.diff_range, diff_lines=tuple(diff.splitlines()),
         tests=tuple(_test_evidence(t, messages) for t in request.tests), constraints=request.constraints,
@@ -276,9 +284,9 @@ def load_packet(packet_id: str) -> FrozenPacket:
     try:
         packet = _with_id(_packet_from_dict(json.loads(path.read_text(encoding="utf-8"))))
     except (OSError, ValueError, KeyError, TypeError):
-        raise ValueError(f"No readable frozen packet {packet_id} in this profile.") from None
+        raise _refuse("packet_missing", packet_id=packet_id) from None
     if packet.packet_id != packet_id:
-        raise ValueError(f"Frozen packet {packet_id} was modified on disk; refusing to send it.")
+        raise _refuse("packet_tampered", packet_id=packet_id)
     return packet
 
 
@@ -303,18 +311,18 @@ def estimate(request: SecondOpinionRequest, packet: FrozenPacket) -> Estimate:
         amount, label = cost.amount_usd, cost.label
     except Exception:
         amount, label = None, "n/a"
-    return Estimate(tokens, _MAX_OUTPUT_TOKENS, amount, "unknown" if amount is None else f"up to {label}")
+    return Estimate(tokens, _MAX_OUTPUT_TOKENS, amount, _t("cost_unknown") if amount is None else _t("cost_up_to", cost=label))
 
 
 def consent_refusal(request: SecondOpinionRequest, est: Estimate) -> str:
     """Why the call must not be sent, or ``""`` when the user consented within budget."""
     if request.max_cost_usd is not None:
         if est.cost_usd is None:
-            return f"the cost of this route is unknown and --max-cost ${request.max_cost_usd} is set"
+            return _t("reason_cost_unknown", cap=request.max_cost_usd)
         if est.cost_usd > request.max_cost_usd:
-            return f"the estimate ({est.label}) is above --max-cost ${request.max_cost_usd}"
+            return _t("reason_over_cap", estimate=est.label, cap=request.max_cost_usd)
     if not request.confirmed:
-        return "it needs your consent: re-run with --yes to send it"
+        return _t("reason_consent")
     return ""
 
 
@@ -326,18 +334,17 @@ def _primary_route(parent_agent) -> str:
 
 def _packet_line(packet: FrozenPacket) -> str:
     unrun = sum(1 for t in packet.tests if not t.ran)
-    return (f"packet {packet.packet_id} · HEAD {packet.head[:12]} · "
-            f"{packet.diff_range or 'working tree vs HEAD'} · {len(packet.diff_lines)} diff lines · "
-            f"{len(packet.tests)} test(s), {unrun} not run")
+    return _t("packet_line", packet_id=packet.packet_id, head=packet.head[:12], diff=packet.diff_range or _t("working_tree"),
+              lines=len(packet.diff_lines), tests=len(packet.tests), unrun=unrun)
 
 
 def render_skipped(request: SecondOpinionRequest, packet: FrozenPacket, est: Estimate, reason: str, primary: str) -> str:
     return "\n".join([
-        f"Second opinion not sent: {reason}.",
-        f"  Route: {request.provider}:{request.model} (primary stays {primary}; nothing was changed)",
-        f"  Would send: {_packet_line(packet)}",
-        f"  Size: ~{est.input_tokens:,} tokens in, at most {est.output_tokens:,} out · estimated cost {est.label}",
-        f"  Frozen: re-use this exact packet later with --packet {packet.packet_id}",
+        _t("skipped", reason=reason),
+        "  " + _t("route_line", route=f"{request.provider}:{request.model}", primary=primary),
+        "  " + _t("would_send", packet=_packet_line(packet)),
+        "  " + _t("size_line", tokens_in=f"{est.input_tokens:,}", tokens_out=f"{est.output_tokens:,}", cost=est.label),
+        "  " + _t("frozen_line", packet_id=packet.packet_id),
     ])
 
 
@@ -349,7 +356,7 @@ def call_route(request: SecondOpinionRequest, packet: FrozenPacket) -> str:
 
     client, model = resolve_provider_client(request.provider, model=request.model)
     if client is None:
-        raise ValueError(f"Route {request.provider}:{request.model} is not configured in this profile.")
+        raise _refuse("route_missing", route=f"{request.provider}:{request.model}")
     response = client.chat.completions.create(
         model=model or request.model, max_tokens=_MAX_OUTPUT_TOKENS,
         messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": packet.render()}],
@@ -367,7 +374,7 @@ def _parse_reply(text: str) -> dict[str, Any]:
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise ValueError("The second route did not return the requested JSON; nothing was compared.")
+        raise _refuse("bad_reply")
     return data
 
 
@@ -383,47 +390,50 @@ def _evidence_line(evidence: Any, anchors: dict[str, str], unlinked: list[str]) 
     linked, unknown = _cite(evidence, anchors)
     unlinked.extend(unknown)
     if not linked:
-        return "      evidence: none cited in the packet"
+        return "      " + _t("no_evidence")
     shown = [f"{a} `{anchors[a][:100]}`" if a.startswith("D") else f"{a} {anchors[a][:100]}" for a in linked]
-    return "      evidence: " + "; ".join(shown)
+    return "      " + _t("evidence", items="; ".join(shown))
+
+
+def _items(reply: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    raw = reply.get(key)
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
 
 def render_report(request: SecondOpinionRequest, packet: FrozenPacket, reply: dict[str, Any], primary: str) -> str:
     anchors = packet.anchors()
     unlinked: list[str] = []
+    none_given = _t("none_given")
     out = [
-        f"Second opinion from {request.provider}:{request.model} (read-only, no tools) · primary stays {primary}",
-        f"  {_packet_line(packet)}",
+        _t("report_header", route=f"{request.provider}:{request.model}", primary=primary),
+        "  " + _packet_line(packet),
         "",
-        f"Verdict: {str(reply.get('verdict') or '(none given)').strip()}",
-        f"Second route's fix: {str(reply.get('second_fix') or '(none given)').strip()}",
+        _t("verdict", text=str(reply.get("verdict") or none_given).strip()),
+        _t("second_fix", text=str(reply.get("second_fix") or none_given).strip()),
         "",
-        "Agreements:",
+        _t("agreements"),
     ]
-    for item in reply.get("agreements") or []:
-        if isinstance(item, dict):
-            out += [f"  ✓ {item.get('point', '')}", _evidence_line(item.get("evidence"), anchors, unlinked)]
-    if out[-1] == "Agreements:":
-        out.append("  (none)")
-    out.append("Disagreements:")
-    for item in reply.get("disagreements") or []:
-        if isinstance(item, dict):
-            out += [f"  ✗ {item.get('point', '')}", f"      primary: {item.get('primary', '')}",
-                    f"      second:  {item.get('second', '')}", _evidence_line(item.get("evidence"), anchors, unlinked)]
-    if out[-1] == "Disagreements:":
-        out.append("  (none)")
+    agreements = _items(reply, "agreements")
+    for item in agreements:
+        out += [f"  ✓ {item.get('point', '')}", _evidence_line(item.get("evidence"), anchors, unlinked)]
+    out += [] if agreements else ["  " + _t("none")]
+    out.append(_t("disagreements"))
+    disagreements = _items(reply, "disagreements")
+    for item in disagreements:
+        out += [f"  ✗ {item.get('point', '')}", "      " + _t("primary_said", text=item.get("primary", "")),
+                "      " + _t("second_said", text=item.get("second", "")), _evidence_line(item.get("evidence"), anchors, unlinked)]
+    out += [] if disagreements else ["  " + _t("none")]
     raw_check = reply.get("cheapest_check")
     check: dict[str, Any] = raw_check if isinstance(raw_check, dict) else {}
-    out += ["", f"Cheapest discriminating check: {check.get('command') or '(none given)'}"]
+    out += ["", _t("check", command=check.get("command") or none_given)]
     if check.get("why"):
-        out.append(f"      why: {check['why']}")
+        out.append("      " + _t("why", text=check["why"]))
     out.append(_evidence_line(check.get("evidence"), anchors, unlinked))
-    unrun = [t.test_id for t in packet.tests if not t.ran]
-    if unrun:
-        out += ["", "Not run in this session (no output in the packet): " + ", ".join(unrun)]
+    if unrun := [t.test_id for t in packet.tests if not t.ran]:
+        out += ["", _t("unrun", tests=", ".join(unrun))]
     if unlinked:
-        out += ["", "Unlinked citations (not in the packet, ignored): " + ", ".join(sorted(set(unlinked)))]
-    out += ["", f"Re-ask another route on the same revision: /review second <provider>:<model> --packet {packet.packet_id} --yes"]
+        out += ["", _t("unlinked", anchors=", ".join(sorted(set(unlinked))))]
+    out += ["", _t("reask", packet_id=packet.packet_id)]
     return "\n".join(out)
 
 
@@ -434,8 +444,7 @@ def run_second_opinion(parent_agent, messages: list[dict[str, Any]], arg: str) -
 
     request = parse_request(arg)
     if data_use_requirement(messages):
-        raise ValueError("This conversation holds connector data with use restrictions; "
-                         "a second opinion would send it to another provider, so it is not offered here.")
+        raise _refuse("data_use")
     if request.packet_id:
         packet = load_packet(request.packet_id)
     else:

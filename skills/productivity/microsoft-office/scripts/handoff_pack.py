@@ -63,6 +63,9 @@ PRODUCTION_WORDS = re.compile(
 NEGATION = re.compile(r"\b(not|no|never|without|yet to|before|until|pre|ahead of|instead of)\b"
                       r"|n't\b", re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[.;:,()\[\]!?\n—–]")
+# A slide that sets stages side by side ("Pilot versus production") is a
+# comparison; on any other slide a figure-less production line speaks for it all.
+COMPARISON = re.compile(r"\b(vs\.?|versus|compared (with|to)|against|relative to)\b", re.IGNORECASE)
 BADGE = "handoff-badge"
 OUTPUTS = {"workbook": "facts.xlsx", "brief": "brief.md", "deck": "deck.pptx"}
 MANIFEST = "handoff.manifest.json"
@@ -241,9 +244,12 @@ def write_brief(pack, path, ids):
 
 
 def shown_fact_ids(spec):
-    """Facts whose figure is printed on the slide itself (tokens outside notes)."""
+    """fact id -> how often its figure is printed on the slide (tokens outside notes)."""
     visible = {k: v for k, v in spec.items() if k not in ("facts", "notes")}
-    return list(dict.fromkeys(TOKEN.findall(json.dumps(visible))))
+    shown = {}
+    for fid in TOKEN.findall(json.dumps(visible)):
+        shown[fid] = shown.get(fid, 0) + 1
+    return shown
 
 
 def evidence_lines(pack, fid):
@@ -285,7 +291,8 @@ def _render_spec(value, facts):
     if isinstance(value, list):
         return [_render_spec(v, facts) for v in value]
     if isinstance(value, dict):
-        return {k: _render_spec(v, facts) for k, v in value.items()}
+        # Keys are text too: chart ``series`` keys become the legend labels.
+        return {_render(k, facts): _render_spec(v, facts) for k, v in value.items()}
     return value
 
 
@@ -403,8 +410,12 @@ def _slide_paragraphs(slide):
             out += [p.text for p in shape.text_frame.paragraphs]
         if getattr(shape, "has_table", False):
             out += [cell.text for row in shape.table.rows for cell in row.cells]
-        if getattr(shape, "has_chart", False) and shape.chart.has_title:
-            out.append(shape.chart.chart_title.text_frame.text)
+        if getattr(shape, "has_chart", False):
+            chart = shape.chart
+            if chart.has_title:
+                out.append(chart.chart_title.text_frame.text)
+            out += [s.name for s in chart.series]
+            out += [str(c) for plot in chart.plots for c in plot.categories]
     return out
 
 
@@ -419,17 +430,20 @@ def _affirms_production(paragraph):
 def promoted_facts(pack, ids, paragraphs):
     """Early-stage facts an affirmative production phrase speaks for.
 
-    A phrase belongs to the facts printed in its own paragraph; a paragraph
-    printing no fact speaks for the whole slide only when every fact on it is
-    early-stage, so a pilot-versus-production comparison is not flagged.
+    A phrase belongs to the facts printed in its own paragraph. A paragraph
+    printing no fact (a title such as "Now rolled out in production") speaks
+    for every early-stage fact on the slide, unless the slide is an explicit
+    comparison ("Pilot versus production") that also carries a production fact.
     """
     facts = pack["facts_by_id"]
     early = {i for i in ids if str(facts[i].get("maturity", "")).lower() in EARLY_STAGES}
+    comparison = any(COMPARISON.search(p) for p in paragraphs)
+    slide_wide = early == set(ids) or not comparison
     hit = set()
     for para in paragraphs:
         if _affirms_production(para):
             named = {i for i in ids if fact_text(facts[i]) in para}
-            hit |= (named & early) if named else (early if early == set(ids) else set())
+            hit |= (named & early) if named else (early if slide_wide else set())
     return [i for i in ids if i in hit]
 
 
@@ -460,8 +474,11 @@ def _check_slide(pack, n, slide, ids, shown):
     for fid in ids:
         f = facts[fid]
         problems += _check_notes(pack, n, fid, notes)
-        if fid in shown and fact_text(f) not in text:
+        want, have = shown.get(fid, 0), text.count(fact_text(f))
+        if want and have == 0:
             problems.append(f"slide {n} does not show {fid} as '{fact_text(f)}'")
+        elif have < want:
+            problems.append(f"slide {n} shows {fid} {have} of {want} times as '{fact_text(f)}'")
         if badge and not f.get("case"):
             problems.append(f"slide {n} carries a Verified badge but {fid} has no case ID")
     for fid in promoted_facts(pack, ids, paragraphs):

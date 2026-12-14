@@ -66,10 +66,13 @@ from the same evidence.
 5. **Read the result.** `deliverable: false` means do not deliver. Problems
    name the output and fact: a deleted fact slide, notes missing a case ID,
    claim, figure, source URL or caveat, a slide calling a pilot figure
-   production ("not in production" and "pre-production" are fine), a badge
-   without a case ID, a chart whose series points at the wrong cells, a
-   repeated figure in the brief that went stale, or an output that disagrees
-   with the table.
+   production ("not in production" and "pre-production" are fine; a title
+   with no figure, such as "Now rolled out in production", speaks for every
+   pilot figure on its slide unless the slide is an explicit "pilot versus
+   production" comparison), a badge without a case ID, a chart whose series
+   points at the wrong cells, a repeated figure in the brief or on a slide
+   (chart legend labels included) that went stale, or an output that
+   disagrees with the table.
 6. **Export the brief** with `report_export.py out/brief.md` for Word/PDF.
 
 ### Changing a figure

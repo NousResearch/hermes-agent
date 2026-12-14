@@ -187,6 +187,33 @@ def test_chart_series_selection_and_failed_writer_are_caught(pack_dir):
     assert code == 0 and sorted(result["rebuild"]) == ["brief", "deck", "workbook"], result
 
 
+def test_slide_wide_production_title_and_chart_labels_are_checked(tmp_path):
+    from pptx import Presentation
+    deck: dict[str, Any] = {"slides": [{"layout": "title_content", "title": "Now rolled out in production",
+                        "bullets": ["Handling time {{fact:handling_time}}", "Uptime {{fact:uptime}}"]}]}
+    write_pack(tmp_path, deck=deck)
+    code, result = build(tmp_path)
+    assert code == 1 and any("presents pilot fact handling_time" in p for p in result["problems"]), result
+    assert not any("uptime" in p for p in result["problems"]), result
+
+    deck["slides"][0]["title"] = "Pilot versus production"
+    deck["slides"].append({"layout": "title_only", "title": "Fleet uptime {{fact:uptime}}", "charts": [
+        {"title": "Fleet", "categories": ["Nov"], "series": {"Uptime {{fact:uptime}}": [99.2]}}]})
+    write_pack(tmp_path, deck=deck)
+    code, result = build(tmp_path)
+    assert code == 0 and result["deliverable"], result
+    deck_path = tmp_path / "out" / "deck.pptx"
+    prs = Presentation(str(deck_path))
+    chart = next(s.chart for s in prs.slides[1].shapes if s.has_chart)
+    assert [s.name[:13] for s in chart.series] == ["Uptime 99.2% "]
+    assert "{{" not in chart.series[0].name
+
+    chart.series[0]._element.tx.xpath(".//c:v")[0].text = "Uptime 98.7%"  # stale legend label
+    prs.save(str(deck_path))
+    code, result = check(tmp_path)
+    assert code == 1 and any("shows uptime 1 of 2 times" in p for p in result["problems"]), result
+
+
 def test_each_repeated_brief_figure_must_agree(tmp_path):
     write_pack(tmp_path, brief=BRIEF + "\nRecap: uptime {{fact:uptime}}.\n")
     assert build(tmp_path)[0] == 0

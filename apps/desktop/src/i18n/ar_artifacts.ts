@@ -71,6 +71,8 @@ export const arArtifacts = {
     openInExternal: 'فتح في الخارج',
     popIn: 'إدخال',
     popOut: 'إخراج',
+    viewportBadge: (width, height) => `منفذ العرض ${width} × ${height}`,
+    viewportRestore: 'استعادة',
     linkHint: '⌘/Ctrl-نقر لجزء المعاينة',
     sourceLineTitle: 'انقر للتحديد · shift-نقر للتوسيع · اسحب إلى المُنشئ',
     source: 'المصدر',

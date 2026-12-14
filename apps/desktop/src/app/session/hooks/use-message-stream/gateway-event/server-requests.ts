@@ -616,13 +616,17 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
     key: p.key as never,
+    height: p.height as never,
     kind: (str(p.action) || '') as never,
+    label: p.label as never,
     max: p.max as never,
     ref: p.ref as never,
+    reset: p.reset === true,
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    width: p.width as never
   }
 
   void (async () => {

@@ -954,6 +954,8 @@
   "preview.openInExternal": ["ru"],
   "preview.popIn": ["ru"],
   "preview.popOut": ["ru"],
+  "preview.viewportBadge": ["ru"],
+  "preview.viewportRestore": ["ru"],
   "preview.web.addComments": ["ar","ja","ru","zh-hant"],
   "preview.web.annotate": ["ar","ja","ru","zh-hant"],
   "preview.web.annotateFailed": ["ar","ja","ru","zh-hant"],

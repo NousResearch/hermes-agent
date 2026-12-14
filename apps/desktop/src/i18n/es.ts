@@ -5156,6 +5156,8 @@ export const esOverrides = {
     openInExternal: 'Abrir externamente',
     popIn: 'Acoplar',
     popOut: 'Desacoplar',
+    viewportBadge: (width, height) => `Ventana ${width} × ${height}`,
+    viewportRestore: 'Restaurar',
     linkHint: '⌘/Ctrl-clic para acceder al panel de vista previa',
     sourceLineTitle: 'Haz clic para seleccionar · Mayús-clic para ampliar · arrastra al compositor',
     source: 'FUENTE',

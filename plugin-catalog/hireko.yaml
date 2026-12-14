@@ -15,7 +15,7 @@ description: >-
 maintainer: HireKoAI
 tier: community
 category: tools
-docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/2c3610693f393e38e4650612f1ead6192b3e0d75/.hermes-plugin#readme
+docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/main/.hermes-plugin#readme
 readme: true
 platforms: []
 capabilities:

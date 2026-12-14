@@ -206,8 +206,9 @@ async def turn_trace_await(span: str, hop: str, awaitable: Any) -> Any:
 
 @_best_effort()
 def note_first_output(agent: Any, kind: str) -> None:
-    """The attempt's first meaningful output (``text``, ``reasoning``, ``tool`` call, or a wire's
-    untyped ``delta``), stamped by the wire itself, not by the spinner callback: stamp the API clock
+    """The attempt's first output a user can see: ``text`` after the think/context scrubbers delivered
+    it, ``reasoning`` on a surface showing it, a ``tool`` call starting, Codex ``commentary``. Called
+    from the agent's shared delivery seams (every wire), not the spinner callback: stamp the API clock
     and, once per turn, log the hop trace with this attempt's send/headers/first-chunk folded in.
     A wire with no API clock still gets its ``first_delta`` stamped on the trace."""
     timing = getattr(agent, "_api_timing", None)

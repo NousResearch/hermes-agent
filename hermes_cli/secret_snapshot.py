@@ -12,8 +12,9 @@ but the managed layer left out takes the managed file's result). Only the proces
 allow-all grant.
 
 Process-global names (``profile_env.is_global_env``) never come from a profile's sources or a scope's managed
-layer: a scope's readers take those from ``os.environ``. ``current_profile_secret_snapshot`` keeps the managed
-file's process-global names for the process's own home, as the load applies them. The launch process's
+layer: a scope's readers take those from ``os.environ``. ``current_profile_secret_snapshot`` keeps both files'
+process-global names for the process's own home, as the load applies them, and neither file's for another
+(launch-only keys never). The launch process's
 ``.op.env`` and the project ``.env`` are not layers here (a routed profile never sees them); what the launch
 process loaded from them is already in the launch env a caller passes.
 """
@@ -23,7 +24,7 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Callable, Mapping, Optional
+from typing import AbstractSet, Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
 
@@ -121,8 +122,7 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     as the load applies them over the user's. Built on every call, from the files as they are."""
     from agent.safe_worker_policy import worker_config_snapshot
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
-    from hermes_cli.managed_scope import load_managed_env
-    from hermes_constants import get_hermes_home, is_launch_only_env_key
+    from hermes_constants import get_hermes_home
 
     home = Path(current_secret_scope_home() or get_hermes_home())
     if worker_config_snapshot() is not None:
@@ -130,13 +130,9 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if is_multiplex_active() and current_secret_scope() is None:
         own = profile_env.load_env_file(home / ".env")
         return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    layers = _layers(home, process_home=None, launch_env=None)
-    if _owns(home, None):
-        layers[Layer.MANAGED_DOTENV] = {k: v for k, v in load_managed_env().items() if not is_launch_only_env_key(k)}
-    else:
-        layers[Layer.PROFILE_DOTENV] = {k: v for k, v in layers[Layer.PROFILE_DOTENV].items()
-                                        if not profile_env.is_global_env(k)}
-    return _walk(home, layers, process_home=None, template_env=None)
+    owned = _owns(home, None)
+    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+    return _walk(home, layers, process_home=owned, template_env=None)
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
@@ -150,17 +146,24 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
     return value if value.strip() else fallback(name)
 
 
-def _layers(home: Path, *, process_home: Optional[bool],
-            launch_env: Optional[Mapping[str, str]]) -> dict[Layer, dict[str, str]]:
-    """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first."""
+def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
+            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
+    """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
+    layer keeps its process-global names only if in *process_globals*: a scope's ``.env`` (whatever the file
+    says), the readers' both files for the process's own home (as the load applies them) and neither for another."""
     from gateway.config_loader import bridged_allow_all_users
     from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
     from hermes_constants import is_launch_only_env_key
 
-    # Launch-only keys are never profile secrets (#135200): direct scope.get readers (platform_gate_env under
-    # multiplexing) don't consult is_global_env, so a planted .env entry would otherwise be readable.
-    dotenv = {k: v for k, v in profile_env.load_env_file(home / ".env").items() if not is_launch_only_env_key(k)}
-    managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
+    def dotenv_layer(layer: Layer, values: Mapping[str, str]) -> dict[str, str]:
+        # Launch-only keys are never profile secrets (#135200): direct scope.get readers (platform_gate_env
+        # under multiplexing) don't consult is_global_env, so a planted entry would otherwise be readable.
+        keep_global = layer in process_globals
+        return {k: v for k, v in values.items()
+                if not is_launch_only_env_key(k) and (keep_global or not profile_env.is_global_env(k))}
+
+    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
+    managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
         from hermes_cli.env_loader import (get_secret_source_overrides, get_secret_source_skipped,
                                            get_secret_source_values)

@@ -130,8 +130,8 @@ def transcribe_oversized(
             return _too_large(path, max_bytes, error or "re-encoding produced no file")
         duration = _probe_audio_duration(compact)
         if _fits(compact, limit, duration):
-            logger.info("Re-encoded oversized audio %s to %.1fMB for a single STT upload",
-                        os.path.basename(path), os.path.getsize(compact) / _MB)
+            logger.info("Re-encoded oversized audio to %.1fMB for a single STT upload",
+                        os.path.getsize(compact) / _MB)
             return dispatch(compact)
         if not duration:
             return _too_large(path, max_bytes, "its duration could not be read")
@@ -139,8 +139,8 @@ def transcribe_oversized(
         if max_seconds:
             target = min(target, max_seconds * _SEGMENT_HEADROOM)
         parts = _split(ffmpeg, compact, work_dir, _cut_points(duration, target, _silence_midpoints(ffmpeg, compact)))
-        logger.info("Transcribing %s (%.0fs) in %d segments of <= %.0fs",
-                    os.path.basename(path), duration, len(parts), math.ceil(target))
+        logger.info("Transcribing oversized audio (%.0fs) in %d segments of <= %.0fs",
+                    duration, len(parts), math.ceil(target))
         transcripts: list[str] = []
         provider = ""
         for index, part in enumerate(parts, start=1):

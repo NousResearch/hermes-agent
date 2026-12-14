@@ -4,7 +4,7 @@ When the session's model takes audio/video natively (``agent.media_input.decide_
 the clips are buffered per session key next to the native image paths and turned into wire parts at
 ``run_conversation`` (``agent.media_input.build_native_media_parts``, on the agent worker thread since it
 runs ffmpeg). Otherwise, and for every clip that cannot be prepared, the existing path note stays.
-Voice notes never come here: they keep going through STT.
+Opted-in voice notes share the one-shot buffer but attach only to the current main request.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import asyncio
 import logging
 import os
 from typing import Any, Optional
+
+from gateway.platforms.event import MessageType
 
 logger = logging.getLogger("gateway.run")
 
@@ -42,6 +44,56 @@ def _settle_video_kind(audio_file_paths: list[str], video_paths: list[str]) -> t
     if not audio_only:
         return audio_file_paths, video_paths
     return [*audio_file_paths, *audio_only], [p for p in video_paths if p not in audio_only]
+
+
+def _voice_config():
+    from hermes_cli.config import load_config
+
+    cfg = load_config()
+    return cfg if (cfg.get("agent") or {}).get("native_voice_notes") is True else None
+
+
+def _prepare_voice_note(runner, event, source, session_key, paths):
+    from agent.media_input import can_send_voice_notes, prepare_audio
+    from gateway.run_inbound_transcription import _dedupe_audio_paths, has_prepared_voice
+
+    try:
+        cfg = _voice_config()
+        if cfg is None or has_prepared_voice(event, paths):
+            return None
+        model, route = runner._resolve_session_agent_runtime(
+            source=source, session_key=session_key, user_config=cfg, record_notice=False)
+        if can_send_voice_notes(route.get("provider"), model, cfg, api_mode=route.get("api_mode"),
+                                requested_provider=route.get("requested_provider") or ""):
+            return [part for path in _dedupe_audio_paths(paths) for part in prepare_audio(path).parts]
+    except Exception:
+        logger.debug("Voice note routing or preparation failed; using STT policy", exc_info=True)
+    return None
+
+
+async def transcribe_at_drain(runner, event) -> bool:
+    # Defer opted-in notes to the follow-up's own profile and model selection, not the
+    # preceding turn's. Steering and clarify still require text immediately.
+    if not runner._pending_event_audio_paths(event):
+        return False
+    return event.message_type != MessageType.VOICE or await asyncio.to_thread(_voice_config) is None
+
+
+async def route_inbound_voice(runner, event, source, session_key, message_text, paths):
+    from agent.media_input import VOICE_NOTE_MARKER, VoiceNote
+    if event.message_type == MessageType.VOICE:
+        parts = await asyncio.to_thread(_prepare_voice_note, runner, event, source, session_key, paths)
+        if parts:
+            loop = asyncio.get_running_loop()
+
+            def transcribe() -> str:
+                # A late fallback runs on the agent worker. Echo on the adapter's own loop.
+                enrich = runner._enrich_inbound_voice(event, source, "", paths)
+                return asyncio.run_coroutine_threadsafe(enrich, loop).result()
+
+            runner._session_state(session_key).persistent.native_media["voice"] = VoiceNote(parts, transcribe)
+            return runner._prepend_media_prefix(VOICE_NOTE_MARKER, message_text)
+    return await runner._enrich_inbound_voice(event, source, message_text, paths)
 
 
 class GatewayInboundNativeMediaMixin:

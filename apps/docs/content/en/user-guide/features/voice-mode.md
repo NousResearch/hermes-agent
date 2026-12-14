@@ -405,6 +405,21 @@ hermes gateway        # Start the gateway (connects to configured platforms)
 hermes gateway setup  # Interactive setup wizard for first-time configuration
 ```
 
+### Native voice notes
+
+By default Hermes transcribes incoming voice notes before the model sees them. To let the main model hear tone and background sounds, set this in `config.yaml`:
+
+```yaml
+agent:
+  native_voice_notes: true
+```
+
+This sends the recording to the main model provider, including for Discord voice messages. It skips speech-to-text (STT) and the transcript echo on success. The recording is not replayed in later turns or sent to keep the prompt cache warm. Native notes use the session model rather than `auxiliary.voice_chat`.
+
+Hermes checks the provider, model and API mode again when a queued note runs or a request switches providers. If support is unknown, the clip cannot be prepared, or the provider rejects audio, Hermes uses your existing STT settings. With `stt.enabled: false`, the fallback is a file reference, not a transcription. Install FFmpeg for formats such as Discord's Ogg Opus.
+
+Setting `agent.audio_input_mode: native` for [uploaded files](./vision.md#audio-files-and-videos) does not force voice notes onto an unconfirmed route. `audio_input_mode: text` keeps them on the STT path. Spoken wake words and messages that steer an active turn still need text. This setting does not change live calls or voice replies.
+
 ### Discord: Channels vs DMs
 
 The bot supports two interaction modes on Discord:

@@ -123,6 +123,19 @@ def hand_prepared_voice_to_turn(event) -> None:
                 _HANDED_OFF.popitem(last=False)
 
 
+def has_prepared_voice(event, paths: list[str]) -> bool:
+    """Leave speech already paid for by a wake gate or busy steer on the transcript path."""
+    if not _GATE_TRANSCRIPTS and not _HANDED_OFF:
+        return False
+    for path in paths:
+        gate = _gate_key(path) if _GATE_TRANSCRIPTS else None
+        handoff = _echo_key(event, path) if _HANDED_OFF else None
+        with _GATE_TRANSCRIPTS_LOCK:
+            if (gate and gate in _GATE_TRANSCRIPTS) or (handoff and handoff in _HANDED_OFF):
+                return True
+    return False
+
+
 def take_handed_off_clips(event, paths: list[str]) -> dict[str, tuple[str, bool]]:
     """The *paths* of *event* its busy pass already transcribed → ``(transcript, echo shown)``
     (consumed: one turn reuses them)."""

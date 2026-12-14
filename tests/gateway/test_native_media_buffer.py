@@ -113,6 +113,143 @@ def test_skipped_clip_paths_stay_out_of_warning_logs(tmp_path, caplog):
     assert any("private-name" in r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
 
 
+@pytest.mark.asyncio
+async def test_opted_in_discord_voice_bypasses_stt_only_for_a_confirmed_route(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from hermes_cli import config
+    from gateway.run_inbound_native_media import consume_native_media
+
+    runner = _make_runner(("native", "text"))
+    source = SessionSource(platform=Platform.DISCORD, chat_id="channel", chat_type="dm")
+    clip = _wav(tmp_path / "note.wav")
+    cfg = {"agent": {"native_voice_notes": True, "audio_input_mode": "native"},
+           "model": {"provider": "custom", "default": "hears", "supports_audio": True}}
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda *_: None)
+    stt = AsyncMock(return_value="transcribed")
+    monkeypatch.setattr(runner, "_enrich_inbound_voice", stt)
+    for model, expected in (("hears", True), ("unknown", False), ("hears", True)):
+        monkeypatch.setattr(runner, "_resolve_session_agent_runtime", lambda **_: (
+            model, {"provider": "custom", "api_mode": "chat_completions"}))
+        event = _event(source, clip, "audio/wav", MessageType.VOICE)
+        runner._draining = False
+        key = runner._session_key_for_source(source)
+        adapter = SimpleNamespace(_pending_messages={key: event})
+        adapter.get_pending_message = adapter._pending_messages.pop
+        pending, _ = await runner._run_agent_drain_pending({"final_response": "done"}, adapter, source, key)
+        assert pending is event
+        assert not hasattr(event, "_gateway_pending_stt_text")
+        text = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+        assert text is not None
+        assert ("transcribed" not in text) is expected
+        media = consume_native_media(runner, build_session_key(source))
+        assert bool(media.get("voice")) is expected
+        assert consume_native_media(runner, build_session_key(source)) == {}
+    stt.assert_awaited_once()
+    for settings in ({}, {"native_voice_notes": False, "audio_input_mode": "native"},
+                     {"native_voice_notes": True, "audio_input_mode": "text"}):
+        cfg["agent"] = settings
+        text = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+        assert text and "transcribed" in text
+        assert consume_native_media(runner, key) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["native", "rejected", "oversize", "route_changed", "disabled_stt"])
+async def test_voice_note_reaches_provider_only_on_its_turn(tmp_path, monkeypatch, outcome):
+    import asyncio
+    import base64
+    import json
+    from pathlib import Path
+    import hermes_yaml as yaml
+    from unittest.mock import AsyncMock
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.turn_context import TurnContext
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_hermes_home
+
+    rejected = outcome in {"rejected", "disabled_stt", "oversize"}
+    error = Error(413, "Request body too large") if outcome == "oversize" else Error(400, "This model does not support input_audio")
+    steps = [error] if rejected else []
+    with FakeLLMServer([*steps, Text("first reply"), Text("second reply")]) as provider:
+        home = write_hermes_home(tmp_path / "home", provider.base_url)
+        config = home / "config.yaml"
+        cfg = yaml.safe_load(config.read_text())
+        cfg["model"]["supports_audio"] = True
+        cfg["agent"]["native_voice_notes"] = True
+        config.write_text(yaml.safe_dump(cfg))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        runner = _make_runner(("native", "text"))
+        source = SessionSource(platform=Platform.DISCORD, chat_id="channel", chat_type="dm")
+        key = runner._session_key_for_source(source)
+        model = cfg["model"]["default"]
+        monkeypatch.setattr(runner, "_resolve_session_agent_runtime", lambda **_: (
+            model, {"provider": "custom", "api_mode": "chat_completions"}))
+        stt = AsyncMock(return_value=("spoken request", '"spoken request"'))
+        monkeypatch.setattr(runner, "_transcribe_one_clip", stt)
+        clip = _wav(tmp_path / "note.wav")
+        text = await runner._prepare_inbound_message_text(
+            event=_event(source, clip, "audio/wav", MessageType.VOICE), source=source, history=[])
+        if outcome == "route_changed":
+            model = "text-model"
+            monkeypatch.setattr("agent.models_dev.get_model_info", lambda *_: None)
+        runner.config.stt_enabled = outcome != "disabled_stt"
+        agent = AIAgent(model=model, provider="custom", base_url=provider.base_url, api_key="fixture",
+                        skip_memory=True, skip_context_files=True, quiet_mode=True, enabled_toolsets=["memory"], session_id="voice-test")
+        ctx = TurnContext(source=source, message=text, session_key=key, session_id="voice-test")
+        turn = TurnRunner(runner, ctx)
+        from agent.prompt_cache_lifecycle import get_prompt_cache_warmer
+        warmer = get_prompt_cache_warmer(agent)
+        warmable_audio = []
+        can_replay = warmer._refusal
+
+        def refusal(kwargs):
+            refused = can_replay(kwargs)
+            if '"input_audio"' in json.dumps(kwargs.get("messages")):
+                warmable_audio.append(refused)
+            return refused
+
+        monkeypatch.setattr(warmer, "_refusal", refusal)
+        first = await asyncio.to_thread(turn._run_conversation_with_approval, agent, [], None, text, None)
+        assert first["final_response"] == "first reply"
+        ctx.message = "typed follow-up"
+        second = await asyncio.to_thread(turn._run_conversation_with_approval, agent, first["messages"], None, None, None)
+        assert second["final_response"] == "second reply"
+        requests = [json.dumps(r["messages"]) for r in provider.main_requests()]
+        assert ('"input_audio"' in requests[0]) == (outcome != "route_changed")
+        payload = base64.b64encode(Path(clip).read_bytes()).decode("ascii")
+        assert (payload in requests[0]) == (outcome != "route_changed")
+        assert all('"input_audio"' not in r and payload not in r for r in requests[1:])
+        assert stt.await_count == int(outcome in {"rejected", "oversize", "route_changed"})
+        if outcome in {"rejected", "oversize", "route_changed"}:
+            assert "spoken request" in requests[int(rejected)]
+            assert "spoken request" in requests[-1], "later turns must remember the STT fallback"
+        if outcome != "route_changed":
+            assert warmable_audio and all(warmable_audio), "idle cache replay must never retain a native voice note"
+        if outcome == "disabled_stt":
+            assert "The user sent a voice message:" in requests[1]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_native_note_uses_configured_transcription(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from gateway.run_inbound_native_media import consume_native_media
+
+    runner = _make_runner(("native", "text"))
+    src = _source("chat-a")
+    cfg = {"agent": {"native_voice_notes": True}, "model": {"supports_audio": True}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr(runner, "_resolve_session_agent_runtime", lambda **_: (
+        "model", {"provider": "custom", "api_mode": "chat_completions"}))
+    stt = AsyncMock(return_value=("heard", '"heard"'))
+    monkeypatch.setattr(runner, "_transcribe_one_clip", stt)
+    text = await runner._prepare_inbound_message_text(event=_event(
+        src, str(tmp_path / "missing.ogg"), "audio/ogg", MessageType.VOICE), source=src, history=[])
+    assert text and '"heard"' in text
+    assert consume_native_media(runner, build_session_key(src)) == {}
+    stt.assert_awaited_once()
+
+
 def _audio_only_mp4(path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", str(path)],
                    check=True, stdin=subprocess.DEVNULL)

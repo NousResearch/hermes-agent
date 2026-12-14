@@ -1233,6 +1233,9 @@ skills:
 # Agent Behavior
 # =============================================================================
 agent:
+  # Send voice notes directly to a confirmed audio-capable model instead of STT.
+  # native_voice_notes: false
+
   # Maximum tool-calling iterations per conversation (default: unlimited).
   # A positive number caps each turn; stuck runs are stopped by the
   # inactivity guards instead of a fixed cap.

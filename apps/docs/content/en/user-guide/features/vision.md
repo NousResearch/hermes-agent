@@ -219,7 +219,7 @@ Which auxiliary model handles the text-description path is configurable under `a
 
 ### Audio files and videos
 
-Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes keep going through speech-to-text.
+Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes use speech-to-text by default. To send them to the main model instead, see [native voice notes](./voice-mode.md#native-voice-notes).
 
 Two `config.yaml` keys choose the path, with the same values as `agent.image_input_mode`:
 

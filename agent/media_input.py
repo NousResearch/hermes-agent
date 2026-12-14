@@ -17,7 +17,7 @@ Wire shape, verified live against each route that serves GPT-6.3 Astra:
 :func:`decide_media_input_mode` picks ``native`` or ``text`` per kind, like images: ``agent.audio_input_mode``
 / ``agent.video_input_mode`` (``auto`` | ``native`` | ``text``) and, in ``auto``, the model's catalog
 (config ``supports_audio`` override → models.dev → Nous Portal catalog). ``text`` keeps each surface's
-existing behaviour (a path note the agent can hand to a tool; voice notes still go through STT).
+existing behaviour (a path note the agent can hand to a tool; voice notes default to STT).
 
 Limits come from OpenAI's audio guide: 20 minutes per recording and 50 MiB per inline data URL.
 """
@@ -35,7 +35,7 @@ import contextlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +142,150 @@ def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any
 
     info = get_model_info(canonical, strip_codex_context_variant_suffix(model) if canonical == "openai-codex" else model)
     return None if info is None else info.supports_audio_input()
+
+
+def can_send_voice_notes(
+    provider: str, model: str, cfg: dict[str, Any], *, api_mode: str, requested_provider: str = "",
+) -> bool:
+    """An explicit file-mode override cannot establish support for sending a user's speech."""
+    settings = cfg.get("agent") or {}
+    if settings.get("native_voice_notes") is not True or not (provider and model and api_mode):
+        return False
+    if api_mode not in _AUDIO_API_MODES or _coerce_mode(settings.get("audio_input_mode")) == "text":
+        return False
+    return lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider) is True
+
+
+VOICE_NOTE_MARKER = "[User sent a voice note]"
+
+
+def _replace_voice_marker(content: Any, transcript: str) -> Any:
+    """Replace the note once without mutating shared multimodal parts."""
+    if isinstance(content, str):
+        return content.replace(VOICE_NOTE_MARKER, transcript, 1)
+    if isinstance(content, list):
+        for i, part in enumerate(content):
+            text = part.get("text") if isinstance(part, dict) else None
+            if isinstance(text, str) and VOICE_NOTE_MARKER in text:
+                result = content.copy()
+                result[i] = {**part, "text": text.replace(VOICE_NOTE_MARKER, transcript, 1)}
+                return result
+    return content
+
+
+@dataclass
+class VoiceNote:
+    """Turn-local media. Only the main request copy gets audio, never history or side requests."""
+
+    parts: list[dict[str, Any]]
+    transcribe: Callable[[], str]
+    fallback: Optional[str] = None
+
+    def reject(self, error: Exception) -> bool:
+        """Only retry an audio refusal once. Auth and transient errors still use failover."""
+        from agent.audio_eviction_policy import is_audio_too_large_error
+
+        status = getattr(error, "status_code", None)
+        if self.fallback is not None or status not in (None, 400, 413, 415, 422):
+            return False
+        detail = f"{getattr(error, 'body', '')} {error}".lower()
+        if not (is_audio_too_large_error(error) or status == 413 or "input_audio" in detail or
+                ("audio" in detail and any(word in detail for word in ("support", "invalid", "accept", "format", "allow")))):
+            return False
+        self.fallback = self.transcribe()
+        return True
+
+    def _supported(self, agent: Any, messages: list, index: int) -> bool:
+        from agent.audio_eviction_policy import outbound_audio_budget_seconds, outbound_retired_audio_keys, retire_outbound_audio
+        from hermes_cli.config import load_config
+
+        try:
+            if not can_send_voice_notes(agent.provider, agent.model, load_config(), api_mode=agent.api_mode,
+                                        requested_provider=getattr(agent, "requested_provider", "") or ""):
+                return False
+            # Simulate eviction without latching any retirements. A marker isn't a useful
+            # substitute for speech, even when just one of several clips wouldn't fit.
+            kept, _ = retire_outbound_audio(messages, outbound_retired_audio_keys(agent).copy(),
+                                             budget_seconds=outbound_audio_budget_seconds(agent))
+            return kept[index]["content"][-len(self.parts):] == self.parts
+        except Exception:
+            logger.debug("Voice note route unavailable; using STT policy", exc_info=True)
+            return False
+
+    def remember_fallback(self, agent: Any, messages: list) -> None:
+        """Replace the current note's placeholder even when the gateway saved it before dispatch."""
+        if self.fallback is None:
+            return
+        from agent.agent_init_session import agent_interface
+        from agent.session_persistence import _persist_lock, durable_user_row_content
+
+        with _persist_lock(agent):
+            idx = getattr(agent, "_persist_user_message_idx", None)
+            if idx is None:
+                idx = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+            if not 0 <= idx < len(messages) or messages[idx].get("role") != "user":
+                return
+            row = messages[idx]
+            live = _replace_voice_marker(row.get("content"), self.fallback)
+            if live == row.get("content"):
+                return
+            row["content"] = live
+            override = getattr(agent, "_persist_user_message_override", None)
+            if override is not None:
+                agent._persist_user_message_override = _replace_voice_marker(override, self.fallback)
+            shadow = _replace_voice_marker(row.get("api_content"), self.fallback)
+            durable, shadow = durable_user_row_content(agent, row, live, shadow)
+            if shadow is not None:
+                row["api_content"] = shadow
+            db = getattr(agent, "_session_db", None)
+            row_id = row.get("_row_id")
+            if db is not None and isinstance(row_id, int):
+                store = agent_interface(agent)
+                target = store.messages if store is not None else db
+                session = row.get("_submit_row_session_id") or agent.session_id
+                target.set_user_message_content(session, row_id, durable, display_metadata={})
+                if isinstance(shadow, str) and shadow:
+                    target.set_message_api_content(session, row_id, durable, shadow)
+
+    def for_request(self, agent: Any, messages: list) -> list:
+        for i in reversed(range(len(messages))):
+            message = messages[i]
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            if any(VOICE_NOTE_MARKER in (p.get("text") or "") for p in parts if isinstance(p, dict)):
+                result = messages.copy()
+                result[i] = {**message, "content": [*parts, *self.parts]}
+                if self.fallback is None and not self._supported(agent, result, i):
+                    self.fallback = self.transcribe()
+                if self.fallback is not None:
+                    result[i] = {**message, "content": _replace_voice_marker(content, self.fallback)}
+                return result
+            # The current turn may already contain the transcript after a tool call.
+            # Never substitute this note into a previous user's marker.
+            break
+        return messages
+
+
+@contextlib.contextmanager
+def voice_note_turn(agent: Any, note: Optional[VoiceNote]):
+    """Cached agents outlive their turn. Never let a warmer replay the recording."""
+    if note is None:
+        yield
+        return
+    previous = getattr(agent, "_skip_prompt_cache_warming", False)
+    agent._skip_prompt_cache_warming = True
+    agent._voice_note = note
+    if getattr(agent, "_voice_turn_pending", False):
+        # Preserve the voice effort without routing a recording to auxiliary.voice_chat.
+        agent._voice_turn_pending = False
+        agent._voice_reasoning_only_pending = True
+    try:
+        yield
+    finally:
+        agent._voice_note = None
+        agent._skip_prompt_cache_warming = previous
 
 
 def decide_media_input_mode(
@@ -652,8 +796,10 @@ __all__ = [
     "MAX_AUDIO_SECONDS",
     "VIDEO_EXTENSIONS",
     "VIDEO_GROUP_LABEL_PREFIX",
+    "VOICE_NOTE_MARKER",
     "MediaUnavailable",
     "PreparedMedia",
+    "VoiceNote",
     "audio_context_tokens",
     "audio_part_context_tokens",
     "audio_part_paths",
@@ -661,6 +807,7 @@ __all__ = [
     "audio_parts_seconds",
     "audio_payload_digest",
     "build_native_media_parts",
+    "can_send_voice_notes",
     "decide_media_input_mode",
     "frame_sampling_runs",
     "known_audio_part_seconds",
@@ -671,4 +818,5 @@ __all__ = [
     "prepare_video",
     "split_media_paths",
     "video_group_path",
+    "voice_note_turn",
 ]

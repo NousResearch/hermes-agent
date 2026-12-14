@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.media_input import VoiceNote
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -81,6 +82,9 @@ def handle_api_error(
     if agent.thinking_callback:
         agent.thinking_callback("")
 
+    note = getattr(agent, "_voice_note", None)
+    if isinstance(note, VoiceNote) and note.reject(api_error):
+        return _verdict("continue")
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,
         active_system_prompt=active_system_prompt,

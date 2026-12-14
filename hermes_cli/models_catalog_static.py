@@ -42,6 +42,7 @@ OPENROUTER_MODELS: list[tuple[str, str]] = [
         "nvidia/nemotron-3-super-120b-a12b", "meta/muse-spark-1.3", "meta/muse-spark-1.3-contributor",
         "sakana/fugu-ultra", "upstage/solar-pro4", "amazon/ergo-1.0", "openrouter/pareto-code",
         "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free",
+        "meta/muse-ember-1.1:free",
     )
 ]
 

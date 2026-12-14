@@ -84,6 +84,44 @@ class TestFetchOpenRouterModels:
         # Image-only model advertised supported_parameters WITHOUT tools → must be dropped.
         assert "google/gemini-3-pro-image-preview" not in ids
 
+    def test_static_snapshot_model_missing_from_remote_manifest_still_surfaces(self, monkeypatch):
+        """A model in the released static snapshot but not yet in the deployed remote
+        manifest must still be choosable — the manifest lagging a release must not
+        silently drop snapshot models (e.g. a new ``:free`` SKU) from the picker."""
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return (
+                    b'{"data":['
+                    b'{"id":"a/one","pricing":{"prompt":"0.000001","completion":"0.000002"},'
+                    b'"supported_parameters":["tools"]},'
+                    b'{"id":"a/two:free","pricing":{"prompt":"0","completion":"0"},'
+                    b'"supported_parameters":["tools"]}'
+                    b']}'
+                )
+
+        monkeypatch.setattr(
+            _models_mod,
+            "OPENROUTER_MODELS",
+            [("a/one", ""), ("a/two:free", "free")],
+        )
+        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
+        with (
+            patch("hermes_cli.model_catalog.get_curated_openrouter_models",
+                  return_value=[("a/one", "")]),
+            patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
+        ):
+            models = fetch_openrouter_models(force_refresh=True)
+
+        ids = [mid for mid, _ in models]
+        assert ids == ["a/one", "a/two:free"]
+        assert dict(models)["a/two:free"] == "free"
+
 
 class TestOpenRouterToolSupportHelper:
     """Unit tests for _openrouter_model_supports_tools (Kilo port #9068)."""

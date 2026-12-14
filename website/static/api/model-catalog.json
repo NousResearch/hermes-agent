@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11T19:38:20Z",
+  "updated_at": "2026-12-14T04:31:56Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -195,6 +195,10 @@
         },
         {
           "id": "nvidia/nemotron-3.5-lightning:free",
+          "description": "free"
+        },
+        {
+          "id": "meta/muse-ember-1.1:free",
           "description": "free"
         }
       ]

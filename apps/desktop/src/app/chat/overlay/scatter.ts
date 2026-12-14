@@ -11,6 +11,7 @@ interface Scene {
   origin: DOMRect
   scale: number
   floor: number
+  graphemes: Intl.Segmenter
   words: { range: Range }[]
   radius: number
   options: ChatTextEffect
@@ -96,7 +97,6 @@ function flight(scene: Scene, range: Range, letter: string, ink: ReturnType<type
 
 function collectGlyphs(scene: Scene) {
   const glyphs: Glyph[] = []
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   const styles = new Map<Element, ReturnType<typeof inkBox>>()
   let budget = 1024
   for (const { range } of scene.words) {
@@ -109,7 +109,7 @@ function collectGlyphs(scene: Scene) {
     styles.set(parent, ink)
     // Do not segment an entire unbroken message to paint a handful of letters.
     const text = (node.nodeValue ?? '').slice(range.startOffset, Math.min(range.endOffset, range.startOffset + 4096))
-    for (const { index, segment } of segmenter.segment(text)) {
+    for (const { index, segment } of scene.graphemes.segment(text)) {
       if (--budget < 0 || glyphs.length === MAX_GLYPHS) {
         return glyphs
       }
@@ -152,7 +152,7 @@ export function scatter(scene: Scene) {
   const height = scene.floor
   const canvas = doc.createElement('canvas')
   const ctx = canvas.getContext('2d')
-  if (!ctx || typeof Intl.Segmenter !== 'function') {
+  if (!ctx) {
     return () => {}
   }
   const glyphs = collectGlyphs(scene)

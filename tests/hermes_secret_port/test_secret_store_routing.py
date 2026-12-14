@@ -43,6 +43,9 @@ class MemoryStore(SecretStoreProvider):
     def current_snapshot(self, home):
         return self.cell.current
 
+    def subscribe_snapshot(self, home, listener):
+        return self.cell.subscribe(listener)
+
     def env_view(self, home):
         return dict(self.cell.current.env)
 
@@ -177,6 +180,23 @@ def test_project_is_a_separate_layer_and_revocations_reach_launch(tmp_path, monk
         scopes.reset_secret_scope(token)
 
 
+def test_unbound_secret_respects_managed_and_external_overrides(tmp_path, memory, monkeypatch):
+    from gateway.platforms._shared import get_scoped_secret
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / ".env").write_text("TEST_STORE_KEY=admin\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "store", "PROJECT_ONLY": "store"})
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    assert os.environ["TEST_STORE_KEY"] == "admin"
+    external = {"TEST_STORE_KEY": "external", "PROJECT_ONLY": "external"}
+    monkeypatch.setattr(env_loader, "get_secret_source_values", lambda home: external)
+    bound = scopes.build_profile_secret_scope(tmp_path)
+    assert scopes.get_secret("TEST_STORE_KEY") == bound["TEST_STORE_KEY"] == "admin"
+    assert get_scoped_secret("TEST_STORE_KEY") == "admin"
+    assert scopes.get_secret("PROJECT_ONLY") == bound["PROJECT_ONLY"] == "external"
+
+
 def test_unbound_reader_does_not_use_a_revoked_mirror(tmp_path, memory):
     memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "first"})
     env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
@@ -273,6 +293,17 @@ def test_project_alias_cannot_restore_stale_file(tmp_path, memory):
     assert "TEST_STORE_KEY" not in os.environ
     assert not env_loader.resolve_project_dotenv(path, tmp_path)
     assert os.environ["STORE_ADDRESS"] == "local"
+
+
+def test_live_subscription_follows_copied_snapshots(tmp_path, memory, monkeypatch):
+    from dataclasses import replace
+    monkeypatch.setattr(memory, "current_snapshot", lambda home: replace(memory.cell.current))
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "old"})
+    live = scopes.live_profile_secret_scope(tmp_path)
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "new"})
+    assert live["TEST_STORE_KEY"] == "new"
+    memory.write_view(tmp_path, env_unset=("TEST_STORE_KEY",))
+    assert "TEST_STORE_KEY" not in live
 
 
 def test_live_overlay_tracks_rotation_and_home_ownership(tmp_path, memory, monkeypatch):

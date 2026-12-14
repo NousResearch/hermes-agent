@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -290,7 +291,7 @@ def _unbound_secret(name, default):
     if provider is not None and not routing.stays_local(provider, name):
         home = get_hermes_home()
         if routing.store_serves_home(home):
-            value = routing.current_profile_snapshot(home, provider).env.get(name)
+            value = build_profile_secret_scope(home).get(name)
             if value is not None:
                 return value
         if _store_published(name, home):
@@ -342,7 +343,7 @@ class LiveSecretScope(Mapping[str, str]):
 
     @classmethod
     def for_profile(cls, home, provider, builder):
-        from hermes_secret_port import SecretSnapshotCell, routing
+        from hermes_secret_port import routing
         home = Path(home)
         lock = threading.Lock()
         image = (-1, {})
@@ -356,10 +357,12 @@ class LiveSecretScope(Mapping[str, str]):
                     image = snapshot.version, values
 
         def refresh():
-            install(SecretSnapshotCell.observe(provider, home, install))
+            install(provider.current_snapshot(home))
 
+        scope = cls(lambda: image[1], refresh, home)
+        weakref.finalize(scope, provider.subscribe_snapshot(home, install))
         refresh()
-        return cls(lambda: image[1], refresh, home)
+        return scope
 
     def __getitem__(self, name):
         return self._overlay[name] if name in self._overlay else self._read()[name]

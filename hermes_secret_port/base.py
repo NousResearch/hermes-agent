@@ -8,10 +8,8 @@ Provider auth records belong to the agent only. There is no participant level.
 from __future__ import annotations
 
 import threading
-import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
-from contextvars import ContextVar
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -49,38 +47,26 @@ class SecretSnapshot:
 
 
 class SecretSnapshotCell:
-    """One immutable reference. An opt-in observer follows the provider's actual home cell."""
-
-    _reads: ContextVar[list | None] = ContextVar("secret_cell_reads", default=None)
+    """Publish immutable images to explicit subscribers outside the writer lock."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self._current = SecretSnapshot(0, {}, {})
-        self._listeners = weakref.WeakSet()
-
-    @classmethod
-    def observe(cls, provider, home, listener):
-        """Subscribe during selection, without exposing a provider's internal home index."""
-        reads = []
-        token = cls._reads.set(reads)
-        try:
-            snapshot = provider.current_snapshot(home)
-        finally:
-            cls._reads.reset(token)
-        # The provider can consult several cells. Follow only the exact image it returned.
-        for cell, value in reversed(reads):
-            if value is snapshot:
-                with cell.lock:
-                    cell._listeners.add(listener)
-                    return cell._current  # includes a refresh racing the subscription
-        return snapshot
+        self._listeners: set[Callable[[SecretSnapshot], None]] = set()
 
     @property
-    def current(self):
-        snapshot = self._current
-        if (reads := self._reads.get()) is not None:
-            reads.append((self, snapshot))
-        return snapshot
+    def current(self) -> SecretSnapshot:
+        return self._current
+
+    def subscribe(self, listener: Callable[[SecretSnapshot], None]) -> Callable[[], None]:
+        with self.lock:
+            self._listeners.add(listener)
+
+        def unsubscribe():
+            with self.lock:
+                self._listeners.discard(listener)
+
+        return unsubscribe
 
     def install(self, snapshot: SecretSnapshot) -> bool:
         with self.lock:
@@ -201,6 +187,14 @@ class SecretStoreProvider(ABC):
 
     def current_snapshot(self, home: Any) -> SecretSnapshot:
         raise NotImplementedError("No process-wide secret view")
+
+    def subscribe_snapshot(self, home: Any, listener: Callable[[SecretSnapshot], None]) -> Callable[[], None]:
+        """Subscribe to future complete images for this home. Return an unsubscribe callback.
+
+        Live providers can delegate to their home cell's ``subscribe``. Consumers register
+        before reading the initial image so they cannot miss a concurrent rotation.
+        """
+        raise NotImplementedError("Live scopes require per-home secret snapshot subscriptions")
 
     def env_view(self, home: Any) -> dict[str, str]:
         return dict(self.current_snapshot(home).env)

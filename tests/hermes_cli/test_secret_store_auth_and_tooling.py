@@ -105,6 +105,21 @@ def test_codex_catalog_ignores_unrelated_store_writes(tmp_path, memory, monkeypa
     assert models._credential_fingerprint("openai-codex") != before
 
 
+def test_catalog_tracks_named_store_key_before_canonical_key(tmp_path, memory):
+    from hermes_cli import models
+    (tmp_path / "config.yaml").write_text("model:\n  provider: deepseek\n  key_env: TEST_STORE_KEY\n")
+    memory.write_view(tmp_path, env_set={"DEEPSEEK_API_KEY": "canonical", "TEST_STORE_KEY": "first"})
+    assert auth.resolve_api_key_provider_credentials("deepseek")["source"] == "TEST_STORE_KEY"
+    before = models._credential_fingerprint("deepseek")
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "second"})
+    rotated = models._credential_fingerprint("deepseek")
+    assert rotated != before
+    memory.write_view(tmp_path, env_set={"DEEPSEEK_API_KEY": "unused"})
+    assert models._credential_fingerprint("deepseek") == rotated
+    memory.write_view(tmp_path, env_unset=("TEST_STORE_KEY",))
+    assert models._credential_fingerprint("deepseek") != rotated
+
+
 def test_catalog_with_direct_key_tracks_that_key_not_the_store(tmp_path, memory, monkeypatch):
     from hermes_cli import models
     monkeypatch.setenv("DEEPSEEK_API_KEY", "first")

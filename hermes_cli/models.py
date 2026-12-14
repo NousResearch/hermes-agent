@@ -1839,13 +1839,13 @@ def _credential_fingerprint(provider: str) -> str:
     direct_key = False
     parts: list[str] = []
     try:
-        from hermes_cli.auth import PROVIDER_REGISTRY
+        from hermes_cli.auth import PROVIDER_REGISTRY, _declared_api_key
         pcfg = PROVIDER_REGISTRY.get(provider)
         if pcfg is not None:
-            for ev in getattr(pcfg, "api_key_env_vars", ()) or ():
-                value = _provider_env(ev)
-                direct_key |= bool(value)
-                parts.append(f"{ev}={value}")
+            value, source = _declared_api_key(provider, pcfg, _provider_env)
+            if value:
+                direct_key = True
+                parts.append(f"{source}={value}")
             bev = getattr(pcfg, "base_url_env_var", "") or ""
             if bev:
                 parts.append(f"{bev}={_provider_env(bev)}")

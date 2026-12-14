@@ -40,12 +40,7 @@ import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
 import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
-import {
-  AskBeforeActingSheet,
-  ConversationStyleSheet,
-  ModelSheet,
-  NameColorSheet
-} from './overview-sheets'
+import { AskBeforeActingSheet, ConversationStyleSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 import type { EditorCopy } from './settings-copy'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { AgentSettingsEditor, useAgentSettingsLabels } from './settings-editor'

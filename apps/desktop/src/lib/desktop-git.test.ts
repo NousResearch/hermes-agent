@@ -170,9 +170,9 @@ describe('desktop git facade', () => {
       scan_enabled: true
     })
 
-    await expect(
-      desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })?.scanRepos([])
-    ).resolves.toEqual([{ label: 'relayed-repo', root: '/srv/relayed-repo' }])
+    await expect(desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })?.scanRepos([])).resolves.toEqual([
+      { label: 'relayed-repo', root: '/srv/relayed-repo' }
+    ])
 
     expect(api).toHaveBeenCalledWith({
       connectionId: 'gw-east',

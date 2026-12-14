@@ -239,8 +239,11 @@ def _make_http_rejection_recorder(sink: dict):
         from agent.redact import redact_sensitive_text
         detail = dict(status=response.status_code, method=response.request.method,
                       url=_shown_url(str(response.request.url)),
-                      body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS],
-                                                 redact_url_credentials=True))
+                      # _sanitize_error too: the log lines that append this detail do not
+                      # sanitize, so a Bearer token in the body must be masked here.
+                      body=_sanitize_error(redact_sensitive_text(
+                          body[:_HTTP_REJECTION_BODY_CHARS],
+                          redact_url_credentials=True)))
         sink.update(detail)
         if rejections is not None and rid is not None:
             rejections[rid] = detail

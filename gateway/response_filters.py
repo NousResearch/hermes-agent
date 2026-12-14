@@ -349,6 +349,19 @@ def is_machinery_display_kind(display_kind: Any) -> bool:
     return display_kind in MACHINERY_DISPLAY_KINDS
 
 
+def is_machinery_silence_verdict_row(message: Any, turn_display_kind: Any) -> bool:
+    """A stored assistant row that is a machinery wake's bare silence verdict.
+
+    The row stays in the transcript (role alternation, crash recovery, the model's own record),
+    but a display read must never paint it as the bot's message: delivery already dropped it.
+    ``turn_display_kind`` is the display kind of the user row that opened the row's turn; a
+    human turn's marker is not a verdict the gateway honoured, so its row still shows.
+    """
+    return (isinstance(message, dict) and message.get("role") == "assistant"
+            and not message.get("tool_calls") and is_machinery_display_kind(turn_display_kind)
+            and is_intentional_silence_response(message.get("content")))
+
+
 def silence_allowed(
     display_kind: Any, reply_expected: Optional[bool] = None, *,
     allow_silence: Optional[bool] = None, agent_result: Optional[dict] = None,

@@ -845,12 +845,15 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     durable row id — and the gateway truncation resolver refuses scaffold rows fail-closed,
     so a shipped scaffold row can never resolve as a rewind/regenerate target and dead-ends
     every retry (``refusing truncation without fallback``). Hide them the same way the
-    Desktop collapses other display-only rows; typed notices stay for the timeline.
+    Desktop collapses other display-only rows; typed notices stay for the timeline. A machinery
+    wake's bare silence verdict is hidden the same way: delivery dropped it, the row stays.
     """
     from agent.compaction_display import project_compaction_message_for_display
+    from gateway.response_filters import is_machinery_silence_verdict_row
     from session_rules.turns import (
         is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
     )
+    from tui_gateway.session_history import _HISTORY_ASSISTANT_DETAIL_KEYS
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, untyped_failed_turn_display_kind
@@ -868,7 +871,16 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             return message
 
     projected_messages = []
+    turn_display_kind = None
     for message in messages:
+        if message.get("role") == "user":
+            turn_display_kind = message.get("display_kind")
+        if is_machinery_silence_verdict_row(message, turn_display_kind):
+            # Delivery dropped a wake's bare [SILENT]; the row keeps its id but never paints, and
+            # its reasoning goes too (the Desktop draws reasoning whatever the row's kind).
+            hidden = {k: v for k, v in message.items() if k not in _HISTORY_ASSISTANT_DETAIL_KEYS}
+            projected_messages.append({**hidden, "display_kind": "hidden"})
+            continue
         message = _with_tool_call_labels(message)
         if coerce is not None:
             message = coerce(message)

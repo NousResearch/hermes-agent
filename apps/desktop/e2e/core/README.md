@@ -78,6 +78,11 @@ A small, deterministic Electron suite that guards three issue classes end to end
 - **Transcript images** — `transcript-image-frame.spec.ts`: a portrait image
   reply, reloaded so it mounts cold in its reserved 4:3 frame, scales into the
   frame instead of painting over the text below it (#154409).
+- **Machinery silence** — `machinery-silence.spec.ts`: a `notify` background
+  process finishes in an ordinary chat and the wake is answered `[SILENT]`; the
+  marker never paints, live (no `message.delta` carries it) or after a reload
+  (the history read types the stored row `hidden`), while a typed turn answered `[SILENT]`
+  still gets a visible reply (#167482).
 - **Packaged build** — `packaged-smoke.spec.ts`: asarUnpack contract of the
   `electron-builder --dir` output (#121097) and the packaged binary booting to
   a first chat (≤60 s to interactive, main-process log tail on failure). It

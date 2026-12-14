@@ -316,6 +316,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # adapters without a canonical session) publishes no execution events and takes no
     # controls snapshot. Class-level so every publish/snapshot seam can read it unconditionally.
     _approval_owner = None
+    # Set by ``_setup_stream_consumer``: publishes the viewer stream's held-back tail. ``None`` when
+    # no stream was wired (a muted turn), so nothing was held.
+    _release_viewer_hold = None
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         self._runner = runner
@@ -431,6 +434,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
         segment_has_deltas = False
+        # Viewers (Desktop, TUI) get the stream_consumer's silence rule: a delta that could still
+        # become a silence marker, or the closing one, is held back. The final send drops or
+        # replaces a bare marker, but the client keeps streamed text when message.complete is "".
+        from gateway.response_filters import SilenceMarkerStreamHold
+        viewer_hold = SilenceMarkerStreamHold()
+
+        def release_viewer_hold() -> None:
+            """Publish what the segment held back that never became a marker; start a fresh hold."""
+            nonlocal viewer_hold, segment_has_deltas
+            rest, viewer_hold = viewer_hold.finish(), SilenceMarkerStreamHold()
+            if rest and ctx._run_still_current() and self._publish_execution("message.delta", {"text": rest}):
+                segment_has_deltas = True
+
+        self._release_viewer_hold = release_viewer_hold
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
                 nonlocal segment_has_deltas
@@ -438,10 +455,19 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     return
                 delivered = bool(delta_sinks)
                 if text is not None:
-                    delivered = self._publish_execution("message.delta", {"text": text}) or delivered
-                    if text:
+                    shown = viewer_hold.feed(text) if text else text
+                    if shown or not text:
+                        delivered = self._publish_execution("message.delta", {"text": shown}) or delivered
+                    else:
+                        # Held for the viewer: release_viewer_hold publishes it unless it becomes a
+                        # marker, so it counts as streamed (the agent's newline and partial-final
+                        # accounting must not treat text the viewer will see as lost).
+                        delivered = True
+                    if shown:
                         segment_has_deltas = True
-                elif local_viewer_route and segment_has_deltas:
+                else:
+                    release_viewer_hold()
+                if text is None and local_viewer_route and segment_has_deltas:
                     # The segment boundary (main's ``_stream_delta(None)`` closes the reply box
                     # before tool lines); messaging routes only close their native stream.
                     # Only emit when deltas were streamed into an unsealed segment — an empty
@@ -462,6 +488,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if not ctx._run_still_current():
                 return
             unseen = False
+            release_viewer_hold()  # the segment's held tail precedes the commentary that seals it
             if local_viewer_route and str(text or "").strip():
                 # Publish the in-process TUI's message.interim contract for both streamed and
                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
@@ -1613,6 +1640,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
+            if self._release_viewer_hold is not None:
+                self._release_viewer_hold()  # a held last line that never became a marker, before the final
         finally:
             user_device_bridge.release_turn(device_token)
             if local_sinks is not None:

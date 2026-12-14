@@ -353,6 +353,19 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _without_machinery_silence_verdicts(history: list) -> list:
+    """``history`` minus each machinery wake's bare silence verdict: delivery dropped it, so the
+    transcript keeps the row and the display never paints it."""
+    from gateway.response_filters import is_machinery_silence_verdict_row
+    kept, turn_display_kind = [], None
+    for m in history:
+        if isinstance(m, dict) and m.get("role") == "user":
+            turn_display_kind = m.get("display_kind")
+        if not is_machinery_silence_verdict_row(m, turn_display_kind):
+            kept.append(m)
+    return kept
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -362,7 +375,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
 
     messages = []
     tool_call_args = {}
-    for m in history:
+    for m in _without_machinery_silence_verdicts(history):
         if not isinstance(m, dict):
             continue
         m = project_compaction_message_for_display(m)

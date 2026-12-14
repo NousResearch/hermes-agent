@@ -71,16 +71,17 @@ def run(leg):
 def _drive(leg, report: Path) -> None:
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     open_in_preview(leg, report)
-    leg.wait_for("""(() => { const m = document.querySelector('[data-preview-markdown]');
-        return !!m && m.innerText.includes('Q3 support automation review') })()""", 60, "the rendered report")
+    leg.wait_for("""[...document.querySelectorAll('[data-preview-markdown]')]
+        .some(m => m.innerText.includes('Q3 support automation review'))""", 60, "the rendered report")
     leg.hold(2.0)
-    has_menu = bool(leg.eval(f"!!document.querySelector({json.dumps(TRIGGER)})"))
+    has_menu = bool(leg.eval(f"""[...document.querySelectorAll({json.dumps(TRIGGER)})]
+        .some(e => e.getBoundingClientRect().width > 0)"""))
     leg.record("export_button", has_menu)
     leg.shot("preview")
     if not has_menu:
         return
 
-    leg.eval(f"document.querySelector({json.dumps(TRIGGER)}).click()")
+    leg.click(selector=TRIGGER)
     leg.wait_for(f"""(() => {{ const m = document.querySelector({json.dumps(MENU)});
         return !!m && !/Checking/.test(m.innerText) }})()""", 60, "the export menu's preflight")
     leg.hold(1.5)

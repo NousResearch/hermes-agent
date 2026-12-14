@@ -33,6 +33,39 @@ class _InlineThread:
         return None
 
 
+def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=None):
+    """Stand-in for ``agent.memory_provider.spawn_context_thread`` returning an
+    unstarted :class:`_InlineThread`.
+
+    Scoped to the prompt-turn seam ON PURPOSE (t_b38f0229 recipe, carried to the
+    siblings by t_17050a28): ``session_lifecycle._start_session_work`` late-imports
+    the real function, so patching the MODULE ATTRIBUTE takes effect (never the
+    dotted-string form — the compat Finder makes it a silent no-op in a fresh
+    process). The suite must NEVER patch the shared ``threading`` module: the
+    first ``perf_telemetry.emit`` in a turn body boots ``install()`` →
+    ``QueueListener.start()``, and a global hijack ran the listener's forever
+    dequeue loop on the test's main thread — the knob-on solo hang pinned by the
+    parent. The inline body runs on the calling thread, so the real ``ctx_bound``
+    contextvars transfer is a no-op we skip.
+    """
+    return _InlineThread(target=target, name=name, daemon=daemon, args=args, kwargs=kwargs)
+
+
+def _threading_shim_with_inline_builds():
+    """The ``threading`` namespace with ONLY ``Thread`` swapped for
+    :class:`_InlineThread`; every other attribute stays the real thing.
+
+    Used where the test needs a GATEWAY-owned raw spawn inline — the
+    ``_start_agent_build`` thread — and no seam exists to scope through. It is
+    installed as the ``threading`` NAME inside ``tui_gateway.server`` only: the
+    split modules' bodies are rebound to server's globals by
+    ``method_ctx.bind_module``, so one module-attribute patch covers them all.
+    The SHARED ``threading`` module is never touched — logging's
+    ``QueueListener.start()`` keeps a real Thread (t_b38f0229 hang).
+    """
+    return types.SimpleNamespace(**{**vars(threading), "Thread": _InlineThread})
+
+
 def _session(agent, **extra):
     return {
         "agent": agent, "agent_error": None, "session_key": "gw-session-key", "history": [],
@@ -43,7 +76,14 @@ def _session(agent, **extra):
 
 def _turn_env(monkeypatch, tmp_path) -> list:
     emitted: list[tuple] = []
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    import agent.memory_provider as _memory_provider
+    import perf_telemetry
+
+    monkeypatch.setattr(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread)
+    # Hermetic telemetry knob: the deployed gateway env exports
+    # HERMES_PERF_TELEMETRY=1 and every kanban worker shell inherits it, so
+    # "offline" must be a fixture guarantee, not runner luck (t_b38f0229 pin).
+    monkeypatch.setattr(perf_telemetry, "ENABLED", False)
     monkeypatch.setattr(server, "_emit", lambda event_type, sid, payload=None: emitted.append((event_type, sid, payload)))
     monkeypatch.setattr(server, "_wire_callbacks", lambda sid: None)
     monkeypatch.setattr(server, "_sync_agent_model_with_config", lambda sid, session: None)
@@ -82,7 +122,12 @@ def test_turn_without_agent_is_refused_with_retryable_frame(monkeypatch, tmp_pat
 
 def test_replaced_record_build_records_reason_and_leaves_agent_unset(monkeypatch, tmp_path):
     """A build whose record was swapped mid-flight sets ``agent_ready`` AND records why nothing attached."""
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    # The agent-build thread is a gateway-owned RAW spawn (session_registry
+    # ``_start_agent_build``) with no seam to scope through: inline it with the
+    # server-namespaced shim — the shared ``threading`` module stays real, so a
+    # ``perf_telemetry`` install inside the hijack window can never dead-stop
+    # the test's main thread (t_b38f0229/t_17050a28).
+    monkeypatch.setattr(server, "threading", _threading_shim_with_inline_builds())
     monkeypatch.setattr(server, "_await_resume_history", lambda sid, current: False)
 
     sid = "replaced-record"
@@ -103,7 +148,12 @@ def test_build_finishing_after_close_records_reason_and_closes_orphan(monkeypatc
     records why nothing attached, exactly like the replaced-before-attach exit (#49852)."""
     from tui_gateway import entry
 
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    # The agent-build thread is a gateway-owned RAW spawn (session_registry
+    # ``_start_agent_build``) with no seam to scope through: inline it with the
+    # server-namespaced shim — the shared ``threading`` module stays real, so a
+    # ``perf_telemetry`` install inside the hijack window can never dead-stop
+    # the test's main thread (t_b38f0229/t_17050a28).
+    monkeypatch.setattr(server, "threading", _threading_shim_with_inline_builds())
     monkeypatch.setattr(entry, "ensure_mcp_discovery_started", lambda: None)
     closed: list[str] = []
     sid = "closed-mid-build"

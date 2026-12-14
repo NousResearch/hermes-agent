@@ -31,6 +31,24 @@ class _InlineThread:
         return None
 
 
+def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=None):
+    """Stand-in for ``agent.memory_provider.spawn_context_thread`` returning an
+    unstarted :class:`_InlineThread`.
+
+    Scoped to the prompt-turn seam ON PURPOSE (t_b38f0229 recipe, carried to the
+    siblings by t_17050a28): ``session_lifecycle._start_session_work`` late-imports
+    the real function, so patching the MODULE ATTRIBUTE takes effect (never the
+    dotted-string form — the compat Finder makes it a silent no-op in a fresh
+    process). The suite must NEVER patch the shared ``threading`` module: the
+    first ``perf_telemetry.emit`` in a turn body boots ``install()`` →
+    ``QueueListener.start()``, and a global hijack ran the listener's forever
+    dequeue loop on the test's main thread — the knob-on solo hang pinned by the
+    parent. The inline body runs on the calling thread, so the real ``ctx_bound``
+    contextvars transfer is a no-op we skip.
+    """
+    return _InlineThread(target=target, name=name, daemon=daemon, args=args, kwargs=kwargs)
+
+
 class _Lease:
     track_liveness = False
     enabled = True
@@ -54,7 +72,14 @@ def _session(source: str, lease: _Lease):
 
 
 def _turn_env(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    import agent.memory_provider as _memory_provider
+    import perf_telemetry
+
+    monkeypatch.setattr(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread)
+    # Hermetic telemetry knob: the deployed gateway env exports
+    # HERMES_PERF_TELEMETRY=1 and every kanban worker shell inherits it, so
+    # "offline" must be a fixture guarantee, not runner luck (t_b38f0229 pin).
+    monkeypatch.setattr(perf_telemetry, "ENABLED", False)
     monkeypatch.setattr(server, "_emit", lambda event_type, sid, payload=None: None)
     monkeypatch.setattr(server, "_wire_callbacks", lambda sid: None)
     monkeypatch.setattr(server, "_sync_agent_model_with_config", lambda sid, session: None)

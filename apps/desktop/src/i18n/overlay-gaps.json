@@ -670,6 +670,8 @@
   "cron.title": ["ar"],
   "desktop.handoff.startMessaging": ["ar","ja","ru","zh","zh-hant"],
   "desktop.hydrationSyncing": ["ru"],
+  "desktop.kanbanWorkerWatchBody": ["ru"],
+  "desktop.kanbanWorkerWatchTitle": ["ru"],
   "desktop.pasteAttachFailed": ["ru"],
   "desktop.pastedContent": ["ru"],
   "desktop.readOnlyTranscriptBody": ["ru"],

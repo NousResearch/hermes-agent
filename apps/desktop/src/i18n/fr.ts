@@ -5507,6 +5507,9 @@ export const frOverrides = {
       "Aucun backend connecté ne revendique encore cette ancienne conversation ; elle est donc ouverte comme transcription en lecture seule. Son historique est intact, mais l'envoi reste désactivé jusqu'à ce qu'un backend la prenne en charge.",
     readOnlyTranscriptSendBlocked:
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
+    kanbanWorkerWatchTitle: "Transcription d'un worker kanban",
+    kanbanWorkerWatchBody:
+      "Cette conversation est une transcription de worker kanban ; elle s'ouvre donc ici en lecture seule. Vous pouvez suivre sa progression, mais l'envoi reste désactivé. Pour poursuivre le travail, relancez ou débloquez la carte sur le tableau.",
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:
       "La connexion à cette session a échoué et les nouvelles tentatives automatiques ont été abandonnées. Vérifiez que la Gateway est en cours d'exécution, puis réessayez.",

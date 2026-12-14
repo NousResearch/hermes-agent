@@ -1175,7 +1175,6 @@ class TestRewriteTranscriptPreservesReasoning:
 class TestGatewaySessionDbRecovery:
     def test_compression_closed_parent_reroutes_without_retry_queue(self, tmp_path):
         import threading
-        from types import SimpleNamespace
 
         db = storage_handle(tmp_path)
         seed_session(db, "parent", "telegram", end_reason="compression")
@@ -1186,7 +1185,11 @@ class TestGatewaySessionDbRecovery:
         store = object.__new__(SessionStore)
         store._db, store._persistence_beside = db, lambda pinned: pinned  # the handle is the pinned store
         store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="parent")}
+        # Real SessionEntry objects: the reroute persists the routing index off the lock
+        # (t_7c5ed02d), and that snapshot serializes every entry — a bare namespace would
+        # drift from the entry contract the way this fake did once already.
+        store._entries = {"route": SessionEntry("route", "parent", datetime.now(), datetime.now())}
+        store.sessions_dir = tmp_path
         store._loaded = True
         store._save = lambda: None
         store._transcript_retry_lock = threading.Lock()
@@ -1212,7 +1215,6 @@ class TestGatewaySessionDbRecovery:
         reroute to the live tip via the transitive ``get_compression_tip`` walk
         — the depth-1 live-child lookup found nothing here (#82001)."""
         import threading
-        from types import SimpleNamespace
 
         db = storage_handle(tmp_path)
         seed_session(db, "root", "telegram", end_reason="compression")
@@ -1224,7 +1226,8 @@ class TestGatewaySessionDbRecovery:
         store = object.__new__(SessionStore)
         store._db, store._persistence_beside = db, lambda pinned: pinned  # the handle is the pinned store
         store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="root")}
+        store._entries = {"route": SessionEntry("route", "root", datetime.now(), datetime.now())}
+        store.sessions_dir = tmp_path
         store._loaded = True
         store._save = lambda: None
         store._transcript_retry_lock = threading.Lock()
@@ -1274,7 +1277,7 @@ class TestGatewaySessionDbRecovery:
         assert [m["content"] for m in conversation(db, "stale")] == []
         db.close()
 
-    def test_transcript_reroute_migrates_remaining_backlog_to_child(self):
+    def test_transcript_reroute_migrates_remaining_backlog_to_child(self, tmp_path):
         import threading
         from types import SimpleNamespace
         from persistence.core.errors import CompressionClosed
@@ -1291,7 +1294,8 @@ class TestGatewaySessionDbRecovery:
         store._db = FakeDb()
         store._persistence_beside = lambda db: SimpleNamespace(lineage=db, sessions=db)
         store._lock = threading.RLock()
-        store._entries = {"route": SimpleNamespace(session_id="parent")}
+        store._entries = {"route": SessionEntry("route", "parent", datetime.now(), datetime.now())}
+        store.sessions_dir = tmp_path  # the reroute's off-lock mirror write lands here
         store._loaded = True
         store._save = lambda: None
         store._transcript_retry_lock = threading.Lock()

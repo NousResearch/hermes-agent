@@ -195,8 +195,8 @@ def _expire_miss(agent, warmer, monkeypatch):
 
 
 def _expire_learning(agent, warmer, monkeypatch):
-    monkeypatch.setattr("agent.prompt_cache_routes.rule_for", lambda *a, **kw: "write-on-hit")
-    warmer.start(_request(), SimpleNamespace(usage=None))
+    monkeypatch.setattr("agent.prompt_cache_routes.warming_rule", lambda *a, **kw: "write-on-hit")
+    assert warmer.start(_request(), SimpleNamespace(usage=None)) == "learned: write-on-hit"
 
 
 def _expire_economics(agent, warmer, monkeypatch):
@@ -373,3 +373,32 @@ def test_bounded_store_has_no_read_mutation_and_stale_owners_cannot_publish():
     store.snapshot(*key)
     store.claim(("home", "third"), object())
     assert store.snapshot(*key)["reason"] == "unavailable", "reads must not renew retention"
+
+
+def test_in_flight_warming_observes_lifecycle_and_respects_policy_epoch(chat, monkeypatch):
+    from agent.prompt_cache_clock import record_attempt_sent
+
+    agent, ctx = chat
+    warmer = lifecycle.get_prompt_cache_warmer(agent)
+    payload = _request()
+    payload["messages"][0]["content"][0]["text"] = "PREFIX " * 6000
+    # Bump policy_epoch via a disabled transition, then re-enable before arming in-flight.
+    agent._cache_disabled = True
+    assert warmer.start_in_flight(payload) == "prompt caching disabled"
+    assert status(ctx) == {"managed": False, "next_warm_at": None, "reason": "disabled"}
+
+    agent._cache_disabled = False
+    record_attempt_sent(agent, payload)
+    assert warmer.start_in_flight(payload) is None
+    assert status(ctx)["reason"] == "scheduled"
+    assert warmer._run.policy_epoch == warmer._policy_epoch
+
+    # Firing an in-flight keep-alive on a warmer with no idle _budget yet still completes & reschedules.
+    assert warmer._budget is None
+    _fire(warmer)
+    assert status(ctx)["reason"] == "scheduled" and warmer._run is not None
+
+    # A learned rule on in-flight warming declines deliberately (managed expiring).
+    monkeypatch.setattr("agent.prompt_cache_routes.warming_rule", lambda *a, **kw: "write-on-hit")
+    assert warmer.start_in_flight(payload) == "learned: write-on-hit"
+    assert status(ctx) == {"managed": True, "next_warm_at": None, "reason": "expiring"}

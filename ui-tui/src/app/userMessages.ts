@@ -270,6 +270,7 @@ const TURN_CODE_KEY: Record<string, keyof Translations['userMessages']['turn']['
   billing_unverified: 'billingUnverified',
   content_policy_blocked: 'contentPolicyBlocked',
   context_overflow: 'contextOverflow',
+  data_policy_denied: 'dataPolicyDenied',
   format_error: 'formatError',
   local_runtime_unavailable: 'localRuntimeUnavailable',
   model_not_found: 'modelNotFound',

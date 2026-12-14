@@ -9,7 +9,7 @@ import pytest
 
 import hermes_constants
 from tools import terminal_tool
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 HOST_HOME = "/srv/hermes-host/home"

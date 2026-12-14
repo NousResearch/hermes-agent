@@ -14,7 +14,7 @@ from persistence_assembly import open_persistence, profile_scope
 from plugins.platforms.discord.adapter import DiscordAdapter
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_session
-from tools import async_delegation as delegation
+from agent.subagents import background as delegation
 
 
 def pending(key, name):

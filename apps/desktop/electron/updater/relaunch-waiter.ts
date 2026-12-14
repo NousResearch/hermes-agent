@@ -8,6 +8,8 @@ import * as path from 'node:path'
 
 import { wrapHandoffForDetachedConsole } from '../updater-process'
 
+import { copyScriptBytes } from './script-copy'
+
 export const RELAUNCH_WAITER_SCRIPT = 'update-relaunch-waiter.ps1'
 
 /**
@@ -20,6 +22,15 @@ export function relaunchWaiterScript(resourcesPath: string): string {
 }
 
 export const RELAUNCH_WAITER_READY_FILENAME = 'ready.txt'
+
+/**
+ * Shared by the app (via hermes_cli.windows_package_update_gateways) and the waiter it starts, named
+ * by the quitting app's pid so two installs updating at once never share one. Not the waiter's stage
+ * dir: cancelling the waiter deletes that before a failed update's restore reads the record.
+ */
+export function packageGatewayPauseRecord(ownerPid: number): string {
+  return path.join(os.tmpdir(), `hermes-package-update-gateways-${ownerPid}.json`)
+}
 export const DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS = 900
 export const DEFAULT_RELAUNCH_WAITER_HANDSHAKE_MS = 10_000
 
@@ -42,6 +53,12 @@ export interface RelaunchWaiterOptions {
   /** Absolute path to the waiter script shipped in the app's resources. */
   scriptPath: string
   timeoutSeconds?: number
+  /** Pre-staged MSIX package full name for zero-WAN registration after parent exit. */
+  stagedPackageFullName?: string
+  /** Downloaded .appinstaller descriptor to open if staged registration fails. */
+  fallbackInstallerFile?: string
+  /** Where the quitting app records the gateways it paused (`packageGatewayPauseRecord`). */
+  gatewayPauseRecord?: string
 }
 
 export interface WaiterStaging {
@@ -113,7 +130,7 @@ export function waiterLogTail(
 
 /** Pure: the exact argv the waiter is spawned with. */
 export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFile: string): string[] {
-  return [
+  const args = [
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',
@@ -131,6 +148,20 @@ export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFil
     '-TimeoutSeconds',
     String(options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS)
   ]
+
+  if (options.stagedPackageFullName) {
+    args.push('-StagedPackageFullName', options.stagedPackageFullName)
+  }
+
+  if (options.fallbackInstallerFile) {
+    args.push('-FallbackInstallerFile', options.fallbackInstallerFile)
+  }
+
+  if (options.gatewayPauseRecord) {
+    args.push('-GatewayPauseRecord', options.gatewayPauseRecord)
+  }
+
+  return args
 }
 
 /** Stage outside the package so its replacement does not invalidate the waiter. */
@@ -152,7 +183,7 @@ async function stageRelaunchWaiter(
   const readyFile = path.join(stageDir, RELAUNCH_WAITER_READY_FILENAME)
 
   try {
-    await fs.promises.copyFile(options.scriptPath, scriptPath)
+    await copyScriptBytes(options.scriptPath, scriptPath)
   } catch (error) {
     log(`[updates] relaunch waiter: cannot copy ${options.scriptPath} to ${scriptPath}: ${errorText(error)}`)
 
@@ -347,12 +378,18 @@ export async function startRelaunchWaiter(
   return { cancel }
 }
 
+export interface UpdateRelaunchWaiterExtra {
+  stagedPackageFullName?: string
+  fallbackInstallerFile?: string
+}
+
 /** The MSIX update paths all hand off to this waiter; `log` is where a failed start explains itself. */
 export function startUpdateRelaunchWaiter(
   identityName: string,
   resourcesPath: string,
   log: (message: string) => void,
-  timeoutSeconds?: number
+  timeoutSeconds?: number,
+  extra?: UpdateRelaunchWaiterExtra
 ): Promise<RelaunchWaiterHandle | undefined> {
   return startRelaunchWaiter(
     {
@@ -360,7 +397,10 @@ export function startUpdateRelaunchWaiter(
       processStartTimeMs: Math.round(Date.now() - process.uptime() * 1000),
       identityName,
       scriptPath: relaunchWaiterScript(resourcesPath),
-      timeoutSeconds
+      timeoutSeconds,
+      stagedPackageFullName: extra?.stagedPackageFullName,
+      fallbackInstallerFile: extra?.fallbackInstallerFile,
+      gatewayPauseRecord: packageGatewayPauseRecord(process.pid)
     },
     { log }
   )

@@ -11,6 +11,8 @@ model/provider. Logger name stays ``agent.conversation_loop`` for caplog parity.
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -101,16 +103,19 @@ def _loop_mod():
 def _fold_moa_usage(agent, canonical_usage):
     """MoA: fold advisor fan-out usage into REPORTED token counts (only aggregator usage is
     returned, so advisor spend would be invisible) and flush the full-turn trace when
-    ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost)``."""
+    ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost,
+    has_folded_advisor_usage)``."""
     _moa_ref_cost = None
+    _has_folded_advisor_usage = False
     _moa_client = getattr(agent, "client", None)
     if _moa_client is not None and hasattr(_moa_client, "consume_reference_usage"):
         try:
             _ref_usage, _moa_ref_cost = _moa_client.consume_reference_usage()
             if _ref_usage is not None:
                 canonical_usage = canonical_usage + _ref_usage
+                _has_folded_advisor_usage = True
         except Exception as _moa_acct_exc:  # pragma: no cover - defensive
-            logger.debug("MoA reference usage accounting failed: %s", _moa_acct_exc)
+            logger.debug("MoA reference usage accounting failed: %s", _moa_acct_exc, exc_info=True)
     if _moa_client is not None and hasattr(_moa_client, "consume_and_save_trace"):
         try:
             # Streaming path: pass the streamed acting text so the trace is self-contained.
@@ -119,8 +124,17 @@ def _fold_moa_usage(agent, canonical_usage):
                 agent.session_id, aggregator_output_fallback=_agg_streamed_text or None
             )
         except Exception as _moa_trace_exc:  # pragma: no cover - defensive
-            logger.debug("MoA trace flush failed: %s", _moa_trace_exc)
-    return _moa_client, canonical_usage, _moa_ref_cost
+            logger.debug("MoA trace flush failed: %s", _moa_trace_exc, exc_info=True)
+    return _moa_client, canonical_usage, _moa_ref_cost, _has_folded_advisor_usage
+
+
+def _write_invocation_audit_safely(agent, **counts: Any) -> None:
+    """Record telemetry without allowing local audit failures to affect the turn."""
+    try:
+        from agent import usage_audit
+        usage_audit.write_invocation_audit(agent, **counts)
+    except Exception as audit_exc:
+        logger.warning("usage_audit invocation failed: %s", audit_exc, exc_info=True)
 
 
 def _with_declared_write_tier(usage: Any, event: Any) -> Any:
@@ -140,13 +154,41 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _record_unavailable_usage(
+    agent: Any,
+    compressor: Any,
+    *,
+    api_duration: float,
+    compression_attempts: int,
+    rearmed: bool,
+) -> ResponseUsageOutcome:
+    """Record a successful provider response that omitted usage metadata."""
+    _write_invocation_audit_safely(
+        agent, prompt_tokens=None, completion_tokens=None, total_tokens=None
+    )
+    if getattr(compressor, "awaiting_real_usage_after_compression", False):
+        compressor.update_from_response({})
+    note_usage_less = getattr(compressor, "note_usage_less_response", None)
+    if callable(note_usage_less):
+        note_usage_less()
+    logger.info(
+        "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
+        agent.session_api_calls,
+        agent.model,
+        agent.provider or "unknown",
+        api_duration,
+    )
+    return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
-    and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome."""
+    and the API-call log line (see module docstring). No-usage responses record an
+    unavailable-usage invocation and only consume a pending compaction verdict.
+    Returns the loop-visible outcome."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
@@ -154,26 +196,25 @@ def record_response_usage(
     # must remain observable.
     agent.session_api_calls += 1
     if not (hasattr(response, 'usage') and response.usage):
-        if getattr(compressor, "awaiting_real_usage_after_compression", False):
-            # No usage -> cannot adjudicate the prior compaction; consume the
-            # pending verdict so later readings aren't charged to it and
-            # preflight deferral isn't latched indefinitely.
-            compressor.update_from_response({})
-        _note_usage_less = getattr(compressor, "note_usage_less_response", None)
-        if callable(_note_usage_less):
-            _note_usage_less()
-        logger.info(
-            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
-            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+        # The response was successful but the provider did not supply token usage. Keep
+        # its invocation visible (including cron job/fire attribution) without inventing
+        # token counts or changing the token/cost counters below. This is telemetry-only:
+        # a local append failure must not invalidate the received provider response.
+        return _record_unavailable_usage(
+            agent,
+            compressor,
+            api_duration=api_duration,
+            compression_attempts=compression_attempts,
+            rearmed=rearmed,
         )
-        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
         normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
     # Aggregator-only usage kept for pricing: advisor tokens are priced at each advisor's
     # OWN model rate and added as dollars below.
     aggregator_usage = canonical_usage
-    _moa_client, canonical_usage, _moa_ref_cost = _fold_moa_usage(agent, canonical_usage)
+    _moa_client, canonical_usage, _moa_ref_cost, _has_folded_moa_advisor_usage = _fold_moa_usage(
+        agent, canonical_usage)
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens
@@ -195,6 +236,16 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
+    # Per-call attribution happens before a later turn rotates the credential/provider.
+    # It is telemetry-only: a local audit failure cannot invalidate a received response.
+    _write_invocation_audit_safely(
+        agent,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        non_attributable_moa_aggregate=_has_folded_moa_advisor_usage,
+    )
+
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.
     _completed_compaction_pending = bool(
@@ -233,6 +284,10 @@ def record_response_usage(
 
     # Stash canonical usage for on_turn_complete(); keep the latest call's.
     agent._last_turn_usage = dict(usage_dict)
+    if _has_folded_moa_advisor_usage:
+        # The cron fire summary receives folded turn totals, so it must not assign them
+        # to the virtual aggregator route either.
+        agent._usage_audit_has_moa_aggregate = True
     # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
     # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
     agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)

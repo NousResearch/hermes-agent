@@ -342,9 +342,9 @@ class CLIInitMixin:
         # Only a picked list rides session.create; _build_cli_from_args clears this unless -t was typed (the
         # gateway resolves the profile default and coding posture itself; a stale explicit name is refused, #138670).
         self._explicit_toolsets = toolsets is not None
-        from agent.skill_utils import parse_config_string_list
+        from tools.toolsets import effective_disabled_toolsets
 
-        self.disabled_toolsets = parse_config_string_list(CLI_CONFIG["agent"].get("disabled_toolsets"))
+        self.disabled_toolsets = effective_disabled_toolsets(CLI_CONFIG)
         # No local "Unknown toolsets" check: plugin toolsets are only known where plugins load. The gateway
         # refuses an unknown picked name at session.create and reports a stale profile one with the session
         # (``_adopt_gateway_toolsets``), so this process never discovers plugins to tell them apart (PLG-7).

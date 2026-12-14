@@ -196,7 +196,7 @@ def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
     for path in (root.parent / "manifest.json", root / "manifest.json"):
         try:
             manifest = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, AssertionError):
             continue
         if not isinstance(manifest, dict) or not isinstance(manifest.get("repo"), str):
             continue

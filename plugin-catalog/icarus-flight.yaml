@@ -14,6 +14,8 @@ description: >-
   An experimental, unsupported Hermes Labs plugin. It observes input and pointer activity
   and measures rendered chat text locally for the crash animation. It saves the high score,
   sound and companion mode on this device. No network requests or agent tools.
+# The pinned README describes manual testing before catalog publication.
+readme: false
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/5be87828a29338f8f15e9f5a372d47819a97d335/icarus-flight
 image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/5be87828a29338f8f15e9f5a372d47819a97d335/assets/icarus-flight.jpg
 screenshots:

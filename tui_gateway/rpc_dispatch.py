@@ -105,6 +105,11 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
                         # at dispatch would report ~0 ms for exactly the slowest methods. The
                         # normalized params ride so an error reply (no result) still names its
                         # session (card t_e145383a: resume retry-burst attribution).
+                        # finish_pool prefers the read loop's receive stamp when the copied
+                        # context carries one (card t_9d1433b7: the reported ms must also cover
+                        # the socket's serial-lane wait before dispatch); _t_submit stays the
+                        # stamp for unbound callers and the anchor for this lane's own
+                        # rpc_metrics queue accounting below.
                         perf_telemetry.finish_pool(_t_submit, _method, t, resp, normalized[2])
                 finally:
                     # run_ms includes the response write: that is what occupies a pool worker.

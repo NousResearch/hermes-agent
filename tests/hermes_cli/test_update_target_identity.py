@@ -63,6 +63,9 @@ def update_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_main, '_resume_windows_gateways_after_update', lambda state: resumed.append(state))
     monkeypatch.setattr(cli_main, '_install_hangup_protection', lambda **_: {'installed': False})
     monkeypatch.setattr(cli_main, '_finalize_update_output', lambda *_: None)
+    # This suite family pins the pre-refuse autostash policy (stash semantics under test).
+    # The refuse default and its opt-outs have their own suite: test_update_refuses_dirty_checkout.py.
+    monkeypatch.setattr(update_cmd, '_updates_config', lambda: {'non_interactive_local_changes': 'stash'})
     plans = []
 
     def inventory():

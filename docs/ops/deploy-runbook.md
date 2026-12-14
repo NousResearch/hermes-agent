@@ -87,6 +87,10 @@ runbook carries the fleet-specific steps around it.
    and send the card back to the reviewer: ops does not improvise deploy steps.
    On this box a hermes-agent deploy means: fast-forward the live checkout
    (`~/.hermes/hermes-agent`) to `origin/main`, then restart the gateway service.
+   The live checkout is a deploy target, never an editing surface: every change is
+   made in the canonical clone (`/home/claude/repos/elight/hermes-agent`, via
+   worktree + PR), and `hermes update` refuses a dirty live tree by default
+   (`updates.non_interactive_local_changes: refuse`).
    Root or Evan-owned paths: ops runs them itself (`sudo`, `systemctl`,
    `sudo -u evan ...`) — that is ops's unique privilege — and **logs every root
    command with its output on the card** so the deploy is auditable and reversible.

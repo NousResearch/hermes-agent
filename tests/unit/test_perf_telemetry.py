@@ -1494,3 +1494,66 @@ def test_non_daemon_never_writes_and_boot_sweep_respects_flock(metrics, tmp_path
         assert live.read_text(encoding="utf-8") == "live registry\n"  # locked: untouched
     finally:
         live_lock.close()
+
+
+# ── honest clock: the request timer starts at frame receive (card t_9d1433b7) ──
+#
+# Reported ms must cover lane wait + handler + reply write. The stamp is taken at the
+# transport read loop and rides the dispatch context so late-closing seams (finish_pool at
+# the worker's write, the turn cursor inside the handler) report from the same start.
+
+
+def test_receive_stamp_rides_and_leaves_the_dispatch_context():
+    """bind_receive/receive_t0/reset_receive: visible to every seam closing a record inside
+    the same context, gone after the reset; a None stamp binds nothing and resets safely."""
+    t0 = perf_telemetry.now()
+    assert perf_telemetry.receive_t0() is None  # unbound default (harness, CLI, raw threads)
+    token = perf_telemetry.bind_receive(t0)
+    try:
+        assert perf_telemetry.receive_t0() == t0
+    finally:
+        perf_telemetry.reset_receive(token)
+    assert perf_telemetry.receive_t0() is None
+    assert perf_telemetry.bind_receive(None) is None
+    perf_telemetry.reset_receive(None)  # safe no-op
+
+
+def test_finish_pool_reports_from_the_receive_stamp_when_bound(capture):
+    """A pool exchange's reported ms covers the wait BEFORE dispatch was reached (the serial
+    lane), not just the pool leg: with the receive stamp bound, finish_pool closes against
+    it instead of _t_submit — the 55 s resume reporting q_avg=48 ms class of lie."""
+    t_submit = perf_telemetry.now()
+    token = perf_telemetry.bind_receive(t_submit - 2.0)  # 2 s already spent queued
+    try:
+        perf_telemetry.finish_pool(t_submit, "session.resume", _Transport(), {"result": {}}, {})
+    finally:
+        perf_telemetry.reset_receive(token)
+    line = capture.lines()[0]
+    ms = float(re.search(r"\bms=([\d.]+)", line).group(1))
+    assert ms >= 2000, line  # the submit stamp alone would report ~0
+    assert "op=session.resume" in line
+
+
+def test_finish_pool_keeps_the_submit_stamp_without_a_binding(capture):
+    """Contexts that never inherited the binding (stdio pool legs, raw threads) keep the old
+    semantics: close against _t_submit, nothing invented."""
+    t_submit = perf_telemetry.now()
+    perf_telemetry.finish_pool(t_submit, "session.prompt", _Transport(), {"result": {}})
+    ms = float(re.search(r"\bms=([\d.]+)", capture.lines()[0]).group(1))
+    assert 0 <= ms < 1000  # covers only the (immediate) submit -> write leg
+
+
+def test_turn_segment_clock_starts_at_the_receive_stamp():
+    """Stream ttfb belongs to the user experience: with the frame-receive stamp bound, the
+    turn cursor starts THERE, so hermes_perf_stream_ttfb_seconds includes the queue wait
+    (child card t_01f94025 stitches the dashboard panel on this)."""
+    from tui_gateway.stream_segments import TurnSegments
+
+    t_recv = perf_telemetry.now() - 1.5  # the frame arrived 1.5 s before the handler ran
+    token = perf_telemetry.bind_receive(t_recv)
+    try:
+        segments = TurnSegments()
+    finally:
+        perf_telemetry.reset_receive(token)
+    assert segments.t0_s == t_recv  # the clock rode the context, not the construction site
+    assert TurnSegments().t0_s > t_recv  # unbound contexts keep construction time

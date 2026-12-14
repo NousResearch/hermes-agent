@@ -13,12 +13,27 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
   return ordering === 'manual' ? 'updated' : ordering
 }
 
+const STATUS_BUCKETS: Record<SessionStatusBucket, true> = {
+  draft: true,
+  idle: true,
+  'needs-input': true,
+  unread: true,
+  working: true
+}
+
+/** Every bucket ticked narrows nothing, so it reads as no status filter at all (HADESK-792). */
+export function narrowingStatusFilter(statusFilter: readonly SessionStatusBucket[]): readonly SessionStatusBucket[] {
+  const ticked = new Set(statusFilter)
+
+  return Object.keys(STATUS_BUCKETS).every(bucket => ticked.has(bucket as SessionStatusBucket)) ? [] : statusFilter
+}
+
 export function hasPortalSessionFilter(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
   hideMessaging = false
 ): boolean {
-  return statusFilter.length > 0 || showArchived || hideMessaging
+  return narrowingStatusFilter(statusFilter).length > 0 || showArchived || hideMessaging
 }
 
 export function isPortalFilterViewCustomized(
@@ -46,7 +61,9 @@ export function filterPortalSessions(
   dotStates: Readonly<Record<string, SessionDotState>>,
   hideMessaging = false
 ): SessionInfo[] {
-  if (statusFilter.length === 0 && !hideMessaging) {
+  const buckets = narrowingStatusFilter(statusFilter)
+
+  if (buckets.length === 0 && !hideMessaging) {
     return [...rows]
   }
 
@@ -55,7 +72,7 @@ export function filterPortalSessions(
       return false
     }
 
-    return statusFilter.length === 0 || statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
+    return buckets.length === 0 || buckets.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
   })
 }
 

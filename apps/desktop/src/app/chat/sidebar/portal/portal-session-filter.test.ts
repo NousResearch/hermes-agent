@@ -4,7 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { arrangeAgentChats } from './agent-chat-order'
-import { sortPortalSessions } from './portal-session-filter'
+import { hasPortalSessionFilter, sortPortalSessions } from './portal-session-filter'
 
 const chat = (id: string, lastActive: number, extra: Partial<SessionInfo> = {}) =>
   makeSessionInfo({ id, connection_id: 'local', last_active: lastActive, profile: 'default', title: id, ...extra })
@@ -26,5 +26,15 @@ describe('sortPortalSessions', () => {
     const costly = [draft, chat('a', 400), chat('b', 300, { estimated_cost_usd: 2 })]
 
     expect(ids(sortPortalSessions(costly, 'cost', {}))).toEqual(['draft', 'b', 'a'])
+  })
+})
+
+describe('status filter with every bucket ticked (HADESK-792)', () => {
+  const every = ['needs-input', 'working', 'unread', 'draft', 'idle'] as const
+
+  it('reads as no status filter, so the sidebar keeps its resting layout', () => {
+    expect(hasPortalSessionFilter([...every], false)).toBe(false)
+    expect(hasPortalSessionFilter(['working', 'idle'], false)).toBe(true)
+    expect(hasPortalSessionFilter([...every], true)).toBe(true)
   })
 })

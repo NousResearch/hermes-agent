@@ -5,7 +5,6 @@ is delivered on the per-turn note channel (cloudflare/cloudflare-os#267 port).
 """
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 
 from agent import prompt_builder as pb
@@ -103,7 +102,6 @@ def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_
     assert _turn(agent, prompt, history) == "" and _turn(agent, prompt, history) == ""
     assert reads == []
 
-    time.sleep(0.01)
-    _write_skill(skills, "ops-3", "Plan infra now.")
-    assert "    - ops-3: Plan infra now." in pb.build_skills_system_prompt()
+    _write_skill(skills, "ops-3", "Plan infra.")  # a different size: changed even within one mtime tick
+    assert "    - ops-3: Plan infra." in pb.build_skills_system_prompt()
     assert [r for r in reads if "ops-3" in r] and not [r for r in reads if "ops-1" in r]

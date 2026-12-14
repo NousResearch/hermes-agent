@@ -50,6 +50,7 @@ _ROUTES: dict[tuple[str, str], str] = {
         ("POST", "v1/runs/*/steer"), ("POST", "v1/runs/*/approval"), ("POST", "v1/runs/*/clarify"),
         ("POST", "v1/runs/*/resolve-unknown"),
         ("PATCH", "api/sessions/*"), ("DELETE", "api/sessions/*"), ("GET", "api/sessions/*/messages"),
+        ("GET", "api/sessions/*/messages/*"),
         ("POST", "api/sessions/*/fork"), ("POST", "api/sessions/*/model"),
         ("GET", "api/jobs"), ("POST", "api/jobs"), ("GET", "api/jobs/*"), ("PATCH", "api/jobs/*"),
         ("DELETE", "api/jobs/*"), ("POST", "api/jobs/*/pause"), ("POST", "api/jobs/*/resume"),
@@ -294,8 +295,8 @@ async def peer_forward(request: Request, path: str):
     body: Optional[dict] = None
     if (method, template) in _MESSAGING_FIELDS:
         body, invalid = await _json_object(request)
-        if invalid is not None:
-            return invalid
+        if invalid is not None or body is None:
+            return invalid or _refusal("invalid_params", "Request body must be a JSON object.", 400)
         parts = [] if control else _control_only_parts(method, template, body)
         if parts:
             audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,

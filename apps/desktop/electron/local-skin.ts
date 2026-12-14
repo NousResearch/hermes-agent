@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import type { HermesSkin, SkinColors } from '@hermes/shared/skin'
-import { parse } from 'yaml'
+import { load as loadYaml } from 'js-yaml'
 
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
@@ -72,13 +72,15 @@ const parseRecord = (source: string | null): UnknownRecord | null => {
   }
 
   try {
-    const parsed = parse(source, { maxAliasCount: 20 })
+    const parsed = loadYaml(source)
 
     return isRecord(parsed) ? parsed : null
   } catch {
     return null
   }
 }
+
+const MAX_CUSTOM_CSS_CHARS = 32_768
 
 const text = (value: unknown): string | null => {
   if (typeof value !== 'string') {
@@ -88,6 +90,16 @@ const text = (value: unknown): string | null => {
   const trimmed = value.trim()
 
   return trimmed && trimmed.length <= 128 ? trimmed : null
+}
+
+const customCssText = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+
+  const trimmed = value.trim()
+
+  return trimmed ? trimmed.slice(0, MAX_CUSTOM_CSS_CHARS) : undefined
 }
 
 const stringMap = (value: unknown): SkinColors | undefined => {
@@ -132,6 +144,7 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
   const colors = stringMap(parsed.colors)
   const darkColors = stringMap(parsed.dark_colors)
   const lightColors = stringMap(parsed.light_colors)
+  const customCSS = customCssText(parsed.customCSS)
 
   return {
     name,
@@ -140,7 +153,8 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
     // here because custom YAMLs are allowed to only override one token.
     colors: { ...DEFAULT_SKIN_COLORS, ...colors },
     ...(darkColors ? { dark_colors: darkColors } : {}),
-    ...(lightColors ? { light_colors: lightColors } : {})
+    ...(lightColors ? { light_colors: lightColors } : {}),
+    ...(customCSS ? { customCSS } : {})
   }
 }
 

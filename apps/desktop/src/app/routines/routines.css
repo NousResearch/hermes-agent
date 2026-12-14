@@ -10,13 +10,6 @@
   padding: 0;
 }
 
-@media (min-width: 1024px) {
-  /* Wide (breakpoints.ts): below it the panel is the band menu's sheet, not a column. */
-  [data-page-surface] .management-panel.routines-page:has(> .page-sidebar-panel) {
-    position: relative;
-    padding-inline-start: var(--portal-panel-width);
-  }
-}
 
 /* The stage scrolls at its own edge; its column is the page stage contract's (portal-pages.css). The
    first row (the deleted banner, else the breadcrumb) starts at the page top; the scroller ends in the
@@ -27,6 +20,12 @@
   flex: 1;
   flex-direction: column;
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
+}
+
+/* A routine's detail opens with its breadcrumb, which sits inside the page top band: the stage
+   gives that band back so the H1 lands at the same y as the list's (HADESK-387). */
+.routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {
+  padding-block-start: var(--portal-page-top-breadcrumb);
 }
 
 .routines-detail {
@@ -62,37 +61,119 @@
   background: var(--portal-text-brand);
 }
 
+.routines-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2.1875rem;
+}
+
+.routines-section {
+  min-width: 0;
+}
+
+.routines-surface-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.routines-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: var(--portal-settings-row-pad) 0;
+  margin-inline: 0;
+  border-radius: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
+.routines-row + .routines-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.routines-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.routines-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.routines-row-title {
+  overflow: hidden;
+  color: var(--portal-nav-ink-active);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4286;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routines-row-schedule {
+  overflow: hidden;
+  color: var(--portal-nav-ink);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.3333;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routines-row-meta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.routines-row-chevron {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-chrome-glyph);
+  transition: color var(--portal-motion-fast) var(--portal-ease);
+}
+
+.routines-row:hover .routines-row-chevron {
+  color: var(--portal-nav-ink-active);
+}
+
+@media (max-width: 639.98px) {
+  .routines-surface {
+    padding: 0.5rem 1rem;
+  }
+}
+
 .routines-panel-skeleton {
   display: grid;
   gap: 1.25rem;
-  padding: 0.75rem 0.625rem;
+  padding: 1.25rem 2rem;
 }
 
 .routines-panel-empty {
-  padding: 0.5rem 0.625rem;
+  padding: 0.5rem 0.25rem;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);
   line-height: 1.4;
 }
-
-/* Group headers in the Routines sidebar (1383:21029): mono 13px sentence case ("Needs attention · 1"). */
-.routines-page .page-sidebar-caption {
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-ui-size);
-  letter-spacing: var(--portal-tracking-ui);
-  text-transform: none;
-}
-
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;
-  max-width: min(9rem, 45%);
+  max-width: 10rem;
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.2;
   text-overflow: ellipsis;
@@ -108,8 +189,8 @@
   gap: 0.5rem;
   margin-bottom: 0.75rem;
   padding: 0.25rem 0.25rem 0.25rem 0.75rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -129,66 +210,15 @@
 
 /* ── Detail ── */
 
-/* The breadcrumb is the column's first row: it starts at the page top every page's first row does
-   (the stage's padding), never in the inset above it, and the heading follows it. It shares the
+/* Routine detail reuses the shared .portal-page-breadcrumb contract (portal-page-header.css). */
+/* The name and its status chip (PageHeader's badge): the chip sits beside the H1, outside the
+   heading's own name (DESIGN.md §Page header). A routine's name is the person's own sentence, so
+   here the H1 wraps instead of taking the shared header's one clipped line. The header shares the
    stage column with the cards below (the stage owns the inline padding). */
-.routines-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
-  color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-micro-size);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-
-.routines-breadcrumb::before {
-  content: '//';
-  opacity: 0.7;
-}
-.routines-breadcrumb > button {
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
-}
-
-.routines-breadcrumb > button:hover {
-  color: var(--ui-text-primary);
-}
-
-.routines-breadcrumb > button:focus-visible {
-  border-radius: var(--portal-radius-chip);
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-}
-
-.routines-breadcrumb > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The name and its status chip on the H1 line: a long name wraps, the chip rides its last line. The
-   shared header keeps an H1 to one clipped line (portal-page-header.css); a routine's name is the
-   person's own sentence, so here it wraps instead. The header shares the stage column with the
-   cards below (the stage owns the inline padding). */
-.routines-detail-header .portal-page-header-title > h1 {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 0.75rem;
-  row-gap: 0.25rem;
+.routines-detail-header .portal-page-header-name > h1 {
   overflow: visible;
-  white-space: normal;
-}
-
-.routines-title {
-  min-width: 0;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .routines-detail .portal-page-header-actions {
@@ -218,16 +248,17 @@
   background-color: color-mix(in srgb, var(--portal-raw-pure-white) 12%, transparent);
 }
 
-/* A routine whose last run went wrong (1383:21029): lifted surface card with crisp 1px danger
-   stroke, 32px inset, which run, its chip, the reason in one plain sentence, and Retry. */
+/* A routine whose last run went wrong (1383:21029): the danger tint under a crisp 1px danger stroke
+   (color.css: "banners" are the 8% tint with the 50% stroke), 32px inset, which run, its chip, the
+   reason in one plain sentence, and Retry. */
 .routines-banner {
   display: flex;
   align-items: center;
   gap: 1.5rem;
   padding: 1rem 1.5rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  border-radius: var(--portal-radius-card);
+  background: var(--portal-surface-danger);
 }
 .routines-banner-text {
   display: grid;
@@ -250,8 +281,9 @@
 
 .routines-banner-detail {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -276,20 +308,18 @@
 .routines-banner-raw > p {
   margin-top: 0.25rem;
   font-family: var(--portal-font-mono);
+  font-weight: var(--portal-weight-display);
   overflow-wrap: anywhere;
   user-select: text;
 }
 
-/* One surface card (1383:21029): 15px radius, 32px inset, prompt on the left, facts on the right. */
+/* One surface card (HADESK-379): inherits shared borderless PageCard bleed & inset. */
 .routines-summary {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) minmax(13rem, 16.5rem);
   gap: 1.5rem 3rem;
-  padding: 1.5rem 2rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  padding-block: 1.25rem;
 }
 .routines-summary-instruction {
   display: grid;
@@ -316,8 +346,9 @@
 /* An agent's own words are mono 14px (1383:21029). A long one folds at eight lines with Expand. */
 .routines-summary-instruction > p {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -341,38 +372,33 @@
 .routines-summary-facts dd {
   margin: 0.125rem 0 0;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-/* ── Run history (1383:21029): 15px card, 32px inset, one divider only under the header ── */
+/* ── Run history (HADESK-379): one table in a shared borderless PageCard. The card-table hook
+   (page-section.css) gives the table the card's whole bleed, so a row's fill and the hairline above
+   it run edge to edge, while every column stays on the page's text edge. */
 
-.routines-section-title {
-  margin-bottom: 0.75rem;
-  padding-inline: 0;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.4;
+.routines-runs-table-card {
+  overflow-x: auto;
 }
+
 .routines-runs-table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
 }
 .routines-runs-table th {
-  padding: 1rem 1rem 0.75rem;
+  padding: calc(var(--portal-card-pad-block) + 0.75rem) 1rem 0.5rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.4;
   text-align: start;
@@ -381,20 +407,11 @@
 }
 
 .routines-runs-table td {
-  height: 2.75rem;
-  padding: 0.4375rem 1rem;
+  padding: var(--portal-settings-row-pad) 1rem;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-body-size);
   line-height: 1.4;
   vertical-align: middle;
-}
-
-.routines-runs-table :is(th, td):first-child {
-  padding-inline-start: 2rem;
-}
-
-.routines-runs-table :is(th, td):last-child {
-  padding-inline-end: 2rem;
 }
 
 .routines-runs-table thead td {
@@ -405,11 +422,23 @@
   padding-top: 0.625rem;
 }
 
+/* The card's own block padding (the hook zeroes it) lands on the table's first and last rows, so
+   the header starts where it used to and a fill on the last row reaches the card's bottom edge. */
 .routines-runs-table tbody tr:last-child td {
-  padding-bottom: 0.75rem;
+  padding-bottom: calc(var(--portal-card-pad-block) + 0.75rem);
 }
 
-.routines-runs-row:hover td {
+/* Grouped rows in one card, divided by hairlines (DESIGN.md §Visual language 6), the header's own
+   rule above the first. */
+.routines-runs-table tbody .routines-runs-row:not(:first-child) td {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* The row's fill is the row itself, card-wide: the whole band lights up under the pointer or while
+   it holds focus, and an open reason keeps its run's band, so the pair reads as one row. */
+.routines-runs-row:is(:hover, :focus-within) td,
+.routines-runs-row:has(+ .routines-runs-reason) td,
+.routines-runs-row + .routines-runs-reason td {
   background: var(--portal-surface-row-hover);
 }
 .routines-runs-muted {
@@ -448,8 +477,9 @@
 .routines-runs-reason td {
   border-top: 0;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   overflow-wrap: anywhere;
 }
 
@@ -461,10 +491,7 @@
 }
 
 .routines-runs-empty {
-  padding: 1.25rem 2rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  padding-block: var(--portal-settings-row-pad);
 }
 .routines-runs-note {
   padding-top: 0.75rem;
@@ -473,9 +500,6 @@
 
 .routines-runs-skeleton {
   display: grid;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
 }
 
 .routines-runs-skeleton-row {
@@ -483,7 +507,7 @@
   height: 3rem;
   grid-template-columns: 2fr 1fr 1fr;
   align-items: center;
-  padding-inline: 1rem;
+  padding-inline: 0;
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
@@ -525,7 +549,7 @@
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-lg-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.2;
   overflow-wrap: anywhere;
@@ -577,8 +601,9 @@
   justify-content: flex-end;
   gap: 0.375rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.4;
 }
 
@@ -693,8 +718,9 @@
 .routines-tile-hint {
   overflow: hidden;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -804,8 +830,9 @@ button.routines-template:focus-visible {
 
 .routines-readback {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.4;
 }
 
@@ -911,13 +938,9 @@ button.routines-template:focus-visible {
 
 /* ── Compact (breakpoints.ts: max-width 639.98px) ── */
 @media (max-width: 639.98px) {
-  .routines-section-title {
-    padding-inline: 0;
-  }
-
   .routines-summary {
     grid-template-columns: minmax(0, 1fr);
-    padding: 1rem;
+    padding-block: 1rem;
   }
 
   .routines-banner {
@@ -929,11 +952,11 @@ button.routines-template:focus-visible {
     flex-basis: 100%;
   }
 
-  .routines-runs-table :is(th, td),
-  .routines-runs-table :is(th, td):first-child,
-  .routines-runs-table :is(th, td):last-child {
+  /* Interior cells tighten to 12; the first and last keep the hook's own inset (16 at Compact). */
+  .routines-runs-table :is(th, td) {
     padding-inline: 0.75rem;
   }
+
   .routines-sheet-scroll {
     padding: 3.5rem 1rem 1.5rem;
   }

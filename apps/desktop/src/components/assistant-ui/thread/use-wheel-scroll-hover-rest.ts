@@ -7,7 +7,7 @@ export const WHEEL_SCROLL_HOVER_REST_MS = 150
 const WHEEL_TO_SCROLL_MS = 100
 
 interface WheelScrollHoverRestOptions {
-  contentRef: RefObject<HTMLElement | null>
+  shieldRef: RefObject<HTMLElement | null>
   scrollRef: RefObject<HTMLElement | null>
   paneVisible: boolean
 }
@@ -19,21 +19,22 @@ interface WheelScrollHoverRestOptions {
  * whole subtree). On a long chat that was about 60% of the script and 70% of the restyled elements
  * of a reading-pace scroll, all to light up affordances nobody can aim at mid-scroll.
  *
- * So the content sits the gesture out: `data-wheel-scrolling` marks it while a wheel-driven scroll
- * is under way and a skin stops it taking the pointer for that long (thread/redesign.css). It comes back when
- * the wheel rests, and at once when the pointer really moves or a button goes down, so nothing the
- * user reaches for is ever late.
+ * A leaf overlay shield (`data-slot="aui_wheel-scroll-shield"`) catches pointer hit-testing while a
+ * wheel-driven scroll is under way (thread/redesign.css) and hands the pointer back when the wheel
+ * rests, or at once when the pointer really moves or a button goes down. Toggling `pointer-events`
+ * on that 1-node leaf avoids mutating an inherited property on `aui_thread-content`, which would
+ * otherwise invalidate styles across tens of thousands of transcript descendants on every gesture.
  *
  * Only a scroll of THIS viewport counts. A wheel over a code block or a capped tool output scrolls
  * that box, the transcript does not move, and the box must keep the wheel. A reply streaming in
  * scrolls the transcript with no wheel at all, and the turns under it have to stay clickable.
  */
-export function useWheelScrollHoverRest({ contentRef, scrollRef, paneVisible }: WheelScrollHoverRestOptions) {
+export function useWheelScrollHoverRest({ shieldRef, scrollRef, paneVisible }: WheelScrollHoverRestOptions) {
   useEffect(() => {
     const viewport = scrollRef.current
-    const content = contentRef.current
+    const shield = shieldRef.current
 
-    if (!paneVisible || !viewport || !content) {
+    if (!paneVisible || !viewport || !shield) {
       return
     }
 
@@ -44,7 +45,7 @@ export function useWheelScrollHoverRest({ contentRef, scrollRef, paneVisible }: 
     const wake = () => {
       window.clearTimeout(timer)
       timer = 0
-      content.removeAttribute('data-wheel-scrolling')
+      shield.removeAttribute('data-wheel-scrolling')
     }
 
     const onWheel = (event: WheelEvent) => {
@@ -57,7 +58,7 @@ export function useWheelScrollHoverRest({ contentRef, scrollRef, paneVisible }: 
         return
       }
 
-      content.setAttribute('data-wheel-scrolling', '')
+      shield.setAttribute('data-wheel-scrolling', '')
       window.clearTimeout(timer)
       timer = window.setTimeout(wake, WHEEL_SCROLL_HOVER_REST_MS)
     }
@@ -91,5 +92,5 @@ export function useWheelScrollHoverRest({ contentRef, scrollRef, paneVisible }: 
       viewport.removeEventListener('pointermove', onPointerMove)
       viewport.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [contentRef, paneVisible, scrollRef])
+  }, [shieldRef, paneVisible, scrollRef])
 }

@@ -121,6 +121,7 @@ def _reply(line: bytes | None, mint) -> dict:
 
 def cmd_gateway_tickets(args) -> None:
     from hermes_constants import get_hermes_home
+    from hermes_cli.gateway_lock_repair import lock_decision
     from hermes_cli.gateway_runtime import attachable, discover_gateway_endpoint, gateway_profile_home
     from hermes_cli.gateway_runtime_attach import DISCOVER_TIMEOUT, TicketUnavailable, failure_message, mint_ticket
     from hermes_cli.gateway_runtime_cli import _verdict_payload, ensure_exit_code
@@ -132,7 +133,7 @@ def cmd_gateway_tickets(args) -> None:
                      "windows_service_session": windows_service_session()})
         return
     # Legacy imported utilities can print; protocol stdout belongs only to us.
-    with redirect_stdout(sys.stderr):
+    with redirect_stdout(sys.stderr), lock_decision(get_hermes_home()):  # one decision: resolve, then discover
         home = gateway_profile_home(get_hermes_home())
         receipt = discover_gateway_endpoint(home, timeout=DISCOVER_TIMEOUT)
         if not attachable(receipt):

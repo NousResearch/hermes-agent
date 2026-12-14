@@ -18,7 +18,7 @@ import { AppearanceSettings } from './appearance-settings'
 const request = vi.fn(async () => ({ ok: true }) as never)
 const initialScope = $apiRequestScope.get()
 
-function renderSettings(subpage = 'general') {
+function renderSettings(subpage?: string) {
   const view = render(
     <MemoryRouter initialEntries={['/settings?tab=appearance']}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -29,8 +29,10 @@ function renderSettings(subpage = 'general') {
     </MemoryRouter>
   )
 
-  if (subpage === 'general') {
-    fireEvent.click(view.container.querySelector('details > summary')!)
+  const advanced = view.container.querySelector('details > summary')
+
+  if (advanced) {
+    fireEvent.click(advanced)
   }
 
   return view
@@ -86,7 +88,7 @@ it('does not ask for feedback or report a disable when usage sharing is off', as
 
 it('lets users ignore feedback and removes it when they re-enable or revoke consent', async () => {
   await setMetricsGate(captureDesktopMetricsGate, 'on')
-  renderSettings('window-layout')
+  renderSettings()
   const toggle = screen.getByRole('switch', { name: 'Redesigned interface' })
   fireEvent.click(toggle)
   expect(screen.getByRole('combobox', { name: 'Why switch back? (optional)' })).toBeTruthy()
@@ -97,4 +99,28 @@ it('lets users ignore feedback and removes it when they re-enable or revoke cons
     await setMetricsGate(captureDesktopMetricsGate, 'off')
   })
   expect(screen.queryByRole('combobox', { name: 'Why switch back? (optional)' })).toBeNull()
+})
+
+it.each([
+  ['Appearance root', undefined],
+  ['general subpage', 'general']
+] as const)('surfaces the redesign toggle first on the classic %s and flips straight back', (_name, subpage) => {
+  $shellChoice.set(false)
+  const { container } = renderSettings(subpage)
+
+  const toggle = screen.getByRole('switch', { name: 'Redesigned interface' })
+  expect(container.querySelector('[role="switch"]')).toBe(toggle)
+  expect($portalPreferred.get()).toBe(false)
+
+  fireEvent.click(toggle)
+
+  expect($portalPreferred.get()).toBe(true)
+})
+
+it('does not duplicate the redesign toggle on Window & layout', () => {
+  $shellChoice.set(false)
+  renderSettings('window-layout')
+
+  expect(screen.queryByRole('switch', { name: 'Redesigned interface' })).toBeNull()
+  expect(screen.getByText('Session List Density')).toBeTruthy()
 })

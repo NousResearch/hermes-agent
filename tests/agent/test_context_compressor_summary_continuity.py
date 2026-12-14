@@ -1,39 +1,31 @@
 """Regression tests for iterative context-summary continuity."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
+from agent import context_compressor
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
     SUMMARY_PREFIX,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
-    _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES,
     _SUMMARY_END_MARKER,
 )
+from tests.fakes.fake_llm_provider import Error, Text
 
 
 def _compressor(protect_first_n: int = 1) -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
-        return ContextCompressor(
-            model="test/model",
-            threshold_percent=0.85,
-            protect_first_n=protect_first_n,
-            protect_last_n=1,
-            quiet_mode=True,
-            # Pinned: these tests assert the stored summary ENDS with the raw
-            # LLM text. Lean mode (the default since the tail-default flip)
-            # appends the verbatim-user-quote appendix after it by design;
-            # the continuity contract under test is mode-independent.
-            tail_mode="legacy",
-        )
-
-
-def _response(content: str):
-    mock_response = MagicMock()
-    mock_response.choices = [MagicMock()]
-    mock_response.choices[0].message.content = content
-    return mock_response
+    return ContextCompressor(
+        model="test/model",
+        threshold_percent=0.85,
+        protect_first_n=protect_first_n,
+        protect_last_n=1,
+        quiet_mode=True,
+        config_context_length=100_000,
+        # Pinned: these tests assert the stored summary ENDS with the raw
+        # LLM text. Lean mode appends the verbatim-user-quote appendix after it.
+        tail_mode="legacy",
+    )
 
 
 def _messages_with_handoff(summary_body: str):
@@ -93,19 +85,13 @@ def _messages_with_summary_at_index(summary_index: int):
     return msgs
 
 
-
-
-
-
-
-
-def test_handoff_in_protected_head_is_replaced_not_duplicated():
+def test_handoff_in_protected_head_is_replaced_not_duplicated(fake_llm):
     """Re-compaction must replace a protected old handoff with the updated one."""
     compressor = _compressor()
     old_summary = "OLD-PROTECTED-HANDOFF unique old summary body"
 
-    with patch("agent.context_compressor.call_llm", return_value=_response("UPDATED summary body")):
-        compressed = compressor.compress(_messages_with_handoff(old_summary))
+    fake_llm.push_aux(Text("UPDATED summary body"))
+    compressed = compressor.compress(_messages_with_handoff(old_summary))
 
     # The summary may be emitted standalone or merged into the first tail
     # message (alternation corner case), so detect it the same way the
@@ -122,11 +108,7 @@ def test_handoff_in_protected_head_is_replaced_not_duplicated():
     assert old_summary not in "\n".join(str(msg.get("content") or "") for msg in compressed)
 
 
-
-
-
-
-def test_recompression_of_current_merged_handoff_preserves_prior_tail_once():
+def test_recompression_of_current_merged_handoff_preserves_prior_tail_once(fake_llm):
     """Current merged handoffs lose only stale summary data on recompression.
 
     Composed contract after #57835 (restart head-protection decay): the
@@ -140,25 +122,15 @@ def test_recompression_of_current_merged_handoff_preserves_prior_tail_once():
     old_summary = "CURRENT-MERGED-OLD-SUMMARY unique continuity facts"
     prior_tail = "PRESERVED-PRIOR-TAIL real user content"
 
-    seen_turns = []
-
-    def _capture(turns, **kwargs):
-        seen_turns.extend(turns)
-        return ContextCompressor._with_summary_prefix(
-            "fresh replacement summary"
-        )
-
-    with patch.object(
-        compressor,
-        "_generate_summary",
-        side_effect=_capture,
-    ):
-        result = compressor.compress(
-            _messages_with_merged_handoff(old_summary, prior_tail)
-        )
+    fake_llm.push_aux(Text("fresh replacement summary"))
+    result = compressor.compress(
+        _messages_with_merged_handoff(old_summary, prior_tail)
+    )
 
     joined = "\n".join(str(message.get("content", "")) for message in result)
-    summarizer_input = "\n".join(str(t.get("content", "")) for t in seen_turns)
+    summarizer_input = "\n".join(
+        m["content"] for req in fake_llm.aux_requests() for m in req["messages"]
+    )
     # Prior tail recovered: verbatim in output OR folded via summarizer input.
     assert prior_tail in joined or prior_tail in summarizer_input
     # Never duplicated in the output.
@@ -168,21 +140,15 @@ def test_recompression_of_current_merged_handoff_preserves_prior_tail_once():
     assert "fresh replacement summary" in joined
 
 
-
-
-
-
-
-
-def test_resume_handoff_after_default_protected_head_decays_initial_turns():
+def test_resume_handoff_after_default_protected_head_decays_initial_turns(fake_llm):
     """Default protect_first_n=3 should not fossilize old protected head turns."""
     compressor = _compressor(protect_first_n=3)
     old_summary = "DEFAULT-RESTART-SUMMARY durable facts from before restart"
 
-    with patch("agent.context_compressor.call_llm", return_value=_response("fresh summary")) as mock_call:
-        result = compressor.compress(_messages_with_default_handoff(old_summary))
+    fake_llm.push_aux(Text("fresh summary"))
+    result = compressor.compress(_messages_with_default_handoff(old_summary))
 
-    prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
+    prompt = "\n".join(m["content"] for m in fake_llm.aux_requests()[0]["messages"])
     assert "PREVIOUS SUMMARY:" in prompt
     assert prompt.count(old_summary) == 1
     assert "original task before first compaction" in prompt
@@ -208,7 +174,7 @@ def test_resume_handoff_after_default_protected_head_decays_initial_turns():
     )
 
 
-def test_restart_simulation_fresh_compressor_does_not_reprotect_head():
+def test_restart_simulation_fresh_compressor_does_not_reprotect_head(fake_llm):
     """Gateway-restart simulation: a FRESH ContextCompressor (in-memory decay
     state reset — compression_count == 0, _previous_summary is None) over a
     transcript that contains a persisted handoff summary must NOT re-protect
@@ -238,21 +204,15 @@ def test_restart_simulation_fresh_compressor_does_not_reprotect_head():
 
     # End-to-end: the first post-restart compaction must not preserve the
     # pre-restart head turns or the old handoff verbatim.
-    with patch("agent.context_compressor.call_llm", return_value=_response("fresh summary")):
-        result = restarted.compress(msgs)
+    fake_llm.push_aux(Text("fresh summary"))
+    result = restarted.compress(msgs)
     result_text = "\n".join(str(msg.get("content", "")) for msg in result)
     assert "PERSISTED-HANDOFF durable facts" not in result_text
     assert "original task before first compaction" not in result_text
     assert "original answer before first compaction" not in result_text
 
 
-
-
-
-
-
-
-def test_zero_protect_first_n_still_folds_restart_fossil():
+def test_zero_protect_first_n_still_folds_restart_fossil(fake_llm):
     """protect_first_n=0 should still self-heal restarted summaries."""
     compressor = _compressor(protect_first_n=0)
     old_summary = "OLD-SUMMARY-ZERO-PROTECT durable facts"
@@ -265,8 +225,8 @@ def test_zero_protect_first_n_still_folds_restart_fossil():
         {"role": "user", "content": "active request"},
     ]
 
-    with patch("agent.context_compressor.call_llm", return_value=_response("fresh summary")):
-        result = compressor.compress(msgs)
+    fake_llm.push_aux(Text("fresh summary"))
+    result = compressor.compress(msgs)
 
     result_text = "\n".join(str(msg.get("content", "")) for msg in result)
     assert old_summary not in result_text
@@ -276,9 +236,7 @@ def test_zero_protect_first_n_still_folds_restart_fossil():
     ) == 1
 
 
-
-
-def test_restart_fossil_survives_summary_abort_then_retry():
+def test_restart_fossil_survives_summary_abort_then_retry(fake_llm, fake_clock):
     """An aborted first compaction must not strand the rehydrated fossil.
 
     Regression for the abort/retry path. The first-compaction self-heal scan
@@ -293,6 +251,7 @@ def test_restart_fossil_survives_summary_abort_then_retry():
     """
     compressor = _compressor(protect_first_n=1)
     compressor.abort_on_summary_failure = True
+    fake_clock.install(context_compressor)
     old_summary = "ABORT-RETRY-OLD-SUMMARY durable facts"
     msgs = [{"role": "system", "content": "system prompt"}]
     msgs += [
@@ -310,17 +269,19 @@ def test_restart_fossil_survives_summary_abort_then_retry():
     # First compaction aborts on a summary-generation failure. The transcript
     # is returned unchanged AND the self-heal state it rehydrated must be
     # rolled back, so a retry behaves like the original first compaction.
-    with patch.object(compressor, "_generate_summary", return_value=None):
-        aborted = compressor.compress([dict(m) for m in msgs])
+    fake_llm.push_aux(Error(500, "summary unavailable"), Text("fresh summary"))
+    aborted = compressor.compress([dict(m) for m in msgs])
     assert compressor._last_compress_aborted is True
     assert all(m["content"] for m in aborted)  # returned unchanged
     assert compressor.compression_count == 0
     assert compressor._previous_summary is None
 
+    # Advance past failure cooldown before retrying.
+    fake_clock.advance(61)
+
     # Retry: the fossil beyond the narrow window is still folded, not copied
     # forward as a second stacked summary.
-    with patch("agent.context_compressor.call_llm", return_value=_response("fresh summary")):
-        result = compressor.compress([dict(m) for m in msgs])
+    result = compressor.compress([dict(m) for m in msgs])
 
     assert all(old_summary not in str(msg.get("content", "")) for msg in result)
     assert sum(
@@ -328,7 +289,7 @@ def test_restart_fossil_survives_summary_abort_then_retry():
     ) == 1
 
 
-def test_degenerate_compress_end_keeps_same_session_previous_summary():
+def test_degenerate_compress_end_keeps_same_session_previous_summary(fake_llm):
     """Handoff beyond a degenerate compress_end must not clear same-session state.
 
     Regression for #83248: with compression_count >= 1 and a truthy
@@ -361,24 +322,17 @@ def test_degenerate_compress_end_keeps_same_session_previous_summary():
     # scan would miss it while still leaving a non-empty middle window.
     assert ContextCompressor._is_context_summary_message(messages[4])
 
-    previous_at_generate = []
-
-    def _capture(turns, **kwargs):
-        previous_at_generate.append(compressor._previous_summary)
-        return ContextCompressor._with_summary_prefix("updated iterative summary")
-
-    with (
-        patch.object(compressor, "_find_tail_cut_by_tokens", return_value=2),
-        patch.object(compressor, "_generate_summary", side_effect=_capture),
-    ):
+    fake_llm.push_aux(Text("updated iterative summary"))
+    with patch.object(compressor, "_find_tail_cut_by_tokens", return_value=2):
         result = compressor.compress(messages, current_tokens=90_000)
 
-    assert previous_at_generate, "_generate_summary should have run"
-    assert previous_at_generate[0] is not None, (
+    reqs = fake_llm.aux_requests()
+    assert reqs, "_generate_summary should have run"
+    prompt = "\n".join(m["content"] for m in reqs[0]["messages"])
+    assert "PREVIOUS SUMMARY:" in prompt and "RICH-SAME-SESSION-HANDOFF" in prompt, (
         "same-session _previous_summary must not be discarded when a handoff "
         "exists beyond a degenerate compress_end"
     )
-    assert "RICH-SAME-SESSION-HANDOFF" in previous_at_generate[0]
     # Iterative state must remain available after the attempt (either the
     # prior rich handoff, or the updated summary if the compaction committed).
     assert compressor._previous_summary is not None
@@ -390,8 +344,6 @@ def test_degenerate_compress_end_keeps_same_session_previous_summary():
     assert sum(
         1 for msg in result if ContextCompressor._is_context_summary_message(msg)
     ) >= 1
-
-
 
 
 def test_forced_leading_merged_summary_strips_live_tail_from_summary_body():
@@ -406,15 +358,7 @@ def test_forced_leading_merged_summary_strips_live_tail_from_summary_body():
     assert ContextCompressor._strip_summary_prefix(merged) == "SUMMARY_BODY"
 
 
-
-
-
-
-
-
-
-
-def test_empty_post_handoff_window_noops_without_summary_call():
+def test_empty_post_handoff_window_noops_without_summary_call(fake_llm):
     """A latest handoff that consumes the window must not trigger an empty summary.
 
     Regression test from PR #59526 (#59496), fixture adapted to current main:
@@ -435,13 +379,10 @@ def test_empty_post_handoff_window_noops_without_summary_call():
         {"role": "assistant", "content": "latest tail answer"},
     ]
 
-    with (
-        patch.object(compressor, "_find_tail_cut_by_tokens", return_value=2),
-        patch.object(compressor, "_generate_summary") as mock_generate_summary,
-    ):
+    with patch.object(compressor, "_find_tail_cut_by_tokens", return_value=2):
         result = compressor.compress(messages, current_tokens=90_000)
 
-    mock_generate_summary.assert_not_called()
+    assert fake_llm.aux_requests() == []
     assert result == messages
     # The rehydrated summary state is deliberately kept: the handoff is
     # genuinely present in the returned (unchanged) transcript.
@@ -468,27 +409,32 @@ def _turns(tag: str, n: int = 6):
     ]
 
 
-def test_fallback_handoff_anchors_reach_the_next_summarizer():
+def test_fallback_handoff_anchors_reach_the_next_summarizer(fake_llm, fake_clock):
     """A deterministic fallback replaces the older handoff in the transcript, and the next compaction drops
     handoff rows from its window as already folded. The next summarizer must therefore see the fallback's
     anchors, not only the stale in-memory summary from before the fallback."""
     compressor = _compressor()
-    with patch("agent.context_compressor.call_llm", return_value=_response("FIRST healthy summary")):
-        messages = compressor.compress(_messages_with_handoff("seed summary"))
+    fake_clock.install(context_compressor)
+    fake_llm.push_aux(
+        Text("FIRST healthy summary"),
+        Error(404, "model not found"),
+        Error(404, "model not found"),
+        Text("THIRD summary"),
+    )
+    messages = compressor.compress(_messages_with_handoff("seed summary"))
     assert (compressor._previous_summary or "").endswith("FIRST healthy summary")
 
     messages = messages + [
         {"role": "user", "content": "FALLBACK-ANCHOR-ASK please fix the parser"},
         {"role": "assistant", "content": "looking at it"},
     ] + _turns("filler")
-    with patch.object(compressor, "_generate_summary", lambda *a, **k: None):
-        messages = compressor.compress(messages)
+    messages = compressor.compress(messages)
     assert compressor._last_summary_fallback_used is True
     assert any("FALLBACK-ANCHOR-ASK" in str(m.get("content")) for m in messages)
 
+    fake_clock.advance(61)
     messages = messages + _turns("later")
-    with patch("agent.context_compressor.call_llm", return_value=_response("THIRD summary")) as mock_call:
-        compressor.compress(messages)
+    compressor.compress(messages)
 
-    prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
+    prompt = "\n".join(m["content"] for m in fake_llm.aux_requests()[-1]["messages"])
     assert "FALLBACK-ANCHOR-ASK" in prompt

@@ -15,6 +15,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from agent.i18n import t
+from hermes_constants import display_hermes_home, get_hermes_home, profile_name_for_home
 from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
@@ -203,6 +205,19 @@ class ProviderNotConfiguredError(RuntimeError):
     client that recognises this failure by matching their text silently stops routing (#119232's
     sibling); the type and the gateway's ``code`` survive rewording.
     """
+
+
+def no_provider_message_for_profile() -> Optional[str]:
+    """The no-provider error for a named profile, else ``None`` (the root keeps its own wording).
+
+    Provider selection is per profile by design (logins are shared from the root, the choice of
+    provider is not: #39398), so a bare named profile fails while the root works. The line names
+    the profile and both fixes, pinned with ``-p`` so it never lands on a sticky profile (#88609).
+    """
+    name = profile_name_for_home(get_hermes_home())
+    if not name or name == "default":
+        return None
+    return t("shared.no_provider_for_profile", profile=name, config_path=f"{display_hermes_home()}/config.yaml")
 
 
 def missing_provider_credentials_message(provider_id: str) -> str:

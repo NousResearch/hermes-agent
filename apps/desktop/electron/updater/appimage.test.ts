@@ -123,6 +123,24 @@ describe('AppImage strategy', () => {
     vi.mocked(deps.updater.checkForUpdates).mockResolvedValue(null)
     await expect(strategy.check()).rejects.toThrow('AppImage updater is not active')
   })
+
+  it('pre-stages the delta download in the background so apply skips downloading and restarts immediately', async () => {
+    const { deps, strategy, events } = fixture()
+
+    expect(await strategy.prepare()).toEqual({ version: '0.99.1' })
+    expect(events).toEqual(['check', 'download'])
+    expect(await strategy.check()).toMatchObject({
+      updateAvailable: true,
+      preparedVersion: '0.99.1',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    events.length = 0
+    expect(await strategy.apply()).toEqual({ ok: true, bundled: true, handedOff: true, mechanism: 'electron-updater' })
+    expect(events).toEqual(['check', 'stop', 'install'])
+    expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('appImageReplaceable', () => {

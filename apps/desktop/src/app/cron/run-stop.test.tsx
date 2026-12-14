@@ -15,6 +15,8 @@ import type { CronCancelResult } from '@/types/cron'
 
 import { useCronRunStop } from './use-cron-run-stop'
 
+import { CronView } from './index'
+
 const cancelCronJobRun = vi.fn()
 const getCronJobRuns = vi.fn()
 const getCronJobs = vi.fn()
@@ -74,7 +76,6 @@ describe('cron job header while a run is live', () => {
     const pausedRunning = { ...running, enabled: false, state: 'paused' } as CronJob
     setCronJobs([pausedRunning])
     getCronJobs.mockResolvedValue([pausedRunning])
-    const { CronView } = await import('./index')
 
     await act(async () => {
       render(

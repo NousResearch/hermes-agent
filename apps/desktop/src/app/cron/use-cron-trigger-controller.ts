@@ -7,7 +7,7 @@ export function useCronTriggerController() {
   const [triggeringJobKeys, setTriggeringJobKeys] = useState<ReadonlySet<string>>(() => new Set())
   const triggerControllerRef = useRef<CronTriggerController | null>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- controller mount identity, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- controller mount identity, not an atom mirror
   useEffect(() => {
     const controller = createCronTriggerController((key, running) => {
       if (triggerControllerRef.current !== controller) {

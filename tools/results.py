@@ -51,8 +51,10 @@ logger = logging.getLogger(__name__)
 
 # --- Budget ---
 
-# Never overridden; read_file=inf prevents infinite persist->read->persist loops.
-PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
+# Never overridden; read_file=inf prevents infinite persist->read->persist loops. skill_view=inf:
+# a skill is the rulebook the model is about to act on, so it loads whole, the same as a skill
+# preloaded with ``hermes -s``; a preview of it reads as "I have the skill" with the rules missing.
+PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf"), "skill_view": float("inf")}
 
 # Single source of truth for the defaults.
 DEFAULT_RESULT_SIZE_CHARS: int = 100_000
@@ -1085,11 +1087,15 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
-    sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
+    # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
+    # would spill every other result in the batch, however small, to make room it can never free.
+    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+             for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if isinstance(tool_messages[i].get("content"), list)
-                  or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", "")]
+                  if tool_messages[i].get("name") != "skill_view"
+                  and (isinstance(tool_messages[i].get("content"), list)
+                       or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):

@@ -1,10 +1,10 @@
 import { atom } from 'nanostores'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { type NavigateFunction, type NavigationType, useLocation, useNavigationType } from 'react-router'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { isBrowserHostedDesktop, isLinuxPlatform } from '@/lib/platform'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
@@ -85,31 +85,90 @@ export function goBack(navigate: NavigateFunction): void {
   }
 }
 
+const isHistoryButton = (event: MouseEvent) => event.button === 3 || event.button === 4
+
 /** A mouse's back/forward buttons (3/4) walk this history in an app window (a browser tab's own
  *  buttons already do). The preview pane claims them first for its page (it prevents the default),
- *  so they never move the app while the pointer is over a preview. */
+ *  so they never move the app while the pointer is over a preview.
+ *
+ *  One press must move ONE entry. Here the press acts on mousedown and the release is cancelled,
+ *  because Chromium's own traversal comes on the RELEASE; leaving both alone made one click walk
+ *  two entries (so Back skipped the session the user had just left).
+ *
+ *  Linux already walks the host history for these buttons (electron#32763: the app commands are
+ *  emitted in addition to the native traversal), so there the renderer leaves the step entirely to
+ *  Chromium — doing it here as well is exactly the two-entry skip. Only a workspace page with
+ *  nothing behind it still needs the band Back's fallback. */
 export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunction) {
+  const claimed = useRef(false)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- press ownership survives a router change until mouseup
   useEffect(() => {
     if (!enabled || !hostHas('appMouseHistoryButtons')) {
       return
     }
 
+    const nativeTraversal = isLinuxPlatform()
+
     const onMouseDown = (event: MouseEvent) => {
-      if ((event.button !== 3 && event.button !== 4) || event.defaultPrevented) {
+      if (!isHistoryButton(event)) {
+        return
+      }
+
+      // A pane (the preview) took this press for its own page; its release must not walk the host.
+      claimed.current = event.defaultPrevented
+
+      if (claimed.current) {
+        return
+      }
+
+      if (event.button === 3) {
+        if (nativeTraversal) {
+          const fallback = backFallbackRoute()
+
+          if (fallback) {
+            event.preventDefault()
+            claimed.current = true
+            void navigate(fallback)
+          }
+
+          return
+        }
+
+        event.preventDefault()
+        claimed.current = true
+        goBack(navigate)
+
+        return
+      }
+
+      if (nativeTraversal) {
         return
       }
 
       event.preventDefault()
+      claimed.current = true
+      historyForward()
+    }
 
-      if (event.button === 3) {
-        goBack(navigate)
-      } else {
-        historyForward()
+    const onMouseUp = (event: MouseEvent) => {
+      if (!isHistoryButton(event)) {
+        return
       }
+
+      if (claimed.current) {
+        event.preventDefault()
+      }
+
+      claimed.current = false
     }
 
     window.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('mouseup', onMouseUp)
 
-    return () => window.removeEventListener('mousedown', onMouseDown)
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('mouseup', onMouseUp)
+    }
   }, [enabled, navigate])
 }

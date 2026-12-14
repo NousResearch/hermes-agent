@@ -40,5 +40,9 @@ export const deApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'Diese Website immer erlauben?',
     alwaysDescription:
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
+  },
+  device: {
+    badge: 'Dein Computer',
+    badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.'
   }
 }

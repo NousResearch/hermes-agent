@@ -121,6 +121,7 @@ def _inject_fake_telegram(monkeypatch):
 
 def _make_adapter():
     from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 
     config = PlatformConfig(enabled=True, token="fake-token")
     adapter = object.__new__(TelegramAdapter)
@@ -138,6 +139,7 @@ def _make_adapter():
     adapter.platform = Platform.TELEGRAM
     adapter._bot = None
     adapter._mention_patterns = []
+    adapter._dm_prompt_index = DmPromptIndex()
     return adapter
 
 

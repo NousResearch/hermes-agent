@@ -119,8 +119,10 @@ class CLITuiRuntimeMixin:
             if _had_mouse_reports:
                 self._recover_terminal_input_modes(reason="mouse reports leaked into submitted input")
 
-        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier).
-        if not is_voice_input and self._typed_voice_stop(user_input):
+        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier); a
+        # seeded or leftover-/steer "stop" is the user's text for the model.
+        # A realtime supervisor consult restated as "stop" is seeded too: a task for the agent.
+        if not is_voice_input and not is_seeded_query and self._typed_voice_stop(user_input):
             return
 
         # File drops are detected before any dispatch; seeded -q prompts are literal text.
@@ -137,7 +139,9 @@ class CLITuiRuntimeMixin:
                 user_input = f"[User attached file: {_drop_path}]" + (f"\n{_remainder}" if _remainder else "")
         elif isinstance(user_input, str):
             # A bare number right after a bare `/resume` selects that session (never sent to the agent).
-            if self._pending_resume_sessions and self._consume_pending_resume_selection(user_input):
+            # Only a typed one: a seeded or leftover-/steer "1" is the user's text for the model.
+            if (not is_seeded_query and self._pending_resume_sessions
+                    and self._consume_pending_resume_selection(user_input)):
                 return
             if not is_seeded_query:
                 if self.handle_bang_shell(user_input):
@@ -572,6 +576,14 @@ class CLITuiRuntimeMixin:
             with suppress(Exception):
                 self._voice_recorder.shutdown()
             self._voice_recorder = None
+        # Realtime voice: close the xAI socket and release the hot mic (otherwise it streams
+        # billable audio until process death). stop() is idempotent; call it inline too so the
+        # release is not left to a daemon thread the interpreter may not wait for.
+        with suppress(Exception):
+            _rt_sess = getattr(self, "_voice_rt_session", None)
+            self._voice_realtime_stop()  # ty: ignore[missing-attribute]
+            if _rt_sess is not None:
+                _rt_sess.stop()
         with suppress(Exception):
             from speech.voice.mode import cleanup_temp_recordings
             cleanup_temp_recordings()

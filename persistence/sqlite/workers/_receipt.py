@@ -7,6 +7,7 @@ refuses any unknown operation. Handlers take the store holder and the transactio
 """
 
 import json
+from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
@@ -95,7 +96,8 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     if auxiliary:
         if not payload.get('task'):
             raise AuthorityRefusal('invalid_params')
-        _record_model_usage(holder, conn, session_id, **({'api_call_count': 1} | payload))
+        usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
+        _record_model_usage(holder, conn, session_id, **usage_kwargs)
     else:
         if payload.get('prompt_cache_clock') is not None:
             from ._context import stamp_cache_generation

@@ -288,7 +288,9 @@ class _KanbanDispatcher:
             # HERMES_KANBAN_DB every enumerated slug must resolve to the pinned
             # file, or the dispatcher reads per-slug DBs nobody writes.
             from hermes_cli import kanban_db as _kb
-            with _kb.pin_first_board_resolution():
+            # Same scope the auto-decompose tick installs: the hook fired by
+            # dispatch_once runs off-turn, where get_secret fails closed (#151126).
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = _kbc().connect(board=slug)
                 return _kbd().dispatch_once(conn, board=slug, **kwargs)
         except Exception as exc:
@@ -402,14 +404,18 @@ def _default_profile_secret_scope():
     The tick runs via ``_to_thread_process_service`` in a fresh context, so no
     per-turn scope exists and ``get_secret`` fails closed. The decomposer's aux
     LLM reads ``auxiliary.*`` from ``get_hermes_home()``, so its credentials come
-    from that same home. No-op for single-profile gateways.
+    from that same home. A single-profile tick binds nothing (process-env reads
+    as always) but enters as a ``launch_body``: if a second profile switches the
+    gateway to fail-closed mid-tick, its reads resolve the launch profile's keys
+    instead of raising ``UnscopedSecretError``.
     """
     from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
     from hermes_constants import get_hermes_home
-    from tui_gateway.launch_profile_policy import owner_secret_scope
+    from tui_gateway.launch_profile_policy import launch_body, owner_secret_scope
 
     if not is_multiplex_active():
-        yield
+        with launch_body():
+            yield
         return
     token = set_secret_scope(owner_secret_scope(Path(get_hermes_home())), profile_home=str(get_hermes_home()))
     try:

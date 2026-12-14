@@ -22,29 +22,22 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
-from tools.mcp.common import _parse_boolish
-from tools.mcp.scope import _check_call_admission
+from tools.mcp.models import _parse_boolish
+from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
 
 _DEFAULT_TTL_MS = 24 * 3600 * 1000
-# Refresh once this share of the granted lifetime has elapsed (never later than 60s before expiry).
 _REFRESH_AT_FRACTION = 0.8
 _REFRESH_MIN_SLEEP_S, _REFRESH_MAX_SLEEP_S = 30.0, 3600.0
 _ROUTE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
-# Per-route subscription state (grant, cursor, granted URL), kept out of the route config.
 _STATE_FILENAME = "mcp_event_subscriptions.json"
 # Error codes from the sketch's Error Codes table (SEP-3415 numbering) plus JSON-RPC InvalidParams.
 _FORBIDDEN, _NOT_FOUND, _UNSUPPORTED, _INVALID_PARAMS = -32024, -32023, -32026, -32602
-# A refresh refused with one of these can never succeed as stored: access was revoked, the event type is
-# gone, its arguments no longer validate, or the server no longer offers what the subscription asks for.
 _TERMINAL_REFRESH_CODES = frozenset({_FORBIDDEN, _NOT_FOUND, _UNSUPPORTED, _INVALID_PARAMS})
 _MAX_LIST_PAGES = 20
-# The approval prompt shows the instructions in full, so they are bounded.
 _MAX_INSTRUCTIONS_CHARS = 2000
-# Refresh loops by server name, each as (its event loop, its wake-up event). A new subscription wakes them
-# so its first refresh is scheduled from its own grant, not after the loop's current sleep (up to an hour).
 _refresh_wakers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 
 
@@ -112,12 +105,6 @@ def _subscribe_params(route_name: str, route: dict, url_base: str, state: dict) 
         params["cursor"] = state["cursor"]
     return params
 
-
-# ---- subscription state ----
-# The route holds the subscription's fixed contract (server, event name, arguments, secret, prompt,
-# destination). What changes while it lives (the grant, the cursor, the granted callback URL) is kept
-# here instead, keyed by route name: an admitted run pins a digest of its route config and its reply is
-# refused if the route changed, so per-event cursor writes on the route would strand in-flight runs.
 
 def _state_path():
     from hermes_constants import get_hermes_home
@@ -254,7 +241,6 @@ async def refresh_server_subscriptions(server, *, force: bool,
         if url_base and (force or due <= time.time()):
             try:
                 async with server._rpc_lock:
-                    # Re-read under the lock: an unsubscribe that ran while we waited must not be undone.
                     route = (await asyncio.to_thread(_load_routes, server.name)).get(route_name)
                     stored = None
                     if route is not None and route.get("enabled", True) is not False:
@@ -292,7 +278,7 @@ async def run_refresh_loop(server) -> None:
     force = True
     try:
         while True:
-            wake.clear()  # before the pass, so a subscription made during it still wakes the next one
+            wake.clear()
             try:
                 next_due = await refresh_server_subscriptions(server, force=force, failures=failures)
             except Exception as exc:
@@ -314,8 +300,6 @@ async def run_refresh_loop(server) -> None:
 def start_refresh_task(server) -> Optional[asyncio.Task]:
     return asyncio.create_task(run_refresh_loop(server)) if events_enabled(server._config) else None
 
-
-# ---- utility tools ----
 
 async def _list_event_types(session, args: dict, server_name: str) -> dict:
     events, cursor, pages = [], None, 0
@@ -348,13 +332,9 @@ async def _subscribe_event(session, args: dict, server_name: str) -> dict:
     route_name = _route_name(server_name, args["name"], arguments)
     existing = (await asyncio.to_thread(_load_routes, server_name)).get(route_name)
     if existing is not None and existing.get("enabled", True) is False:
-        # Only the dashboard's enable action turns a route back on (same rule as hermes_cli.webhook).
         return {"error": f"The subscription to '{args['name']}' with these arguments is turned off in the "
                          "webhook dashboard. Turn it back on there to resume it."}
     deliver_extra = {"chat_id": args["deliver_chat_id"]} if args.get("deliver_chat_id") else {}
-    # The route is the subscription's fixed contract: an admitted run's reply is checked against a digest
-    # of it, so nothing that changes while the subscription lives (grant, cursor) is stored here, and an
-    # unchanged resubscribe republishes identical bytes (created_at is kept).
     route = {
         "description": f"MCP event {args['name']} from {server_name}",
         "secret": (existing or {}).get("secret") or _new_secret(),
@@ -370,7 +350,7 @@ async def _subscribe_event(session, args: dict, server_name: str) -> dict:
     elif "signature" in existing:
         route["signature"] = existing["signature"]
     if existing is None:
-        await asyncio.to_thread(drop_state, route_name)  # a fresh subscription replays nothing stale
+        await asyncio.to_thread(drop_state, route_name)
     # The route must exist before subscribing: the server verifies the callback with a signed challenge.
     await asyncio.to_thread(_write_route, route_name, route)
     try:
@@ -403,7 +383,6 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
         error = _mcp_error(exc)
         if error is None:
             raise
-        # NotFound means the server already dropped it; anything else is reported but the route still goes.
         if error["code"] != _NOT_FOUND:
             logger.warning("MCP server '%s': events/unsubscribe for %s failed: %s", server_name, route_name, error)
     await asyncio.to_thread(_write_route, route_name, None)
@@ -449,7 +428,7 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
     """Like ``tools.mcp.handlers._make_utility_handler``, with ``name`` required and an optional consent gate."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
-            from tools.mcp import discovery as _discovery  # lazy: import cycle
+            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid events<->manager cycle
             from tools.mcp import handlers as _handlers
             server = _discovery._get_connected_server_for_call(server_name)
             if not server or not server.session:

@@ -789,6 +789,22 @@ def _group_voice_message(
 # ---------------------------------------------------------------------------
 
 
+def test_venue_title_and_address_carry_no_live_reference():
+    """A venue's title and address come from a places provider or whoever first sent it."""
+    from agent.context_references import parse_context_references
+
+    adapter = _make_adapter(require_mention=False, group_allowed_chats=["-100"])
+    adapter.handle_message = AsyncMock()
+    msg = _group_location_message()
+    msg.venue = SimpleNamespace(location=msg.location, title="Cafe @file:notes.txt", address="see @diff")
+    asyncio.run(adapter._handle_location_message(
+        SimpleNamespace(update_id=2003, message=msg, effective_message=None), SimpleNamespace()))
+
+    text = adapter.handle_message.call_args[0][0].text
+    assert "Cafe" in text and "notes.txt" in text
+    assert parse_context_references(text) == []
+
+
 def test_triggered_location_message_uses_shared_session_in_observe_mode():
     async def _run():
         adapter = _make_adapter(

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { defaultAgentDisplayName } from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 
 /** The agent a conversation pane belongs to, and the way to its settings. An unresolved existing
@@ -37,7 +38,14 @@ export function useConversationAgent(paneId: string) {
           navigateToWorkspacePage(navigate, `${SETTINGS_ROUTE}?${params}`)
         }
 
-  return { chat, label: agent ? `${agent.gateway} // ${agent.label}` : ownerProfile, open, sessionId }
+  const fallbackLabel = ownerProfile ? defaultAgentDisplayName(ownerProfile) : ownerProfile
+
+  return {
+    chat,
+    label: agent ? `${agent.gateway} // ${agent.label}` : fallbackLabel,
+    open,
+    sessionId
+  }
 }
 
 /** A conversation's Agent settings as a 30px chrome button whose tooltip names it: the band's

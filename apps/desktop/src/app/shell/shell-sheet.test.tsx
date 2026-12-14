@@ -55,6 +55,18 @@ describe('the open sheet', () => {
     expect($shellSheet.get()).toBeNull()
   })
 
+  it('leaving compact docks the rail, so the nav sheet closes while a page sheet stays', () => {
+    openShellSheet('nav')
+    $widthClass.set('medium')
+    expect($shellSheet.get()).toBeNull()
+    expect($openSheet.get()).toBeNull()
+
+    $widthClass.set('compact')
+    openShellSheet('page')
+    $widthClass.set('medium')
+    expect($openSheet.get()).toBe('page')
+  })
+
   it('toggles, and closes the tree overlay through its explicit close', () => {
     toggleShellSheet('nav')
     expect($shellSheet.get()).toBe('nav')

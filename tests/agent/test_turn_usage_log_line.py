@@ -206,3 +206,22 @@ def test_a_hidden_think_chunk_does_not_stop_the_first_token_clock(fake_llm, capl
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
     m = re.search(r" ttft=(\d+\.\d+)s first=text$", line)
     assert m and float(m.group(1)) >= 0.5, line
+
+
+def test_a_child_conversation_never_consumes_the_parents_turn_line(caplog):
+    """A ``delegate_task`` child inherits the turn's context; the turn line still belongs to the agent
+    that called the model first, and is logged by its own first output with its own session id."""
+    from agent.stream_diag import TURN_TRACE, TurnTrace, bind_turn_trace, note_first_output
+    parent, child = SimpleNamespace(session_id="parent"), SimpleNamespace(session_id="child")
+    token = TURN_TRACE.set(TurnTrace(session_id="parent"))
+    try:
+        parent._api_turn_trace = bind_turn_trace(parent)
+        child._api_turn_trace = bind_turn_trace(child)
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            note_first_output(child, "text")
+            assert not [r for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+            note_first_output(parent, "text")
+    finally:
+        TURN_TRACE.reset(token)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    assert len(lines) == 1 and lines[0].startswith("Turn timing: session=parent ")

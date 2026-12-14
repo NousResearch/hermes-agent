@@ -18,7 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
-from agent.stream_diag import TURN_TRACE
+from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -86,7 +86,7 @@ def perform_api_call(
         )
 
     # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
-    agent._api_turn_trace = TURN_TRACE.get()
+    agent._api_turn_trace = bind_turn_trace(agent)  # None for a child conversation
 
     def _stop_spinner():
         nonlocal thinking_spinner

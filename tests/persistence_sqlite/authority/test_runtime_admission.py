@@ -1,4 +1,5 @@
 """Transactional contracts against exclusively owned temporary profile databases."""
+import json
 import sqlite3
 
 import pytest
@@ -7,7 +8,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.authority._admission_store import (
     admit_session_input, cancel_session_input, claim_session_input, get_session_admission, list_session_admissions,
-    recover_session_inputs, settle_session_input,
+    recover_session_inputs, rehome_queued_inputs, resolve_unknown_session_input, settle_session_input,
 )
 from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
 from persistence.sqlite.conversation._store.sessions import get_session
@@ -91,3 +92,125 @@ def test_sqlite_failure_never_acknowledges_or_partially_claims(store):
             admit_session_input(holder, **(args | {'request_id': 'busy'}))
         peer.rollback()
     assert len(list_session_admissions(holder, session_id='s')) == 1
+
+
+_SURROGATE_TEXT = 'truncated byte \udcc3; explicit pair \ud83c\udfae'
+_NORMALIZED_TEXT = 'truncated byte \udcc3; explicit pair 🎮'
+
+
+def test_a_lone_surrogate_in_an_admission_payload_survives_rehome_and_compaction(store):
+    holder = _holder(store)
+    store.sessions.create(NewSession(session_id='s2', source='test'))
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    args = dict(epoch=epoch, principal_id='human', session_id='s', request_id='surrogate',
+                payload={'text': _SURROGATE_TEXT})
+    first, created = admit_session_input(holder, **args)
+    assert created
+
+    assert rehome_queued_inputs(holder, epoch=epoch, old_session_id='s', new_session_id='s2',
+                                principal_prefix='human') == [first['admission_id']]
+    replay, created = admit_session_input(holder, **(args | {'session_id': 's2'}))
+    assert not created and replay['admission_id'] == first['admission_id']
+    # A valid pair and its scalar representation have the same retry identity.
+    replay, created = admit_session_input(holder, **(args | {'session_id': 's2',
+        'payload': {'text': _NORMALIZED_TEXT}}))
+    assert not created and replay['admission_id'] == first['admission_id']
+    with pytest.raises(AuthorityRefusal) as exc:
+        admit_session_input(holder, **(args | {'session_id': 's2',
+            'payload': {'text': 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'}}))
+    assert exc.value.reason == 'admission_conflict'
+
+    raw = holder._conn.execute('SELECT payload_json FROM session_admissions WHERE admission_id=?',
+                                (first['admission_id'],)).fetchone()[0]
+    raw.encode('utf-8')
+    assert json.loads(raw)['text'] == _NORMALIZED_TEXT
+
+    # Compaction rewrites a stored payload that keeps its surrogate.
+    from persistence.sqlite.authority._admission_owner import compact_api_payloads
+    store.sessions.create(NewSession(session_id='a', source='api_server'))
+    api, _ = admit_session_input(holder, epoch=epoch, principal_id='api', session_id='a', request_id='req', payload={
+        'text': _SURROGATE_TEXT, 'api_turn_v1': {'media': [], 'history': [{'role': 'user', 'content': 'x'}]}})
+    claimed = claim_session_input(holder, epoch=epoch, session_id='a')
+    settle_session_input(holder, epoch=epoch, admission_id=api['admission_id'], generation=claimed['generation'],
+                         outcome='completed')
+    assert compact_api_payloads(holder, [api['admission_id']]) == 1
+    compacted = json.loads(holder._conn.execute('SELECT payload_json FROM session_admissions WHERE admission_id=?',
+                                                (api['admission_id'],)).fetchone()[0])
+    assert compacted['text'] == _NORMALIZED_TEXT and compacted['api_turn_v1']['history'] is None
+
+
+def test_settlement_and_captured_recovery_sanitize_only_unpaired_surrogates(store):
+    from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result
+
+    holder = _holder(store)
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    row, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s',
+                                 request_id='settle', payload={'text': 'hello'})
+    claimed = claim_session_input(holder, epoch=epoch, session_id='s')
+    result = {'note': _SURROGATE_TEXT}
+    settle_session_input(holder, epoch=epoch, admission_id=row['admission_id'],
+                         generation=claimed['generation'], outcome='completed', result=result)
+    raw = holder._conn.execute('SELECT value FROM state_meta WHERE key=?',
+                               (RESULT_PREFIX + row['admission_id'],)).fetchone()[0]
+    raw.encode('utf-8')
+    stored = load_result(raw)['note']
+    assert stored == 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'
+
+    row2, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s',
+                                  request_id='recover', payload={'text': 'hello again'})
+    claimed2 = claim_session_input(holder, epoch=epoch, session_id='s')
+    holder._conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?",
+                         (row2['admission_id'],))
+    resolved = resolve_unknown_session_input(holder, epoch=epoch, admission_id=row2['admission_id'],
+                                             generation=claimed2['generation'],
+                                             _captured=('completed', {'note': _SURROGATE_TEXT}))
+    assert resolved['status'] == 'terminal' and resolved['outcome'] == 'completed'
+    raw2 = holder._conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                (RESULT_PREFIX + row2['admission_id'],)).fetchone()[0]
+    raw2.encode('utf-8')
+    assert load_result(raw2)['note'] == 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'
+
+
+def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(store):
+    from persistence.authority.runtime import DeferredPick
+    holder = _holder(store)
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    # Media cleanup projects a live hosted prompt in SQL: json_extract decodes the stored escape.
+    root = '/media/native-inputs'
+    document = {'path': f"{root}/{'b' * 64}/report.pdf", 'sha256': 'b' * 64}
+    admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s', request_id='hosted:room:1',
+                        payload={'text': f"{_SURROGATE_TEXT}\n[Shared attachment] file: {document['path']}\n"})
+    assert store.admissions.unheld_media([document], after_id=0, retain_history=False,
+                                         media_root=root).held == frozenset({document['path']})
+    # A deferred pick slot is rewritten at the next turn boundary and when the user is asked.
+    for operation, request_id, payload in (('model', 'pick \udcc3', {'model': 'm'}), ('reasoning', 'level', {'effort': 'high'})):
+        store.runtime.defer_model_pick(epoch, key=f'receipt.{operation}', digest=operation, session_id='s',
+                                       pick=DeferredPick(operation, 'human', request_id, payload))
+    slot = store.runtime.deferred_pick('s')
+    store.runtime.mark_deferred_pick_asked('s', stored=slot.stored, confirm='yes')
+    asked = store.runtime.deferred_pick('s')
+    rest = {k: v for k, v in asked.pick.items() if k != 'reasoning'}
+    assert store.runtime.replace_deferred_pick('s', stored=asked.stored, pick=rest) == store.runtime.deferred_pick('s').stored
+    assert store.runtime.deferred_pick('s').pick['request_id'] == 'pick \udcc3'
+
+
+def test_a_stored_surrogate_document_path_does_not_abort_the_prune_sweep(store):
+    from persistence.sqlite.authority._admission_media import retired_candidates
+    from persistence.sqlite.conversation._store.retirement import retire_prunable
+    holder = _holder(store)
+    store.sessions.create(NewSession(session_id='s2', source='test'))
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    root = '/media/native-inputs'
+    path = f"{root}/{'c' * 64}/report \udcc3.pdf"
+    for session_id, request_id, text in (('s', 'hosted:room:1', f"see\n[Shared attachment] file: {path}\n"),
+                                         ('s2', 'plain', 'fine')):
+        row, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id=session_id,
+                                     request_id=request_id, payload={'text': text})
+        claimed = claim_session_input(holder, epoch=epoch, session_id=session_id)
+        settle_session_input(holder, epoch=epoch, admission_id=row['admission_id'],
+                             generation=claimed['generation'], outcome='completed')
+
+    swept = holder._execute_write(lambda conn: retire_prunable(conn, ['s', 's2'], media_root=root))
+    assert swept == ['s', 's2']
+    assert holder._conn.execute('SELECT COUNT(*) FROM session_admissions').fetchone()[0] == 0
+    assert [reference['path'] for _key, reference in retired_candidates(holder, 'media')] == [path]

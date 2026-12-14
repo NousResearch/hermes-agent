@@ -6,8 +6,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -559,6 +561,92 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
     assert pc.live_fetch_recently_failed() is True
 
 
+def _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys) -> tuple[Path, Path, Path, float]:
+    """A home whose defaults settled on a catalog cache now past its TTL (within the stale window), with
+    the catalog download and the foreground installer child failing the test if a start reaches them.
+    Returns ``(home, cache_file, settled_marker, stale_mtime)``."""
+    home = tmp_path / "home"
+    cache = home / "cache"
+    cache.mkdir(parents=True)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-stale-settled")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
+    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    cache_file = cache / "plugin-catalog.json"
+    cache_file.write_text(json.dumps({"generated_at": "2099-01-01T00:00:00+00:00",
+                                      "entries": [_entry_dict("hermes-security", default=True)], "removed": []}),
+                          encoding="utf-8")
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
+    assert default_plugins.main(["ensure", "--json"]) == 0  # installs and settles on the fresh cache
+    assert calls == [(home, "hermes-security")]
+    capsys.readouterr()
+
+    stale_mtime = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 600  # past the TTL, within the 24 h stale window
+    os.utime(cache_file, (stale_mtime, stale_mtime))
+    settled = default_plugins._state(home, "settled")
+    record = json.loads(settled.read_text(encoding="utf-8"))
+    st = cache_file.stat()
+    settled.write_text(json.dumps({**record, "live_cache_sig": {str(cache_file): f"{st.st_mtime_ns}:{st.st_size}"}}), encoding="utf-8")
+    monkeypatch.setattr(pc, "_download_live_catalog",
+                        lambda _httpx: pytest.fail("the start must not download the catalog"))
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda *_a: pytest.fail("the start must not wait on an installer child"))
+    return home, cache_file, settled, stale_mtime
+
+
+def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_refreshes_in_background(
+        tmp_path, monkeypatch, capsys):
+    """The first start after the 6 h catalog TTL (every morning) must not wait on the catalog download:
+    a settled default set answers from the stale copy and one background pass refreshes it."""
+    _home, cache_file, settled, stale_mtime = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    refreshes: list[list[str]] = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: refreshes.append(argv) or SimpleNamespace(pid=0, wait=lambda: 0))
+
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+    assert len(refreshes) == 1
+    assert settled.is_file()  # a start during the refresh still answers from the stale copy
+
+    # A cache refreshed (and re-dated) by another reader is still answered from its parsed default set.
+    os.utime(cache_file, (stale_mtime - 60, stale_mtime - 60))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled(tmp_path, monkeypatch, capsys):
+    """A gateway boot while the refresh holds the installer lock must not unsettle the revision under
+    it: the refresh re-marks it when it finishes, and a start meanwhile still answers at once."""
+    home, _cache_file, settled, _stale = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    lock = default_plugins._state(home, "lock")
+    lock.write_text(f"{os.getppid()}\n", encoding="utf-8")  # a live process other than this one holds it
+    monkeypatch.setattr(default_plugins, "_popen_detached",
+                        lambda argv: pytest.fail("a pass is in flight; nothing else may start"))
+
+    assert default_plugins.step_install_default_plugins()["owed"] is True
+    assert settled.is_file()
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_a_refresh_that_cannot_start_still_answers_ensure_json_as_retryable(tmp_path, monkeypatch, capsys):
+    """``ensure --json`` always answers one JSON result: a background refresh whose spawn fails is owed
+    (exit 2, retried next start), never an OSError traceback Desktop cannot parse."""
+    _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+
+    def no_spawn(_argv):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(default_plugins, "_popen_detached", no_spawn)
+
+    assert default_plugins.main(["ensure", "--json"]) == default_plugins.ENSURE_EXIT_OWED
+    payload = _parse_single_json_line(capsys.readouterr().out)
+    assert payload["state"] == "owed" and "Too many open files" in " ".join(payload["owed"])
+
+
 def test_manually_placed_unrecorded_default_is_recorded_so_removal_sticks(tmp_path, monkeypatch, capsys):
     """A manually placed default tree with no _default_plugins_installed entry must NOT be treated
     as settled by either step_install_default_plugins or ensure_defaults until recorded; once
@@ -692,3 +780,70 @@ def test_install_and_record_reports_every_pass_of_a_rescanned_run(tmp_path, monk
 
     monkeypatch.setattr(default_plugins, "_install_defaults_for_homes", one_pass)
     assert default_plugins.install_and_record(wait=1.0)["installed"] == ["hermes-security"]
+
+
+class _ThreadChild:
+    """The ensure child's own work on a thread: the parent waits on it as on the detached process."""
+
+    pid = 0
+
+    def __init__(self, run_id: str, home) -> None:
+        self.returncode = None
+        self.thread = threading.Thread(target=self._run, args=(run_id, home), daemon=True)
+        self.thread.start()
+
+    def _run(self, run_id: str, home) -> None:
+        self.returncode = default_plugins._ensure_child_work(run_id, home, say=lambda _m: None)
+
+    def poll(self):
+        return self.returncode
+
+
+def test_start_waits_for_a_provider_default_but_not_for_a_platform_default(tmp_path, monkeypatch):
+    """A gateway platform default installs after the start went on (the running gateway serves it once it
+    lands); a provider default (memory, models, tools...) is installed before the ensure returns."""
+    platform = entry_from_mapping({**_entry_dict("chatplat"), "category": "platform"}, "chatplat")
+    memory = entry_from_mapping({**_entry_dict("memprov"), "category": "memory"}, "memprov")
+    live = [{"entries": [_entry_dict("chatplat"), _entry_dict("memprov")]}]
+    home = _setup_env(tmp_path, monkeypatch, [platform, memory], live)
+    release = threading.Event()
+    installed_at: dict[str, float] = {}
+
+    def install_into(h: Path, consent=None):
+        def install(name: str, discard=None, on_step=None):
+            if name == "chatplat":
+                assert release.wait(timeout=30), "the platform install was never released"
+            (h / "plugins" / name).mkdir(parents=True, exist_ok=True)
+            installed_at[name] = time.monotonic()
+            return {"ok": True}
+        return install
+
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    children: list[_ThreadChild] = []
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda run_id, target: children.append(_ThreadChild(run_id, target)) or children[-1])
+    try:
+        code, payload = default_plugins.ensure_defaults(timeout=10, say=lambda _m: None)
+        returned_at = time.monotonic()
+        assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "installed")
+        assert payload["installed"] == ["memprov"] and payload["background"] == ["chatplat"]
+        assert installed_at["memprov"] <= returned_at, "returned before the provider default was installed"
+        assert "chatplat" not in installed_at, "the ensure waited for the platform default"
+    finally:
+        release.set()
+    children[0].thread.join(timeout=30)
+    assert (home / "plugins" / "chatplat").is_dir()
+    assert default_plugins._recorded(home) == {"chatplat", "memprov"}
+    assert not list((home / "cache").glob("default-plugins.result-*.json")), "a result nobody reads was left"
+
+
+def test_the_ensure_child_answers_once_when_platform_defaults_go_on_installing(tmp_path, monkeypatch):
+    """Its early answer is the run's only result: a final write after it would land beside an ensure that
+    may already have read and removed the answer, a file nobody reads."""
+    platform = entry_from_mapping({**_entry_dict("chatplat"), "category": "platform"}, "chatplat")
+    home = _setup_env(tmp_path, monkeypatch, [platform], [{"entries": [_entry_dict("chatplat")]}])
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into([]))
+    assert default_plugins._ensure_child_work("run-once", None, say=lambda _m: None) == 0
+    result = json.loads(default_plugins._result_path(home, "run-once").read_text(encoding="utf-8"))
+    assert result == {"run_id": "run-once", "installed": [], "owed": [], "background": ["chatplat"]}
+    assert default_plugins._recorded(home) == {"chatplat"}

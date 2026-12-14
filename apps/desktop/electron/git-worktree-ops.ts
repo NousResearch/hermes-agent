@@ -30,10 +30,22 @@ async function fetchTrackingRef(gitBin, root, remote, branch): Promise<boolean> 
   return gitOk(gitBin, ['fetch', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], root)
 }
 
+function errorStderr<T>(err: T): string {
+  return err instanceof Object && 'stderr' in err ? String(err.stderr || '') : ''
+}
+
+interface ParsedWorktree {
+  path: string
+  branch: string | null
+  detached: boolean
+  bare: boolean
+  locked: boolean
+}
+
 // Parse `git worktree list --porcelain`. The first record is the main worktree.
 function parseWorktrees(out) {
-  const trees = []
-  let cur = null
+  const trees: ParsedWorktree[] = []
+  let cur: ParsedWorktree | null = null
 
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) {
@@ -375,7 +387,9 @@ async function addWorktree(repoPath, options, gitBin) {
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
-    if (/already exists/i.test(err.stderr || '')) {
+    const stderr = errorStderr(err)
+
+    if (/already exists/i.test(stderr)) {
       await runGit(gitBin, ['worktree', 'add', dir, branch], root)
     } else {
       throw err

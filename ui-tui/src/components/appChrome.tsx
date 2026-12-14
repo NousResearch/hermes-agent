@@ -13,7 +13,7 @@ import { DEV_CREDITS_MODE } from '../config/env.js'
 import { faces } from '../content/faces.js'
 import { VERBS } from '../content/verbs.js'
 import { fmtDuration } from '../domain/messages.js'
-import { promptCacheLive } from '../domain/usage.js'
+import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { messages, t as tr } from '../i18n/runtime.js'
 import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
@@ -153,7 +153,7 @@ function FaceTicker({
   const isOccluded = useStore($isStatusRuleOccluded)
 
   // Pre-compute cadence + verb-visibility for the active style so an
-  // `/indicator` switch re-arms the interval (and skips the verb timer
+  // `/statusbar indicator` switch re-arms the interval (and skips the verb timer
   // for verb-less styles like `unicode`) without leaving the previous
   // timer dangling. A frozen override (idle compaction) always shows the
   // verb so "compacting…" is visible even in unicode style (#97239).
@@ -495,7 +495,7 @@ function PromptCacheState({ t, warmUntil }: { t: Theme; warmUntil: number }) {
 
   return (
     <Text color={live ? t.color.statusGood : t.color.statusWarn}>
-      {live ? tr('status.cacheLive') : tr('status.cacheCold')}
+      {live ? `${tr('status.cacheLive')} ${promptCacheTimeLeft(warmUntil, now)}` : tr('status.cacheCold')}
     </Text>
   )
 }
@@ -519,7 +519,9 @@ function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: 
   const idleShown = segs.duration && !busy && lastTurnEndedAt != null
   const showIdle = idleShown && fits(sep + stringWidth('✓ ') + MAX_DURATION_WIDTH)
   const cacheKnown = segs.duration && ok('cache_state') && promptCacheLive(warmUntil, 0) !== undefined
-  const cacheWidth = Math.max(stringWidth(tr('status.cacheLive')), stringWidth(tr('status.cacheCold')))
+  // The countdown ticks on its own and can widen (`1m` → `<1m`), so reserve the widest label it reaches.
+  const liveLabel = cacheKnown ? `${tr('status.cacheLive')} ${promptCacheWidestTimeLeft(warmUntil!, Date.now())}` : ''
+  const cacheWidth = Math.max(stringWidth(liveLabel), stringWidth(tr('status.cacheCold')))
   const showCache = cacheKnown && fits(sep + cacheWidth)
 
   return (
@@ -671,7 +673,7 @@ export function StatusRule({
 
   // Width of the must-keep left segments (indicator + model + context). They
   // are pinned (never shrink) and reserved so the cwd/branch on the right
-  // yields first. The busy face width depends on the active /indicator style
+  // yields first. The busy face width depends on the active /statusbar indicator style
   // (kaomoji is wide + verb; unicode is a bare 1-col spinner). When a notice
   // occupies the slot it reserves only `noticeReserve` (it shrinks/truncates).
   const slotWidth = busy
@@ -1045,7 +1047,7 @@ export function TranscriptScrollbar({ scrollRef, t }: TranscriptScrollbarProps) 
 
 interface StatusRuleProps {
   battery?: BatteryInfo | null
-  // Focus view (/focus) badge — display-only reduced-output indicator.
+  // Focus view (/verbose focus) badge — display-only reduced-output indicator.
   focusView?: boolean
   bgCount: number
   lastTurnEndedAt?: null | number

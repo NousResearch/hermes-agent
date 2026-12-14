@@ -19,7 +19,7 @@ def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, m
 
     monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **k: SimpleNamespace())
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
     monkeypatch.setattr("hermes_cli.codex_models._read_default_model", lambda *a: None)
     monkeypatch.setattr("hermes_cli.codex_models._read_cache_models", lambda *a: [])
     monkeypatch.setattr(models, "fetch_api_models", lambda *a, **k: [model, "text-embedding-3-large"])
@@ -35,8 +35,12 @@ def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, m
     monkeypatch.setattr("hermes_cli.codex_models._fetch_models_from_api", lambda *a, **k: [model])
     assert model in get_codex_model_ids(access_token="test-token")
     assert not is_astra_model(model)  # GPT-6 Astra's preview entitlement gate must not hide 6.2.
-    assert not has_codex_context_variant(model)  # No unverified 900K opt-in.
+    assert has_codex_context_variant(model)  # 860K input accepted live; the base keeps its advertised window.
     assert _resolve_codex_oauth_context_length_with_source(model) == (codex_window, "fallback")
+    assert _resolve_codex_oauth_context_length_with_source(f"{model}-900k") == (900_000, "fallback")
+    # Offline, every -900k base resolves inside the verified cap, never the 1.05M direct-API window.
+    from agent.model_metadata import _CODEX_900K_ELIGIBLE_BASES
+    assert all(_resolve_codex_oauth_context_length_with_source(f"{b}-900k")[0] == 900_000 for b in _CODEX_900K_ELIGIBLE_BASES)
     info = models_dev.get_model_info("openai", model)
     assert info is not None
     assert (info.context_window, info.max_input, info.max_output) == (1_050_000, 922_000, 128_000)
@@ -114,7 +118,7 @@ def test_new_contract_does_not_capture_predecessors_or_invent_variants():
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
     assert "none" in codex_supported_efforts("gpt-6-sol")
-    for model in ("gpt-6.2-astra-pro", "gpt-6.2-sol-mini", "gpt-6.2-sol-900k", "gpt-6.20-sol"):
+    for model in ("gpt-6.2-astra-pro", "gpt-6.2-sol-mini", "gpt-6.2-sol-pro-900k", "gpt-6.20-sol"):
         assert codex_supported_efforts(model) == CODEX_LEGACY_EFFORTS
         assert not model_supports_ultrafast(model)
     for model in ("gpt-6.2-astra", "gpt-6.2-sol"):
@@ -343,3 +347,27 @@ def test_codex_auxiliary_moves_system_prompt_to_developer_item_for_gpt62_plus():
 
     assert kw_61["instructions"] == "Summarize the transcript accurately."
     assert all(item.get("role") != "developer" for item in kw_61["input"])
+
+
+def test_every_900k_variant_sends_its_base_request_on_codex():
+    """A ``-900k`` picker variant only raises the local window: on the Codex backend it must send
+    the exact request its base sends (same model, effort clamp, stripped parameters), else e.g.
+    ``gpt-6.2-sol-900k`` sends ``effort: none`` and ``temperature``, which GPT-6.2 rejects."""
+    from agent.model_metadata import _CODEX_900K_ELIGIBLE_BASES
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    msgs = [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "Hi"}]
+    overrides = {"temperature": 0.5, "include": ["reasoning.encrypted_content", "message.output_text.logprobs"]}
+
+    def wire(model, effort):
+        kwargs = transport.build_kwargs(
+            model=model, messages=msgs, tools=[], session_id="s", provider="openai-codex",
+            base_url="https://chatgpt.com/backend-api/codex", is_codex_backend=True,
+            reasoning_config={"effort": effort}, request_overrides=overrides,
+        )
+        return transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+
+    for base in sorted(_CODEX_900K_ELIGIBLE_BASES):
+        for effort in ("none", "high", "max"):
+            assert wire(f"{base}-900k", effort) == wire(base, effort), (base, effort)

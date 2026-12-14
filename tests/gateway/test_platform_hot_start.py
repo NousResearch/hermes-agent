@@ -16,12 +16,8 @@ from gateway.config import Platform, PlatformConfig
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.waiting import wait_until
 from tests.fixtures.child_env import hermes_child_env
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from hermes_cli.profile_env import invalidate_env_file_cache
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _reconcile(root, params=None):
@@ -280,7 +276,6 @@ def test_build_print_tracks_env_only_credentials_and_typed_settings(tmp_path):
 
     def print_of(text, **settings):
         env.write_text(text, encoding="utf-8")
-        from agent.secret_scope import invalidate_env_file_cache
         invalidate_env_file_cache(env)
         return platform_build_print(Platform.SLACK, PlatformConfig(enabled=True, token="xoxb-1", **settings), tmp_path)
 
@@ -1034,3 +1029,31 @@ def test_explicit_gateway_config_is_not_reconciled_from_home_files(tmp_path, mon
     answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="control-socket"))
     assert answer["applied"] is True and answer["changed"] is False and answer["stopped"] == [], answer
     assert retired == [] and runner.adapters.get(Platform.WEBHOOK) is live
+
+
+def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):
+    """A default-plugins pass finishing in the background installs a platform plugin after boot read its
+    config but before the runner subscribed to plugin loads: the boot config has no entry for it and its
+    loaded event reached nobody. The watcher's start reconciles, so the platform starts without a restart."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("platforms:\n  latechat:\n    enabled: true\n", encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())  # boot's read: nobody registers latechat yet
+    assert "latechat" not in {p.value for p in runner.config.platforms}
+    started: list[str] = []
+
+    async def _hot_start(items):
+        started.extend(platform.value for platform, *_rest in items)
+
+    runner._hot_start_primary_platforms = _hot_start
+    platform_registry.register(PlatformEntry(name="latechat", label="Late Chat", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    try:
+        runner._running = True
+        asyncio.run(runner._start_primary_platform_watch())
+    finally:
+        platform_registry.unregister("latechat")
+    assert started == ["latechat"]

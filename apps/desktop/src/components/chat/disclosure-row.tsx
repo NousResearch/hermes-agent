@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { cn } from '@/lib/utils'
@@ -20,19 +20,33 @@ import { cn } from '@/lib/utils'
 //     never sits on top of the caret's hit-target.
 export function DisclosureRow({
   action,
+  caretDurationMs,
+  caretEase,
   children,
+  instantMotion,
   onToggle,
   open,
+  toggleRef,
   trailing
 }: {
   action?: ReactNode
+  /** Tool drawers rotate the caret on their own 460ms height curve. */
+  caretDurationMs?: number
+  caretEase?: string
   children: ReactNode
+  /** Reduced motion / animations paused: no caret transition. */
+  instantMotion?: boolean
   onToggle?: () => void
   open: boolean
+  /** Header toggle target for focus when a retracting drawer releases focus. */
+  toggleRef?: Ref<HTMLButtonElement>
   trailing?: ReactNode
 }) {
   return (
-    <div className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)">
+    <div
+      className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)"
+      data-slot="disclosure-row"
+    >
       <button
         aria-expanded={onToggle ? open : undefined}
         className={cn(
@@ -41,8 +55,10 @@ export function DisclosureRow({
           'flex min-w-0 max-w-fit items-start gap-1.5 text-left transition-colors',
           onToggle ? 'hover:text-foreground focus-visible:text-foreground' : 'cursor-default'
         )}
+        data-slot="disclosure-row-toggle"
         disabled={!onToggle}
         onClick={onToggle}
+        ref={toggleRef}
         type="button"
       >
         <span className="flex min-w-0 flex-col gap-0.5">{children}</span>
@@ -57,7 +73,7 @@ export function DisclosureRow({
                 : 'opacity-(--disclosure-caret-rest) group-hover/disclosure-row:opacity-80 group-focus-within/disclosure-row:opacity-80'
             )}
           >
-            <DisclosureCaret open={open} />
+            <DisclosureCaret durationMs={caretDurationMs} ease={caretEase} instant={instantMotion} open={open} />
           </span>
         )}
       </button>

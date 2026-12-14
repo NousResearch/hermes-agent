@@ -2071,12 +2071,18 @@ def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     [
         ("", "https://generativelanguage.googleapis.com/v1beta/openai", True),
         ("gemini", "https://gemini-proxy.example/v1", True),
+        (
+            "vertex",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1",
+            True,
+        ),
         ("custom", "https://other-provider.example/v1", False),
     ],
 )
-def test_gemini_cache_floor_preserves_route_isolation(provider, base_url, protected):
+def test_gemini_cache_floor_preserves_route_isolation(provider, base_url, protected, tmp_path, monkeypatch):
     from agent import model_metadata as metadata
 
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
     model = "gemini-3.5-flash"
     floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
     save_context_length(model, base_url, floor, provider=provider)
@@ -2098,9 +2104,10 @@ def test_gemini_cache_floor_preserves_route_isolation(provider, base_url, protec
     )
 
 
-def test_gemini_subfloor_write_evicts_only_stale_route():
+def test_gemini_subfloor_write_evicts_only_stale_route(tmp_path, monkeypatch):
     from agent import model_metadata as metadata
 
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
     model, base_url = "gemini-3.5-flash", "https://gemini-proxy.example/v1"
     floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
     other = "different-model@https://other-provider.example/v1"
@@ -2117,10 +2124,43 @@ def test_gemini_subfloor_write_evicts_only_stale_route():
     )
 
 
-def test_gemini_proxy_write_through_the_provider_persistence_seam_keeps_the_floor():
+def test_gemini_floor_ignores_vertex_hosted_non_gemini_models():
+    """Vertex serves Claude on the same aiplatform host; the model name decides which window applies."""
+    from agent import model_metadata as metadata
+
+    url = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1"
+    assert metadata._context_cache_known_floor("claude-sonnet-4-5", url, "vertex") is None
+    assert metadata._context_cache_known_floor("gemini-3.5-flash", url, "vertex") == DEFAULT_CONTEXT_LENGTHS["gemini"]
+
+
+def test_gemini_floor_covers_the_local_probe_persistence_path(tmp_path, monkeypatch):
+    """A provider-`gemini` route behind a local proxy persists through the local probe path; that
+    write must carry provider identity too, or a sub-floor window gets blessed into the cache."""
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
+    from agent import model_metadata_cache
+
+    monkeypatch.setattr(model_metadata_cache, "_write_context_cache",
+                        lambda cache, confirmed=None: metadata._write_context_cache(cache, confirmed))
+    model, base_url = "gemini-3.5-flash", "http://localhost:4000/v1"
+    with (
+        patch.object(metadata, "_query_local_context_length", return_value=65_536),
+        patch.object(metadata, "_query_ollama_api_show", return_value=None),
+        patch.object(metadata, "_resolve_endpoint_context_length", return_value=None),
+    ):
+        resolved = metadata.get_model_context_length(model, base_url=base_url, provider="gemini")
+    assert resolved == 65_536
+    assert get_cached_context_length(model, base_url) is None
+
+
+def test_gemini_proxy_write_through_the_provider_persistence_seam_keeps_the_floor(tmp_path, monkeypatch):
     """The production persistence callers (turn_usage / turn_overflow) go through
     save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider), so a Gemini
     proxy route configured with provider="gemini" must hit the floor there too."""
+    from agent import model_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_get_context_cache_path", lambda: tmp_path / "context_length_cache.yaml")
     model, base_url = "gemini-3.5-flash", "https://gemini-proxy.example/v1"
     floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
 

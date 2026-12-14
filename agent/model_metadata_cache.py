@@ -115,5 +115,5 @@ def validate_cached_context_length(
     # GGUF training max first which can be larger and would create a false-safe window for compression
     # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
     if is_local_endpoint(base_url):
-        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
+        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key, provider=provider)
     return cached

@@ -404,6 +404,50 @@ class TestHTTP413Compression:
         assert get_cached_context_length(model, base_url) == persisted
         assert agent.context_compressor._context_probe_persistable is False
 
+    def test_provider_context_limit_is_cached_before_retry_without_usage(self, agent):
+        """The pre-retry save is what preserves a confirmed limit when the recovery response omits
+        usage: ``record_response_usage`` returns before touching the cache in that case, so this
+        asserts exactly one write, from the error path."""
+        agent.model, agent.provider, agent.base_url = (
+            "deepseek-ai/deepseek-v4-pro",
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1",
+        )
+        agent.context_compressor.context_length = 1_000_000
+        error = Exception(
+            "Error code: 400 - This endpoint's maximum context length is 262144 tokens. "
+            "Please reduce the length of the messages."
+        )
+        error.status_code = 400
+        agent.client.chat.completions.create.side_effect = [
+            error,
+            _mock_response(content="Recovered", finish_reason="stop", usage=None),
+        ]
+        with (
+            patch.object(
+                agent,
+                "_compress_context",
+                return_value=(
+                    [{"role": "user", "content": "summary"}],
+                    "compressed prompt",
+                ),
+            ),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("agent.model_metadata.save_provider_context_length") as mock_save,
+        ):
+            result = agent.run_conversation(
+                "continue",
+                conversation_history=[
+                    {"role": "user", "content": "previous question"},
+                    {"role": "assistant", "content": "previous answer"},
+                ],
+            )
+
+        assert result["completed"] is True
+        mock_save.assert_called_once_with(agent.model, agent.base_url, 262_144, "nvidia")
+
     def test_context_length_retry_rebuilds_request_after_compression(self, agent):
         """Retry must send the compressed transcript, not the stale oversized payload."""
         err_400 = Exception(

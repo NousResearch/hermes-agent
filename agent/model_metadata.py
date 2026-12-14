@@ -646,14 +646,14 @@ def _is_codex_route(provider: str, base_url: str, custom_providers: list | None)
 def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str) -> None:
     """Persist ``ctx`` unless the provider opts out of the disk cache."""
     if not _skip_persistent_context_cache(base_url, provider):
-        save_context_length(model, base_url, ctx)
+        save_context_length(model, base_url, ctx, provider=provider)
 
 
-def _maybe_cache_local_context_length(model: str, base_url: str, length: int) -> None:
+def _maybe_cache_local_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
     """Persist a probed local window only at/above MINIMUM_CONTEXT_LENGTH: sub-minimum windows are
     still returned so agent_init can reject them, but must not be blessed into the disk cache."""
     if length >= MINIMUM_CONTEXT_LENGTH:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, provider=provider)
 
 
 @model_metadata_http.offline_skip()
@@ -663,12 +663,12 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     if not (local_ctx and local_ctx > 0):
         return None
     if not _skip_persistent_context_cache(base_url, provider):
-        _maybe_cache_local_context_length(model, base_url, local_ctx)
+        _maybe_cache_local_context_length(model, base_url, local_ctx, provider=provider)
     return local_ctx
 
 
 @model_metadata_http.offline_skip(lambda model, base_url, cached, **_kw: cached)
-def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
+def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "", provider: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
     probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted."""
@@ -681,7 +681,7 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
         logger.info("Reconciling stale local cache entry %s@%s: %s -> %s (live probe)", model, base_url, f"{cached:,}", f"{live_ctx:,}")
     _invalidate_cached_context_length(model, base_url)
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
-        _maybe_cache_local_context_length(model, base_url, live_ctx)
+        _maybe_cache_local_context_length(model, base_url, live_ctx, provider=provider)
     return live_ctx
 
 
@@ -1107,12 +1107,14 @@ def _context_cache_key(model: str, base_url: str) -> str:
 def _context_cache_known_floor(
     model: str, base_url: str, provider: str = ""
 ) -> Optional[int]:
-    """Reject transient low Gemini limits, including explicitly identified proxy routes."""
+    """Reject transient low Gemini limits, including explicitly identified proxy routes.
+
+    Vertex serves Gemini behind ``*-aiplatform.googleapis.com`` (provider ``vertex``); the model-name
+    check keeps the same host's Claude routes out, since they have their own catalog windows."""
     if "gemini" not in (model or "").lower():
         return None
-    if (provider or "").strip().lower() == "gemini" or _infer_provider_from_url(
-        base_url or ""
-    ) == "gemini":
+    route = (provider or "").strip().lower() or _infer_provider_from_url(base_url or "")
+    if route in {"gemini", "vertex"}:
         return DEFAULT_CONTEXT_LENGTHS["gemini"]
     return None
 

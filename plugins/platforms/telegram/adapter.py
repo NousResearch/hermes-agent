@@ -3952,9 +3952,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return "", None
         state_key = f"{chat_id}:{message_id}"
         state = self._model_picker_state.get(state_key)
-        if state is not None and state.get(
-            "thread_id"
-        ) != self._model_picker_message_thread_id(message):
+        # ``chat_id:message_id`` is already unique; the topic only arbitrates when both sides know it,
+        # so a restored DM-Topic card whose edit response omitted the topic fields still resolves.
+        stored_thread = state.get("thread_id") if state is not None else None
+        tapped_thread = self._model_picker_message_thread_id(message)
+        if stored_thread is not None and tapped_thread is not None and stored_thread != tapped_thread:
             return state_key, None
         return state_key, state
 

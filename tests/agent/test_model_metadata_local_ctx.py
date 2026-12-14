@@ -989,7 +989,7 @@ class TestReconcileSelfHealsPoisonedCache:
 
         assert result == real_window
         mock_invalidate.assert_called_once_with(model, base)
-        mock_save.assert_called_once_with(model, base, real_window)
+        mock_save.assert_called_once_with(model, base, real_window, provider="")
 
     def test_poisoned_cache_heals_end_to_end_from_probe_payload(self):
         """Full path: live endpoint serves the issue's payload
@@ -1029,7 +1029,7 @@ class TestReconcileSelfHealsPoisonedCache:
         assert result == 1048576
         mock_invalidate.assert_called_once()
         mock_save.assert_called_once_with(
-            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576
+            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576, provider=""
         )
 
 

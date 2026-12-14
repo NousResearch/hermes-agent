@@ -101,9 +101,9 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
 }
 
-/** Whether a file request reads this machine's disk: only when the window's primary is local AND the
- *  owner route is too. A session owned by another registry connection keeps its files there, so its
- *  reads go through that connection even from a local-primary window. */
+/** Whether a file request (read or write) uses this machine's disk: only when the window's primary is
+ *  local AND the owner route is too. A session owned by another registry connection keeps its files
+ *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
   const connectionId = route.owner.connectionId
 
@@ -119,7 +119,8 @@ export function desktopFsRequestRouteKey(options?: {
   sessionScope?: DesktopFsSessionScope
 }): string {
   const connection = $connection.get()
-  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+  const sessionRoute = fsRoute(options?.sessionScope)
+  const mode = options?.operationScope?.mode ?? (readsThisMachine(sessionRoute) ? 'local' : 'remote')
 
   if (mode === 'local') {
     return 'local'
@@ -127,7 +128,7 @@ export function desktopFsRequestRouteKey(options?: {
 
   const routeOwner = options?.operationScope
     ? { connectionId: options.operationScope.connectionId, profile: options.operationScope.profile }
-    : fsRoute(options?.sessionScope).owner
+    : sessionRoute.owner
   const effectiveProfile = (routeOwner.profile ?? '').trim() || 'default'
   const effectiveConnectionId =
     routeOwner.connectionId?.trim() || getApiRequestConnection()?.trim() || connection?.connectionId?.trim() || ''
@@ -230,16 +231,15 @@ export async function writeDesktopFileText(
   scope?: DesktopFsSessionScope
 ): Promise<{ path: string }> {
   const desktop = bridge()
+  const route = fsRoute(scope)
 
-  if (!isDesktopFsRemoteMode()) {
+  if (readsThisMachine(route)) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
 
     return desktop.writeTextFile(path, content)
   }
-
-  const route = fsRoute(scope)
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',

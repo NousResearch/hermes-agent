@@ -12,6 +12,7 @@ import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsRequestRouteKey,
   desktopGitRoot,
   readDesktopDir,
   readDesktopFileDataUrl,
@@ -21,7 +22,8 @@ import {
   selectDesktopPaths,
   setDesktopFsRemotePicker,
   shouldOfferLocalReveal,
-  watchCurrentRemoteFsRenameSupport
+  watchCurrentRemoteFsRenameSupport,
+  writeDesktopFileText
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
 import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
@@ -31,6 +33,7 @@ const readFileText = vi.fn(async (): Promise<unknown> => ({ path: '/local/file.t
 const readFileDataUrl = vi.fn(async (): Promise<unknown> => 'data:text/plain;base64,bG9jYWw=')
 const gitRoot = vi.fn(async () => '/local')
 const selectPaths = vi.fn(async () => ['/local'])
+const writeTextFile = vi.fn(async (path: string) => ({ path }))
 
 const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
   if (path.startsWith('/api/fs/list?')) {
@@ -72,7 +75,8 @@ function stubBridge() {
       readDir,
       readFileDataUrl,
       readFileText,
-      selectPaths
+      selectPaths,
+      writeTextFile
     }
   })
 }
@@ -239,6 +243,22 @@ describe('desktop filesystem facade', () => {
         path: '/api/fs/read-data-url?path=%2Fsrv%2Fcache%2Fimg.png&session_id=remote-chat',
         profile: 'ops'
       })
+
+      // Editing that chat's file saves back to B, under B's save-lock key, never this disk.
+      api.mockResolvedValueOnce({ ok: true, path: '/srv/cache/notes.md' })
+      await expect(writeDesktopFileText('/srv/cache/notes.md', 'edited', { sessionId: 'remote-chat' })).resolves.toEqual({
+        path: '/srv/cache/notes.md'
+      })
+      expect(writeTextFile).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith({
+        body: { content: 'edited', path: '/srv/cache/notes.md', session_id: 'remote-chat' },
+        connectionId: 'box-b',
+        method: 'POST',
+        path: '/api/fs/write-text',
+        profile: 'ops'
+      })
+      expect(desktopFsRequestRouteKey({ sessionScope: { sessionId: 'remote-chat' } })).toBe('connection:box-b:ops')
+      expect(desktopFsRequestRouteKey({ sessionScope: { sessionId: 'local-chat' } })).toBe('local')
 
       // The owner is this machine: the local disk is still the source.
       api.mockClear()

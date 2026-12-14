@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from agent.session_worktrees import git_toplevel, main_checkout
 from hermes_cli import profiles
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
@@ -552,21 +553,43 @@ def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 
 
+def _main_clone_path(target: str) -> Optional[str]:
+    """``target`` translated into its repository's main clone when it sits in a linked worktree
+    (``<main>/<same relative path>``), else None. Read from the worktree's own git metadata (its
+    ``commondir``), never from a remote URL, so a separate clone of the same remote never maps here."""
+    top = git_toplevel(target)
+    if top is None:
+        return None
+    main = main_checkout(top)
+    if os.path.normcase(main) == os.path.normcase(top):
+        return None
+    rel = os.path.relpath(os.path.realpath(target), top)
+    return _normalize_path(main if rel == os.curdir else os.path.join(main, rel))
+
+
 def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: bool = False) -> Optional[Project]:
     """Return the project owning ``path``: a folder owns it when equal or an ancestor, and the longest
-    folder wins so nested projects resolve to the innermost one."""
+    folder wins so nested projects resolve to the innermost one. A linked git worktree outside every
+    folder resolves as the same path inside its main clone, so a project keeps its chats across
+    ``git worktree add``/``remove`` wherever the worktree lives."""
     if not str(path or "").strip():
         return None
-    target = _normalize_path(path)
     sql = "SELECT pf.project_id AS pid, pf.path AS folder FROM project_folders pf JOIN projects p ON p.id = pf.project_id"
     if not include_archived:
         sql += " WHERE p.archived = 0"
+    rows = conn.execute(sql).fetchall()
 
-    def owns(folder: str) -> bool:
-        stem = folder.rstrip("/\\")
-        return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
+    def owners_of(target: str, spell=lambda folder: folder) -> list[sqlite3.Row]:
+        def owns(folder: str) -> bool:
+            stem = folder.rstrip("/\\")
+            return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
+        return [row for row in rows if owns(spell(row["folder"]))]
 
-    owners = [row for row in conn.execute(sql).fetchall() if owns(row["folder"])]
+    owners = owners_of(_normalize_path(path))
+    if not owners and rows:
+        # git reports the main clone by its real path, so compare it with each folder's real path.
+        main_path = _main_clone_path(_normalize_path(path))
+        owners = owners_of(main_path, os.path.realpath) if main_path else []
     return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
 
 

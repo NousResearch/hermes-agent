@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -50,6 +52,51 @@ def _read_message_body(positional: Optional[str], file_path: Optional[str]) -> O
 
     # Reading from a TTY would block the user in a half-broken "type your message" state.
     return (sys.stdin.read() or None) if not sys.stdin.isatty() else None
+
+
+# A ``MEDIA:`` tag whose path is relative -- ``./chart.png``, ``../out/report.pdf``, ``chart.png``.
+# The delivery grammar the gateway shares is absolute-only (``/``, ``~/``, ``C:/``) on purpose, so
+# prose such as ``the media: screenshot.png`` is never turned into an upload; here the message comes
+# from the user's own shell, the cwd is known, and ``--file`` already reads a relative path the same
+# way. The path may be quoted, as the delivery grammar allows.
+_MEDIA_RELATIVE_TAG_RE = re.compile(
+    r'''(?<![A-Za-z0-9])(?P<head>MEDIA:\s*)'''
+    r'''(?:(?P<double>"[^"\n]+")|(?P<single>'[^'\n]+')|(?P<backtick>`[^`\n]+`)|(?P<bare>[^\s`"'<>|]+))'''
+    r'''(?=[\s`"'<>|,;:)\]}，。；：）】]|$)''',
+    re.IGNORECASE)
+
+# Already in the delivery grammar's vocabulary: an absolute path, or a URL (never a local file).
+_MEDIA_ABSOLUTE_PATH_RE = re.compile(r'''(?:~/|/|[A-Za-z]:[/\\]|[A-Za-z][A-Za-z0-9+.-]*:)''')
+
+
+def _resolve_relative_media_paths(text: str, cwd: Optional[str] = None) -> str:
+    """Resolve cwd-relative ``MEDIA:`` paths to absolute ones before the message is sent.
+
+    ``MEDIA:./chart.png`` is the form ``--help`` shows, but the delivery grammar only accepts
+    absolute and ``~/`` paths, so an unresolved relative tag reaches the chat as literal text. A tag
+    is rewritten only when it names something deliverable -- a known media extension or a file that
+    exists under *cwd* -- so prose, URLs and unknown tokens stay exactly as written. A path that
+    does not exist is still resolved: the delivery layer then reports the dropped attachment instead
+    of quietly shipping the tag as text.
+    """
+    from gateway.platforms.base import MEDIA_DELIVERY_EXTS
+
+    base = cwd or os.getcwd()
+
+    def _resolve(match: re.Match[str]) -> str:
+        token = next((match.group(name) for name in ("double", "single", "backtick", "bare")
+                      if match.group(name)), "")
+        token = token.strip("`\"'")
+        if not token or _MEDIA_ABSOLUTE_PATH_RE.match(token):
+            return match.group(0)
+        resolved = os.path.abspath(os.path.join(base, token))
+        if os.path.splitext(token)[1].lower() not in MEDIA_DELIVERY_EXTS and not os.path.isfile(resolved):
+            return match.group(0)
+        # The bare form cannot carry whitespace, so a path that has it keeps the quoted form.
+        path = f'"{resolved}"' if " " in resolved else resolved
+        return f'{match.group("head")}{path}'
+
+    return _MEDIA_RELATIVE_TAG_RE.sub(_resolve, text)
 
 
 def _invalid_whatsapp_mentions(mentions: list[str]) -> list[str]:
@@ -234,6 +281,9 @@ def cmd_send(args: argparse.Namespace) -> None:
     if subject:
         message = f"{subject}\n\n{message.lstrip()}"
 
+    # `--help` documents MEDIA:./chart.png, but delivery only accepts absolute and ~/ paths.
+    message = _resolve_relative_media_paths(message or "")
+
     # Lazy import keeps `hermes send --help` fast (no tool registry / gateway config stack).
     from gateway.outbound.send import send_message_tool
     from hermes_cli.left_core_migration import recover_for_platform
@@ -294,7 +344,7 @@ def register_send_subparser(subparsers) -> argparse.ArgumentParser:
             "  hermes send --to discord:#ops --file ./report.md\n"
             "  hermes send --to slack:#eng --subject \"[CI]\" --file build.log\n"
             "  hermes send --to whatsapp:GROUP@g.us --mention 15551234567 \"@15551234567 hello\"\n"
-            "  hermes send --to telegram \"MEDIA:./chart.png\"   # send a media attachment\n"
+            "  hermes send --to telegram \"MEDIA:./chart.png\"   # attach a file relative to the cwd\n"
             "  hermes send --list                  # all platforms\n"
             "  hermes send --list telegram         # filter by platform\n"
             "\n"

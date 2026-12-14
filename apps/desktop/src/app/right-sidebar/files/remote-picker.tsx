@@ -62,14 +62,22 @@ export function RemoteFolderPicker() {
   const [newFolderName, setNewFolderName] = useState<string | null>(null)
   const [newFolderError, setNewFolderError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  // Bumped whenever a pick ends: a New folder reply from an earlier pick is dropped.
+  // Bumped whenever a pick ends or is replaced: a New folder reply from an earlier pick is dropped.
   const pickGeneration = useRef(0)
+  // The open pick's resolver, so a newer pick can settle (empty) the one it replaces.
+  const pendingResolve = useRef<((paths: string[]) => void) | null>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- holds the open pick's resolver; no reactive state is copied.
   useEffect(() => {
     setDesktopFsRemotePicker({
       selectPaths: (options, scope) =>
         new Promise(resolve => {
           const defaultPath = clean(options?.defaultPath || '/')
+          // A newer pick replaces the open one: its caller gets an empty answer (never hangs
+          // busy) and its in-flight New folder can no longer move or relabel this pick.
+          pickGeneration.current += 1
+          pendingResolve.current?.([])
+          pendingResolve.current = resolve
           setCurrentPath(defaultPath)
           setNewFolderName(null)
           setNewFolderError(null)
@@ -149,6 +157,11 @@ export function RemoteFolderPicker() {
 
   const close = (paths: string[] = []) => {
     pickGeneration.current += 1
+
+    if (pending && pendingResolve.current === pending.resolve) {
+      pendingResolve.current = null
+    }
+
     pending?.resolve(paths)
     setPending(null)
     setEntries([])
@@ -178,13 +191,17 @@ export function RemoteFolderPicker() {
     try {
       const created = await (pending?.scope ? createRemoteDir(target, pending.scope) : createRemoteDir(target))
 
-      if (current()) {navigate(clean(created))}
+      if (current()) {
+        navigate(clean(created))
+      }
     } catch (err) {
       if (current()) {
         setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
       }
     } finally {
-      if (current()) {setCreating(false)}
+      if (current()) {
+        setCreating(false)
+      }
     }
   }
 

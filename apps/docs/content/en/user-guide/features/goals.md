@@ -66,6 +66,12 @@ hermes goals show g-12fa505c                                          # intent, 
 
 The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own. From inside a chat, `!hermes goals list` runs it as a shell command without a model turn. `hermes profile export` carries the list, snapshotted consistently even while another terminal is writing to it.
 
+### Related chats in Desktop
+
+When the chat on screen is linked to a tracked goal that links other chats too, Desktop shows **Related chats · _goal title_ (N)** above the composer. Click a chat to open it (⌘/Ctrl-click opens it in a tab); the other chat shows the same section, so you can go back. The section is read-only: link and unlink with `hermes goals link` / `unlink`, and it refreshes when the window regains focus.
+
+Each link points at one chat by its exact id in the goal's own agent. If that chat was deleted, its row reads **Unavailable** and cannot be opened; Desktop never opens a different chat in its place, even one with the same title. `hermes goals show` marks it `unavailable (chat removed)` the same way.
+
 ## Quick start
 
 ```

@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enRelatedChats } from './en_related_chats'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -56,6 +57,7 @@ export const en: Translations = {
   gatewayAutostart: enGatewayAutostart,
   appTour: enAppTour,
   inbox: enInbox,
+  relatedChats: enRelatedChats,
   firstRun: enFirstRun,
   // English editorial copy stays in the shipped JSONL; other locales override it.
   intro: { stock: {}, custom: () => [] },

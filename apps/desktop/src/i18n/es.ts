@@ -28,6 +28,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esRelatedChats } from './es_related_chats'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -75,6 +76,7 @@ export const esOverrides = {
   },
   sharedMetrics: esSharedMetrics,
   inbox: esInbox,
+  relatedChats: esRelatedChats,
   firstRun: esFirstRun,
   intro: introEs,
   connectors: esConnectorCard,

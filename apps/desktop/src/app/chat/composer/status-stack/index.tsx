@@ -41,6 +41,8 @@ import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
+import { goalsWithOtherChats } from './related-chats'
+import { RelatedChatsLoadFailed, RelatedChatsSection, useRelatedGoals } from './related-chats-section'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
 import { StatusItemRow } from './status-row'
@@ -144,6 +146,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+  const related = useRelatedGoals(storedSessionId)
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -264,6 +267,19 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       key: 'session-control',
       node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionBusy={busy} sessionId={sessionId} />
     })
+  }
+
+  if (storedSessionId) {
+    for (const goal of goalsWithOtherChats(related.goals)) {
+      sections.push({
+        key: `related-chats:${goal.id}`,
+        node: <RelatedChatsSection goal={goal} storedSessionId={storedSessionId} />
+      })
+    }
+
+    if (related.error) {
+      sections.push({ key: 'related-chats-error', node: <RelatedChatsLoadFailed /> })
+    }
   }
 
   for (const group of groups) {

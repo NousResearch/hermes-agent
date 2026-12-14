@@ -27,6 +27,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
+import { deRelatedChats } from './de_related_chats'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -75,6 +76,7 @@ export const deOverrides = {
   },
   sharedMetrics: deSharedMetrics,
   inbox: deInbox,
+  relatedChats: deRelatedChats,
   firstRun: deFirstRun,
   intro: introDe,
   connectors: deConnectorCard,

@@ -1979,7 +1979,7 @@ class MatrixAdapter(ThreadLeaveMixin, BasePlatformAdapter):
         members = getattr(identity, "joined_member_count", None)
         source.shared_session = bool(is_dm and (members is None or members > 2))
         if thread_id:
-            await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
+            await self._threads.mark_async(thread_id, rejoin=is_mentioned)  # real + synthetic roots; a mention undoes /leave
         self._background_read_receipt(room_id, event_id)
         return body, is_dm, chat_type, thread_id, display_name, source
 

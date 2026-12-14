@@ -392,30 +392,40 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
 
 
 class ThreadLeaveMixin:
-    """``/leave`` for adapters whose un-mentioned thread follow-up is ``self._threads``: forgetting
-    the thread means only an explicit @mention reaches the agent there, and that mention re-marks it."""
+    """``/leave`` for adapters that follow threads through a :class:`ThreadParticipationTracker`
+    (attribute ``_thread_tracker_attr``): the thread is recorded as left, so only a message that
+    @mentions the bot reaches the agent there, and that mention (``mark_async(rejoin=True)``) rejoins."""
+
+    _thread_tracker_attr = "_threads"
+
+    def _leave_key(self, source: Any) -> str:
+        return str(source.thread_id)
 
     async def leave_thread(self, source: Any) -> bool:
-        thread_id = getattr(source, "thread_id", None)
-        if not thread_id or getattr(source, "chat_type", "") == "dm":
+        if not getattr(source, "thread_id", None) or getattr(source, "chat_type", "") == "dm":
             return False
-        await self._threads.discard_async(thread_id)  # ty: ignore[unresolved-attribute]
+        await getattr(self, self._thread_tracker_attr).leave_async(self._leave_key(source))
         return True
 
 
 class ThreadParticipationTracker:
     """Persistent set of threads the bot has participated in (``<platform>_threads.json``);
-    ``thread_id in tracker`` checks membership, ``tracker.mark(thread_id)`` persists."""
+    ``thread_id in tracker`` checks membership, ``tracker.mark(thread_id)`` persists. Threads a user
+    sent ``/leave`` in are kept apart (``<platform>_left_threads.json``) until a mention rejoins them."""
 
     _MAX_TRACKED = 500
 
     def __init__(self, platform_name: str, max_tracked: int = 500):
+        from hermes_constants import get_hermes_home
         self._platform = platform_name
         self._max_tracked = max_tracked
+        # Bound once: adapters are built inside their owning profile's scope, and a later write from a
+        # turn routed to another profile must still land in the owner's home.
+        self._home = get_hermes_home()
         # ``mark_async`` runs the persist on a worker thread, which removes the
         # accidental serialization the event loop used to provide.  Two locks,
         # never nested the other way round:
-        #   ``_lock``    guards ONLY the in-memory set (``_remember``,
+        #   ``_lock``    guards ONLY the in-memory sets (``_remember``,
         #                ``__contains__``, ``clear`` and the snapshot in
         #                ``_save``); held for microseconds, safe on the loop.
         #   ``_io_lock`` worker-only; serializes snapshot+write in ``_save`` so
@@ -425,37 +435,46 @@ class ThreadParticipationTracker:
         # for the whole rename.
         self._lock = threading.Lock()
         self._io_lock = threading.Lock()
-        self._threads: dict[str, None] = dict.fromkeys(str(t) for t in self._load())
+        self._threads: dict[str, None] = dict.fromkeys(self._load(self._state_path()))
+        # Never evicted: dropping a /leave silently re-follows that thread.
+        self._left: dict[str, None] = dict.fromkeys(self._load(self._left_path()))
 
     def _state_path(self) -> Path:
-        from hermes_constants import get_hermes_home
-        return get_hermes_home() / f"{self._platform}_threads.json"
+        return self._home / f"{self._platform}_threads.json"
 
-    def _load(self) -> list[str]:
+    def _left_path(self) -> Path:
+        return self._home / f"{self._platform}_left_threads.json"
+
+    @staticmethod
+    def _load(path: Path) -> list[str]:
         try:
-            data = json.loads(self._state_path().read_text(encoding="utf-8-sig"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             return []
         return [str(thread_id) for thread_id in data] if isinstance(data, list) else []
 
-    def _save(self) -> None:
+    def _save(self, left: bool = False) -> None:
         with self._io_lock:
             with self._lock:
                 thread_list = list(self._threads)
                 if len(thread_list) > self._max_tracked:
                     thread_list = thread_list[-self._max_tracked:]
                     self._threads = dict.fromkeys(thread_list)
+                left_list = list(self._left)
             atomic_json_write(self._state_path(), thread_list, indent=None)
+            if left:
+                atomic_json_write(self._left_path(), left_list, indent=None)
 
     def _remember(self, thread_id: str) -> bool:
         """Record *thread_id* in memory; ``True`` when a persist is still owed.
 
         The in-memory half stays synchronous even for :meth:`mark_async` so that
         a ``thread_id in tracker`` check immediately after marking is correct --
-        the mention-gating logic in the adapters depends on that.
+        the mention-gating logic in the adapters depends on that.  A left thread
+        is never re-marked here; only :meth:`mark_async` with ``rejoin`` brings it back.
         """
         with self._lock:
-            if thread_id in self._threads:
+            if thread_id in self._threads or thread_id in self._left:
                 return False
             self._threads[thread_id] = None
             return True
@@ -469,8 +488,8 @@ class ThreadParticipationTracker:
         if self._remember(thread_id):
             self._save()
 
-    async def mark_async(self, thread_id: str) -> None:
-        """Off-loop form of :meth:`mark`.
+    async def mark_async(self, thread_id: str, *, rejoin: bool = False) -> None:
+        """Off-loop form of :meth:`mark`; ``rejoin`` (the message @mentioned the bot) undoes a /leave.
 
         ``_save`` ends in ``atomic_json_write`` -> ``os.replace``, whose
         duration is unbounded under filesystem pressure.  Every caller of this
@@ -479,18 +498,32 @@ class ThreadParticipationTracker:
         stalls every other adapter's polling and every in-flight turn for as
         long as it runs.
         """
-        if self._remember(thread_id):
-            await _to_thread(self._save)
+        rejoined = rejoin and self._forget_left(thread_id)
+        if self._remember(thread_id) or rejoined:
+            await _to_thread(self._save, rejoined)
 
-    async def discard_async(self, thread_id: str) -> bool:
-        """Forget *thread_id* and persist off-loop; ``True`` when it was tracked (``/leave``)."""
-        thread_id = str(thread_id)
+    def _forget_left(self, *thread_ids: str) -> bool:
         with self._lock:
-            if thread_id not in self._threads:
-                return False
-            del self._threads[thread_id]
-        await _to_thread(self._save)
-        return True
+            found = [t for t in thread_ids if t in self._left]
+            for thread_id in found:
+                del self._left[thread_id]
+        return bool(found)
+
+    async def leave_async(self, thread_id: str) -> None:
+        """``/leave``: stop following *thread_id* until a mention rejoins it; persisted off-loop."""
+        with self._lock:
+            self._threads.pop(thread_id, None)
+            self._left[thread_id] = None
+        await _to_thread(self._save, True)
+
+    async def rejoin_async(self, *thread_ids: str) -> None:
+        """Clear a /leave without marking participation (adapters that follow by other means)."""
+        if self._forget_left(*thread_ids):
+            await _to_thread(self._save, True)
+
+    def is_left(self, thread_id: str) -> bool:
+        with self._lock:
+            return thread_id in self._left
 
     def __contains__(self, thread_id: str) -> bool:
         with self._lock:

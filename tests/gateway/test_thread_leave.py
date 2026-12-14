@@ -54,16 +54,26 @@ def test_slack_left_thread_needs_a_mention_and_the_mention_rejoins_it_across_res
     assert [e.text for e in handled2][-1] == "follow-up"
 
 
-def test_tracker_adapters_forget_the_thread_and_leave_is_refused_outside_threads():
+def test_tracker_leave_survives_plain_marks_restarts_and_routed_homes(tmp_path, monkeypatch):
+    """Discord/Matrix: only a mentioning message rejoins. A command or the bot's own reply re-marks
+    the thread too, and a /leave run from a turn routed to another profile stays in the owner's home."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "owner"))
+
     class Adapter(ThreadLeaveMixin):
-        _threads = ThreadParticipationTracker("leave_probe")
+        _threads = ThreadParticipationTracker("probe")
 
     adapter = Adapter()
     asyncio.run(adapter._threads.mark_async("T9"))
-    thread = SimpleNamespace(thread_id="T9", chat_type="thread")
-    assert asyncio.run(adapter.leave_thread(thread)) is True
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "routed"))
+    assert asyncio.run(adapter.leave_thread(SimpleNamespace(thread_id="T9", chat_type="thread"))) is True
+    asyncio.run(adapter._threads.mark_async("T9"))  # an un-mentioned /status, or the bot's reply
     assert "T9" not in adapter._threads
-    assert "T9" not in ThreadParticipationTracker("leave_probe")  # persisted
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "owner"))
+    restarted = ThreadParticipationTracker("probe")
+    assert "T9" not in restarted and restarted.is_left("T9")
+    asyncio.run(restarted.mark_async("T9", rejoin=True))
+    assert "T9" in restarted and "T9" in ThreadParticipationTracker("probe")
     for source in (SimpleNamespace(thread_id=None, chat_type="group"),
                    SimpleNamespace(thread_id="T9", chat_type="dm")):
         assert asyncio.run(adapter.leave_thread(source)) is False

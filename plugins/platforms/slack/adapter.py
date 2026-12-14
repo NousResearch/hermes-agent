@@ -49,7 +49,8 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, ThreadLeaveMixin, ThreadParticipationTracker, clarify_text_with_choices,
+    inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -70,7 +71,6 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
-    from .adapter_thread_leave import SlackThreadLeaveMixin
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
@@ -93,7 +93,6 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
-    from adapter_thread_leave import SlackThreadLeaveMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
@@ -413,6 +412,10 @@ def _slack_mention_detection_text(event: dict) -> str:
     blocks = event.get("blocks")
     extra = [m for m in _collect_slack_block_mentions(blocks) if m not in flat] if blocks else []
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
+
+
+def _slack_leave_key(team_id: Optional[str], thread_ts: Any) -> str:
+    return f"{team_id}:{thread_ts}" if team_id else str(thread_ts)
 
 
 def _slack_permalink_path(channel_id: str | None, message_ts: str | None) -> str:
@@ -982,7 +985,7 @@ def _is_transient_transport_error(e: BaseException) -> bool:
         and not is_permanent_tls_error)
 
 
-class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackThreadLeaveMixin, BasePlatformAdapter):
+class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, ThreadLeaveMixin, BasePlatformAdapter):
     """Slack bot adapter (Socket Mode).
     Needs SLACK_BOT_TOKEN (xoxb-, API calls) and SLACK_APP_TOKEN (xapp-, Socket Mode). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
@@ -1067,6 +1070,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackThreadLe
         # Bot-sent message ts / @mentioned threads: replies there get answered without a mention.
         self._bot_message_ts: set[str] = set()
         self._mentioned_threads: set[str] = set()
+        self._left_threads = ThreadParticipationTracker("slack")  # /leave state only (see _thread_left)
         # (team_id, channel_id, thread_ts) → Assistant thread metadata; lifecycle
         # events may precede message events and carry session-scoping identity.
         self._assistant_threads: dict[tuple[str, str, str], dict[str, str]] = {}
@@ -4085,6 +4089,18 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackThreadLe
             fallback_event["thread_ts"] = thread_ts
         await self._handle_slack_message(fallback_event)
 
+    _thread_tracker_attr = "_left_threads"
+
+    def _leave_key(self, source: Any) -> str:
+        return _slack_leave_key(getattr(source, "scope_id", None), source.thread_id)
+
+    def _thread_left(self, team_id: Optional[str], thread_ts: Any) -> bool:
+        """``/leave`` was used in this thread and nobody has @-mentioned the bot there since: no
+        un-mentioned wake shortcut applies (persisted, so the parent-mention re-learn after a restart
+        stays out too)."""
+        left = getattr(self, "_left_threads", None)  # absent on bare test harness adapters
+        return left is not None and any(left.is_left(k) for k in (_slack_leave_key(team_id, thread_ts), str(thread_ts)))
+
     def _register_mentioned_thread(self, thread_ts: str, team_id: str = "") -> None:
         """Record a thread as bot-mentioned so future replies auto-trigger.
         Markers are workspace-scoped when team_id is known so identical thread ts values in two
@@ -4252,7 +4268,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackThreadLe
                 event_thread_ts=event_thread_ts, channel_id=channel_id, user_id=user_id,
                 team_id=team_id, is_thread_reply=is_thread_reply,
                 chat_type="dm" if is_dm else "group")
-        await self._rejoin_left_thread(team_id, event_thread_ts)
+        if event_thread_ts and self._thread_left(team_id, event_thread_ts):  # an @mention rejoins it
+            await self._left_threads.rejoin_async(_slack_leave_key(team_id, event_thread_ts), str(event_thread_ts))
         return True
 
     def _normalize_changed_message(self, event: dict) -> Optional[dict]:

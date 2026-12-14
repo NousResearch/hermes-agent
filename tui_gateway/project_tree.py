@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import cache
 from typing import Any, Callable, Optional
 
 # cwd -> ``{"repo_root", "worktree_root"}`` (COMMON main root / this cwd's checkout root);
@@ -288,13 +289,14 @@ def _build_repos(
     lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
     unplaced: list[dict] = []
     place = _placement_memo(resolve)
+    lane_key = cache(_lane_key)
     for session in sessions:
         placement = place(session)
         if not placement:
             if include_unplaced:
                 unplaced.append(session)
             continue
-        lane_identity = _lane_key(placement["lane_key"])
+        lane_identity = lane_key(placement["lane_key"])
         if lane_identity not in lanes:
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
@@ -419,6 +421,7 @@ def _auto_buckets(
     by_auto_root: dict[str, dict] = {}
     homeless: list[dict] = []
     place = _placement_memo(resolve)
+    root_key = cache(_path_key)
     for session in unowned:
         root = _session_repo_root(session, resolve)
         if root:
@@ -432,7 +435,7 @@ def _auto_buckets(
             placement = place(session)
             if placement and exists(placement["repo_key"]):
                 root = placement["repo_key"]
-        key = _path_key(root) if root else ""
+        key = root_key(root) if root else ""
         if key:
             by_auto_root.setdefault(key, {"root": root, "sessions": []})["sessions"].append(session)
         else:
@@ -474,6 +477,10 @@ def build_tree(
     other explicit projects are not built, and an explicit target skips the auto tiers.
     ``scoped_session_ids`` is then partial.
     """
+    # One lookup per distinct path across ownership, auto grouping and lane placement.
+    # Keep the snapshot local: a later build must see git changes.
+    if resolve is not None:
+        resolve = cache(resolve)
     active_projects = [p for p in projects if not p.get("archived")]
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
     _junk = is_junk_root or (lambda _root: False)
@@ -492,7 +499,7 @@ def build_tree(
             by_project.setdefault(explicit_id, []).append(session)
             continue
         # NULL, absent, or pointing at an archived/deleted project: fall back to folder inference.
-        owner = _project_for_session(session, folder_index, resolve)
+        owner = _project_for_session(session, folder_index, resolve) if active_projects else None
         (by_project.setdefault(owner["id"], []) if owner else unowned).append(session)
 
     scoped_ids: list[str] = []

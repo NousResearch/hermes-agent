@@ -24,7 +24,7 @@ import http from 'node:http'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 import { artifactUrl, validateBundleInputs, validateSide } from './bundle-manifest.cjs'
-import { downloadArtifact } from './bundle-inputs.mjs'
+import { describeError, downloadArtifact } from './bundle-inputs.mjs'
 
 /**
  * Admit the pinned transition manifest without downloading either package. App Installer then
@@ -319,6 +319,7 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(err => {
     console.error(err && err.stack || String(err))
+    if (err?.cause !== undefined) console.error(`cause chain: ${describeError(err)}`)
     process.exit(1)
   })
 }

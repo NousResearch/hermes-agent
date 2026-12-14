@@ -30,10 +30,16 @@
     right: max(0px, calc(var(--window-controls-right, 0px) - var(--portal-workspace-inset-end)));
   }
 
-  /* Later in document order than the strip, so these win wherever they cross it. */
+  /* Later in document order than the strip, so these win wherever they cross it. An embedded
+     document (a plugin page's SandboxedFrame, a preview) cannot carve its own controls out of
+     the host's drag region, so the frame as a whole takes its clicks. */
   :root[data-shell='portal']
     :is([data-overlay-surface][data-page-surface], [data-tree-group][data-zone-page])
     :is(
+      iframe,
+      webview,
+      embed,
+      object,
       a[href],
       button,
       input,

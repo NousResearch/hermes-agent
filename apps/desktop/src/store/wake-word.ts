@@ -602,6 +602,10 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
   }
 }
 
+/** First arm may lazy-install the engine (a large wheel), so this is generous, not a latency SLA. */
+const WAKE_TOGGLE_TIMEOUT_MS = 120_000
+const WAKE_TOGGLE_TIMEOUT_TEXT = "the wake word didn't respond — try again"
+
 /** The composer button's click handler: stop when listening, start otherwise. */
 export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
   const state = $wakeWord.get()
@@ -622,7 +626,7 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
     pending: true
   })
 
-  try {
+  const toggle = async () => {
     const request = await wakeHome(socket)
 
     if (state.listening) {
@@ -639,6 +643,20 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
         })
       )
     }
+  }
+
+  try {
+    // A backend that never answers (a dial that hangs, a sleeping machine) must not leave the
+    // switch pending forever: give up, say so, and let the user click again. A reply that lands
+    // later still applies, so the switch ends on the backend's truth.
+    await Promise.race([
+      toggle(),
+      sleep(WAKE_TOGGLE_TIMEOUT_MS).then(() => {
+        if ($wakeWord.get().pending) {
+          throw new Error(WAKE_TOGGLE_TIMEOUT_TEXT)
+        }
+      })
+    ])
   } catch (error) {
     if (!state.listening) {
       leaveWakeHome()

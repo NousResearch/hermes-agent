@@ -20,7 +20,7 @@ from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import ClientPresence
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
-from tui_gateway.transport import serialize_frame
+from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -212,10 +212,11 @@ class WSTransport:
         except RuntimeError:
             return False
 
-    def write(self, obj: dict) -> bool:
+    @accepts_encoded
+    def write(self, obj: dict, *, encoded: str | None = None) -> bool:
         if self._closed:
             return False
-        line = serialize_frame(obj, self._peer, _log)
+        line = encoded or serialize_frame(obj, self._peer, _log)
         on_loop = self._on_loop()
         # Streamed token: buffer it and arm the flush timer; the worker returns immediately.
         # call_soon_threadsafe is safe from a worker or the loop.
@@ -293,14 +294,18 @@ class WSTransport:
         """``write_async`` for an ordered batch: buffered tokens, then *frames*, in one send batch."""
         return await self.write_many_if_current_async(frames, None)
 
-    async def write_many_if_current_async(self, frames: list[dict], is_current: Callable[[], bool] | None) -> bool:
+    async def write_many_if_current_async(self, frames: list[dict] | FanoutBatch,
+                                          is_current: Callable[[], bool] | None) -> bool:
         """Recheck the batch's owner at each send without gating other producers' buffered tokens."""
         if self._closed:
             return False
         with self._token_lock:
             batch, self._pending_tokens = self._pending_tokens, []
             unguarded_prefix = len(batch)
-            batch.extend(serialize_frame(frame, self._peer, _log) for frame in frames)
+            if isinstance(frames, FanoutBatch):
+                batch.extend(frames.lines)
+            else:
+                batch.extend(serialize_frame(frame, self._peer, _log) for frame in frames)
         await self._safe_send_many(batch, is_current=is_current, unguarded_prefix=unguarded_prefix)
         return not self._closed
 

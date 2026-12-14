@@ -225,3 +225,23 @@ def test_a_child_conversation_never_consumes_the_parents_turn_line(caplog):
         TURN_TRACE.reset(token)
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
     assert len(lines) == 1 and lines[0].startswith("Turn timing: session=parent ")
+
+
+def test_a_refusal_only_codex_call_still_times_its_first_output(caplog):
+    """A Responses stream that only declines (refusal deltas, no output_text) still reports when the
+    refusal started: it is the answer the user gets."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.providers.openai_responses import FakeResponsesServer, Refusal, Turn
+    with FakeResponsesServer([Turn([Refusal("I can't help with that.")])]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                        api_mode="codex_responses", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                        enabled_toolsets=["todo"])
+        agent.stream_delta_callback = lambda _text: None
+        try:
+            with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+                agent.run_conversation("do the bad thing")
+        finally:
+            agent.close()
+    first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert re.search(r" ttft=\d+\.\d+s first=refusal$", first), first

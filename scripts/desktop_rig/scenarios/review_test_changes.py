@@ -62,6 +62,11 @@ def run(leg):
     leg.switch_machine(None)
     leg.dismiss_first_run()
     repo = make_repo()
+    # A re-shoot reuses the window, so clear a tests-only filter an earlier attempt left on (absent on main).
+    leg.eval(
+        """(async () => { try { (await import('/src/store/review-tests.ts')).$reviewTestsOnly.set(false) }
+          catch { /* main has no filter */ } })()"""
+    )
     leg.eval(
         f"""(async () => {{ const r = await import('/src/store/review.ts');
           r.$reviewScope.set('uncommitted'); r.revealReview({json.dumps(str(repo))}) }})()"""

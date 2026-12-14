@@ -39,7 +39,7 @@ export function ReviewTestsToggle({ className }: { className?: string }) {
       <Button
         aria-label={label}
         aria-pressed={testsOnly}
-        className={cn(className, testsOnly && 'text-foreground')}
+        className={cn(className, testsOnly && 'bg-(--ui-row-active-background) text-foreground')}
         disabled={changes.length === 0 && !testsOnly}
         onClick={toggleReviewTestsOnly}
         size="icon-xs"

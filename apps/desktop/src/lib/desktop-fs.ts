@@ -174,6 +174,26 @@ function remoteFsApi<T>(path: string, body?: Record<string, unknown>, owner = fs
   return hermesApi<T>(body ? { ...owner, body, method: 'POST', path } : { ...owner, path })
 }
 
+/** A file route that only the gateway serves (no Electron twin), sent to the gateway owning the
+ *  file's session: the local gateway for a local window. GET carries `path` and `session_id` as
+ *  query params; POST adds `session_id` to the body. */
+export function desktopFsGatewayApi<T>(
+  endpoint: string,
+  filePath: string,
+  scope?: DesktopFsSessionScope,
+  body?: Record<string, unknown>
+): Promise<T> {
+  const route = fsRoute(scope)
+
+  if (body) {
+    const session = route.sessionId ? { session_id: route.sessionId } : {}
+
+    return remoteFsApi<T>(`/api/fs/${endpoint}`, { ...body, path: filePath, ...session }, route.owner)
+  }
+
+  return remoteFsApi<T>(fsPath(endpoint, filePath, route.sessionId), undefined, route.owner)
+}
+
 /** True when a bridge read returned the main process's structured "file is not
  *  on disk" answer (the main process returns this instead of rejecting, so a
  *  restored preview tab or transcript reference to a deleted/moved file does

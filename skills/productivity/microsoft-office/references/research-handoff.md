@@ -15,6 +15,10 @@ footnote definitions `[^n]: URL — title` work too).
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
 
+- In the Desktop app the user can do the same from the **Export** menu on a
+  rendered `.md` preview; it runs this script on the computer running Hermes
+  and writes `<name>-export/` next to the report. `--preflight` prints what
+  this computer can write without writing anything.
 - All formats come from one snapshot; its sha256 is in `out/report.export.json`.
   Re-export after any edit so the formats never drift apart.
 - Word: `[n]` becomes a superscript link to its Sources entry (repeated

@@ -79,12 +79,14 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Mit ${provider} anmelden`,
   openedBrowser: provider => `Wir haben ${provider} in Ihrem Browser geöffnet.`,
   authorizeThere: 'Autorisieren Sie Hermes dort.',
-  copyAuthCode: 'Kopieren Sie den Autorisierungscode und fügen Sie ihn unten ein.',
-  pasteAuthCode: 'Autorisierungscode einfügen',
+  copyAuthCode: 'Falls der Browser nicht automatisch hierher zurückkehrt, kopieren Sie den Autorisierungscode oder die vollständige Callback-URL aus der Adressleiste des Browsers und fügen Sie sie unten ein.',
+  pasteAuthCode: 'Autorisierungscode oder Callback-URL einfügen',
   reopenAuthPage: 'Autorisierungsseite erneut öffnen',
   waitingAuthorize: 'Warten auf Ihre Autorisierung…',
   externalPending: provider =>
     `${provider} meldet sich über seine eigene CLI an. Führen Sie diesen Befehl in einem Terminal aus, kehren Sie dann zurück und wählen Sie „Ich habe mich angemeldet“:`,
+  qwenOAuthDiscontinued:
+    'Die Qwen-OAuth-Anmeldung wurde eingestellt. Führen Sie diesen Befehl in einem Terminal aus, wählen Sie einen Qwen-Anbieter mit API-Schlüssel, kehren Sie dann zurück und wählen Sie „Ich habe mich angemeldet“:',
   signedIn: 'Ich habe mich angemeldet',
   deviceCodeOpened: provider => `Wir haben ${provider} in Ihrem Browser geöffnet. Geben Sie dort diesen Code ein:`,
   reopenVerification: 'Verifikationsseite erneut öffnen',
@@ -96,5 +98,34 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} rein / ${output} raus pro Mtok`,
   change: 'Ändern',
   startChatting: 'Loslegen',
-  docs: provider => `${provider}-Doku`
+  docs: provider => `${provider}-Doku`,
+  cliSignIn: {
+    intro: 'Ihr Browser öffnet die Anmeldeseite. Bestätigen Sie dort, den Rest erledigt Hermes.',
+    runYourself: 'Lieber im Terminal? Befehl selbst ausführen',
+    starting: 'Anmeldeseite wird geöffnet…',
+    opened:
+      'Die Anmeldeseite ist in Ihrem Browser geöffnet. Bestätigen Sie dort, dann geht es von selbst weiter. Zeigt die Seite stattdessen einen Code, fügen Sie ihn unten ein.',
+    startButton: 'Anmeldeseite öffnen',
+    rowSubtitle: 'Anmeldung im Browser',
+    codeLabel: 'Code von der Anmeldeseite',
+    codePlaceholder: 'Code einfügen',
+    reopen: 'Anmeldeseite erneut öffnen',
+    waiting: 'Warte auf den Abschluss im Browser…',
+    accountAddedTitle: 'Konto hinzugefügt',
+    signedInAgainTitle: 'Angemeldet',
+    accountAdded: provider =>
+      `Weiteres ${provider}-Konto hinzugefügt. Hermes wechselt zum nächsten Konto, wenn eines sein Planlimit erreicht.`,
+    signedInAgain: provider => `${provider}-Konto erneut angemeldet.`,
+    accountsTitle: 'Konten',
+    accountsIntro: 'Hermes nutzt jeweils ein Konto und wechselt zum nächsten, wenn es sein Planlimit erreicht.',
+    addAccount: provider => `Weiteres ${provider}-Konto hinzufügen`,
+    stateActive: 'In Verwendung',
+    stateReady: 'Bereit',
+    stateSignedOut: 'Abgemeldet',
+    stateRateLimited: time => `Planlimit erreicht · wieder ab ${time}`,
+    signInAgain: 'Erneut anmelden',
+    remove: label => `${label} entfernen`,
+    removeDetail:
+      'Hermes verwendet dieses Konto nicht mehr und vergisst seine Anmeldung auf diesem Computer. Das Konto selbst bleibt unverändert.'
+  }
 }

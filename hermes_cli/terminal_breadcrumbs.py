@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
-from utils import atomic_json_write
+from utils import atomic_json_write, unlink_files_older_than
 
 # Multiplexer / terminal-emulator identity env vars, checked in order when no real tty path is
 # available (e.g. stdin piped but stdout still a pty owned by a known terminal).
@@ -55,23 +55,11 @@ def is_enabled() -> bool:
     """Config gate: ``session.terminal_continue`` (default true)."""
     try:
         from hermes_cli.config import load_config
+        from hermes_cli.config_schema import SessionSection
 
-        return bool((load_config().get("session") or {}).get("terminal_continue", True))
+        return SessionSection.from_config(load_config()).terminal_continue
     except Exception:
         return True
-
-
-def _prune_stale(directory: Path, now: float) -> None:
-    """Best-effort removal of breadcrumbs older than the staleness window."""
-    try:
-        for entry in directory.iterdir():
-            try:
-                if entry.is_file() and now - entry.stat().st_mtime > _STALE_AFTER_SECONDS:
-                    entry.unlink()
-            except OSError:
-                continue
-    except OSError:
-        pass
 
 
 def write_breadcrumb(session_id: str, cwd: Optional[str] = None) -> None:
@@ -89,7 +77,7 @@ def write_breadcrumb(session_id: str, cwd: Optional[str] = None) -> None:
         now = time.time()
         payload = {"session_id": session_id, "cwd": cwd or os.getcwd(), "ts": now}
         atomic_json_write(directory / terminal_id, payload, indent=None)
-        _prune_stale(directory, now)
+        unlink_files_older_than(directory, "*", _STALE_AFTER_SECONDS, now=now)
     except Exception:
         pass
 
@@ -125,22 +113,15 @@ def resolve_breadcrumb_session() -> Optional[str]:
     if not session_id:
         return None
     try:
-        from hermes_state import SessionDB
+        from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence_reader
 
-        db = SessionDB(read_only=True)  # existence + lineage lookup only; no writer connection
+        with open_persistence_reader(get_hermes_home()) as persistence:
+            if not persistence.sessions.get(session_id):
+                return None  # session was deleted — fall back to latest
+            try:
+                return persistence.lineage.tip(session_id) or session_id
+            except Exception:
+                return session_id
     except Exception:
         return None
-    try:
-        if not db.get_session(session_id):
-            return None  # session was deleted — fall back to latest
-        try:
-            return db.get_compression_tip(session_id) or session_id
-        except Exception:
-            return session_id
-    except Exception:
-        return None
-    finally:
-        try:
-            db.close()
-        except Exception:
-            pass

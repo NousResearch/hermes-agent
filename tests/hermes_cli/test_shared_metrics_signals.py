@@ -52,12 +52,12 @@ def test_only_a_disabled_shipped_builtin_is_reported(monkeypatch):
     monkeypatch.setattr("tools.skill_provenance.is_background_review", lambda: False)
     route = {"model": "m", "provider": "openrouter"}
     agent = SimpleNamespace(_delegate_depth=0)
-    fields = signals.tool_unavailable_fields(agent, "browser_navigate", "unknown_tool", route)
-    assert fields == {"model": "m", "provider": "openrouter", "tool_name": "browser_navigate"}
+    fields = signals.tool_unavailable_fields(agent, "browser_exec", "unknown_tool", route)
+    assert fields == {"model": "m", "provider": "openrouter", "tool_name": "browser_exec"}
     assert contract.counter_dimensions_are_valid(contract.TOOL_UNAVAILABLE_METRIC, fields)
     # Not shipped (plugin/MCP/hallucinated): stays v4 unknown_tool only.
     assert signals.tool_unavailable_fields(agent, "mcp_github_search", "unknown_tool", route) is None
-    assert signals.tool_unavailable_fields(agent, "browser_navigate", "invalid_json", route) is None
+    assert signals.tool_unavailable_fields(agent, "browser_exec", "invalid_json", route) is None
     assert signals.tool_unavailable_fields(SimpleNamespace(_delegate_depth=1), "memory", "unknown_tool", route) is None
     monkeypatch.setattr("tools.skill_provenance.is_background_review", lambda: True)
     assert signals.tool_unavailable_fields(agent, "memory", "unknown_tool", route) is None
@@ -84,10 +84,10 @@ def test_turn_validation_reports_disabled_builtin_once_and_unknown_names_never(m
     agent = SimpleNamespace(provider="openrouter", model="anthropic/claude-sonnet-4", valid_tool_names={"memory"},
                             tools=[], _delegate_depth=0)
     calls = [SimpleNamespace(function=SimpleNamespace(name=n, arguments="{}"))
-             for n in ("browser_navigate", "memory", "my_plugin_tool")]
+             for n in ("browser_exec", "memory", "my_plugin_tool")]
     record_tool_call_quality(agent, calls, set())
     unavailable = [d for m, d in marks.rows if m == contract.TOOL_UNAVAILABLE_MARK]
-    assert unavailable == [{"model": unavailable[0]["model"], "provider": "openrouter", "tool_name": "browser_navigate"}]
+    assert unavailable == [{"model": unavailable[0]["model"], "provider": "openrouter", "tool_name": "browser_exec"}]
     assert contract.counter_dimensions_are_valid(contract.TOOL_UNAVAILABLE_METRIC, unavailable[0])
 
 
@@ -222,8 +222,8 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
             pass  # returned without saving: backed out
         with setup_metrics.cli_provider_setup("nous"):
             setup_metrics.note_provider_setup_failure("no_models")
-        with setup_metrics.cli_provider_setup("gemini"):
-            route["v"] = ("gemini", "g", None)  # route changed without the save helper
+        with setup_metrics.cli_provider_setup("deepseek"):
+            route["v"] = ("deepseek", "d", None)  # route changed without the save helper
         with pytest.raises(KeyboardInterrupt):
             with setup_metrics.cli_provider_setup("xai"):
                 raise KeyboardInterrupt
@@ -235,7 +235,7 @@ def test_cli_flow_classifies_landed_backed_out_failed_and_raised(marks, monkeypa
     ends = [r for r in _setup_rows(marks.rows) if r[2] != "started"]
     assert ends == [
         ("cli_setup", "anthropic", "completed", "none"), ("cli_setup", "anthropic", "abandoned", "none"),
-        ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "gemini", "completed", "none"),
+        ("cli_setup", "nous", "failed", "no_models"), ("cli_setup", "deepseek", "completed", "none"),
         ("cli_setup", "xai", "abandoned", "none"), ("cli_setup", "xai", "failed", "network"),
     ]
     setup_metrics.note_provider_setup_saved()  # outside a flow: inert
@@ -260,7 +260,7 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         attempt("anthropic")
         with pytest.raises(_SetupGoBack):
             attempt("nous", _SetupGoBack(1))  # Back, then another provider
-        attempt("gemini")
+        attempt("deepseek")
     with pytest.raises(_SetupGoBack):  # a wizard section replay keeps the flow open across the surface
         with setup_metrics.provider_setup_surface("cli_setup"):
             attempt("xai", _SetupGoBack(0))
@@ -270,7 +270,7 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
         ("cli_model", "xai", "started", "none"), ("cli_model", "xai", "abandoned", "none"),
         ("cli_model", "anthropic", "started", "none"), ("cli_model", "anthropic", "completed", "none"),
         ("cli_model", "nous", "started", "none"), ("cli_model", "nous", "abandoned", "none"),
-        ("cli_model", "gemini", "started", "none"), ("cli_model", "gemini", "completed", "none"),
+        ("cli_model", "deepseek", "started", "none"), ("cli_model", "deepseek", "completed", "none"),
         ("cli_setup", "xai", "started", "none"), ("cli_setup", "xai", "abandoned", "none"),
     ]
 
@@ -374,8 +374,8 @@ def _poll(provider, status, body):
 
 
 def _guest_sign_in(token_status, token_body):
-    """The Desktop free-tier sign-in (guest promotion): the real ``run_sign_in`` generator recorded
-    onto a dashboard session; the promotion completes, the token poll gets ``token_*`` until expiry."""
+    """The Desktop sign-in over a free tier: the real ``run_sign_in`` generator recorded onto a
+    dashboard session; the token poll gets ``token_*`` until expiry."""
     def run(monkeypatch):
         import httpx
 
@@ -391,8 +391,6 @@ def _guest_sign_in(token_status, token_body):
         replies = {
             "/api/oauth/device/code": (200, {"device_code": "d", "user_code": "U", "verification_uri": "https://p/v",
                                              "verification_uri_complete": "https://p/v?c=U", "expires_in": 30, "interval": 1}),
-            "/api/anonymous/promotion-intent": (200, {"claim_code": "C", "claim_url": "/claim", "interval": 1}),
-            "/api/anonymous/promotion-status": (200, {"status": "completed"}),
             "/api/oauth/token": (token_status, token_body)}
 
         def reply(request):
@@ -461,8 +459,8 @@ def test_pending_oauth_session_does_not_settle(marks, monkeypatch):
 def test_api_key_env_maps_to_provider_only():
     assert setup_metrics.provider_for_api_key_env("OPENROUTER_API_KEY") == "openrouter"
     assert setup_metrics.provider_for_api_key_env("GITHUB_TOKEN_FOR_TOOLS_XYZ") is None
-    # Ecosystem tokens and keys a tool panel also asks for (Gemini TTS) are not a provider connection.
-    for shared in ("GITHUB_TOKEN", "GH_TOKEN", "HF_TOKEN", "GEMINI_API_KEY"):
+    # Ecosystem tokens and keys a tool panel also asks for (xAI web search, Gemini TTS) are not a provider connection.
+    for shared in ("GITHUB_TOKEN", "GH_TOKEN", "HF_TOKEN", "GEMINI_API_KEY", "XAI_API_KEY"):
         assert setup_metrics.provider_for_api_key_env(shared) is None
 
 
@@ -478,12 +476,12 @@ def test_web_forms_count_only_a_new_provider_key_or_endpoint(marks, monkeypatch)
                        ("OPENROUTER_API_KEY", ""), ("OPENROUTER_API_KEY", "sk-or-b"),  # clear, then a new key
                        ("GITHUB_TOKEN", "ghp_" + "b" * 36)):
         config_env._save_env_credential(key, value)
-    config_env._save_env_credential("GEMINI_API_KEY", "gm-a")  # Keys page: could be the TTS tool's key
-    config_env._save_env_credential("GEMINI_API_KEY", "gm-b", provider_setup=True)  # a provider-connection form
+    config_env._save_env_credential("XAI_API_KEY", "xai-a")  # Keys page: could be a tool's key
+    config_env._save_env_credential("XAI_API_KEY", "xai-b", provider_setup=True)  # a provider-connection form
     body = {"name": "Acme LLM", "base_url": "http://10.0.0.5:8080/v1", "model": "acme-70b"}
     endpoint = config_env.upsert_custom_endpoint(CustomEndpointUpdate(**body))["id"]
     config_env.upsert_custom_endpoint(CustomEndpointUpdate(id=endpoint, **{**body, "model": "acme-70b-v2"}))
-    assert done == ["openrouter", "openrouter", "gemini", "custom"]
+    assert done == ["openrouter", "openrouter", "xai", "custom"]
 
 
 # ---- feature disabled ----
@@ -523,7 +521,7 @@ def test_settings_skills_plugins_transitions_only_count_moves_from_and_back_to_d
 
 
 def test_toolset_transitions_use_the_real_resolver():
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
 
     default = sorted(_get_platform_tools({}, "cli", include_default_mcp_servers=False))
     assert "memory" in default
@@ -611,7 +609,7 @@ def test_diff_and_record_run_off_the_callers_lock_in_the_owning_profile(marks, m
     monkeypatch.setattr(disabled_metrics, "config_transitions", slow)
     token = set_hermes_home_override(str(tmp_path / "b"))
     try:
-        with threading.Lock():  # noqa: PLW2101 -- inert on purpose: a stand-in for the caller's _CONFIG_MUTATION_LOCK, which record_config_saved documents running outside of; the caller's write lock (the dashboard's _CONFIG_MUTATION_LOCK)
+        with threading.Lock():  # noqa: PLW2101 -- inert on purpose: a stand-in for the caller's config_backend.CONFIG_MUTATION_LOCK, which record_config_saved documents running outside of
             disabled_metrics.record_config_saved({}, {"memory": {"memory_enabled": False}})
             assert marks.rows == []  # returned without diffing
     finally:

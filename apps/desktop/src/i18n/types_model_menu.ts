@@ -1,4 +1,6 @@
 export interface ModelMenuTranslations {
+  /** A pick made while a turn runs: the owner records it for the next turn. */
+  pickDeferred: (model: string) => string
   search: string
   noModels: string
   editModels: string
@@ -18,6 +20,10 @@ export interface ModelMenuTranslations {
   limitedTip: (provider: string, time: null | string) => string
   modelResets: (time: string) => string
   modelLimitedTip: (time: string) => string
+  allowanceUsed: (percent: string) => string
+  allowanceRemaining: (percent: string) => string
+  modelShares: string
+  usageUnavailable: string
   usageLeft: (percent: number, time: null | string) => string
   poolAccounts: (count: number) => string
   poolLimited: (limited: number, total: number) => string

@@ -849,13 +849,13 @@ class TestEnvironmentHints:
             assert leaked not in hint
 
     def test_environment_probe_off_skips_backend_probe(self, monkeypatch):
-        """THE BUG (#131409): ``agent.environment_probe: false`` only gated the tools/env_probe
+        """THE BUG (#131409): ``agent.environment_probe: false`` only gated the agent/environment_probe
         line — the system-prompt backend probe still built and force-removed a
         ``prompt-backend-probe`` container (and ran the orphan reaper via
         ``_build_docker_env``) on every fresh process against the shared Docker
         daemon. Off, no sandbox is created and nothing is cached."""
         import agent.prompt_builder as _pb
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
 
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         _pb._clear_backend_probe_cache()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -93,7 +92,7 @@ def test_forked_child_can_warm_new_roots(counted):
     assert git_probe._warm_executor() is parent_pool
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="thread nice is Linux-only")
+@pytest.mark.platforms("linux")
 def test_background_pool_threads_run_niced():
     from tui_gateway import methods_projects
 

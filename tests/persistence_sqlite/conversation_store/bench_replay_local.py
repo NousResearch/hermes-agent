@@ -3,6 +3,7 @@
 import argparse
 import gc
 import importlib.util
+import json
 import logging
 import random
 import sqlite3
@@ -14,7 +15,7 @@ from pathlib import Path
 from persistence.sqlite.conversation._store import messages as head
 
 
-def replay(base, db, limit, repeats, control):
+def replay(base, db, limit, repeats, control, fetch=False, model=False):
     if limit < 1 or repeats < 1:
         raise ValueError("Positive limits required")
     logging.disable(logging.CRITICAL)
@@ -35,9 +36,9 @@ def replay(base, db, limit, repeats, control):
             None,
             rows,
             session_id="fixture",
-            include_ancestors=True,
-            repair_alternation=False,
-            include_row_ids=True,
+            include_ancestors=not model,
+            repair_alternation=model,
+            include_row_ids=not model,
         )
 
     rng = random.Random(49)
@@ -53,16 +54,17 @@ def replay(base, db, limit, repeats, control):
             "SELECT id FROM sessions WHERE source NOT IN ('cron','subagent') AND message_count BETWEEN 4 AND 500 ORDER BY started_at DESC, id LIMIT ?",
             (limit,),
         ).fetchall()
+        sql = (
+            "SELECT " + head._CONVERSATION_ROW_COLUMNS
+            + " FROM messages WHERE session_id=? AND active=1 ORDER BY id"
+        )
         for session in sessions:
-            rows = conn.execute(
-                "SELECT "
-                + head._CONVERSATION_ROW_COLUMNS
-                + " FROM messages WHERE session_id=? AND active=1 ORDER BY id",
-                (session[0],),
-            ).fetchall()
+            params = (session[0],)
+            rows = conn.execute(sql, params).fetchall()
             if not rows:
                 continue
-            if decode(old, rows) != decode(head, rows):
+            # Include insertion order in the comparison; never log either transcript.
+            if json.dumps(decode(old, rows)) != json.dumps(decode(head, rows)):
                 raise ValueError("projection mismatch")
             key = session[0]
             path = {}
@@ -92,7 +94,7 @@ def replay(base, db, limit, repeats, control):
                     for arm in order:
                         mod = (old, head)[arm]
                         start = time.process_time_ns()
-                        decode(mod, rows)
+                        decode(mod, conn.execute(sql, params).fetchall() if fetch else rows)
                         times[arm].append(time.process_time_ns() - start)
             finally:
                 gc.enable()
@@ -139,6 +141,8 @@ if __name__ == "__main__":
         "base", type=Path, help="Trusted base worktree; its Python module is executed"
     )
     parser.add_argument("--control", action="store_true", help="Compare head to itself")
+    parser.add_argument("--fetch", action="store_true", help="Include warm SQLite SELECT and materialization")
+    parser.add_argument("--model", action="store_true", help="Use alternation repair and snapshot digests")
     parser.add_argument("db", type=Path)
     parser.add_argument("--limit", type=int, default=200)
     parser.add_argument("--repeats", type=int, default=3)

@@ -1545,6 +1545,37 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
 
 
 
+def _restore_optional_columns(row, msg, include_summary_markers):
+    """Keep insertion order; SQLite named lookups scan columns, so read each value once."""
+    for col in ("api_content", "display_kind"):
+        if value := row[col]:
+            msg[col] = value
+    if (metadata := row["display_metadata"]) and (decoded := _decode_display_metadata(metadata)) is not None:
+        msg["display_metadata"] = decoded
+        lift_data_use(msg)
+    if include_summary_markers and row["_compressed_summary"]:
+        msg["_compressed_summary"] = True
+    for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition"):
+        if value := row[col]:
+            msg[col] = value
+    if calls := row["tool_calls"]:
+        msg["tool_calls"] = _json_or(
+            calls, [], "Failed to deserialize tool_calls in conversation replay, falling back to []")
+    if platform_id := row["platform_message_id"]:  # platform-side id exposed as ``message_id`` (JSONL transcript compat)
+        msg["message_id"] = platform_id
+    if row["observed"]:
+        msg["observed"] = True
+    if msg["role"] == "assistant":
+        for col in ("finish_reason", "reasoning"):
+            if value := row[col]:
+                msg[col] = value
+        if (reasoning := row["reasoning_content"]) is not None:
+            msg["reasoning_content"] = reasoning
+        for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
+            if value := row[col]:
+                msg[col] = _json_or(value, None, f"Failed to deserialize {col}, falling back to None")
+
+
 def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include_ancestors: bool, repair_alternation: bool,  # health: allow CC -- one pass decodes, dedupes and repairs
                           include_row_ids: bool = False,
                           include_summary_markers: bool = False) -> list[dict[str, Any]]:
@@ -1569,10 +1600,11 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
     unindexed_tool_owners: list[dict[str, Any]] = []
     for row in rows:
-        content = _loaded_view_content(row["role"], _decode_content(row["content"]))
+        role = row["role"]
+        content = _loaded_view_content(role, _decode_content(row["content"]))
         # Underscore-prefixed like ``_row_id``: transports strip it before the wire; compression's
         # assembly copies strip it so rotated child handoffs still flush (_fresh_compaction_message_copy).
-        msg = {"role": row["role"], "content": content, _DB_PERSISTED_MARKER_KEY: True}
+        msg = {"role": role, "content": content, _DB_PERSISTED_MARKER_KEY: True}
         if stamp_snapshot:
             msg[DB_ROW_SNAPSHOT] = transcript_row_snapshot(row)
         # Born durable (#92231): this dict is materialized FROM a durable row, so stamp the persistence
@@ -1585,34 +1617,14 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
         # The durable identity is part of the message, like ``timestamp``: restored on EVERY projection
         # (ACP, gateway, CLI, TUI, compression adoption), never opt-in like ``_row_id``.
         _restore_identity_columns(row, msg)
-        msg.update((col, row[col]) for col in ("api_content", "display_kind") if row[col])
-        if row["display_metadata"] and (decoded := _decode_display_metadata(row["display_metadata"])) is not None:
-            msg["display_metadata"] = decoded
-            lift_data_use(msg)
-        if include_summary_markers and row["_compressed_summary"]:
-            msg["_compressed_summary"] = True
-        msg.update(
-            (col, row[col]) for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if row[col])
-        if row["tool_calls"]:
-            msg["tool_calls"] = _json_or(
-                row["tool_calls"], [], "Failed to deserialize tool_calls in conversation replay, falling back to []")
-        if row["platform_message_id"]:  # platform-side id exposed as ``message_id`` (JSONL transcript compat)
-            msg["message_id"] = row["platform_message_id"]
-        if row["observed"]:
-            msg["observed"] = True
-        if row["role"] == "assistant":
-            msg.update((col, row[col]) for col in ("finish_reason", "reasoning") if row[col])
-            if row["reasoning_content"] is not None:
-                msg["reasoning_content"] = row["reasoning_content"]
-            msg.update(
-                (col, _json_or(row[col], None, f"Failed to deserialize {col}, falling back to None"))
-                for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items") if row[col])
+        _restore_optional_columns(row, msg, include_summary_markers)
+        if role == "assistant":
             if msg.get("tool_calls"):
                 unindexed_tool_owners.append(msg)
-        elif row["role"] == "user":
+        elif role == "user":
             tool_uid_index.clear()  # a result never pairs across a user turn
             unindexed_tool_owners.clear()
-        elif row["role"] == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
+        elif role == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
             # No stored uid (a result appended by an older build or a lone append): the one its assistant
             # row named. Rows are read in id order, so the call always precedes its result. Provider ids
             # repeat: a later row's calls shadow an earlier occurrence's, and a row without a map (an older

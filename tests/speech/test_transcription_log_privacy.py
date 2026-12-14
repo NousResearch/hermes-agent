@@ -154,3 +154,96 @@ def test_command_provider_does_not_log_input_on_failure(tmp_path, monkeypatch, c
             str(clip), "example", {"command": "example {input_path}"}, {}, language_override="en")
     assert not result["success"] and "17" in result["error"]
     assert CLIP not in caplog.text and PRIVATE not in caplog.text
+
+
+@pytest.mark.parametrize("provider", ["groq", "openai", "deepinfra"])
+@pytest.mark.parametrize("body_fails", [False, True])
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_sdk_success_log_waits_for_close(
+    tmp_path, monkeypatch, caplog, provider, body_fails, close_fails
+):
+    clip = tmp_path / (CLIP + ".wav")
+    clip.write_bytes(b"audio")
+    client = Mock()
+    client.audio.transcriptions.create.side_effect = RuntimeError("body " + PRIVATE) if body_fails else None
+    client.audio.transcriptions.create.return_value = "  recognized speech  "
+    client.close.side_effect = RuntimeError("close " + PRIVATE) if close_fails else None
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+    monkeypatch.setattr(transcriber, "_load_stt_config", dict)
+    monkeypatch.setattr(transcriber, "_resolve_provider_key", lambda *_: "unused")
+    monkeypatch.setattr(transcriber, "_resolve_stt_language", lambda *_: None)
+    with caplog.at_level(logging.INFO):
+        if provider == "groq":
+            result = cloud._transcribe_groq(str(clip), "whisper-large-v3")
+        else:
+            result = cloud._transcribe_openai(
+                str(clip), "whisper-1", api_key="unused", provider_label=provider)
+    client.audio.transcriptions.create.assert_called_once()
+    client.close.assert_called_once_with()
+    assert clip.read_bytes() == b"audio"
+    if body_fails or close_fails:
+        # Cleanup failure still takes precedence over a simultaneous body failure.
+        detail = ("close " if close_fails else "body ") + PRIVATE
+        assert not result["success"]
+        assert result["error"] == "Transcription failed: " + detail
+        assert CLIP not in caplog.text and str(clip) not in caplog.text
+        assert PRIVATE not in caplog.text
+        assert "RuntimeError" in caplog.text
+    else:
+        assert result == {"success": True, "transcript": "recognized speech", "provider": provider}
+        assert clip.name in caplog.text and "Transcribed" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_local_command_success_log_waits_for_cleanup(tmp_path, monkeypatch, caplog, cleanup_fails):
+    clip = tmp_path / (CLIP + ".wav")
+    clip.write_bytes(b"audio")
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "transcript.txt").write_text("recognized speech", encoding="utf-8")
+    directory = Mock()
+    directory.__enter__ = Mock(return_value=str(output))
+    directory.__exit__ = Mock(side_effect=RuntimeError(PRIVATE) if cleanup_fails else None, return_value=False)
+    monkeypatch.setattr(local.tempfile, "TemporaryDirectory", lambda **kwargs: directory)
+    monkeypatch.setenv(local.LOCAL_STT_COMMAND_ENV, "example {input_path}")
+    monkeypatch.setattr(local, "_prepare_local_audio", lambda *_: (str(clip), None))
+    run = Mock()
+    monkeypatch.setattr(local, "_run_quiet", run)
+    with caplog.at_level(logging.INFO):
+        result = local._transcribe_local_command(str(clip), "base", language="en")
+    run.assert_called_once()
+    directory.__exit__.assert_called_once()
+    assert clip.read_bytes() == b"audio"
+    if cleanup_fails:
+        assert not result["success"] and result["error"] == "Local transcription failed: " + PRIVATE
+        assert CLIP not in caplog.text and PRIVATE not in caplog.text
+        assert "RuntimeError" in caplog.text
+    else:
+        assert result == {"success": True, "transcript": "recognized speech", "provider": "local_command"}
+        assert clip.name in caplog.text and "Transcribed" in caplog.text
+
+
+@pytest.mark.parametrize("watcher_fails", [False, True])
+def test_local_whisper_success_log_waits_for_finalization(monkeypatch, caplog, watcher_fails):
+    model = Mock()
+    model.transcribe.return_value = ([SimpleNamespace(text="recognized speech")],
+                                     SimpleNamespace(language="en", duration=1.0))
+    watcher = Mock(side_effect=RuntimeError(PRIVATE) if watcher_fails else None)
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(transcriber, "_load_stt_config", lambda: {"local": {"unload_after_idle_seconds": 10}})
+    monkeypatch.setattr(transcriber, "_get_or_load_local_model", lambda *_: model)
+    monkeypatch.setattr(transcriber, "_touch_transcription_time", Mock())
+    monkeypatch.setattr(transcriber, "_start_idle_unload_watcher", watcher)
+    with caplog.at_level(logging.INFO):
+        result = transcriber._transcribe_local(CLIP + ".wav", "base", language="en")
+    model.transcribe.assert_called_once()
+    watcher.assert_called_once_with(10)
+    if watcher_fails:
+        assert not result["success"] and result["error"] == "Local transcription failed: " + PRIVATE
+        assert CLIP not in caplog.text and PRIVATE not in caplog.text
+        assert "RuntimeError" in caplog.text
+    else:
+        assert result == {"success": True, "transcript": "recognized speech", "provider": "local"}
+        assert CLIP in caplog.text and "Transcribed" in caplog.text

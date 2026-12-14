@@ -757,6 +757,8 @@ export function useVoiceConversation({
           onFatalError?.()
         },
         onMeterFailure: () => void handleTurn(),
+        // The OS ended the capture: close the turn with what was heard; the next listen opens a fresh stream.
+        onCaptureEnded: () => void handleTurn(),
         onSilence: () => void handleTurn()
       })
 

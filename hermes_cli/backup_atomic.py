@@ -1,16 +1,29 @@
-"""Atomic, owner-only publication of backup archives."""
+"""Atomic, owner-only publication of backup archives, and what an automatic one published."""
 import errno
 import os
 import shutil
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Literal, NamedTuple, Optional
 
 from hermes_cli.backup_staging import staged_backup_file
 from utils import fsync_directory
 
 _DIR_FSYNC_UNSUPPORTED = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
+
+
+class FullBackupOutcome(NamedTuple):  # ``incomplete``: an importable salvage, missing ``errors``
+    status: Literal["complete", "incomplete", "empty", "failed"]
+    path: Optional[Path] = None
+    files: int = 0
+    errors: tuple[str, ...] = ()
+    detail: str = ""
+
+    @property
+    def complete_path(self) -> Optional[Path]:
+        """The archive only when nothing is missing from it: the ``Optional[Path]`` older callers expect."""
+        return self.path if self.status == "complete" else None
 
 
 def _fsync_file(path: Path) -> None:

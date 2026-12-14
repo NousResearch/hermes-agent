@@ -12,7 +12,7 @@ import zlib
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
@@ -24,7 +24,7 @@ from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 
 from agent.provider_media import GENERATED_SUBDIR
 from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_parts
-from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
+from hermes_cli.backup_atomic import FullBackupOutcome, _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
@@ -1059,14 +1059,6 @@ _PRE_MIGRATION_DEFAULT_KEEP = 5
 _INCOMPLETE_ZIP_SUFFIX = ".incomplete.zip"
 
 
-class FullBackupOutcome(NamedTuple):  # ``incomplete``: an importable salvage, missing ``errors``
-    status: Literal["complete", "incomplete", "empty", "failed"]
-    path: Optional[Path] = None
-    files: int = 0
-    errors: tuple[str, ...] = ()
-    detail: str = ""
-
-
 def _prune_prefixed_zips(backup_dir: Path, prefix: str, keep: int, what: str) -> int:
     """Remove oldest ``<prefix>*.zip`` in *backup_dir* beyond *keep*; return count deleted.
 
@@ -1115,8 +1107,7 @@ def _create_prefixed_full_backup(
 def create_pre_update_backup(
     hermes_home: Optional[Path] = None, keep: int = _PRE_UPDATE_DEFAULT_KEEP) -> Optional[Path]:
     """Full zip backup to ``backups/pre-update-<timestamp>.zip``, auto-pruned; ``None`` unless complete."""
-    outcome = create_pre_update_backup_outcome(hermes_home, keep)
-    return outcome.path if outcome.status == "complete" else None
+    return create_pre_update_backup_outcome(hermes_home, keep).complete_path
 
 
 def create_pre_update_backup_outcome(hermes_home: Optional[Path] = None, keep: int = _PRE_UPDATE_DEFAULT_KEEP) -> FullBackupOutcome:
@@ -1130,9 +1121,8 @@ def create_pre_migration_backup(
     (``hermes import-agent openclaw``), so its name and signature are API; same dir as update backups
     so ``hermes import`` finds it. ``None`` if nothing was found, the write failed, or it was
     incomplete (salvage kept as ``*.incomplete.zip``). Never raises."""
-    outcome = _create_prefixed_full_backup(
-        hermes_home, _PRE_MIGRATION_PREFIX, max(keep, 0), "pre-migration", "pre-migration backup")
-    return outcome.path if outcome.status == "complete" else None
+    return _create_prefixed_full_backup(
+        hermes_home, _PRE_MIGRATION_PREFIX, max(keep, 0), "pre-migration", "pre-migration backup").complete_path
 
 
 # ---------------------------------------------------------------------------

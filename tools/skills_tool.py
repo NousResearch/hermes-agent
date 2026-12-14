@@ -41,6 +41,12 @@ logger = logging.getLogger(__name__)
 # edits, which no directory signature can see.
 _SKILLS_CACHE: dict = {}
 _SKILLS_CACHE_TTL_SECONDS = 30.0
+# Per-directory child-name cache for _walk_dir_tree_signature: keyed by dir path ->
+# (mtime_ns, ctime_ns, ino, names_tuple, has_skill_md). Every directory is still stat'ed each
+# pass (and SKILL.md is stat'ed when present), so nested installs and in-place SKILL.md edits
+# are detected immediately while unchanged directories skip os.scandir().
+_DIR_SIG_CACHE: dict[str, tuple[int, int, int, tuple[str, ...], bool]] = {}
+_DIR_SIG_CACHE_MAX = 8192
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
 
@@ -48,6 +54,7 @@ _SIGNATURE_MAX_DEPTH = 6
 def clear_skills_cache() -> None:
     """Drop the scanned catalog so the next listing re-scans (explicit reloads must not wait out the TTL)."""
     _SKILLS_CACHE.clear()
+    _DIR_SIG_CACHE.clear()
 
 
 def _walk_dir_tree_signature(
@@ -59,31 +66,59 @@ def _walk_dir_tree_signature(
         inode = (st.st_dev, st.st_ino)
         if inode in ancestors:
             return
-        with os.scandir(root) as it:
-            entries = list(it)
     except OSError:
+        _DIR_SIG_CACHE.pop(root, None)
         return
-    names: list[str] = []
+
+    cached = _DIR_SIG_CACHE.get(root)
+    names_tuple: tuple[str, ...] | None = None
     skill_md_stamp: tuple[int, int, int, int] | None = None
-    for entry in entries:
-        entry_name = entry.name
-        if entry_name in _EXCLUDED_SKILL_DIRS:
-            continue
-        with suppress(OSError):
-            if entry_name == "SKILL.md":
-                skill_st = entry.stat()
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_ctime_ns and cached[2] == st.st_ino:
+        names_tuple = cached[3]
+        if cached[4]:
+            try:
+                skill_st = os.stat(os.path.join(root, "SKILL.md"))
                 skill_md_stamp = (
                     skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
                 )
-            elif entry.is_dir():
-                names.append(entry_name)
+            except OSError:
+                names_tuple = None  # SKILL.md vanished without bumping dir mtime; fall back to scandir
+
+    if names_tuple is None:
+        try:
+            with os.scandir(root) as it:
+                entries = list(it)
+        except OSError:
+            _DIR_SIG_CACHE.pop(root, None)
+            return
+        names: list[str] = []
+        skill_md_stamp = None
+        for entry in entries:
+            entry_name = entry.name
+            if entry_name in _EXCLUDED_SKILL_DIRS:
+                continue
+            with suppress(OSError):
+                if entry_name == "SKILL.md":
+                    skill_st = os.stat(entry.path)
+                    skill_md_stamp = (
+                        skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
+                    )
+                elif entry.is_dir():
+                    names.append(entry_name)
+        names.sort()
+        names_tuple = tuple(names)
+        if len(_DIR_SIG_CACHE) >= _DIR_SIG_CACHE_MAX:
+            _DIR_SIG_CACHE.clear()
+        _DIR_SIG_CACHE[root] = (
+            st.st_mtime_ns, st.st_ctime_ns, st.st_ino, names_tuple, skill_md_stamp is not None,
+        )
+
     is_skill = skill_md_stamp is not None
-    names.sort()
-    sig.append((rel, skill_md_stamp, tuple(names)))
+    sig.append((rel, skill_md_stamp, names_tuple))
     if depth <= 0:
         return
     next_ancestors = ancestors | {inode}
-    for name in names:
+    for name in names_tuple:
         if not (is_skill and name in _SKILL_SUPPORT_DIRS):
             child_rel = f"{rel}/{name}" if rel else name
             _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors, child_rel)

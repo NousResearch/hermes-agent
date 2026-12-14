@@ -195,3 +195,43 @@ def test_symlinked_alias_signatures_are_walk_order_independent(tmp_path):
     assert real_alone == st._skills_scan_signature([real_root], set())
     # Distinct configured paths stay distinguishable even though they share one physical tree.
     assert alias_alone != real_alone
+
+
+def test_dir_sig_cache_skips_scandir_on_unchanged_dirs_and_detects_nested_changes(tmp_path, monkeypatch):
+    """Per-directory mtime cache skips os.scandir on unchanged dirs while still catching
+    nested skill additions and in-place SKILL.md edits."""
+    skills = tmp_path / "skills"
+    _make_skill(skills / "cat", "alpha", body="v1")
+    st.clear_skills_cache()
+
+    scandir_calls = 0
+    orig_scandir = os.scandir
+
+    def counting_scandir(path):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return orig_scandir(path)
+
+    monkeypatch.setattr(st.os, "scandir", counting_scandir)
+
+    first = st._skills_scan_signature([skills], set())
+    assert scandir_calls > 0
+
+    scandir_calls = 0
+    second = st._skills_scan_signature([skills], set())
+    assert second == first
+    assert scandir_calls == 0
+
+    # Nested skill install: root mtime does not change, only cat's mtime changes.
+    _make_skill(skills / "cat", "beta", body="v1")
+    third = st._skills_scan_signature([skills], set())
+    assert third != second
+    assert scandir_calls > 0
+
+    # In-place SKILL.md edit: directory mtime may not move, SKILL.md stat still detects it.
+    scandir_calls = 0
+    skill_md = skills / "cat" / "alpha" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nextra-content\n", encoding="utf-8")
+    fourth = st._skills_scan_signature([skills], set())
+    assert fourth != third
+    assert scandir_calls == 0

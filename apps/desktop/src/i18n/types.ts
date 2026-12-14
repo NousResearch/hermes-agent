@@ -17,6 +17,7 @@ import type { BillingTranslations } from './types_billing'
 import type { BootTranslations } from './types_boot'
 import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
+import type { CitationLinkCopy } from './types_citation_link'
 import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
@@ -119,6 +120,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
+  citationLink: CitationLinkCopy
   githubPrLink: GithubPrLinkCopy
   linearIssueLink: LinearIssueLinkCopy
   intro: {

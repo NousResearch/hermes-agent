@@ -16,6 +16,10 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  citationLink: {
+    source: 'المصدر',
+    quoted: 'اقتباس من قائمة المصادر'
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

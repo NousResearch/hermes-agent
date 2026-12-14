@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { MarkdownTextContent } from './markdown-text'
+
+const TEXT = [
+  'Ice floats because it is less dense than water.[1][2]',
+  '',
+  '## Sources',
+  '',
+  '[1] https://example.com/ice — Why ice floats',
+  '[2] https://example.org/density — Water density tables',
+  '    > "liquid water is densest near four degrees"'
+].join('\n')
+
+const openExternal = vi.fn()
+const fetchLinkTitle = vi.fn()
+const fetchSpy = vi.fn()
+
+beforeEach(() => {
+  Object.assign(window, { hermesDesktop: { fetchLinkTitle, openExternal } })
+  vi.stubGlobal('fetch', fetchSpy)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  openExternal.mockReset()
+  fetchLinkTitle.mockReset()
+  fetchSpy.mockReset()
+  delete (window as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+describe('inline citation links', () => {
+  it('makes each adjacent marker its own focusable link that opens its own source', async () => {
+    render(<MarkdownTextContent isRunning={false} text={TEXT} />)
+
+    const citations = screen.getAllByRole('link').filter(link => link.dataset.slot === 'citation-link')
+
+    expect(citations.map(link => link.textContent)).toEqual(['[1]', '[2]'])
+    expect(citations.map(link => link.getAttribute('href'))).toEqual([
+      'https://example.com/ice',
+      'https://example.org/density'
+    ])
+
+    const second = citations[1]
+
+    second.focus()
+    expect(second.ownerDocument.activeElement).toBe(second)
+    expect(second.getAttribute('aria-label')).toBe('Source 2: Water density tables (example.org)')
+
+    // Ctrl-click takes the system-browser door, whose handoff is observable here.
+    fireEvent.click(second, { ctrlKey: true, metaKey: true })
+
+    expect(openExternal).toHaveBeenCalledWith('https://example.org/density')
+  })
+
+  it('previews the listed entry on hover without asking the network', async () => {
+    render(<MarkdownTextContent isRunning={false} text={TEXT} />)
+
+    const second = screen.getAllByRole('link').find(link => link.dataset.citationId === '2')!
+
+    fireEvent.pointerMove(second, { pointerType: 'mouse' })
+    fireEvent.pointerEnter(second, { pointerType: 'mouse' })
+    fireEvent.focus(second)
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(fetchLinkTitle).not.toHaveBeenCalled()
+    expect(second.ownerDocument.querySelectorAll('img').length).toBe(0)
+  })
+})

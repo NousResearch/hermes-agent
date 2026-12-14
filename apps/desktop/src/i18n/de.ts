@@ -45,6 +45,10 @@ export const deOverrides = {
     showAllCategories: (count: number) => `Alle ${count} anzeigen`,
     relevance: 'Relevanz'
   },
+  citationLink: {
+    source: 'Quelle',
+    quoted: 'Zitat aus der Quellenliste'
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

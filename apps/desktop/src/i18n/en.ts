@@ -8,6 +8,7 @@ import { enBilling } from './en_billing'
 import { enBoot } from './en_boot'
 import { enCatalog } from './en_catalog'
 import { enCatalogInstall } from './en_catalog_install'
+import { enCitationLink } from './en_citation_link'
 import { enClarify } from './en_clarify'
 import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
@@ -50,6 +51,7 @@ import type { Translations } from './types'
 export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
+  citationLink: enCitationLink,
   githubPrLink: enGithubPrLink,
   linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,

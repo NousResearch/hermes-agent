@@ -45,6 +45,10 @@ export const frOverrides = {
     showAllCategories: (count: number) => `Afficher les ${count}`,
     relevance: 'Pertinence'
   },
+  citationLink: {
+    source: 'Source',
+    quoted: 'Citation de la liste des sources'
+  },
   githubPrLink: {
     stateMerged: 'Fusionnée',
     stateOpen: 'Ouverte',

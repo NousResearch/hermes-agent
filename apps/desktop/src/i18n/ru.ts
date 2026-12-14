@@ -35,6 +35,10 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  citationLink: {
+    source: 'Источник',
+    quoted: 'Цитата из списка источников'
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

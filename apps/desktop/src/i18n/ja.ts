@@ -37,6 +37,10 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  citationLink: {
+    source: '出典',
+    quoted: '出典リストの引用'
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

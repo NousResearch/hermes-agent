@@ -15,6 +15,8 @@ _DESCRIPTION = "shut down or reboot a remote host (ssh)"
     f"timeout 10 /usr/bin/ssh root@pc 'echo bye; sudo -n /sbin/{_PO}'",
     "ssh -J bastion pc telinit 6",
     f"ssh bastion \"ssh pc 'sudo {_R}'\"",
+    f"ssh db -tt -- sudo {_R}",  # options again after the host, as OpenSSH reads them
+    f"echo db | xargs -I HOST ssh HOST {_R}",
 ])
 def test_remote_power_command_prompts_without_the_local_floor(command):
     assert detect_hardline_command(command) == (False, None)
@@ -28,6 +30,8 @@ def test_remote_power_command_prompts_without_the_local_floor(command):
     f"echo ssh pc {_R}",
     f"ssh {_R}-box uptime",
     "ssh -N -L 8080:localhost:80 pc",
+    f"ssh -G db sudo {_R}",  # prints the resolved config, runs nothing
+    "; ".join(f"ssh node{n} last {_R}" for n in range(70)),
 ])
 def test_remote_checks_and_mentions_do_not_prompt(command):
     assert detect_dangerous_command(command)[0] is False

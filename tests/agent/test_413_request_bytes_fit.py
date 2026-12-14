@@ -325,3 +325,32 @@ def test_tool_loop_iterations_do_not_refit_or_strip_accepted_uploads(shots):
     assert fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes") is None
     assert strip_turn_uploads(msgs, model="test/vision-model", agent=agent) == 0
     assert msgs[0]["content"][0]["image_url"]["url"] == shots[0]
+
+
+def test_branch_reset_keeps_fitted_renditions_and_new_session_drops_them(shots):
+    """Greptile P1 #4906329450: /branch calls reset_session_state() while keeping copied history
+    with its original oversized images; fitted renditions must still swap on the branch, and a
+    subsequent /new session without those images must evict them immediately."""
+    from agent.conversation_compression_image_shrink import (
+        apply_fitted_renditions, fit_turn_uploads, fitted_renditions,
+    )
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = _make_agent()
+    turn = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]}]
+    fit = fit_turn_uploads(agent, turn, f"limit is {_LIMIT} bytes")
+    assert fit is not None and fit.verdict is Fit.SHRUNK
+    assert len(fitted_renditions(agent)) == len(shots)
+
+    # /branch calls reset_session_state() with no carry_over_context arg, then sends copied history.
+    agent.session_id = "sess-branch"
+    agent.reset_session_state()
+    branched = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]}]
+    assert apply_fitted_renditions(agent, branched) == len(shots)
+    assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(branched, "user"))
+
+    # /new starts a fresh session without those images → unreferenced renditions are evicted at once.
+    agent.session_id = "sess-new"
+    agent.reset_session_state()
+    assert apply_fitted_renditions(agent, [{"role": "user", "content": "fresh session"}]) == 0
+    assert fitted_renditions(agent) == {}

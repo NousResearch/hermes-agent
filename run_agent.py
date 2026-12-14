@@ -443,9 +443,6 @@ class AIAgent(
         self._provider_hook_failures = set()
         # True for the first API call of a user turn, False for tool-loop follow-ups (provider request_headers).
         self._is_user_initiated_turn = False
-        # Release fitted 413 image renditions across session switches (/new, /resume, /branch).
-        self._fitted_image_renditions = None
-        self._rendition_digest_memo = None
 
         self._transition_context_engine_session(
             old_session_id=old_session_id, new_session_id=getattr(self, "session_id", None),

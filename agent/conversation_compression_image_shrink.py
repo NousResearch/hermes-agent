@@ -295,6 +295,7 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
     swapped = 0
     over_cap = len(store) > _MAX_FITTED_RENDITIONS
     active_digests: Optional[set[str]] = set() if over_cap else None
+    seen_lengths: set[int] = set()
     for msg in api_messages:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
@@ -304,6 +305,7 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
             url = _part_image_url(part)
             if not url:
                 continue
+            seen_lengths.add(len(url))
             if active_digests is not None or len(url) in orig_lengths:
                 digest = _digest_cached(url)
                 if active_digests is not None:
@@ -314,6 +316,10 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
             _replace_parts(msg, replacements)
             swapped += len(replacements)
     agent._rendition_digest_memo = next_memo
+    # Drop renditions whose original and fitted lengths no longer appear in this request
+    # (frees /new, /resume, and post-compaction memory immediately while /branch keeps copied images).
+    for key in [k for k, r in store.items() if r.orig_len not in seen_lengths and len(r.url) not in seen_lengths]:
+        store.pop(key, None)
     if active_digests is not None:
         _prune_inactive_renditions(store, active_digests)
     return swapped

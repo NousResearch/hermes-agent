@@ -1,12 +1,15 @@
 """The floating HUD's Prompt snippets picker, driven in the HUD window the app really opens.
 
-Opens the HUD through the app's own `openHud`, attaches to that second renderer over the same CDP
-port, types a draft, opens + -> Prompt snippets…, records the rows, closes the picker with Escape
-(the draft must be unchanged), then picks "Draft first, then ask" when the leg has it (the draft
-must be kept, with the example appended on a new line):
+Opens the HUD through the app's own `openHud` and attaches to that second renderer over the same CDP
+port. First on an empty composer: opens + -> Prompt snippets…, records the rows, closes the picker
+with Escape (the composer stays empty), then picks "Draft first, then ask" when the leg has it (the
+composer holds exactly the example), fills its first placeholder like a person would, and waits to
+show nothing was sent. Then with a typed draft: Escape leaves the draft unchanged, and picking the
+example keeps the draft with the example appended on a new line:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/hud_prompt_snippets.py \\
-        --expect "head.has_draft_first=True" --expect "head.draft_kept_on_cancel=True" \\
+        --expect "head.has_draft_first=True" --expect "head.blank_insert_exact=True" \\
+        --expect "head.blank_edited_not_sent=True" --expect "head.draft_kept_on_cancel=True" \\
         --expect "head.draft_kept_on_insert=True"
 
 The HUD is chrome-free by design, so its shots are raw captures of that window (the rig's own
@@ -22,6 +25,10 @@ from scripts.desktop_rig.cdp import Leg
 
 DRAFT = "Notes for Friday's planning call"
 LABEL = "Draft first, then ask"
+EXAMPLE = ("Using [file, folder or page], draft [what you need] here as a preview only. "
+           "Do not edit, send or delete anything. Ask me before making any change.")
+PLACEHOLDER = "[file, folder or page]"
+FILLED = "meeting-notes.md"
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE_EDITOR = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 PLUS = ("[...document.querySelectorAll('button[aria-haspopup=\"menu\"]')]"
@@ -66,6 +73,48 @@ def _escape(hud) -> None:
     time.sleep(0.6)
 
 
+def _clear(hud) -> None:
+    hud.eval(f"{VISIBLE_EDITOR}.focus()")
+    hud.eval("document.execCommand('selectAll'); document.execCommand('delete')")
+    time.sleep(0.6)
+
+
+def _select_placeholder(hud) -> bool:
+    return hud.eval(f"""(() => {{ const ed = {VISIBLE_EDITOR}; const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+      let n; while ((n = w.nextNode())) {{ const i = n.data.indexOf({json.dumps(PLACEHOLDER)});
+        if (i >= 0) {{ const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + {len(PLACEHOLDER)});
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r); return true }} }} return false }})()""")
+
+
+def _blank_chat(leg, hud) -> None:
+    """An empty composer: the example arrives on its own, stays editable, and is never sent."""
+    _clear(hud)
+    leg.record("blank_before", _draft(hud))
+    rows = _open_snippets(hud)
+    leg.record("rows", rows)
+    leg.record("has_draft_first", LABEL in rows)
+    _capture(leg, hud, "hud-snippets")
+    _escape(hud)
+    leg.record("blank_kept_on_cancel", _draft(hud) == "")
+    if LABEL not in rows:
+        return
+    _open_snippets(hud)
+    hud.click(selector="[role=dialog] li:last-child button")
+    time.sleep(0.8)
+    inserted = _draft(hud)
+    leg.record("blank_after_insert", inserted)
+    leg.record("blank_insert_exact", inserted == EXAMPLE)
+    _capture(leg, hud, "hud-blank-inserted")
+    leg.record("placeholder_selected", _select_placeholder(hud))
+    hud.cdp("Input.insertText", text=FILLED)
+    time.sleep(3.0)  # long enough for a send to have cleared the composer
+    edited = _draft(hud)
+    leg.record("blank_after_edit", edited)
+    leg.record("blank_edited_not_sent", edited == EXAMPLE.replace(PLACEHOLDER, FILLED))
+    leg.record("editable", hud.eval(f"{VISIBLE_EDITOR}.isContentEditable"))
+    _capture(leg, hud, "hud-blank-edited")
+
+
 def run(leg):
     leg.goto("/")
     time.sleep(1.0)
@@ -75,16 +124,12 @@ def run(leg):
     try:
         hud.wait_for(f"!!{VISIBLE_EDITOR}", 90, "the HUD composer")
         time.sleep(1.5)
-        hud.eval(f"{VISIBLE_EDITOR}.focus()")
-        hud.eval("document.execCommand('selectAll'); document.execCommand('delete')")
+        _blank_chat(leg, hud)
+
+        _clear(hud)
         hud.cdp("Input.insertText", text=DRAFT)
         time.sleep(0.8)
-
         rows = _open_snippets(hud)
-        leg.record("rows", rows)
-        leg.record("has_draft_first", LABEL in rows)
-        _capture(leg, hud, "hud-snippets")
-
         _escape(hud)
         leg.record("draft_kept_on_cancel", _draft(hud) == DRAFT)
 
@@ -95,8 +140,8 @@ def run(leg):
             after = _draft(hud)
             leg.record("draft_after_insert", after)
             leg.record("draft_kept_on_insert", after.startswith(DRAFT) and "preview only" in after)
-            leg.record("editable", hud.eval(f"{VISIBLE_EDITOR}.isContentEditable"))
             _capture(leg, hud, "hud-inserted")
+        _clear(hud)
     finally:
         hud.close()
         leg.eval("(async () => { const h = await import('/src/store/hud.ts'); h.closeHud(); return true })()")

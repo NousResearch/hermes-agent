@@ -18,7 +18,7 @@ from tools.toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
 
 from .shared_metrics_prepared_compaction import (
     PREPARED_COMPACTION_DIMENSIONS, PREPARED_COMPACTION_MARK, PREPARED_COMPACTION_METRIC,
-    PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
+    PREPARED_COMPACTION_OUTCOME_FIELDS, PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
 )
 from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
@@ -1190,6 +1190,9 @@ _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_ME
 _LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
 # A renderer that predates desktop_os, or cannot tell its OS, reports the two-field shape.
 _LEGACY_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] = (_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] - {"desktop_os"},)
+# Prepared-compaction rows recorded before the cache tier, ready age and summary time drain as they were counted.
+_LEGACY_METRIC_FIELDS[PREPARED_COMPACTION_METRIC] = (
+    _METRIC_FIELDS[PREPARED_COMPACTION_METRIC] - set(PREPARED_COMPACTION_OUTCOME_FIELDS),)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
 SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count

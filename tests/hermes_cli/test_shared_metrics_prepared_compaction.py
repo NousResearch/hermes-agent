@@ -217,3 +217,82 @@ def test_waste_modes_say_why(monkeypatch, marks):
     assert ("pass_cancelled", "tool_batch", "wait_timeout", "none", "none") in rows
     assert ("compaction_failed", "none", "none", "session_split_failed", "none") in rows
     assert ("pass_failed", "tool_batch", "none", "summary_auth_failure", "none") in rows
+
+
+def _clocked_agent(cc, confidence):
+    """An agent whose local prompt-cache clock says its chat runs on a 1h entry, with *confidence*."""
+    from agent.prompt_cache_clock import CacheEvent, _route_key
+
+    agent = _agent(cc)
+    agent.provider, agent.base_url, agent.model, agent.session_id = "openrouter", "https://openrouter.ai/api/v1", "m", "S1"
+    route = _route_key(agent.provider, agent.base_url, agent.model)
+    agent._prompt_cache_clock = CacheEvent(
+        route=route, destination=route, route_class="openrouter_claude", requested_ttl="1h", sent_at=time.time(),
+        read_tokens=0, write_tokens=4800, tier="1h", confidence=confidence, reason="test", session_id="S1",
+        guaranteed_until=time.time() + 3000)
+    return agent
+
+
+def _outcomes(rows):
+    return [
+        (d["event"], d["reason"], d["cache_tier"], d["ready_age_bucket"], d["summary_bucket"] != "none")
+        for _m, d, _h, _t in rows if d["event"] in {"used", "discarded", "saved"}
+    ]
+
+
+def test_each_prepared_summary_outcome_names_its_cache_tier_pause_and_cost(marks):
+    """Replays a short and a long pause, a compaction that cancels after taking the summary, and a threshold
+    crossed while the pass still runs: every completed summary ends in ONE outcome row carrying the tier it was
+    prepared under (unknown and no-cache kept apart), how long it sat ready, and that it cost a summary call
+    (the saved wait when used, the wasted work when discarded). Measuring adds no model call."""
+    from dataclasses import replace
+
+    msgs = _messages(30)
+    compressors = []
+
+    def pass_on(agent, *, gate=False):
+        cc = agent.context_compressor
+        compressors.append(cc)
+        cc.gate = threading.Event() if gate else None
+        thread = pc.maybe_prepare(agent, msgs, origin="tool-batch")
+        assert thread is not None
+        if not gate:
+            thread.join(5.0)
+        return thread
+
+    short = _compressor()
+    pass_on(_clocked_agent(short, "declared"))
+    short.compress(msgs, current_tokens=short.threshold_tokens + 1)
+
+    long_pause = _compressor()
+    pass_on(_clocked_agent(long_pause, "proven"))
+    state = long_pause.prepared_compaction
+    state._entry = replace(state._entry, ready_at=time.time() - 2 * 3600)  # the user came back two hours later
+    saved = pc._from_saved_row(pc._saved_row(state._entry))
+    assert (saved.cache_tier, saved.ready_at) == ("1h", state._entry.ready_at), "a saved summary keeps them"
+    long_pause.compress(msgs, current_tokens=long_pause.threshold_tokens + 1)
+
+    cancelled = _compressor()
+    pass_on(_clocked_agent(cancelled, "assumed"))  # an assumed tier is no tier
+    held = cancelled.prepared_compaction._entry
+    assert cancelled.prepared_compaction.take(msgs, held.session_id, held.compress_start, eligible=True)
+    cancelled.on_session_end(held.session_id, msgs)  # the compaction that took it never spliced
+
+    crossing = _compressor()
+    running = pass_on(_agent(crossing), gate=True)  # a chat that never touched a cache
+    threading.Timer(0.2, crossing.gate.set).start()
+    crossing.compress(msgs, current_tokens=crossing.threshold_tokens + 1)
+    running.join(5.0)
+
+    assert sorted(_outcomes(marks)) == sorted([
+        ("used", "none", "1h", "lt_1m", True),
+        ("used", "none", "1h", "1h_to_24h", True),
+        ("discarded", "compaction_aborted", "unknown", "lt_1m", True),
+        ("used", "none", "none", "lt_1m", True),
+    ])
+    completed = [d for _m, d, _h, _t in marks if d["event"] == "pass_completed"]
+    assert len(completed) == len(_outcomes(marks)) == 4, "each prepared summary is attributed once"
+    assert all(d["summary_bucket"] == d["cache_tier"] == d["ready_age_bucket"] == "none" for d in completed)
+    crossing_used = [d for _m, d, _h, _t in marks if d["event"] == "used" and d["cache_tier"] == "none"]
+    assert crossing_used[0]["wait_bucket"] != "none", "the crossing compaction waited on the running pass"
+    assert [len(cc.calls) for cc in compressors] == [1, 1, 1, 1], "one summary call per pass, none for measuring"

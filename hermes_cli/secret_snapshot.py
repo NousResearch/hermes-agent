@@ -13,9 +13,9 @@ allow-all grant.
 
 Process-global names (``profile_env.is_global_env``) never come from a profile's sources or a scope's managed
 layer: a scope's readers take those from ``os.environ``. ``current_profile_secret_snapshot`` keeps the managed
-file's whole set outside a routed scope, as the load applies it. The launch process's ``.op.env`` and the
-project ``.env`` are not layers here (a routed profile never sees them); what the launch process loaded from
-them is already in the launch env a caller passes.
+file's process-global names for the process's own home, as the load applies them. The launch process's
+``.op.env`` and the project ``.env`` are not layers here (a routed profile never sees them); what the launch
+process loaded from them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
@@ -136,8 +136,9 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if is_multiplex_active() and current_secret_scope() is None:
         own = profile_env.load_env_file(home / ".env")
         return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    routed = scope_home is not None and not _owns(home, None)
-    layers, inputs = _current_inputs(home, routed=routed)
+    owned = _owns(home, None)
+    routed = scope_home is not None and not owned
+    layers, inputs = _current_inputs(home, routed=routed, owned=owned)
     if inputs is None:  # nothing to resolve: the build is the layers' walk, no dearer than a cache check
         return _walk(home, layers, process_home=None, template_env=None)
     key = hermes_home_key(home)
@@ -146,26 +147,29 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if cached is not None and cached[0] == inputs:
         return cached[1]
     snapshot = _walk(home, layers, process_home=None, template_env=None)
-    if _current_inputs(home, routed=routed)[1] == inputs:
+    if _current_inputs(home, routed=routed, owned=owned)[1] == inputs:
         with _CURRENT_LOCK:
             _CURRENT[key] = (inputs, snapshot)
     return snapshot
 
 
-def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, str]], Optional[tuple]]:
-    """*home*'s layers (a *routed* home's ``.env`` without process-global names; otherwise the managed ``.env``'s
-    process-global names too, which the load applies over the user's), and when one holds a template,
-    everything the walk reads: whether the home is routed or run elsewhere, the layers, both files' bytes (the
-    layers drop some names; a run-elsewhere home's own file is never opened) and the env the templates resolve
-    against. ``None`` without a template."""
+def _current_inputs(home: Path, *, routed: bool, owned: bool) -> tuple[dict[Layer, dict[str, str]],
+                                                                       Optional[tuple]]:
+    """*home*'s layers (a *routed* home's ``.env`` without process-global names; the process's *owned* home's
+    managed layer with the managed ``.env``'s process-global names too, launch-only keys still dropped, as the
+    load applies them over the user's), and when one holds a template, everything the walk reads: whether the
+    home is routed, owned or run elsewhere, the layers, both files' bytes (the layers drop some names; a
+    run-elsewhere home's own file is never opened) and the env the templates resolve against. ``None`` without
+    a template."""
     layers = _layers(home, process_home=None, launch_env=None)
     if routed:
         layers[Layer.PROFILE_DOTENV] = {k: v for k, v in layers[Layer.PROFILE_DOTENV].items()
                                         if not profile_env.is_global_env(k)}
-    else:
+    elif owned:
         from hermes_cli.managed_scope import load_managed_env
+        from hermes_constants import is_launch_only_env_key
 
-        layers[Layer.MANAGED_DOTENV] = load_managed_env()
+        layers[Layer.MANAGED_DOTENV] = {k: v for k, v in load_managed_env().items() if not is_launch_only_env_key(k)}
     if not any("${" in value for layer in layers.values() for value in layer.values()):
         return layers, None
     from hermes_cli.env_loader import dotenv_template_lookup
@@ -175,8 +179,8 @@ def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, 
     elsewhere = profiles_run_elsewhere.home_runs_elsewhere(home)  # that backend's file: never opened here
     # The files' bytes, not their parsed dicts: a name assigned twice resolves an earlier template line
     # against its first value, which a last-wins dict no longer holds.
-    return layers, (routed, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE), elsewhere,
-                    None if elsewhere else _file_bytes(home / ".env"),
+    return layers, (routed, owned, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE),
+                    elsewhere, None if elsewhere else _file_bytes(home / ".env"),
                     _file_bytes(managed_dir / ".env") if managed_dir else None,
                     tuple(dotenv_template_lookup(home).items()))
 

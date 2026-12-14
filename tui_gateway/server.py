@@ -54,7 +54,7 @@ from tui_gateway.user_messages import (
     AGENT_BUILD_ABANDONED, AGENT_MISSING_FOR_TURN, AGENT_STILL_STARTING, agent_init_failed_message, busy_message,
     resume_failed_message, turn_error_text)
 from tui_gateway.transport import (FanoutTransport, StdioTransport, Transport, bind_transport,
-                                   current_transport, reset_transport)
+                                   current_transport, reset_transport, write_stamped)
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -561,7 +561,7 @@ def write_json(obj: dict) -> bool:
     Every event frame gets a per-session monotonic ``seq`` + replay-ring entry so ``session.events.since`` can resume."""
     from tui_gateway.event_replay import _stamp_event
     from tui_gateway.hosted_room_member_activity import project_room_member_activity
-    _stamp_event(obj)
+    line = _stamp_event(obj)
     params = obj.get("params")
     if obj.get("method") == "event" or (isinstance(obj.get("id"), str) and "method" in obj):
         # Event notifications AND server→client requests carry ``params.session_id``; both route to the
@@ -570,8 +570,8 @@ def write_json(obj: dict) -> bool:
         project_room_member_activity(obj, _sessions)
         sid = ((params or {}).get("session_id")) if isinstance(params, dict) else ""
         if sid and (t := (_sessions.get(sid) or {}).get("transport")) is not None:
-            return t.write(obj)
-    return (current_transport() or _stdio_transport).write(obj)
+            return write_stamped(t, obj, line)
+    return write_stamped(current_transport() or _stdio_transport, obj, line)
 
 
 def _event_frame(event: str, sid: str, payload: dict | None = None) -> dict:

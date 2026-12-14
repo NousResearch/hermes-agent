@@ -14,6 +14,7 @@ from typing import Any
 import json
 import logging
 import queue
+import re
 import threading
 import time
 import uuid
@@ -62,6 +63,43 @@ def _stats_from_snapshot_usage(usage) -> dict | None:
     if isinstance(usage.get("compressions"), int):
         stats["compression_count"] = usage["compressions"]
     return stats
+
+
+_CLIP_HINT_RE = re.compile(r"^\[(Audio|Video) attached at: (.+?)(?: \| [^\]\n]*)?\]$")
+
+
+def _split_clip_parts(parts):
+    """``(clip_paths, remaining_parts)``: the audio/video files named by hint lines in the text parts, and
+    the parts without those hints and without each clip's pre-built parts (``input_audio`` parts; a
+    video's group = its ``[Video frames from …]`` label and the parts after it up to the next text part)."""
+    from agent.media_input import AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX
+    clips, kept, in_group = [], [], False
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind == "text":
+            text = str(part.get("text") or "")
+            in_group = text.startswith(VIDEO_GROUP_LABEL_PREFIX)
+            if in_group:
+                continue
+            lines = text.splitlines()
+            clips += [m[2] for m in map(_CLIP_HINT_RE.match, lines) if m]
+            part = {**part, "text": "\n".join(ln for ln in lines if not _CLIP_HINT_RE.match(ln))}
+        elif in_group or kind in AUDIO_PART_TYPES:
+            continue
+        kept.append(part)
+    return clips, kept
+
+
+def _stage_clip(connection, session_id, path):
+    """One clip file staged on the owner as ``{path, mime}`` (bytes read here, locally)."""
+    import base64
+    from pathlib import Path
+    clip = Path(path)
+    staged = connection.call("media.attach_bytes", session_id=session_id, filename=clip.name,
+                             content_base64=base64.b64encode(clip.read_bytes()).decode("ascii"))
+    return {"path": staged["path"], "mime": staged["mime"]}
 
 
 class _CompressorView:
@@ -785,10 +823,15 @@ class GatewayAgent:
             self._turn_route, self._turn_reasoning = taken
 
     def _stage_content_parts(self, parts):
-        """``[{type: text}, {type: image_url, image_url: {url: data:...}}]`` -> (text, attachments): each
+        """``[{type: text}, {type: image_url, image_url: {url: data:...}}, ...]`` -> (text, attachments): each
         image is staged on the owner with ``image.attach_bytes`` (bytes read here, locally, by main's
         ``build_native_content_parts``); main's ``[Image attached at: <local path>]`` hints are dropped
-        because the gateway names its own staged copies."""
+        because the gateway names its own staged copies.
+
+        An audio file or video (``[Audio|Video attached at: <path> | …]`` hint) is staged as the original
+        FILE with ``media.attach_bytes``: the owner's native-media route builds frames + soundtrack from
+        it. Its pre-built parts (an ``input_audio`` part; a video's labelled group) are not sent."""
+        clips, parts = _split_clip_parts(parts)
         texts, attachments = [], []
         for part in parts:
             if not isinstance(part, dict):
@@ -801,6 +844,7 @@ class GatewayAgent:
                 if isinstance(url, str) and url.startswith("data:image/"):
                     staged = self.connection.call("image.attach_bytes", session_id=self.session_id, content_base64=url)
                     attachments.append({"path": staged["path"], "mime": staged["mime"]})
+        attachments += [_stage_clip(self.connection, self.session_id, path) for path in clips]
         return "\n\n".join(t for t in texts if t), attachments
 
     def run_conversation(self, user_message, conversation_history=None, stream_callback=None,

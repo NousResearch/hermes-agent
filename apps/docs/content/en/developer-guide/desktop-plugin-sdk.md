@@ -866,7 +866,9 @@ and `rows` (the native list, including selection, menus and branch grouping).
   `agentsOpen` and `toggleAgents` make
   Agents collapsible. Searches reveal matches without writing this preference.
 - For saved owner selections, use `ctx.onDispose(onSidebarOwnerChange((from, to) => { /* ... */ }))`.
-  Desktop reports completed sidebar preference migrations in this window. Move
+  The roster, `includeOwner`, grouped rows, detail agents and change events all use
+  `null` for the local connection and the backend profile name (not its label).
+  Match both `connectionId` and `profile` against `from` in this window. Move
   the exact `AgentSidebarOwner` to `to` on rename, or remove it when `to` is
   `null` (deletion). Missing roster entries alone do not imply deletion.
 

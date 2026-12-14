@@ -10,10 +10,18 @@ export interface AgentSidebarOwner {
 }
 
 /** Presentation identity uses the backend target profile, never its display name. */
-export function agentSidebarKey(owner: AgentSidebarOwner): string {
+export function canonicalSidebarOwner(owner: AgentSidebarOwner): AgentSidebarOwner {
   const connection = owner.connectionId?.trim()
 
-  return JSON.stringify([!connection || connection === 'local' ? null : connection, owner.profile.trim() || 'default'])
+  return {
+    connectionId: !connection || connection === 'local' ? null : connection,
+    profile: owner.profile.trim() || 'default'
+  }
+}
+
+export function agentSidebarKey(owner: AgentSidebarOwner): string {
+  const { connectionId, profile } = canonicalSidebarOwner(owner)
+  return JSON.stringify([connectionId, profile])
 }
 
 export const $hiddenSidebarAgents = persistentAtom('hermes.desktop.hiddenSidebarAgents.v1', [], Codecs.stringArray)
@@ -162,7 +170,7 @@ export function onSidebarOwnerChange(listener: OwnerListener): () => void {
 function notifyOwnerChange(from: AgentSidebarOwner, to: AgentSidebarOwner | null) {
   for (const listener of ownerListeners) {
     try {
-      listener({ ...from }, to && { ...to })
+      listener(canonicalSidebarOwner(from), to && canonicalSidebarOwner(to))
     } catch (error) {
       console.error('[plugins] sidebar owner listener failed', error)
     }

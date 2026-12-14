@@ -1,11 +1,16 @@
 import { atom } from 'nanostores'
 import { createContext, type ReactNode } from 'react'
 
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import type { SessionInfo } from '@/hermes'
+import { type AgentSidebarOwner, canonicalSidebarOwner } from '@/store/agent-sidebar-preferences'
 import type { PortalProject } from '@/store/portal-projects'
 import type { SessionDotState } from '@/store/session-dot-state'
 
 export const SIDEBAR_SESSIONS_AREA = 'sidebar.sessions'
+
+export function sidebarSessionOwner(row: SessionInfo, owner: string | null): AgentSidebarOwner {
+  return canonicalSidebarOwner({ connectionId: row.connection_id || owner, profile: row.profile || 'default' })
+}
 
 export interface SidebarAgent extends AgentSidebarOwner {
   label: string

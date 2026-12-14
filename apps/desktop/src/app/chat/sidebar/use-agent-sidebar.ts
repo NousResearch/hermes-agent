@@ -7,7 +7,7 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { SECOND } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $sidebarAgentExpanded, canonicalSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -54,7 +54,7 @@ import { fullWindowConnections, messagingPageOwners } from './portal/agent-pagin
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter, narrowingStatusFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
-import type { SidebarSession, SidebarSessionView } from './session-view'
+import { type SidebarSession, sidebarSessionOwner, type SidebarSessionView } from './session-view'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, sharedChatRoutes, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
@@ -326,19 +326,20 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
   const roster = useSimplifiedAgents(candidates)
   const include = view?.includeOwner
   const inScope = useCallback(
-    (row: SessionInfo) =>
-      !include || include({ connectionId: row.connection_id || owner, profile: row.profile || 'default' }),
+    (row: SessionInfo) => !include || include(sidebarSessionOwner(row, owner)),
     [include, owner]
   )
   const rows = useMemo(() => (include ? candidates.filter(inScope) : candidates), [candidates, inScope, include])
   const agents = useMemo(
-    () => (include ? { ...roster, agents: roster.agents.filter(agent => include(agentOwner(agent))) } : roster),
+    () =>
+      include
+        ? { ...roster, agents: roster.agents.filter(agent => include(canonicalSidebarOwner(agentOwner(agent)))) }
+        : roster,
     [roster, include]
   )
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
 
-  // Search keystrokes re-render this hook; the pin bucket, its key set and owner collisions only move
-  // when the sessions, pins or filters they read from do.
+  // Search keystrokes alone must not recompute the pin bucket, its keys or owner collisions.
   const pinnedBase = useMemo(
     () =>
       showArchived
@@ -560,10 +561,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
     if (group) {
       for (const { row, copies } of sharedChatRoutes(sectionRows, gateway, owner)) {
         const state = dotStates[row.id] ?? 'idle'
-        const item = {
+        const item: SidebarSession = {
           sessionId: sessionPinId(row),
-          connectionId: row.connection_id || owner,
-          profile: row.profile || 'default',
+          ...sidebarSessionOwner(row, owner),
           source: normalizeSessionSource(row.source) ?? '',
           state,
           running: showsRunningArc(state),

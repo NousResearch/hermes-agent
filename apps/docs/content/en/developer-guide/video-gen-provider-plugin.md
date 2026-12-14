@@ -184,7 +184,9 @@ There is deliberately no `model` parameter: the backend and model are user confi
 
 The provider's `capabilities()` advertises which of these are honored. The agent sees the active backend's capabilities in the tool description, dynamically rebuilt when the user changes backend via `hermes tools`.
 
-Local image paths never reach your `generate()`: the tool layer reads them through Hermes' guarded resolver and passes `data:image/...;base64,...` URLs (HTTPS URLs and existing `data:` URLs arrive unchanged). If your API caps the request body, return `"max_inline_image_chars": N` from `capabilities()` and the tool layer downscales inlined images until they fit N characters in total; without it, images are sent at full size.
+By default, local image paths never reach your `generate()`: the tool layer reads them through Hermes' guarded resolver and passes `data:image/...;base64,...` URLs (HTTPS URLs and existing `data:` URLs arrive unchanged). If your API caps the request body, return `"max_inline_image_chars": N` from `capabilities()` and the tool layer downscales inlined images until they fit N characters in total; without it, images are sent at full size. A provider that handles local files itself (FAL uploads them to fal's CDN through the Nous tool gateway) returns `"accepts_local_image_paths": True` and receives the paths unchanged. Callers that use the provider directly, such as the media studio, may pass local paths too.
+
+Two optional kwargs exist outside the model-facing schema, for callers such as the media studio: `end_image_url` (the last frame of an image-to-video job) and `camera_motion` (one camera move). Advertise them with `"supports_end_image": True` and `"camera_motions": [...]` in `capabilities()`, and per model in `list_models()` entries when support differs by model. If a provider gets one of these kwargs and cannot honour it, `generate()` returns an error instead of dropping it.
 
 ## Model families and endpoint routing (the FAL pattern)
 

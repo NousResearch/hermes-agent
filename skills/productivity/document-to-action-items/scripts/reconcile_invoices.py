@@ -87,8 +87,8 @@ def _header_findings(inv: dict, ledger: Ledger, vendor: str) -> list[tuple[str, 
     po = ledger.pos.get(norm_id(inv.get("po")))
     if po is None:
         hint = ", ".join(ledger.open_pos_for(vendor)) or "none"
-        named = inv.get("po") or "no PO reference"
-        return [("", "MISSING_PO", f"{named} not found; vendor-name candidates (NOT matched): {hint}")]
+        named = f"PO {inv['po']} not found" if inv.get("po") else "invoice names no PO"
+        return [("", "MISSING_PO", f"{named}; vendor-name candidates (NOT matched): {hint}")]
     findings = []
     if norm_vendor(po["vendor"]) != vendor:
         findings.append(("", "VENDOR_MISMATCH", f"invoice vendor {inv.get('vendor')!r} vs PO vendor {po['vendor']!r}"))

@@ -701,6 +701,9 @@ def _default_new_file_mode() -> Optional[int]:
     return 0o666 & ~current
 
 
+_before_member_publish: ContextVar[Callable[[Path, Path], None] | None] = ContextVar("before_member_publish", default=None)
+
+
 def _extract_member_atomically(
     zf: zipfile.ZipFile,
     member: str,
@@ -775,6 +778,8 @@ def _extract_member_atomically(
                     shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
+        if before := _before_member_publish.get():
+            before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))
         _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:

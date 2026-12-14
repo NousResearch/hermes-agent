@@ -81,6 +81,7 @@ from hermes_cli.backup_keep_host.undo import (
     KeepHostRefused,
     _directory_receipt,
     _extend_undo_point,
+    _identity_receipt,
     _partial_profiles,
     _profile_names,
     _undo_profiles,
@@ -104,6 +105,7 @@ from hermes_cli.backup import (
 from hermes_cli.backup_restore import (
     _apply_restored_file_metadata,
     _auth_restore_target,
+    _before_member_publish,
     _extract_member_atomically,
     _restored_file_metadata,
 )
@@ -255,7 +257,21 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def _merge_auth_store(target: Path, archive: dict[str, Any], publish_archive: Optional[Callable[[Path], None]]) -> None:
+@contextmanager
+def _generated_identity(target: Path):
+    """Generated identity files have no archive member to fingerprint before publication."""
+    staged = target.with_name(f".keep-host-{secrets.token_hex(8)}-{target.name}")
+    try:
+        yield staged
+        if before := _before_member_publish.get():
+            before(staged, target)
+        atomic_replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _merge_auth_store(target: Path, archive: dict[str, Any], publish_archive: Optional[Callable[[Path], None]],
+                      *, profile: bool = False) -> None:
     """``merge_auth`` against the live store under its lock, written by the auth store's writer;
     ``publish_archive`` writes the archive's own bytes when the merge changes nothing (an undo)."""
     store = _auth_restore_target(target)
@@ -266,7 +282,8 @@ def _merge_auth_store(target: Path, archive: dict[str, Any], publish_archive: Op
         if publish_archive is not None and merged == archive:
             publish_archive(store)
         else:
-            _save_auth_store(merged, target_path=store)
+            with _generated_identity(store) if profile and not store.exists() else nullcontext(store) as dest:
+                _save_auth_store(merged, target_path=dest)
 
 
 class KeepHostImport:
@@ -331,6 +348,7 @@ class KeepHostImport:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
         def run(*args, **kwargs):
             self.begin()
+            token = _before_member_publish.set(self._record_pending)
             try:
                 result = restore(*args, self, **kwargs)
                 self.errors = result[2]
@@ -340,6 +358,8 @@ class KeepHostImport:
                 for problem in self.errors:
                     print(problem)
                 raise
+            finally:
+                _before_member_publish.reset(token)
             return result
         return run
 
@@ -377,10 +397,11 @@ class KeepHostImport:
         reused = self._unfinished_undo()
         try:
             self.before = _profile_names(self.root)
+            verified = set()
             if reused:
                 with zipfile.ZipFile(reused) as previous:
-                    self.before -= _partial_profiles(self.root, _undo_profiles(previous, "")[2])
-            self.undo = (_extend_undo_point(reused, self.external, set()) if reused
+                    verified = _partial_profiles(self.root, _undo_profiles(previous, "")[2])
+            self.undo = (_extend_undo_point(reused, self.external, verified & self.before) if reused
                          else create_undo_point(self.root, self.external, self.before))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
@@ -431,7 +452,7 @@ class KeepHostImport:
         elif parts == (".env",) or target in self.env_members:
             handler = self._publish_env
         elif _is_auth_store(parts):
-            handler = _publish_auth
+            handler = partial(_publish_auth, profile=len(parts) == 3)
         else:
             return False
         try:
@@ -523,6 +544,13 @@ class KeepHostImport:
                 problems.append(f"  {label} scheduled jobs: {exc}")
         return problems
 
+    def _record_pending(self, staged: Path, target: Path) -> None:
+        """The rename may succeed even if control never reaches record_published."""
+        name = target.parent.name
+        if (target.parent.parent == self.root / "profiles" and target.name in _PROFILE_IDENTITY_MARKERS
+                and name not in self.before and name not in self.published_identities and self.undo is not None):
+            _extend_undo_point(self.undo, {}, set(), {name: _identity_receipt(staged, target.name)})
+
     def record_published(self, parts: tuple[str, ...]) -> None:
         if len(parts) == 3 and parts[0] == "profiles" and parts[2] in _PROFILE_IDENTITY_MARKERS:
             self.published_identities.add(parts[1])
@@ -580,7 +608,8 @@ class KeepHostImport:
             try:
                 cfg = self.bots_off(home, {})
                 if cfg:
-                    atomic_config_replace(home / "config.yaml", cfg)
+                    with _generated_identity(home / "config.yaml") as dest:
+                        atomic_config_replace(dest, cfg)
                     self.record_published(("profiles", name, "config.yaml"))
             except OSError as exc:
                 problems.append(f"  profiles/{name}/config.yaml: {exc}")
@@ -685,13 +714,9 @@ def _write_config_member(zf: zipfile.ZipFile, member: str, target: Path, mode: O
         _extract_member_atomically(zf, member, target, mode)
         return
     # The archive's own document (and its comments) with the host's sections written into it.
-    staged = target.with_name(".config.yaml.keep-host")
-    try:
+    with _generated_identity(target) as staged:
         _extract_member_atomically(zf, member, staged, mode)
         atomic_config_replace(staged, merged)
-        atomic_replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
 
 
 def _pausable(cron_jobs: Any, job: dict[str, Any]) -> bool:
@@ -776,9 +801,9 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
         policy.paused[label] = names
 
 
-def _publish_auth(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
+def _publish_auth(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *, profile: bool) -> None:
     _merge_auth_store(target, _auth_store(zf.read(member)),
-                      lambda store: _extract_member_atomically(zf, member, store, mode))
+                      lambda store: _extract_member_atomically(zf, member, store, mode), profile=profile)
 
 
 def _s6_slot(home: Path) -> Optional[str]:

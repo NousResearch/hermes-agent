@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -111,12 +112,27 @@ def _directory_receipt(home: Path) -> str:
     return f"dir:{info.st_dev}:{info.st_ino}"
 
 
+def _identity_receipt(path: Path, marker: str) -> str:
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        return f"{marker}:{info.st_dev}:{info.st_ino}:{hashlib.file_digest(stream, 'sha256').hexdigest()}"
+
+
 def _partial_profiles(root: Path, pending: dict[str, str]) -> set[str]:
     # A failed config can leave just the reservation directory. Never claim a later profile.
     partial = set()
     for name, receipt in pending.items():
         home = root / "profiles" / name
         if not PROFILE_ID_RE.fullmatch(name) or home.is_symlink() or not home.is_dir():
+            continue
+        marker = receipt.partition(":")[0] if isinstance(receipt, str) else ""
+        if marker in _PROFILE_IDENTITY_MARKERS:
+            path = home / marker
+            try:
+                if path.is_file() and not path.is_symlink() and receipt == _identity_receipt(path, marker):
+                    partial.add(name)
+            except OSError as exc:
+                logger.warning("Cannot verify interrupted transfer of %s: %s", name, exc)
             continue
         # A gateway restart seeds a default SOUL.md even without bot credentials.
         if receipt == _directory_receipt(home):

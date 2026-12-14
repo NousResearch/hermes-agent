@@ -11,7 +11,8 @@ import hermes_yaml as yaml
 import pytest
 
 from hermes_cli import config as cfg
-from hermes_cli.config_migration_effects import (
+from hermes_cli.config_migrations import (
+    MIGRATIONS,
     BoundMigrationEffect,
     ClearEnv,
     ConfigMigrationPlan,
@@ -21,9 +22,6 @@ from hermes_cli.config_migration_effects import (
     RemoveEnvIfEquals,
     StripSoulProtocol,
     apply_migration_effect,
-)
-from hermes_cli.config_migrations import (
-    MIGRATIONS,
     compute_migration_stamp,
     finish_migration_effects,
     migration_due_for_doc,

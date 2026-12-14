@@ -27,6 +27,13 @@ describe('sortPortalSessions', () => {
 
     expect(ids(sortPortalSessions(costly, 'cost', {}))).toEqual(['draft', 'b', 'a'])
   })
+
+  it('lists archived search matches after every active one, under any sort key (HADESK-792)', () => {
+    const found = [chat('old', 900, { archived: true, estimated_cost_usd: 9 }), chat('a', 400), chat('b', 300)]
+
+    expect(ids(sortPortalSessions(found, 'updated', {}))).toEqual(['a', 'b', 'old'])
+    expect(ids(sortPortalSessions(found, 'cost', {}))).toEqual(['a', 'b', 'old'])
+  })
 })
 
 describe('status filter with every bucket ticked (HADESK-792)', () => {

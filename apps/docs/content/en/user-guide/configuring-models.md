@@ -74,6 +74,8 @@ model:
 
 Re-selecting the model you're already on never prompts (the cache stays warm), and sessions with no measured context (fresh sessions, non-live surfaces) are exempt.
 
+Below that threshold the switch reply still names the cost as one line: `Prompt cache: the next reply re-reads ~24,000 tokens of context uncached on <model> (~$0.09)`. The count is the last request's measured prompt (a compaction clears it until the next reply measures again); the price uses the new model's cache-write rate, else its input rate, and is left out when Hermes has no price for that route. Working it out sends no request to the model.
+
 ### Unattended data-training tiers
 
 Models with a `-contributor` suffix (e.g. `muse-spark-1.2-contributor`, `muse-spark-1.3-contributor`) are discounted because the vendor may train on your prompts and completions. Interactive model selection always shows a confirmation prompt. Non-interactive startup paths such as Kanban workers and cron agents fail closed because they cannot ask that question.

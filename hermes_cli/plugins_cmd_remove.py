@@ -111,7 +111,7 @@ def cmd_remove(name: str) -> None:
     target = _pc()._require_installed_plugin(name, plugins_dir, console)
     from hermes_cli.plugin_prerequisites import confirm_dependents
     entry = next((e for e in _pc()._discover_all_plugins() if e[4] and Path(str(e[4])) == target), None)
-    if not confirm_dependents(console, entry[5] if entry else target.name, "removing", interactive=_pc()._is_tty()):
+    if not confirm_dependents(console, entry[5] if entry else target.name, "remove", interactive=_pc()._is_tty()):
         return
     try:
         result = _remove_user_plugin(plugins_dir, name, target)

@@ -268,7 +268,7 @@ def settle_prerequisites(console, root: str, *, interactive: bool,
             console.print("[yellow]Prerequisites were not changed (non-interactive). Run "
                           f"`hermes plugins enable {plan.root}` in a terminal to review and apply them.[/yellow]")
             return ()
-        if not ask(f"  Apply these {len(plan.pending)} prerequisite change(s) and enable '{plan.root}'? [y/N]: "):
+        if not ask(f"  Enable '{plan.root}' with the prerequisites above? [y/N]: "):
             raise PrerequisitesRefused("Prerequisites declined; nothing was enabled.")
         approved.update(s.key for s in plan.pending)
         installs = tuple(s for s in new if s.action is Action.INSTALL)
@@ -302,13 +302,14 @@ def enabled_dependents(key: str) -> list[str]:
 
 def confirm_dependents(console, key: str, verb: str, *, interactive: bool,
                        ask: Optional[Callable[[str], bool]] = None) -> bool:
-    """Name the enabled plugins that require *key* before it is disabled/removed; False = cancelled.
+    """Name the enabled plugins that require *key* before the command *verb* (``disable``/``remove``)
+    runs; False = cancelled.
     Non-interactive callers are warned and proceed, as before."""
     dependents = enabled_dependents(key)
     if not dependents:
         return True
     console.print(f"[yellow]'{key}' is required by enabled plugin(s): {', '.join(dependents)}.[/yellow] "
-                  f"{verb.capitalize()} it leaves them without it.")
+                  f"If you {verb} it, they run without it.")
     if not interactive:
         return True
     ask = ask or (lambda prompt: _pc()._ask_yes(prompt))

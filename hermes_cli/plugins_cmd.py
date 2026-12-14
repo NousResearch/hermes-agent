@@ -887,7 +887,7 @@ def cmd_disable(name: str) -> None:
     if key is None:
         _fail(console, _unknown_plugin_message(name))
     from hermes_cli.plugin_prerequisites import confirm_dependents
-    if not confirm_dependents(console, key, "disabling", interactive=_is_tty()):
+    if not confirm_dependents(console, key, "disable", interactive=_is_tty()):
         return
     toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
     if not _activate_key(key, enable=False, console=console):

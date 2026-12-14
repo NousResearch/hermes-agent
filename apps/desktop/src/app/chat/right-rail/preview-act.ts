@@ -44,6 +44,7 @@ import {
 import { activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-script-runner'
+import { actOnPreviewViewport } from './preview-viewport'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
 const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
@@ -787,6 +788,10 @@ export async function actOnActivePreview(
   signal?: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
+  if (action.kind === 'viewport') {
+    return actOnPreviewViewport(action as PreviewActAction, owner)
+  }
+
   const nav = NAV_ACTIONS.find(verb => verb === action.kind)
 
   if (nav) {

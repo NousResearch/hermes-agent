@@ -73,6 +73,8 @@ export const zhHantArtifacts = {
     openInExternal: '在外部開啟',
     popIn: '彈回',
     popOut: '彈出',
+    viewportBadge: (width, height) => `視埠 ${width} × ${height}`,
+    viewportRestore: '還原',
     linkHint: '⌘/Ctrl+點擊在預覽窗格開啟',
     sourceLineTitle: '點擊選取 · shift 點擊擴展 · 拖曳至輸入框',
     source: '原始碼',

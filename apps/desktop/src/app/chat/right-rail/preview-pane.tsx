@@ -88,6 +88,7 @@ import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewViewportBadge, usePreviewViewportFrame } from './preview-viewport-frame'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -972,6 +973,7 @@ export function PreviewPane({
   }, [tabId, usesWebview])
 
   usePreviewDriveChannels(webviewRef, tabId, usesWebview)
+  usePreviewViewportFrame(tabId, previewContentRef, hostRef)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -1531,6 +1533,7 @@ export function PreviewPane({
             )}
             ref={hostRef}
           />
+          <PreviewViewportBadge tabId={tabId} />
           {isRemoteHtml && <RemoteHtmlBody html={remoteHtml} title={target.label || copy.fallbackTitle} />}
           {!isWebPreview && (
             <PreviewDocumentBody

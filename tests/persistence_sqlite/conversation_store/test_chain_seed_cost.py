@@ -80,7 +80,10 @@ def test_chain_fixture_ranks_the_compressed_lineage_by_its_tip(db, monkeypatch):
 
 
 def test_seed_still_covers_every_parent_shape(db, monkeypatch):
-    """Parents of compression children, plain children and reset forks must all still seed; childless rows need not."""
+    """Spot-check the seed: A2, B and Z are still listed, R keeps its own row below B, and F is listed once.
+
+    It does not prove every parent shape still seeds; it only checks the fixture's shapes.
+    """
     _seed_chain_store(db)
     rows, _ = _chain_statements(db, monkeypatch, limit=20)
     ids = [r["id"] for r in rows]

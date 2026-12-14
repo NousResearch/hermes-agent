@@ -138,6 +138,7 @@ def test_unbuilt_or_hand_edited_change_stops_delivery(pack_dir):
     problems = " | ".join(result["problems"])
     assert "workbook row uptime" in problems and "brief does not state uptime" in problems
     assert "slide 2 notes for uptime" in problems
+    assert "slide 2 does not show uptime as '98.7% (as of 2026-11-30)[2]'" in problems
 
     brief = pack_dir / "out" / "brief.md"
     brief.write_text(brief.read_text(encoding="utf-8") + "\nReviewer note.\n", encoding="utf-8")

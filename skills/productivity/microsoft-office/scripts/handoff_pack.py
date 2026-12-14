@@ -191,7 +191,13 @@ def write_brief(pack, path, ids):
         fh.write(body + sources_block(pack, ids))
 
 
-def evidence_notes(pack, ids, version):
+def shown_fact_ids(spec):
+    """Facts whose figure is printed on the slide itself (tokens outside notes)."""
+    visible = {k: v for k, v in spec.items() if k not in ("facts", "notes")}
+    return list(dict.fromkeys(TOKEN.findall(json.dumps(visible))))
+
+
+def evidence_notes(pack, ids, version, shown=()):
     facts, lines = pack["facts_by_id"], [f"Evidence (fact table {version}):"]
     for fid in ids:
         f = facts[fid]
@@ -204,15 +210,17 @@ def evidence_notes(pack, ids, version):
     lines.append(f"NOT VERIFIED: no case ID for {', '.join(missing)}" if missing
                  else "Verified: every claim has a case ID")
     lines.append("facts: " + ", ".join(ids))
+    if shown:
+        lines.append("shown: " + ", ".join(shown))
     return "\n".join(lines)
 
 
 def _add_badge(slide, prs, cases):
     from pptx.util import Inches, Pt
-    box = slide.shapes.add_textbox(Inches(0.3), prs.slide_height - Inches(0.5), Inches(6), Inches(0.4))
+    box = slide.shapes.add_textbox(Inches(0.4), prs.slide_height - Inches(0.7), Inches(8), Inches(0.5))
     box.name = BADGE
     box.text_frame.text = "Verified: " + ", ".join(cases)
-    box.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
+    box.text_frame.paragraphs[0].runs[0].font.size = Pt(16)
 
 
 def write_deck(pack, path):
@@ -227,7 +235,7 @@ def write_deck(pack, path):
         ids = slide_fact_ids(raw)
         rendered = json.loads(_render(json.dumps(raw), facts))
         if ids:
-            note = evidence_notes(pack, ids, pack.get("version", ""))
+            note = evidence_notes(pack, ids, pack.get("version", ""), shown_fact_ids(raw))
             rendered["notes"] = (raw.get("notes", "") + "\n\n" + note).strip()
         slide = build_slide(prs, rendered)
         if ids and all(facts[i].get("case") for i in ids):
@@ -283,29 +291,42 @@ def _slide_text(slide):
     return "\n".join(parts)
 
 
-def _check_slide(pack, n, slide):
-    facts, problems = pack["facts_by_id"], []
-    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
-    line = next((ln for ln in notes.splitlines() if ln.startswith("facts: ")), None)
+def _notes_ids(notes, key):
+    line = next((ln for ln in notes.splitlines() if ln.startswith(key + ": ")), None)
     if line is None:
-        return problems
-    ids = [i.strip() for i in line[len("facts: "):].split(",") if i.strip()]
+        return None
+    return [i.strip() for i in line[len(key) + 2:].split(",") if i.strip()]
+
+
+def _check_fact_on_slide(n, fid, f, notes, text, shown, badge):
+    problems = []
+    if fact_text(f) not in notes or (f.get("caveat") and f["caveat"] not in notes):
+        problems.append(f"slide {n} notes for {fid} disagree with the fact table")
+    if fid in shown and fact_text(f) not in text:
+        problems.append(f"slide {n} does not show {fid} as '{fact_text(f)}'")
+    if f.get("maturity", "").lower() in EARLY_STAGES and PRODUCTION_WORDS.search(text):
+        problems.append(f"slide {n} presents {f.get('maturity')} fact {fid} "
+                        f"({f.get('case') or 'no case ID'}) as production")
+    if badge and not f.get("case"):
+        problems.append(f"slide {n} carries a Verified badge but {fid} has no case ID")
+    return problems
+
+
+def _check_slide(pack, n, slide):
+    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
+    ids = _notes_ids(notes, "facts")
+    if ids is None:
+        return []
+    shown = _notes_ids(notes, "shown") or []
     text = _slide_text(slide)
     badge = any(s.name == BADGE for s in slide.shapes)
+    problems = []
     for fid in ids:
-        f = facts.get(fid)
+        f = pack["facts_by_id"].get(fid)
         if f is None:
             problems.append(f"slide {n} notes cite unknown fact {fid}")
-            continue
-        if fact_text(f) not in notes or (f.get("caveat") and f["caveat"] not in notes):
-            problems.append(f"slide {n} notes for {fid} disagree with the fact table")
-        if value_text(f) in text and fact_text(f) not in text:
-            problems.append(f"slide {n} shows {fid} without its current date and source")
-        if f.get("maturity", "").lower() in EARLY_STAGES and PRODUCTION_WORDS.search(text):
-            problems.append(f"slide {n} presents {f.get('maturity')} fact {fid} "
-                            f"({f.get('case') or 'no case ID'}) as production")
-        if badge and not f.get("case"):
-            problems.append(f"slide {n} carries a Verified badge but {fid} has no case ID")
+        else:
+            problems += _check_fact_on_slide(n, fid, f, notes, text, shown, badge)
     return problems
 
 
@@ -363,7 +384,9 @@ def build(pack, out_dir, force=False):
             manifest = json.load(fh)
     plan = _plan(inputs, manifest, out_dir, force)
     if plan["conflicts"]:
-        return {"ok": False, "deliverable": False, **plan}, 2
+        return {"ok": False, "deliverable": False, "conflicts": plan["conflicts"],
+                "would_rebuild": plan["rebuild"], "unchanged": plan["unchanged"],
+                "written": []}, 2
     os.makedirs(out_dir, exist_ok=True)
     writers = {"workbook": lambda p, ids: write_workbook(pack, p),
                "brief": lambda p, ids: write_brief(pack, p, ids),

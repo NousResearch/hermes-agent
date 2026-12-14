@@ -2,12 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
+import type { SessionInfo } from '@/types/hermes'
 
 import {
   $reviewFiles,
   $reviewOpen,
   $reviewScope,
   $reviewScopeCwd,
+  $reviewScopeTarget,
   $reviewSelectedPath,
   $reviewViewedPaths,
   $reviewViewedRenames,
@@ -20,7 +22,7 @@ import {
   toggleReviewViewed
 } from './review'
 import { $reviewViewedMarks, dropReviewViewedForProfile, migrateReviewViewedForProfile } from './review-viewed'
-import { $currentCwd } from './session'
+import { $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
 const checkout = vi.hoisted(() => ({ branch: 'feat/a', pr: null as null | number }))
@@ -85,6 +87,9 @@ beforeEach(() => {
   $reviewOpen.set(true)
   $reviewFiles.set([])
   $reviewSelectedPath.set(null)
+  $reviewScopeTarget.set('main')
+  $sessions.set([])
+  $selectedStoredSessionId.set(null)
 })
 
 afterEach(() => {
@@ -207,6 +212,47 @@ describe('viewed marks follow the revision that was read', () => {
     await refreshShipInfo()
     await settle()
     expect($reviewViewedPaths.get().size).toBe(0)
+  })
+
+  it("keeps marks with the pinned chat's agent when focus moves to another agent's chat", async () => {
+    $sessions.set([
+      { id: 'A', profile: 'alpha' },
+      { id: 'B', profile: 'beta' }
+    ] as unknown as SessionInfo[])
+    $selectedStoredSessionId.set('A')
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' }, 'b.ts': { blobs: '2222222..bbbbbbb' } })
+    checkout.pr = 1
+    openReview('/repo', 'tile:A')
+    await refreshShipInfo()
+    await settle()
+    await markViewed('a.ts')
+
+    // Focus moves to B's chat; the pane stays pinned to A. A refresh and a
+    // new mark still belong to A's agent.
+    $selectedStoredSessionId.set('B')
+    await refreshShipInfo()
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+    await markViewed('b.ts')
+
+    // B's own review of the same checkout and PR starts unread...
+    openReview('/repo', 'tile:B')
+    await refreshShipInfo()
+    await settle()
+    expect($reviewViewedPaths.get().size).toBe(0)
+    await markViewed('a.ts')
+
+    // ...and returning to A shows exactly A's marks.
+    openReview('/repo', 'tile:A')
+    await refreshShipInfo()
+    await settle()
+    expect([...$reviewViewedPaths.get()].sort()).toEqual(['a.ts', 'b.ts'])
+
+    const byProfile = Object.fromEntries(
+      Object.entries($reviewViewedMarks.get()).map(([key, marks]) => [key.split('\u001f')[0], Object.keys(marks).sort()])
+    )
+
+    expect(byProfile).toEqual({ alpha: ['a.ts', 'b.ts'], beta: ['a.ts'] })
   })
 
   it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {

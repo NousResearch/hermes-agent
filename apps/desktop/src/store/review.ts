@@ -11,7 +11,7 @@ import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
-import { $focusedAgentProfile } from './focused-agent'
+import { $activeGatewayProfile } from './profile'
 import { stampSessionPrBranch } from './pull-requests'
 import {
   anchorFor,
@@ -30,7 +30,7 @@ import {
   setReviewViewed,
   viewedMarksFor
 } from './review-viewed'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $busy, $currentCwd, $selectedStoredSessionId, $sessions, rememberedSessionProfile } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
@@ -435,12 +435,23 @@ export const $reviewViewedPaths = computed(
   }
 )
 
-// Which review the marks belong to: the checked-out branch, and its PR once
-// ship info for that same branch is in.
+/** The agent of the chat the pane belongs to (its pinned tile, else the main
+ *  chat), not whichever chat has focus: a pane pinned to A keeps A's marks
+ *  while B is focused. */
+function reviewOwnerProfile(): string {
+  const target = $reviewScopeTarget.get()
+  const owner = target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()
+
+  return rememberedSessionProfile($sessions.get(), owner, $activeGatewayProfile.get())
+}
+
+// Which review the marks belong to: the owning chat's agent, the checked-out
+// branch, and its PR once ship info for that same branch is in.
 function viewedKeysFor(cwd: string): { branchKey: string; key: string } {
   const branch = repoStatusForCwd(cwd).get()?.branch ?? ''
   const pr = shipInfoBranch === branch ? $reviewShipInfo.get().pr : null
-  const keyFor = (review: string) => reviewViewedScopeKey($focusedAgentProfile.get(), cwd, $reviewScope.get(), review)
+  const profile = reviewOwnerProfile()
+  const keyFor = (review: string) => reviewViewedScopeKey(profile, cwd, $reviewScope.get(), review)
   const branchKey = keyFor(branch)
 
   return { branchKey, key: pr ? keyFor(`${branch}#${pr.number}`) : branchKey }
@@ -542,7 +553,8 @@ async function syncReviewViewed(
   const added =
     blobs.size > 0 ? await readRevisions(files.filter(file => !(file.path in marks) && mayBeNew(file))) : {}
 
-  if (!owns()) {
+  // The pane moved to another chat, agent, branch or PR while reading.
+  if (!owns() || viewedKeysFor(ctx.cwd).key !== key) {
     return
   }
 

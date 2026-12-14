@@ -16,7 +16,7 @@ import {
 } from '@/lib/agent-transfer'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
-// One selected target per source. Only an explicit new flow discards its recovery point.
+// One selected target per source; recovery belongs to the latest flow to replace it.
 export const transferKey = (source: TransferEndpoint) => JSON.stringify([source.connectionId, source.profile])
 
 interface Flow {
@@ -54,21 +54,23 @@ function reservationUrl(value?: string | null) {
   }
 }
 
+// Portal can reassign a dashboard URL, and distinct URLs can resolve to one saved gateway.
+function sameDestination(other: Flow, agent: DesktopCloudAgent, target?: TransferEndpoint) {
+  const url = reservationUrl(agent.dashboardUrl)
+  return (
+    other.agent.id === agent.id ||
+    (url && url === reservationUrl(other.agent.dashboardUrl)) ||
+    (target && other.target && transferKey(target) === transferKey(other.target))
+  )
+}
+
 // The target has one shared import action. Derive reservations from the current attempts
 // so connection setup counts, and a stale completion has no separate lock to release.
 export const $busyTransferTargets = computed($agentTransfers, transfers => {
-  // Portal can reassign a dashboard URL, and distinct URLs can resolve to one saved gateway.
   const active = Object.values(transfers).filter(({ status }) => status.kind === 'working' || status.kind === 'undoing')
   return {
     activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
-      const url = reservationUrl(agent.dashboardUrl)
-      const match = active.find(
-        other =>
-          other.controller !== self &&
-          (other.agent.id === agent.id ||
-            (url && url === reservationUrl(other.agent.dashboardUrl)) ||
-            (target && other.target && transferKey(target) === transferKey(other.target)))
-      )
+      const match = active.find(other => other.controller !== self && sameDestination(other, agent, target))
       if (match) {
         return match.status.kind === 'working' ? match.status.progress.phase : 'undoing'
       }
@@ -126,8 +128,23 @@ async function run(flow: Flow, previous?: TransferStatus) {
     }
     publish(operation, operation.status)
     const record = (archive: string) => {
-      if ($agentTransfers.get()[transferKey(source)]?.controller === controller && !controller.signal.aborted) {
-        points.record(agent.id, { archive, target })
+      if (
+        points.get(agent.id) ||
+        controller.signal.aborted ||
+        $agentTransfers.get()[transferKey(source)]?.controller !== controller
+      ) {
+        return
+      }
+      points.record(agent.id, { archive, target })
+      // Older snapshots would also roll back this replacement. A backup alone doesn't supersede them.
+      for (const [key, other] of Object.entries($agentTransfers.get())) {
+        if (
+          (other.status.kind === 'done' || other.status.kind === 'failed') &&
+          other.points.get(other.agent.id) &&
+          sameDestination(other, agent, target)
+        ) {
+          $agentTransfers.setKey(key, undefined)
+        }
       }
     }
     const result = await transferAgent(

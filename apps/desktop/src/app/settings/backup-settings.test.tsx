@@ -197,7 +197,7 @@ describe('Transfer to Hermes Cloud', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: 'Undo' })).toHaveProperty('disabled', true)
     await act(async () => {
-      active.resolve({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/other.zip' })
+      active.reject(new Error('backup failed'))
     })
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await screen.findByText('Undone')
@@ -446,6 +446,31 @@ describe('Transfer to Hermes Cloud', () => {
     recovery.unmount()
     renderPage()
     await screen.findByRole('button', { name: /Agent One/ })
+  })
+
+  it('retires the old Undo only when another profile replaces the same destination', async () => {
+    const result = { gatewayDown: false, messagingOff: [], routinesPaused: 0 }
+    mocks.transferAgent
+      .mockResolvedValueOnce({ ...result, undoArchive: '/before-1.zip' })
+      .mockResolvedValueOnce({ ...result, undoArchive: '/before-2.zip' })
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    page.unmount()
+    $settingsScopeOverride.set('work')
+    const work = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    work.unmount()
+    $settingsScopeOverride.set(null)
+    const original = renderPage()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    original.unmount()
+    $settingsScopeOverride.set('work')
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('Undone')
+    expect(mocks.undoTransfer.mock.calls[0]).toContain('/before-2.zip')
   })
 
   it('keeps recovery scoped to the source connection and profile until Start again', async () => {

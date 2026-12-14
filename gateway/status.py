@@ -575,6 +575,11 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     if any(b in ("hermes-gateway", "hermes-gateway.exe") for b in basenames):
         return "run"
     joined = " ".join(tokens)
+    # Unrelated commands (git init, npm, …) must not make cli_launcher_names()
+    # touch the real install manifest: that only matters for Hermes entrypoints.
+    if not ("hermes_cli.main" in joined or "hermes_cli/main.py" in joined
+            or any(b.startswith("hermes") for b in basenames)):
+        return None
     if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and cli_launcher_names().isdisjoint(basenames):
         return None
     # Drop --profile X / -p X / --profile=X / -p=X (consumes a VALUE of "gateway" too).

@@ -2,7 +2,7 @@
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from contextvars import ContextVar
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
@@ -19,6 +19,7 @@ from agent.skill_utils import DIST_SWAP_DIR
 from tools.builtin.files.fuzzy import (
     _PRECISE_STRATEGIES, _SIMILARITY_TIER, _find_spans, fuzzy_find_and_replace)
 from tools.skill_manager_guards import _is_path_redirect
+from tools.skill_manager_locks import _unlocked_folder_refusal
 from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
@@ -160,10 +161,11 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
         # op[1] would first apply op[0] and then roll the whole batch back.
         if (shape_err := _op_shape_error(act, op)) is not None:
             return fail(i, f" ({act} on '{nm}'): {shape_err}")
-        # create's category is resolved to a target dir before the snapshot: reject a bad one here
-        # so it returns a JSON error (not a TypeError) and never leaks the snapshot tempdir.
-        if act == "create" and (cat_err := smt._validate_category(op.get("category"))) is not None:
-            return fail(i, f" ({act} on '{nm}'): {cat_err}")
+        # A create target is resolved before locking; reject invalid names and categories first.
+        if act == "create":
+            create_err = (smt._validate_name(nm) if isinstance(nm, str) else "Skill name must be a string.")
+            if (err := create_err or smt._validate_category(op.get("category"))) is not None:
+                return fail(i, f" ({act} on '{nm}'): {err}")
         names.append(nm)
         if act == "create" and nm in names[:-1]:
             return fail(i, f": create for '{nm}' must precede that skill's other ops.")
@@ -205,6 +207,8 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
+        if pre_dir is not None and (refusal := _unlocked_folder_refusal(nm, pre_dir)):
+            return None, refusal
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
         external = None
         if snap is not None and pre_dir is not None:
@@ -352,6 +356,20 @@ def _rollback(snapshots, results, folders, claims):
 _ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
+def _catalog_claims(names, operations, _smt):
+    """Refuse catalog-owned targets and record the provider claims needed for rollback."""
+    claims = {}
+    with skill_file_lock(provenance.lock_path()):
+        for name, op in zip(names, operations):
+            existing = _smt._find_skill(name)
+            target = existing['path'] if existing else _smt._resolve_skill_dir(name, op.get('category'))
+            provenance.refuse(target, name=name if op['action'] == 'create' else None)
+            if name not in claims:
+                directory = Path(target)
+                claims[name] = (directory, _provider_claim(directory), directory.resolve())
+    return claims
+
+
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
                         session_id: str | None = None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
@@ -392,22 +410,16 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # lock is held only for the short provider checks (the ownership check here, each op's own
     # write, the rollback), never across snapshot copies or edits, so unrelated skills never
     # wait on this batch; a provider change to a target in between is detected at rollback.
-    claims = {}
-    with _smt._skill_mutation_locks(names):
+    create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
+                      for i, op in enumerate(operations) if op["action"] == "create"}
+    with ExitStack() as held:
+        if (refusal := _smt._enter_skill_locks(held, names, create_targets)) is not None:
+            return tool_error(refusal, success=False)
         try:
-            with skill_file_lock(provenance.lock_path()):
-                for i, name in enumerate(names):
-                    existing = _smt._find_skill(name)
-                    target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
-                    provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
-                    if name not in claims:
-                        directory = Path(existing['path']) if existing else Path(target)
-                        claims[name] = (directory, _provider_claim(directory), directory.resolve())
-        except provenance.CatalogError as exc:
+            claims = _catalog_claims(names, operations, _smt)
+        except (provenance.CatalogError, OSError) as exc:
             return tool_error(str(exc), success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
-        create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
-                          for i, op in enumerate(operations) if op.get("action") == "create"}
         snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)

@@ -405,9 +405,10 @@ describe('GPT-Live results handed over while it is reading', () => {
   // rest of the answer still goes out once the voice is quiet; a replacement drops it (tests below).
   it('text queued behind a reading still goes out after the user asks how it is going', async () => {
     vi.useFakeTimers()
-    const { sent, session, userSays, voiceSays } = await connected()
+    const { delegates, sent, session, userSays, voiceSays } = await connected()
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
 
+    delegates('d1')
     session.speak('d1', 'Paris reaches 11 degrees.')
     await vi.advanceTimersByTimeAsync(300)
     voiceSays('Paris reaches')
@@ -416,6 +417,34 @@ describe('GPT-Live results handed over while it is reading', () => {
     await vi.advanceTimersByTimeAsync(3_000)
 
     expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
+  })
+
+  it('holds a queued reading through the last correction fragment and the aside decision', async () => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, userSays, voiceSays } = await connected({
+      onDelegation: async (_id, _context, options) => {
+        if (options?.action === 'aside') {
+          await new Promise(resolve => window.setTimeout(resolve, 300))
+          session.dropQueuedSpeech()
+          session.speak('d1', 'Rome reaches 15 degrees.')
+        }
+      }
+    })
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    delegates('d1')
+    session.speak('d1', 'Starting with Paris.')
+    voiceSays('Starting with Paris.')
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    userSays('Actually, swap Paris', 500, 1_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(said()).toEqual(['Starting with Paris.'])
+    userSays(' for Rome.', 1_100, 1_500)
+    await vi.advanceTimersByTimeAsync(1_700)
+    expect(said()).toEqual(['Starting with Paris.'])
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(said()).toEqual(['Starting with Paris.', 'Rome reaches 15 degrees.'])
   })
 
   it('a newer request drops text queued for an older one, even with no words over the reading', async () => {

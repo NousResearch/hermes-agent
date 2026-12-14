@@ -42,7 +42,11 @@ export interface UtteranceHoldHost {
   /** The session closed: nothing more is handed to the hook. */
   finalized(): boolean
   contextWindow(): LiveTranscriptFragment[]
-  onDelegation(delegationId: string, context: LiveTranscriptFragment[], options: VoiceLiveDelegationOptions): void
+  onDelegation(
+    delegationId: string,
+    context: LiveTranscriptFragment[],
+    options: VoiceLiveDelegationOptions
+  ): Promise<void> | void
 }
 
 /** GPT-Live utterance tracking and the delegation hold: which utterance each user fragment belongs
@@ -55,6 +59,7 @@ export class LiveUtteranceHold {
   private utterance = ''
   private utteranceId = 0
   private utteranceTimer: null | number = null
+  private pendingAsides = 0
   private lastUserAt = 0
   /** The newest utterance that settled with no delegation and no task to be an aside to, and what
    *  the voice has said since the user last spoke: a promise there, with no delegation after it,
@@ -79,6 +84,12 @@ export class LiveUtteranceHold {
 
   constructor(host: UtteranceHoldHost) {
     this.host = host
+  }
+
+  /** A pause in voice output is not permission to resume a reading until the hook has had
+   *  the chance to discard it. A new utterance can start while an earlier decision is pending. */
+  get pending(): boolean {
+    return this.utteranceTimer !== null || this.pendingAsides > 0
   }
 
   /** The number of the utterance a user fragment belongs to: the open one, else a new one. */
@@ -115,7 +126,7 @@ export class LiveUtteranceHold {
       window.clearTimeout(this.utteranceTimer)
     }
 
-    this.utteranceTimer = window.setTimeout(() => {
+    this.utteranceTimer = window.setTimeout(async () => {
       if (this.heldDelegation) {
         return
       }
@@ -125,7 +136,13 @@ export class LiveUtteranceHold {
       const active = this.host.activeDelegationId()
 
       if (request && active && !this.host.finalized()) {
-        this.host.onDelegation(active, this.host.contextWindow(), { action: 'aside', request, utterance })
+        this.pendingAsides += 1
+
+        try {
+          await this.host.onDelegation(active, this.host.contextWindow(), { action: 'aside', request, utterance })
+        } finally {
+          this.pendingAsides -= 1
+        }
       } else if (request) {
         this.unclaimed = utterance
         this.armRecovery()
@@ -163,7 +180,7 @@ export class LiveUtteranceHold {
 
       if (!this.host.finalized()) {
         this.host.delegationRecovered(id)
-        this.host.onDelegation(id, requestContext(this.host.contextWindow(), utterance), { utterance })
+        void this.host.onDelegation(id, requestContext(this.host.contextWindow(), utterance), { utterance })
       }
     }, PROMISE_RECOVERY_MS)
   }
@@ -274,7 +291,7 @@ export class LiveUtteranceHold {
 
     const utterance = this.utteranceId
     this.closeUtterance()
-    this.host.onDelegation(id, context, { utterance })
+    void this.host.onDelegation(id, context, { utterance })
   }
 
   /** End the open utterance: a delegation GPT-Live opened for it owns it (a correction said right

@@ -566,11 +566,14 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** How far the call's clock runs behind wall time, from the least-delayed event seen so far. */
   private clockLagMs: null | number = null
   /** Results wait here while the voice is still voicing the previous one (voice-live-commentary.ts). */
-  private readonly commentary = new LiveCommentaryQueue((delegationId, content) => {
-    this.relaying = true
-    this.relayFromMs = this.callClockNow()
-    this.appendCommentary(delegationId, content)
-  })
+  private readonly commentary = new LiveCommentaryQueue(
+    (delegationId, content) => {
+      this.relaying = true
+      this.relayFromMs = this.callClockNow()
+      this.appendCommentary(delegationId, content)
+    },
+    () => this.utterances.pending
+  )
   sessionId: null | string = null
   /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the
    *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once

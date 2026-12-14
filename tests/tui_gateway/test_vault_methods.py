@@ -5,7 +5,8 @@ The Desktop's Settings → Credential Vault panel. Contracts:
   any response envelope;
 - vault.add validates via VaultStore.add_item and surfaces clean,
   secret-free error messages;
-- vault.remove reports {removed: bool} idempotently.
+- vault.remove reports {removed: bool} idempotently;
+- vault.update edits a local item in place (blank secret fields keep the stored values).
 """
 
 from __future__ import annotations
@@ -67,6 +68,16 @@ def test_add_then_list_is_password_free(home):
     dumped = json.dumps(listed)
     assert "s3cret-pw-9000" not in dumped
     assert "password" not in dumped
+
+
+def test_vault_list_runs_on_the_rpc_pool_not_the_request_reader():
+    """``vault.list`` can now prepare the real-profile snapshot and launch Chrome (up to ~30 s) the
+    first time the browser login source is listed, so it MUST be a long handler — otherwise it runs
+    inline on the socket's ordered request lane and holds later requests (Stop included) behind that
+    work. Regression guard for the snapshot-prepare change on the browser login source."""
+    assert "vault.list" in srv._LONG_HANDLERS
+    # The fill path stays long too (it round-trips page scripts through the renderer).
+    assert "vault.preview.fill" in srv._LONG_HANDLERS
 
 
 def test_add_validation_errors_are_clean(home):
@@ -131,6 +142,16 @@ def test_disabling_a_manager_persists_the_opt_out(home, monkeypatch):
     assert rows["bitwarden"]["enabled"] is False
 
 
+def test_a_refused_disable_leaves_the_manager_unlocked(home, monkeypatch):
+    locked = []
+    monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: name == "bitwarden")
+    monkeypatch.setattr("agent.vault_backends.unlock.lock", locked.append)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    with pytest.raises(Exception, match="--ignore-user-config"):
+        srv._methods["vault.source.set"](83, {"name": "bitwarden", "enabled": False})
+    assert locked == []
+
+
 def test_undetected_manager_stays_off(home, monkeypatch):
     monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: False)
     rows = _sources_rows(home)
@@ -163,6 +184,133 @@ def test_remove_is_idempotent(home):
 def test_remove_requires_id(home):
     err = _error(srv._methods["vault.remove"](1, {}))
     assert err["code"] == 5095
+
+
+def _secret_of(item_id):
+    from agent.vault_store import get_vault_store
+
+    return get_vault_store().resolve_secret(item_id)
+
+
+def test_update_edits_metadata_and_keeps_a_blank_password(home):
+    """Settings -> Saved credentials -> Edit: label/origin/identifier change; a password left blank
+    (omitted from ``secret``) keeps the stored one; id and created_at never move."""
+    item_id = _result(srv._methods["vault.add"](1, dict(_LOGIN_PARAMS)))["id"]
+    before = _result(srv._methods["vault.list"](2, {}))["items"][0]
+
+    out = _result(
+        srv._methods["vault.update"](
+            3,
+            {
+                "id": item_id,
+                "label": "Renamed login",
+                "origin": "https://login.example.com/path",
+                "secret": {"identifier_type": "username", "identifier": "renamed"},
+            },
+        )
+    )
+    assert out == {"id": item_id}
+
+    after = _result(srv._methods["vault.list"](4, {}))["items"]
+    assert len(after) == 1
+    item = after[0]
+    assert item["id"] == item_id
+    assert item["created_at"] == before["created_at"]
+    assert item["label"] == "Renamed login"
+    assert item["origin"] == "https://login.example.com"
+    assert item["identifier"] == "renamed"
+    assert item["identifier_type"] == "username"
+    assert _secret_of(item_id) == {"password": "s3cret-pw-9000"}
+
+
+def test_update_replaces_password_and_otp_without_echoing_them(home):
+    item_id = _result(srv._methods["vault.add"](1, dict(_LOGIN_PARAMS)))["id"]
+    out = srv._methods["vault.update"](
+        2, {"id": item_id, "secret": {"password": "n3w-pw-4242", "otp_secret": "JBSWY3DPEHPK3PXP"}}
+    )
+    assert "n3w-pw-4242" not in json.dumps(out)
+    assert "JBSWY3DPEHPK3PXP" not in json.dumps(out)
+    _result(out)
+    assert _secret_of(item_id) == {"password": "n3w-pw-4242", "otp_secret": "JBSWY3DPEHPK3PXP"}
+    listed = _result(srv._methods["vault.list"](3, {}))["items"][0]
+    assert listed["has_otp"] is True
+    assert listed["label"] == "Example login"  # untouched metadata stays
+
+
+def test_update_keeps_a_non_default_totp_on_a_metadata_only_edit(home):
+    """A stored ``seed|digits|period|algo`` authenticator survives re-validation on edit."""
+    params = dict(_LOGIN_PARAMS)
+    params["secret"] = {
+        "identifier_type": "email",
+        "identifier": "user@example.com",
+        "password": "s3cret-pw-9000",
+        "otp_secret": "otpauth://totp/Ex:me?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=SHA256",
+    }
+    item_id = _result(srv._methods["vault.add"](1, params))["id"]
+    stored = _secret_of(item_id)["otp_secret"]
+    assert stored == "JBSWY3DPEHPK3PXP|8|60|SHA256"
+
+    _result(srv._methods["vault.update"](2, {"id": item_id, "label": "Renamed login"}))
+
+    assert _secret_of(item_id)["otp_secret"] == stored
+    listed = _result(srv._methods["vault.list"](3, {}))["items"][0]
+    assert listed["label"] == "Renamed login"
+    assert listed["has_otp"] is True
+
+
+def test_normalize_otp_secret_is_idempotent_and_strict_on_its_canonical_form():
+    from agent.vault_store import VaultError, normalize_otp_secret
+
+    canonical = "JBSWY3DPEHPK3PXP|8|60|SHA256"
+    assert normalize_otp_secret(canonical) == canonical
+    assert normalize_otp_secret("JBSWY3DPEHPK3PXP|6|30|SHA1") == "JBSWY3DPEHPK3PXP"
+    for bad in ("JBSWY3DPEHPK3PXP|9|30|SHA1", "JBSWY3DPEHPK3PXP|6|0|SHA1", "JBSWY3DPEHPK3PXP|6|30|MD5",
+                "JBSWY3DPEHPK3PX1|6|30|SHA1", "JBSWY3DPEHPK3PXP|6|30", "|6|30|SHA1"):
+        with pytest.raises(VaultError):
+            normalize_otp_secret(bad)
+
+
+def test_update_merges_partial_payment_fields(home):
+    item_id = _result(
+        srv._methods["vault.add"](
+            1,
+            {
+                "kind": "payment",
+                "label": "Visa",
+                "origin": "https://shop.example.com",
+                "secret": {"card_number": "4111111111111111", "exp_month": "01", "exp_year": "2030",
+                           "cvc": "123", "cardholder_name": "A Person"},
+            },
+        )
+    )["id"]
+    _result(srv._methods["vault.update"](2, {"id": item_id, "secret": {"exp_year": "2031", "cvc": "456"}}))
+    assert _secret_of(item_id) == {"card_number": "4111111111111111", "exp_month": "01", "exp_year": "2031",
+                                   "cvc": "456", "cardholder_name": "A Person"}
+
+
+def test_update_validation_errors_are_clean_and_change_nothing(home):
+    item_id = _result(srv._methods["vault.add"](1, dict(_LOGIN_PARAMS)))["id"]
+    before = _result(srv._methods["vault.list"](2, {}))["items"]
+
+    for rid, params in enumerate(
+        [
+            {},  # no id
+            {"id": "vault_missing", "label": "x"},  # unknown id
+            {"id": item_id, "label": "   "},  # blank label
+            {"id": item_id, "origin": ""},  # a login needs an origin
+            {"id": item_id, "origin": "not a url"},
+            {"id": item_id, "secret": {"identifier": "", "password": "n3w-pw-4242"}},
+            {"id": item_id, "secret": "n3w-pw-4242"},  # malformed payload
+        ],
+        start=10,
+    ):
+        err = _error(srv._methods["vault.update"](rid, params))
+        assert err["code"] == 5095, params
+        assert "n3w-pw-4242" not in json.dumps(err)
+        assert "s3cret-pw-9000" not in json.dumps(err)
+
+    assert _result(srv._methods["vault.list"](3, {}))["items"] == before
+    assert _secret_of(item_id) == {"password": "s3cret-pw-9000"}
 
 
 def test_launch_profile_vault_rpcs_stay_scoped_once_the_process_multiplexes(home, monkeypatch):

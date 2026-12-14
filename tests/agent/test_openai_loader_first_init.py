@@ -40,9 +40,14 @@ CONCURRENT = GATE + textwrap.dedent("""
     first = threading.Thread(target=lambda: got.setdefault("first", pb._load_openai_cls()))
     first.start()
     assert gate.entered.wait(60), "first loader never reached the resource import"
-    second = threading.Thread(target=lambda: got.setdefault("second", pb._load_openai_cls()))
+    calling = threading.Event()
+    def second_caller():
+        calling.set()  # about to enter the loader while the first is held mid-import
+        got.setdefault("second", pb._load_openai_cls())
+    second = threading.Thread(target=second_caller)
     second.start()
-    second.join(1.0)
+    assert calling.wait(60), "second caller never reached the loader"
+    second.join(2.0)
     early = "second" in got
     gate.release.set()
     first.join(60); second.join(60)

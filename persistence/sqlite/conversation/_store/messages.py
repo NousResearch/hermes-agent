@@ -1544,6 +1544,18 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
 
 
+class _RowIndex(dict):
+    """One ``sqlite3.Row`` keyed by its exact column names; any other key (a case variant, an index, an absent
+    column) is looked up on the Row, so results and errors match the Row's."""
+    __slots__ = ("_row",)
+
+    def __init__(self, row: sqlite3.Row, keys: list[str]):
+        super().__init__(zip(keys, row))
+        self._row = row
+
+    def __missing__(self, key):
+        return self._row[key]
+
 
 def _restore_optional_columns(row, msg, include_summary_markers):
     """Keep insertion order; SQLite named lookups scan columns, so read each value once."""
@@ -1599,12 +1611,17 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     # Assistant rows since the last user row not yet indexed: only a result without a stored uid (an older
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
     unindexed_tool_owners: list[dict[str, Any]] = []
+    shape: list[str] | None = None
+    indexable = False
     for row in rows:
-        # These SELECTs use unique, exact column names. sqlite3.Row scans from
-        # column zero on every named lookup. Index just this row, not the batch;
-        # dict(row) would itself repeat the name scans. Keep custom mappings.
+        # sqlite3.Row scans from column zero on every named lookup, so index just this row (not the batch).
+        # Only a shape whose names stay distinct ignoring case is indexed (Row returns the FIRST
+        # case-insensitive match); any name the index lacks is answered by the Row itself.
         if type(row) is sqlite3.Row:
-            row = dict(zip(row.keys(), row))
+            if (keys := row.keys()) != shape:
+                shape, indexable = keys, len({key.lower() for key in keys}) == len(keys)
+            if indexable:
+                row = _RowIndex(row, keys)
         role = row["role"]
         content = _loaded_view_content(role, _decode_content(row["content"]))
         # Underscore-prefixed like ``_row_id``: transports strip it before the wire; compression's

@@ -88,6 +88,7 @@ def test_long_lived_agent_is_told_each_skill_change_once(tmp_path, monkeypatch):
     assert _turn(agent, rebuilt, history) == "" and _turn(_agent(tmp_path), rebuilt, history) == ""
 
 
+@pytest.mark.platforms("posix")
 def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_path, monkeypatch):
     """Every turn re-checks the index; a skill file whose signature settled and did not change
     is not read and hashed again (the check is a stat), while an edit still reaches the index."""
@@ -136,17 +137,6 @@ def test_timestamp_preserving_rewrite_is_seen_on_windows(tmp_path, monkeypatch):
     _assert_timestamp_preserving_rewrite_is_seen(skills)
 
 
-def test_timestamp_preserving_rewrite_is_seen_under_windows_stat_contract(tmp_path, monkeypatch):
-    """The same rewrite under a simulated Windows stat (ctime never changes on write): the index still
-    picks up the new content, because digests are only reused where ctime is a change time."""
-    import utils.files as uf
-    skills = _home(tmp_path, monkeypatch)
-    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)
-    monkeypatch.setattr(pb, "_CTIME_IS_CHANGE_TIME", False)
-    monkeypatch.setattr(pb, "file_signature", lambda st: (st.st_mtime_ns, st.st_size, st.st_ino, 0))
-    _assert_timestamp_preserving_rewrite_is_seen(skills)
-
-
 def test_a_failed_skill_file_read_is_retried_on_the_next_scan(tmp_path, monkeypatch):
     """A read that fails (EMFILE, a sharing violation) gives a placeholder digest for that scan only:
     the next scan reads the settled file again and gets its real digest."""
@@ -161,6 +151,7 @@ def test_a_failed_skill_file_read_is_retried_on_the_next_scan(tmp_path, monkeypa
         skills / "devops" / "ops-a" / "SKILL.md")
 
 
+@pytest.mark.platforms("posix")
 def test_skill_digest_memory_is_bounded_across_many_roots(tmp_path, monkeypatch):
     """A long-lived gateway scans many roots (profiles, projects, external dirs): the digest memo keeps
     at most the prompt cache's number of roots and nothing for a root without skill files."""

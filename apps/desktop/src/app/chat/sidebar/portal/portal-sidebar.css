@@ -829,6 +829,9 @@ button.portal-section-title:hover {
 
 .portal-session-row[aria-current='page']::after {
   opacity: 1;
+  /* HADESK-834: the open chat's brand fill carries a crisp 1px inset rule, drawn inside the
+     pill's own radius. A dragged row keeps its wider hover rule from the rule below. */
+  box-shadow: inset 0 0 0 1px var(--portal-sidebar-row-selected-rule);
 }
 
 /* A row lifted to be reordered rides over its neighbours wearing the hover rule. */

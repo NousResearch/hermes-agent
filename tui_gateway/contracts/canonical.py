@@ -742,6 +742,8 @@ class GroupsListAllResult(Result):
 
 canonical_method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
                  doc="Host scoped: list visible rooms across served local profiles, most recently changed first.")
+method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+       doc="List rooms across this backend's profiles, each tagged with the profile that stores it.")
 
 
 # Cross-gateway members: the shared names, with the keys the gateway accepts. Grant ids are the

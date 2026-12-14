@@ -44,7 +44,17 @@ function Get-KnownRelaunchFailure([string]$Message, $OldSide, $NewSide, [int]$Ol
 }
 # What a user does when Hermes did not come back after an update: open it from Start. Explorer
 # resolves the package's AppsFolder entry (AUMID = family!applicationId) as the Start menu does.
+# A Start launch gets the user's registry environment, not this process's, so the sandbox goes
+# to HKCU\Environment first (restored in finally). Each .NET write broadcasts WM_SETTINGCHANGE
+# "Environment" (1 s per-window timeout), which refreshes Explorer's copy.
+$SandboxEnvNames = @('HERMES_HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'HOME')
+$PriorUserEnv = $null
 function Open-FromStart($Side, $Installed) {
+    $script:PriorUserEnv = @{}
+    foreach ($name in $SandboxEnvNames) {
+        $script:PriorUserEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'User')
+        [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name, 'Process'), 'User')
+    }
     $aumid = "$($Installed.package.PackageFamilyName)!$($Side.applicationId)"
     Write-Host "  [start] opening Hermes from its Start entry: shell:AppsFolder\$aumid"
     Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "shell:AppsFolder\$aumid"
@@ -273,7 +283,7 @@ try {
             foreach ($connection in @(Get-NetTCPConnection -State Listen -OwningProcess $proc.ProcessId -ErrorAction SilentlyContinue)) {
                 try {
                     $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$($connection.LocalPort)/api/health" -TimeoutSec 2
-                    if ($response.StatusCode -eq 200) { $healthy=$true; $response.Content | Set-Content (Join-Path $Proof 'backend-health.json'); break }
+                    if ($response.StatusCode -eq 200) { $healthy=$true; $healthyPid=$proc.ProcessId; $response.Content | Set-Content (Join-Path $Proof 'backend-health.json'); break }
                 } catch { }
             }
             if ($healthy) { break }
@@ -281,6 +291,24 @@ try {
         if (-not $healthy) { Start-Sleep -Seconds 2 }
     } while (-not $healthy -and (Get-Date) -lt $deadline)
     if (-not $healthy) { throw 'New packaged backend never returned HTTP 200 health' }
+    # NEW must run on this leg's sandbox, not the runner user's default home (a Start launch drops
+    # this process's environment). Positive proof only: NEW's Desktop rewrites its sandbox marker in
+    # userData on every Windows boot, and the gateway that answered health logs its own pid to
+    # logs/gateway-exit-diag.log under the HERMES_HOME it resolved when it starts.
+    $userDataMarker = Join-Path $env:HERMES_DESKTOP_USER_DATA_DIR 'windows-sandbox-fallback.json'
+    $gatewayDiag = Join-Path $env:HERMES_HOME 'logs\gateway-exit-diag.log'
+    $markerFresh = $false; $gatewayStart = $null
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        $markerFresh = (Test-Path -LiteralPath $userDataMarker) -and (Get-Item -LiteralPath $userDataMarker).LastWriteTime -ge $newProcess.CreationDate
+        $gatewayStart = Get-Content -LiteralPath $gatewayDiag -ErrorAction SilentlyContinue | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.tag -eq 'gateway.start' -and $_.pid -eq $healthyPid -and [datetime]$_.ts -ge $newProcess.CreationDate } | Select-Object -Last 1
+        if ($markerFresh -and $gatewayStart) { break }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    if (-not $markerFresh) { throw "NEW Desktop (pid $($newProcess.ProcessId)) did not boot on the sandbox user data: $userDataMarker was not written after $($newProcess.CreationDate.ToString('o'))" }
+    if (-not $gatewayStart) { throw "Healthy backend pid $healthyPid did not resolve the sandbox HERMES_HOME: no gateway.start record for it in $gatewayDiag" }
+    Write-Host "  [sandbox] NEW resolved the sandbox: $userDataMarker written $((Get-Item -LiteralPath $userDataMarker).LastWriteTime.ToString('o')); healthy backend pid $healthyPid started at $($gatewayStart.ts) per $gatewayDiag"
     & $python $verifier verify --home $env:HERMES_HOME --snapshot (Join-Path $Work 'plugins-before.json') --report (Join-Path $Proof 'plugin-preservation.json')
     if ($LASTEXITCODE -ne 0) { throw 'Plugin preservation failed' }
     if ((Get-Content -Raw $marker).Trim() -cne $witness) { throw 'User-state witness changed' }
@@ -322,6 +350,9 @@ try {
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue }
     if ($oldDriver -and -not $oldDriver.HasExited) { Stop-Process -Id $oldDriver.Id -ErrorAction SilentlyContinue }
     if (-not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+    if ($PriorUserEnv) {
+        foreach ($name in $PriorUserEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $PriorUserEnv[$name], 'User') }
+    }
     if ($loopbackExempted) {
         # A teardown error must not replace the leg's own or skip the package removal below.
         try { & (Join-Path $Assets 'windows-appinstaller-loopback.ps1') -Action Remove }

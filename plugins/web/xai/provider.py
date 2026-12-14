@@ -50,6 +50,16 @@ def _coerce(cast, value: Any, default: Any) -> Any:
         return default
 
 
+def _response_failed(data: Any) -> bool:
+    """Require a Responses object and reject explicit failures even over HTTP 200."""
+    if not isinstance(data, dict):
+        return True
+    error = data.get("error")
+    return data.get("status") == "failed" or isinstance(error, dict) or (
+        isinstance(error, str) and bool(error.strip())
+    )
+
+
 class XAIWebSearchProvider(BaseWebSearchProvider):
     """Sends a structured prompt with ``tools=[{"type": "web_search"}]`` and parses the JSON Grok
     returns; falls back to message annotations, then ``citations``. Trust model: Grok *generates*
@@ -104,6 +114,8 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
             err_msg = api_error.get("message") or api_error.get("code") or "unknown error"
             logger.warning("xAI web search returned error envelope: %s", err_msg)
             return _fail(f"xAI returned an error: {err_msg}")
+        if _response_failed(data):
+            return _fail("xAI reported a failed web search response")
         # Empty list on 0 hits is a success (matches brave-free / exa).
         return search_ok(self._extract_results(data, limit=limit))
 

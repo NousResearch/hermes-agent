@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from plugins.web.xai.provider import _response_failed
 from tools.registry import tool_error
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
@@ -255,6 +256,10 @@ def x_search_tool(
             "User-Agent": hermes_user_agent("Hermes-Agent"),
         }
         data = _post_with_retries(f"{base_url}/responses", headers, payload).json()
+        # A successful HTTP exchange can still carry a Responses failure. Never echo its body.
+        if _response_failed(data):
+            error = RuntimeError("xAI reported a failed X search response")
+            return _error_json(str(error), error)
         citations = list(data.get("citations") or [])
         inline_citations = _extract_inline_citations(data)
         # xAI returns 200 with a synthesized answer even when no posts match the narrowing

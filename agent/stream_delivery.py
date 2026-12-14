@@ -8,11 +8,28 @@ import re
 import threading
 from typing import Any, Dict, List
 
+from agent.control_token_codec import codec_enabled, encode as _encode_control_tokens
 from agent.memory_context import fence_recalled_context
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+
+
+def _visible_text(text: str) -> str:
+    """Protect display egress from raw chat-template control tokens.
+
+    A literal Qwen control token (``im_start`` / ``im_end`` / ``think`` …) in
+    visible text makes the local harness re-parse it as a real turn boundary and
+    corrupt the conversation. Every display path funnels its text through here
+    (``_deliver_to_stream_callbacks``, ``_fire_reasoning_delta``,
+    ``_deliver_interim``) so one encode covers live streaming, the reasoning
+    pane and interim commentary. The codec is reversible (``agent.control_token_codec.decode``)
+    and fails open, so a codec bug can never eat a reply.
+    """
+    if not text:
+        return text
+    return _encode_control_tokens(text) if codec_enabled() else text
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
@@ -151,6 +168,7 @@ class StreamDeliveryMixin:
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
         if getattr(self, "_hold_stream", False):
             return False
+        text = _visible_text(text)
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
 
@@ -296,7 +314,7 @@ class StreamDeliveryMixin:
         if cb is None:
             return
         try:
-            cb(visible, already_streamed=already_streamed)
+            cb(_visible_text(visible), already_streamed=already_streamed)
             for part in record:
                 self._record_delivered_interim_text(part)
         except Exception:
@@ -339,7 +357,7 @@ class StreamDeliveryMixin:
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
         already_streamed = self._interim_content_fully_streamed(visible)
-        self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
+        self._enqueue_stream_hook("on_interim_message", text=_visible_text(visible), already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],
                               asks_clarify=asks_clarify)
@@ -425,7 +443,7 @@ class StreamDeliveryMixin:
         self._enqueue_stream_hook("on_stream_start")
 
     def _emit_stream_end(self, *, final_text: str, finished: bool, error: str | None) -> None:
-        self._enqueue_stream_hook("on_stream_end", final_text=final_text, finished=finished, error=error)
+        self._enqueue_stream_hook("on_stream_end", final_text=_visible_text(final_text), finished=finished, error=error)
 
     def _fire_stream_delta(self, text: str) -> None:
         """Fire all registered stream delta callbacks (display + TTS)."""
@@ -477,7 +495,7 @@ class StreamDeliveryMixin:
             # content deltas.
             self._note_dropped_stream_writer("_fire_reasoning_delta")
             return
-        self._call_quietly(self.reasoning_callback, text)
+        self._call_quietly(self.reasoning_callback, _visible_text(text))
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.
         enabled = getattr(self, "_stream_reasoning_hooks_enabled", None)

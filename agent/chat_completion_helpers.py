@@ -38,6 +38,7 @@ from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLif
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
+from agent.control_token_codec import codec_enabled, encode as _encode_control_tokens
 from agent.turn_context import substitute_api_content
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
@@ -1541,6 +1542,11 @@ def _assistant_reasoning_text(agent, assistant_message) -> Optional[str]:
     if reasoning_text and agent.reasoning_callback and not agent.stream_delta_callback and not agent._stream_callback:
         with contextlib.suppress(Exception):
             agent.reasoning_callback(reasoning_text)
+    # Protect the persisted reasoning row (and the gateway reasoning block that renders it)
+    # from raw chat-template control tokens; a literal turn-boundary string there would make
+    # the local harness re-parse it as a real turn. encode() is a no-op on clean text.
+    if reasoning_text and codec_enabled():
+        reasoning_text = _encode_control_tokens(reasoning_text)
     return _sanitize_surrogates(reasoning_text) if reasoning_text else reasoning_text
 
 
@@ -1555,6 +1561,11 @@ def _assistant_content_for_storage(agent, assistant_message):
         if content:
             from agent.redact_phone_policy import redact_assistant_reply
             content = redact_assistant_reply(content)
+        # Protect the persisted row (and every replay) from raw chat-template control
+        # tokens: a literal turn-boundary string here would make the local harness
+        # re-parse it as a real turn. encode() is a no-op on clean text.
+        if isinstance(content, str) and content and codec_enabled():
+            content = _encode_control_tokens(content)
     return content
 
 

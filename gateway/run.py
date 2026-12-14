@@ -689,6 +689,15 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
 
     text = _sanitize_surrogates(str(text))
 
+    # Last line of defense for chat surfaces: raw chat-template control tokens in a
+    # final reply make the local harness re-parse them as real turn boundaries. The
+    # codec encode is idempotent and a no-op on clean text, so ordinary replies are
+    # byte-identical; it catches any legacy/plugin path that bypassed the agent seams.
+    from agent.control_token_codec import codec_enabled, encode as _encode_control_tokens
+
+    if codec_enabled():
+        text = _encode_control_tokens(text)
+
     # Some OpenAI-compatible providers leak their exact end-of-sequence control token into
     # ``final_response`` even though finish_reason is already ``stop``.  It is transport metadata,
     # not an assistant message; without filtering, chat adapters send a literal ``<|eos|>`` bubble.

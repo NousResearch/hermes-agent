@@ -568,9 +568,10 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
             or (url and _find_custom_identity(on_url, config, held)) or None)
 
 
-def _endpoint_identity(base_url: str) -> Optional[str]:
+def _endpoint_identity(base_url: str, config: Optional[dict[str, Any]] = None) -> Optional[str]:
     """The menu identity that owns ``base_url``: a configured entry, else the managed server."""
-    identity = find_custom_provider_identity(base_url)
+    # Use the bare route's owner, not config order. A live session's model is not a routing hint.
+    identity = routed_custom_identity(base_url, model=None, config=config)
     if identity:
         return identity
     # The managed server has no custom-provider config entry. Recover its menu key
@@ -661,8 +662,11 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
         entry = _get_named_custom_provider(requested, config=config, resolve_credentials=False)
         if entry and _route_key(_entry_url(entry)) == url:
             return requested
+    elif url and bare_custom_withheld(_clean(base_url), config):
+        # Naming another account here makes it an explicit request on resume.
+        return adapter
     if url:
-        return _endpoint_identity(_clean(base_url)) or adapter
+        return _endpoint_identity(_clean(base_url), config=config) or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
 
 

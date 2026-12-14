@@ -397,6 +397,7 @@ def test_refusals_name_the_profile_in_the_commands_they_offer(home, work, spawne
     r = client.post("/api/gateway/migrate/backends/restore", params={"profile": "work"})
     assert r.status_code == 409 and r.json()["error"] == "already_running"
     assert r.json()["status_command"] == "hermes -p work gateway migrate --backends --status"
+    assert r.json()["status_command"] in r.json()["detail"]
     assert spawned == []
 
 
@@ -579,10 +580,11 @@ def test_a_launch_for_one_profile_never_blocks_another_but_blocks_its_own(home, 
         "work", client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})))
     first.start()
     try:
-        wait_until(lambda: len(spawned) == 1, timeout=30, what="work's launcher")
+        wait_until(lambda: routes._launcher_busy(work), timeout=30, what="work's launcher")
         again = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
         assert (again.status_code, again.json()["error"]) == (409, "already_running")
         assert "hermes -p work" in again.json()["status_command"]
+        assert again.json()["status_command"] in again.json()["detail"]
         other = client.post("/api/gateway/migrate/backends/apply", params={"profile": "default"}, json={})
         assert other.status_code == 200, other.text  # another home: no false "already starting"
     finally:
@@ -1068,3 +1070,46 @@ def test_a_detach_refused_for_a_non_file_config_backend_answers_with_the_engines
     assert len(spawned) == 1 and "--detach" in spawned[0]
     assert not list(home.rglob("detached-refused.json"))
     assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "none"
+
+
+_CLOUD = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD "])
+def test_a_hermes_cloud_agent_is_not_moved_from_the_dashboard(home, spawned, monkeypatch, stamp):
+    """The card's plan lists the backend as one that is not moved here (one sentence, no step, so no Move
+    action), and a request to move it anyway is answered with the same sentence and starts no run."""
+    monkeypatch.setenv("HERMES_HOSTING", stamp)
+    client = _client(home, monkeypatch)
+
+    shown = client.get("/api/gateway/migrate/backends/plan")
+    assert shown.status_code == 200, shown.text
+    plan = shown.json()["plan"]
+    assert shown.json()["exit_code"] == engine.EXIT_UNSUPPORTED and plan["found"] is True
+    assert [(u["instructions"], u["steps"]) for u in plan["unsupported"]] == [(_CLOUD, [])]
+    assert plan["blockers"] == [] and plan["steps"] == [] and "Steps" not in "\n".join(plan["text"])
+
+    for body in ({}, {"force_interrupt": True}):
+        answer = client.post("/api/gateway/migrate/backends/apply", json=body)
+        assert answer.status_code == 409 and answer.json()["error"] == "unsupported", answer.text
+        assert [(u["instructions"], u["steps"]) for u in answer.json()["unsupported"]] == [(_CLOUD, [])]
+    assert spawned == []
+
+
+@pytest.mark.parametrize("stamp", ["self_hosted", "", None])
+def test_any_other_installs_dashboard_plan_is_the_same_as_before(home, spawned, monkeypatch, stamp):
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    reference = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    if stamp is not None:
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+    plan = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    assert plan == reference and plan["unsupported"] == [] and _CLOUD not in json.dumps(plan)
+
+
+def test_a_hermes_cloud_agents_undo_and_status_routes_are_untouched(home, spawned, monkeypatch):
+    engine.write_manifest(home, _manifest("done"))
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    client = _client(home, monkeypatch)
+    assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "done"
+    undo = client.post("/api/gateway/migrate/backends/restore")
+    assert undo.status_code == 200 and len(spawned) == 1, undo.text

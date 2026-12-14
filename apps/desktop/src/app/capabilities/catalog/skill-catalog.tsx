@@ -9,7 +9,8 @@ import { memoArgs } from '@/lib/memo-args'
 import { HUB_SOURCES_KEY, installHubSkill, notifyHubActionFailed, OFFICIAL_SKILLS_KEY } from '@/store/hub-actions'
 import { notify } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
-import type { SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
+import type { SkillInfo } from '@/types/hermes'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { skillSearchTerms, usageOf } from '../skills/skills-data'
 
@@ -23,7 +24,10 @@ interface SkillCatalogProps {
   profile: ProfileScope
   query?: string
   onQueryChange?: (value: string) => void
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
+  headerActions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
   renderDetailPane?: (skill: SkillInfo) => ReactNode
@@ -199,7 +203,10 @@ function ScopedSkillCatalog({
   profile,
   query,
   onQueryChange,
+  drilldownActive,
+  onDrilldownChange,
   actions,
+  headerActions,
   installedPending,
   notice,
   renderDetailPane,
@@ -317,6 +324,8 @@ function ScopedSkillCatalog({
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
+      drilldownActive={drilldownActive}
+      headerActions={headerActions}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -355,6 +364,7 @@ function ScopedSkillCatalog({
       }
       onDetailEscape={onDetailEscape}
       onDetailExit={onDetailExit}
+      onDrilldownChange={onDrilldownChange}
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}

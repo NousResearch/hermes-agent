@@ -179,11 +179,13 @@ def wake_bot_receipts(authority, session_id):
         asyncio.get_running_loop()
     except RuntimeError:
         loop = getattr(authority, '_loop', None)
-        if loop is not None and not loop.is_closed():
+        if loop is not None and not loop.is_closed() and not getattr(authority, '_stopping', False):
             try:
                 loop.call_soon_threadsafe(wake_bot_receipts, authority, session_id)
             except RuntimeError:
                 pass
+        return
+    if getattr(authority, '_stopping', False):
         return
     pending = getattr(authority, '_bot_receipt_refreshes', None)
     if pending is None:

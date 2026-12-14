@@ -5,24 +5,20 @@ belong to the relay and the hosted-room driver, so the log composes with a durab
 transport queue. Each function validates its arguments, then calls the storage interface's ``hosted_rooms`` or
 ``hosted_room_peers`` verb on the caller's store handle; ``placement`` names the file: ``'profile'`` the profile's
 ``state.db``, ``'shared'`` the install's root ``shared-state.db``.
-``claim_authority``, ``peer_room_is_reserved`` and ``list_remote_run_receipts`` instead open the room store at
-the ``db_path`` they are given.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import re
-import sqlite3
 from dataclasses import fields, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 from gateway.hosted_rooms_common import (
-    DbPath, bounded_int, canonical_json, clock as _now, compact_json, connect, fenced_update as _fenced_update,
-    identifier, table_columns, table_exists, transaction, utf8_len)
+    bounded_int, canonical_json, clock as _now, compact_json, identifier)
+from hermes_constants import get_hermes_home, profile_layout_root
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, HostedOwnerClaim, HostedPlacement,
     HostedRoomError, RemoteRunIdentity, RemoteRunReceipt, RoomGrantClaims, RoomHistoryExpiredError, RoomLinkRecord,
@@ -54,10 +50,8 @@ MAX_ROOM_EVENT_BYTES = 256 * 1024 * 1024
 MAX_GATEWAY_EVENT_BYTES = 16 * 1024 * 1024
 CONTROL_EVENT_COUNT_RESERVE = 64
 CONTROL_EVENT_BYTE_RESERVE = 1024 * 1024
-_JOURNAL_MODE_LOCK_RETRIES = 8
 
 _EVENT_KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
-_CONTROL_EVENT_KINDS = frozenset({"authority.claimed", "authority.lost", "room.disbanded", "room.stop_requested"})
 _EVENT_KINDS_BY_ACTOR = {
     "user": frozenset({"message.user"}), "member": frozenset({"message.member"}),
     "gateway": frozenset({
@@ -70,126 +64,6 @@ _EVENT_KINDS_BY_ACTOR = {
 _OPTIONAL_ACTOR_FIELDS = (
     ("display_name", MAX_ACTOR_LABEL_CHARS), ("profile", MAX_ACTOR_ID_CHARS), ("connection_id", MAX_ACTOR_ID_CHARS))
 _ACTOR_FIELDS = frozenset({"kind", "id", *(field for field, _ in _OPTIONAL_ACTOR_FIELDS)})
-
-# --- schema -----------------------------------------------------------------
-_REMOTE_RUN_IDENTITY_COLUMNS = (
-    "room_id", "home_install_id", "authority_gateway_id", "authority_epoch", "member_id", "target_install_id",
-    "target_profile", "task_id", "execution_generation")
-_REMOTE_RUNS_BODY = """
-            room_id TEXT NOT NULL,
-            home_install_id TEXT NOT NULL,
-            authority_gateway_id TEXT NOT NULL,
-            authority_epoch INTEGER NOT NULL CHECK (authority_epoch >= 1),
-            member_id TEXT NOT NULL,
-            task_id TEXT NOT NULL,
-            execution_generation INTEGER NOT NULL CHECK (execution_generation >= 1),
-            target_install_id TEXT NOT NULL,
-            target_profile TEXT NOT NULL,
-            run_id TEXT NOT NULL,
-            session_id TEXT NOT NULL,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (
-                room_id, home_install_id, authority_gateway_id, authority_epoch,
-                member_id, target_install_id, target_profile, task_id,
-                execution_generation
-            )
-        """
-# Executed in this exact order on first open / migration.
-_SCHEMA_DDL = (
-    """CREATE TABLE IF NOT EXISTS hosted_rooms (
-            room_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            members_json TEXT NOT NULL,
-            authority_gateway_id TEXT NOT NULL,
-            authority_epoch INTEGER NOT NULL DEFAULT 1 CHECK (authority_epoch >= 1),
-            next_seq INTEGER NOT NULL DEFAULT 1 CHECK (next_seq >= 1),
-            event_bytes INTEGER NOT NULL DEFAULT 0 CHECK (event_bytes >= 0),
-            revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            disbanded_at REAL
-        )""",
-    """CREATE TABLE IF NOT EXISTS hosted_room_events (
-            room_id TEXT NOT NULL,
-            seq INTEGER NOT NULL CHECK (seq >= 1),
-            event_id TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            actor_json TEXT NOT NULL,
-            authority_epoch INTEGER CHECK (authority_epoch IS NULL OR authority_epoch >= 1),
-            payload_json TEXT NOT NULL,
-            created_at REAL NOT NULL,
-            PRIMARY KEY (room_id, seq),
-            UNIQUE (room_id, event_id),
-            FOREIGN KEY (room_id) REFERENCES hosted_rooms(room_id)
-        )""",
-    """CREATE TABLE IF NOT EXISTS hosted_room_retired_ids (
-            room_id TEXT PRIMARY KEY,
-            retired_at REAL NOT NULL
-        )""",
-    """CREATE TABLE IF NOT EXISTS hosted_room_links (
-            room_id TEXT NOT NULL,
-            member_id TEXT NOT NULL,
-            target_url TEXT NOT NULL,
-            target_profile TEXT NOT NULL,
-            grant TEXT NOT NULL,
-            catalog_json TEXT NOT NULL,
-            cancellation_scope_id TEXT NOT NULL,
-            trace_id TEXT NOT NULL,
-            transport_security TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'ready',
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (room_id, member_id)
-        )""", f"CREATE TABLE IF NOT EXISTS hosted_room_remote_runs ({_REMOTE_RUNS_BODY})",
-    """CREATE TABLE IF NOT EXISTS hosted_room_revoked_grants (
-            scope_key TEXT PRIMARY KEY,
-            expires_at REAL NOT NULL,
-            revoked_before REAL NOT NULL
-        )""",
-    """CREATE TABLE IF NOT EXISTS hosted_room_peer_reservations (
-            room_id TEXT NOT NULL,
-            member_id TEXT NOT NULL,
-            target_profile TEXT NOT NULL,
-            authority_gateway_id TEXT NOT NULL,
-            authority_epoch INTEGER NOT NULL CHECK (authority_epoch >= 1),
-            expires_at REAL NOT NULL,
-            revoked_at REAL,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (room_id, member_id, target_profile)
-        )""",
-    # A revoke the home still owes a member's gateway for a grant whose route it dropped. Not a room
-    # dependent: it outlives the room's purge, and goes once revoked or past the grant's expiry. A held
-    # row is a longer-lived grant a later one replaced: it waits for the room's end (Disband).
-    """CREATE TABLE IF NOT EXISTS hosted_room_owed_revokes (
-            room_id TEXT NOT NULL,
-            member_id TEXT NOT NULL,
-            grant_digest TEXT NOT NULL,
-            target_url TEXT NOT NULL,
-            grant TEXT NOT NULL,
-            expires_at REAL NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            next_attempt_at REAL NOT NULL,
-            created_at REAL NOT NULL,
-            held INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (room_id, member_id, grant_digest)
-        )""")
-# (table, required columns) parsed from the DDL, in the order _schema_is_current probes them.
-_REQUIRED_COLUMNS = tuple(
-    (re.search(r"EXISTS (\w+)", ddl).group(1),
-     frozenset(re.findall(r"^\s*(\w+) (?:TEXT|INTEGER|REAL)\b", ddl.split("(", 1)[1], re.MULTILINE))) for ddl in _SCHEMA_DDL)
-_REMOTE_RUN_SCHEMA_COLUMNS = _REQUIRED_COLUMNS[4][1]
-
-# --- SQL fragments (statement text must stay byte-stable after whitespace normalisation) ---
-_EVENT_COLUMNS = ("room_id, seq, event_id, kind, actor_json, authority_epoch, payload_json, created_at")
-_SELECT_EVENT = f"SELECT {_EVENT_COLUMNS} FROM hosted_room_events WHERE room_id=? AND event_id=?"
-_INSERT_EVENT = (f"INSERT INTO hosted_room_events ({_EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-_SUM_EVENT_BYTES = "SELECT COALESCE(SUM(event_bytes), 0) FROM hosted_rooms"
-_RETIRE_FROM_ROOMS = (
-    "INSERT OR IGNORE INTO hosted_room_retired_ids (room_id, retired_at)"
-    " SELECT room_id, disbanded_at FROM hosted_rooms WHERE {where}")
-_LIVE_RESERVATION_WHERE = ("WHERE room_id=? AND target_profile=? AND expires_at>? AND revoked_at IS NULL")
-_SELECT_LIVE_RESERVATION = (f"SELECT 1 FROM hosted_room_peer_reservations {_LIVE_RESERVATION_WHERE} LIMIT 1")
 
 
 # --- validation ---------------------------------------------------------------
@@ -223,15 +97,6 @@ def _non_negative(value: Any, label: str) -> int:
     return _bounded_int(value, message=f"{label} must be a non-negative integer")
 
 
-def _system_actor_json(actor_id: str) -> str:
-    return _actor_json({"kind": "system", "id": actor_id})
-
-
-def _claim_payload_json(previous_gateway_id: str, new_gateway_id: str, epoch: int) -> str:
-    return _payload_json(
-        {"previous_gateway_id": previous_gateway_id, "authority_gateway_id": new_gateway_id, "authority_epoch": epoch})
-
-
 def user_event_id(client_event_id: Any) -> str:
     """Map a client retry key into the server-owned user-event namespace."""
     return f"user:{hashlib.sha256(_event_id(client_event_id).encode('utf-8')).hexdigest()}"
@@ -246,24 +111,6 @@ def _validate_members(value: Any) -> tuple[list[dict[str, Any]], str]:
         raise HostedRoomError("each room member must be an object")
     members = [dict(member) for member in value]
     return members, _canonical_json(members, label="members", max_bytes=MAX_MEMBERS_JSON_BYTES)
-
-
-def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) -> bool:
-    """Allow adoption to add routing metadata an older room could not store."""
-    try:
-        existing = json.loads(existing_json)
-    except (TypeError, ValueError):
-        return False
-    if not isinstance(existing, list) or len(existing) != len(proposed):
-        return False
-    for previous, current in zip(existing, proposed, strict=True):
-        if not isinstance(previous, dict):
-            return False
-        previous, current = dict(previous), dict(current)
-        previous_target, current_target = previous.pop("target", None), current.pop("target", None)
-        if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
-            return False
-    return True
 
 
 def _validate_actor(value: Any, *, kind: str) -> tuple[dict[str, str], str]:
@@ -305,11 +152,7 @@ def default_db_path(home: Path | None = None) -> Path:
     tables in a dedicated file means profile gateways never open the master
     session store writable.
     """
-    if home is None:
-        from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-    home = Path(home)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / "shared-state.db"
+    return profile_layout_root(Path(get_hermes_home() if home is None else home)) / "shared-state.db"
 
 
 def local_authority_gateway_id() -> str:
@@ -319,271 +162,6 @@ def local_authority_gateway_id() -> str:
     if not install_id:
         raise HostedRoomError("stable gateway install identity is unavailable")
     return _actor_id(f"install:{install_id}", "authority_gateway_id")
-
-
-# --- schema / connections -------------------------------------------------------
-def _remote_run_schema_current(conn: sqlite3.Connection, columns: frozenset[str]) -> bool:
-    if not _REMOTE_RUN_SCHEMA_COLUMNS.issubset(columns):
-        return False
-    pk_rows = [row for row in conn.execute("PRAGMA table_info(hosted_room_remote_runs)") if row[5]]
-    return tuple(str(row[1]) for row in sorted(pk_rows, key=lambda row: int(row[5]))) == _REMOTE_RUN_IDENTITY_COLUMNS
-
-
-def _migrate_remote_run_schema(conn: sqlite3.Connection) -> None:
-    """Fence legacy receipts behind a complete authority-lineage key."""
-    columns = table_columns(conn, "hosted_room_remote_runs")
-    if _remote_run_schema_current(conn, columns):
-        return
-    conn.execute("DROP TABLE IF EXISTS hosted_room_remote_runs_migrating")
-    conn.execute(f"CREATE TABLE hosted_room_remote_runs_migrating ({_REMOTE_RUNS_BODY})")
-    if columns:
-        fallbacks = (("home_install_id", "'legacy'"), ("authority_gateway_id", "'legacy'"), ("authority_epoch", "1"))
-        home, gateway, epoch = (column if column in columns else default for column, default in fallbacks)
-        conn.execute(
-            f"""INSERT OR IGNORE INTO hosted_room_remote_runs_migrating(
-                    room_id, home_install_id, authority_gateway_id,
-                    authority_epoch, member_id, task_id,
-                    execution_generation, target_install_id, target_profile,
-                    run_id, session_id, created_at, updated_at
-                )
-                SELECT room_id, {home}, {gateway}, {epoch}, member_id, task_id,
-                       execution_generation, target_install_id, target_profile,
-                       run_id, session_id, created_at, updated_at
-                  FROM hosted_room_remote_runs""")
-    conn.execute("DROP TABLE hosted_room_remote_runs")
-    conn.execute("ALTER TABLE hosted_room_remote_runs_migrating RENAME TO hosted_room_remote_runs")
-
-
-# Draft builds before the actor contract carried no identity. Preserve their inert replay rows explicitly
-# as legacy system events rather than guessing a user or Bot author.
-_LEGACY_ACTOR_JSON = _system_actor_json("legacy").replace("'", "''")
-# (table, column, declaration, default literal) applied in this exact order; each table's PRAGMA is read on
-# first use. The default is also what the pre-isolation import selects for a source that predates the column.
-_LEGACY_COLUMNS = (
-    ("hosted_rooms", "authority_gateway_id", "TEXT NOT NULL", "'legacy'"),
-    ("hosted_rooms", "authority_epoch", "INTEGER NOT NULL", "1"),
-    ("hosted_rooms", "event_bytes", "INTEGER NOT NULL", "0"),
-    ("hosted_room_events", "actor_json", "TEXT NOT NULL", f"'{_LEGACY_ACTOR_JSON}'"),
-    ("hosted_room_events", "authority_epoch", "INTEGER", None))
-_EVENT_BYTES_BACKFILL = """UPDATE hosted_rooms
-                  SET event_bytes=COALESCE((
-                      SELECT SUM(
-                          length(CAST(event_id AS BLOB)) +
-                          length(CAST(kind AS BLOB)) +
-                          length(CAST(actor_json AS BLOB)) +
-                          length(CAST(payload_json AS BLOB))
-                      )
-                      FROM hosted_room_events
-                      WHERE hosted_room_events.room_id=hosted_rooms.room_id
-                  ), 0) WHERE {where}"""
-
-
-def _migrate_legacy_columns(conn: sqlite3.Connection) -> None:
-    """Add columns draft schemas lacked; backfill event_bytes when first introduced."""
-    columns: dict[str, frozenset[str]] = {}
-    for table, column, declaration, default in _LEGACY_COLUMNS:
-        if table not in columns:
-            columns[table] = table_columns(conn, table)
-        if column not in columns[table]:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
-                         + (f" DEFAULT {default}" if default is not None else ""))
-    if "event_bytes" not in columns["hosted_rooms"]:
-        conn.execute(_EVENT_BYTES_BACKFILL.format(where="1"))
-
-
-_KIND_INDEX = "idx_hosted_room_events_kind"
-
-
-def _initialize_schema(conn: sqlite3.Connection) -> None:
-    for statement in _SCHEMA_DDL:
-        conn.execute(statement)
-    _migrate_legacy_columns(conn)
-    # Old schemas kept the final identity tombstone in hosted_rooms itself. Copy those identities before
-    # bounded history pruning can remove their heavier room/event payloads. This compact registry is
-    # intentionally permanent: a stale coordinate must never name a different Group Chat.
-    conn.execute(_RETIRE_FROM_ROOMS.format(where="disbanded_at IS NOT NULL"))
-    _migrate_remote_run_schema(conn)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_hosted_room_events_cursor ON hosted_room_events(room_id, seq)")
-    # Latest-event-of-a-kind reads (room purpose/notes) seek here instead of walking the room's history.
-    conn.execute(f"CREATE INDEX IF NOT EXISTS {_KIND_INDEX} ON hosted_room_events(room_id, kind, seq)")
-    if not _schema_is_current(conn):
-        raise HostedRoomError("hosted room schema migration did not complete")
-
-
-def _schema_is_current(conn: sqlite3.Connection) -> bool:
-    # Read every table first (fixed PRAGMA order), then compare.
-    actual = [table_columns(conn, table) for table, _ in _REQUIRED_COLUMNS]
-    return all(
-        required.issubset(columns)
-        and (table != "hosted_room_remote_runs" or _remote_run_schema_current(conn, columns))
-        for (table, required), columns in zip(_REQUIRED_COLUMNS, actual, strict=True)) and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_hosted_room_events_cursor'"
-    ).fetchone() is not None and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_KIND_INDEX,)).fetchone() is not None
-
-
-def _store_ready(conn: sqlite3.Connection, db_path: Path) -> bool:
-    """The store can serve rooms once its schema is current and the pre-isolation import has run."""
-    from gateway.hosted_rooms_legacy_import import settled
-
-    return _schema_is_current(conn) and settled(conn, db_path)
-
-
-def _initialize_store(conn: sqlite3.Connection, db_path: Path) -> None:
-    """Create or migrate the schema, then copy the pre-isolation rows in (#109775)."""
-    from gateway.hosted_rooms_legacy_import import import_legacy_rooms
-
-    _initialize_schema(conn)
-    import_legacy_rooms(conn, db_path)
-
-
-def _connect(db_path: DbPath) -> sqlite3.Connection:
-    """Open the shared room store; ``initialize`` carries the path so the one-shot import can find it."""
-    path = Path(db_path)
-    return connect(
-        path, db_label="shared-state.db (hosted_rooms)", ready=partial(_store_ready, db_path=path),
-        initialize=partial(_initialize_store, db_path=path), lock_retries=_JOURNAL_MODE_LOCK_RETRIES)
-
-
-_transaction = partial(transaction, _connect, immediate=False)
-
-
-# --- row helpers ------------------------------------------------------------------
-def _is_retired(conn: sqlite3.Connection, room_id: str) -> bool:
-    return conn.execute("SELECT 1 FROM hosted_room_retired_ids WHERE room_id=?", (room_id,)).fetchone() is not None
-
-
-def _room_row(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...], room_id: str) -> sqlite3.Row:
-    """Fetch one hosted_rooms row or raise the precise not-found/expired error."""
-    row = conn.execute(sql, params).fetchone()
-    if row is not None:
-        return row
-    # A retained disband tombstone still has replayable history; the caller did not opt into disbanded rooms.
-    retained = conn.execute("SELECT 1 FROM hosted_rooms WHERE room_id=?", (room_id,)).fetchone()
-    if retained is None and _is_retired(conn, room_id):
-        raise RoomHistoryExpiredError("Group Chat history expired; room_id remains permanently retired")
-    raise RoomNotFoundError("hosted room not found")
-
-
-def _require_authority(room: sqlite3.Row, gateway_id: str, epoch: int, message: str) -> None:
-    if str(room["authority_gateway_id"]) != gateway_id or int(room["authority_epoch"]) != epoch:
-        raise AuthorityConflictError(message)
-
-
-def _reload(conn: sqlite3.Connection, sql: str, params: tuple, missing: str) -> sqlite3.Row:
-    """Re-read a row this transaction just wrote; a miss is an invariant violation."""
-    row = conn.execute(sql, params).fetchone()
-    if row is None:  # pragma: no cover - guarded by the write above
-        raise RuntimeError(missing)
-    return row
-
-
-def _room_from_row(row: sqlite3.Row, *, idempotent: bool = False) -> dict[str, Any]:
-    keys = row.keys()  # sqlite3.Row: ``x in row`` scans values, so ``.keys()`` is load-bearing.
-    return {
-        "room_id": row["room_id"], "name": row["name"], "members": json.loads(row["members_json"]),
-        "authority_gateway_id": row["authority_gateway_id"], "authority_epoch": int(row["authority_epoch"]),
-        "revision": int(row["revision"]), "created_at": float(row["created_at"]),
-        "updated_at": float(row["updated_at"]), "idempotent": idempotent,
-        **({"disbanded_at": float(row["disbanded_at"])} if "disbanded_at" in keys and row["disbanded_at"] is not None
-           else {}),
-        **({"latest_seq": int(row["next_seq"]) - 1} if "next_seq" in keys else {})}
-
-
-def _event_from_row(row: sqlite3.Row, *, idempotent: bool = False) -> dict[str, Any]:
-    epoch = row["authority_epoch"]
-    return {
-        "room_id": row["room_id"], "seq": int(row["seq"]), "event_id": row["event_id"], "kind": row["kind"],
-        "actor": json.loads(row["actor_json"]), "authority_epoch": int(epoch) if epoch is not None else None,
-        "payload": json.loads(row["payload_json"]), "created_at": float(row["created_at"]), "idempotent": idempotent}
-
-
-def _load_event(conn: sqlite3.Connection, room_id: str, event_id: str) -> sqlite3.Row | None:
-    return conn.execute(_SELECT_EVENT, (room_id, event_id)).fetchone()
-
-
-def _event_content(row: sqlite3.Row) -> tuple[Any, Any, Any, Any]:
-    """The immutable (kind, actor_json, authority_epoch, payload_json) an event id is bound to."""
-    return row["kind"], row["actor_json"], row["authority_epoch"], row["payload_json"]
-
-
-def _gateway_event_bytes(conn: sqlite3.Connection) -> int:
-    return int(conn.execute(_SUM_EVENT_BYTES).fetchone()[0])
-
-
-def _insert_event(
-    conn: sqlite3.Connection, room: sqlite3.Row, room_id: str, seq: int, event_id: str, kind: str, actor_json: str,
-    epoch: int, payload_json: str, now: float, *, allow_control: bool = False) -> int:
-    """Capacity-check then INSERT one event at ``seq``; returns its accounted bytes."""
-    event_bytes = _prepare_event(conn, room, event_id, kind, actor_json, payload_json, allow_control=allow_control)
-    conn.execute(_INSERT_EVENT, (room_id, seq, event_id, kind, actor_json, epoch, payload_json, now))
-    return event_bytes
-
-
-def _prepare_event(
-    conn: sqlite3.Connection, room: sqlite3.Row, event_id: str, kind: str, actor_json: str, payload_json: str, *,
-    allow_control: bool = False) -> int:
-    """Size one pending event and enforce per-room and gateway capacity; returns its bytes."""
-    additional_bytes = utf8_len(event_id, kind, actor_json, payload_json)
-    count_reserve, byte_reserve = (CONTROL_EVENT_COUNT_RESERVE, CONTROL_EVENT_BYTE_RESERVE) if allow_control else (0, 0)
-    gateway_byte_limit = MAX_GATEWAY_EVENT_BYTES + byte_reserve
-    if int(room["next_seq"]) - 1 >= MAX_EVENTS_PER_ROOM + count_reserve:
-        raise HostedRoomError("This Group Chat reached its history limit. Start a new Group Chat to continue.")
-    if int(room["event_bytes"]) + additional_bytes > MAX_ROOM_EVENT_BYTES + byte_reserve:
-        raise HostedRoomError("This Group Chat reached its storage limit. Start a new Group Chat to continue.")
-    gateway_bytes = _gateway_event_bytes(conn)
-    if gateway_bytes + additional_bytes > gateway_byte_limit:
-        _prune_disbanded_rooms_locked(
-            conn, now=None, max_gateway_event_bytes=max(0, gateway_byte_limit - additional_bytes))
-        gateway_bytes = _gateway_event_bytes(conn)
-    if gateway_bytes + additional_bytes > gateway_byte_limit:
-        raise HostedRoomError("Group Chat storage is full on this host. Delete an old Group Chat and try again.")
-    return additional_bytes
-
-
-# --- retention -------------------------------------------------------------------
-# Deleted in this order when a disbanded room's payload is purged.
-_DEPENDENT_TABLES = (
-    "hosted_room_policy_transcript_state", "hosted_room_policy_transcript", "hosted_room_policy_publications",
-    "hosted_room_policy_watermarks", "hosted_room_policy_events", "hosted_room_policy_threads",
-    "hosted_room_policy_cursors", "hosted_room_driver_tasks", "hosted_room_driver_leases", "hosted_room_remote_runs",
-    "hosted_room_links", "hosted_room_peer_reservations", "hosted_room_events")
-
-
-def _room_ids(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...]) -> list[str]:
-    return [str(row["room_id"]) for row in conn.execute(sql, params).fetchall()]
-
-
-def _prune_disbanded_rooms_locked(
-    conn: sqlite3.Connection, *, now: float | None, max_gateway_event_bytes: int | None = None) -> int:
-    candidates: set[str] = set()
-    if now is not None:
-        candidates.update(_room_ids(
-            conn, """SELECT room_id FROM hosted_rooms
-                     WHERE disbanded_at IS NOT NULL AND disbanded_at<=?""", (now - DISBANDED_ROOM_RETENTION_SECONDS,)))
-    candidates.update(_room_ids(
-        conn, """SELECT room_id FROM hosted_rooms WHERE disbanded_at IS NOT NULL
-                ORDER BY disbanded_at DESC, room_id ASC LIMIT -1 OFFSET ?""", (MAX_DISBANDED_ROOM_TOMBSTONES,)))
-    if max_gateway_event_bytes is not None:
-        retained_bytes = _gateway_event_bytes(conn)
-        if retained_bytes > max_gateway_event_bytes:
-            for row in conn.execute("""SELECT room_id, event_bytes FROM hosted_rooms WHERE disbanded_at IS NOT NULL
-                    ORDER BY disbanded_at ASC, room_id ASC"""
-            ).fetchall():
-                candidates.add(str(row["room_id"]))
-                retained_bytes -= int(row["event_bytes"])
-                if retained_bytes <= max_gateway_event_bytes:
-                    break
-    if not candidates:
-        return 0
-    placeholders = ",".join("?" for _ in candidates)
-    room_ids = tuple(sorted(candidates))
-    conn.execute(_RETIRE_FROM_ROOMS.format(where=f"room_id IN ({placeholders}) AND disbanded_at IS NOT NULL"), room_ids)
-    for table in _DEPENDENT_TABLES:
-        if table_exists(conn, table):
-            conn.execute(f"DELETE FROM {table} WHERE room_id IN ({placeholders})", room_ids)
-    conn.execute(f"DELETE FROM hosted_rooms WHERE room_id IN ({placeholders})", room_ids)
-    return len(room_ids)
 
 
 def prune_disbanded_rooms(store: Persistence, *, placement: HostedPlacement, now: float | None = None) -> int:
@@ -759,17 +337,6 @@ def reserve_peer_room(
         placement=placement, claims=_reservation_grant(claims), expires_at=expiry, now=timestamp)
 
 
-def _read_one(db_path: DbPath, sql: str, params: tuple[Any, ...]) -> sqlite3.Row | None:
-    with _transaction(db_path) as conn:
-        return conn.execute(sql, params).fetchone()
-
-
-def peer_room_is_reserved(db_path: DbPath, *, room_id: str, target_profile: str, now: float | None = None) -> bool:
-    """Return whether a live target-side RoomLink reservation fences Desktop."""
-    params = (_room_id(room_id), _actor_id(target_profile, "target_profile"), _now(now))
-    return _read_one(db_path, _SELECT_LIVE_RESERVATION, params) is not None
-
-
 def peer_room_grant_is_current(
     store: Persistence, *, placement: HostedPlacement, claims: Mapping[str, Any], now: float | None = None) -> bool:
     """Require a grant to match the target's current live reservation."""
@@ -801,20 +368,6 @@ def drop_remote_run_receipt(
     answered that it holds no such run (its admission was refused after the receipt was saved)."""
     return store.hosted_room_peers.drop_remote_run_receipt(
         placement=placement, identity=_typed(RemoteRunIdentity, record), run_id=run_id)
-
-
-def list_remote_run_receipts(
-    db_path: DbPath, *, room_id: str | None = None, target_profile: str | None = None, session_id: str | None = None
-) -> list[dict[str, Any]]:
-    """Return remote run handles in durable task order."""
-    candidates = (("room_id", room_id), ("target_profile", target_profile), ("session_id", session_id))
-    filters = [(column, value) for column, value in candidates if value is not None]
-    where = f" WHERE {' AND '.join(f'{column}=?' for column, _ in filters)}" if filters else ""
-    with _transaction(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM hosted_room_remote_runs" + where
-            + " ORDER BY created_at, task_id, execution_generation", [value for _, value in filters]).fetchall()
-    return [dict(row) for row in rows]
 
 
 def remote_run_receipt(
@@ -930,8 +483,8 @@ def request_room_stop(
 
 
 def claim_authority(
-    db_path: DbPath, *, room_id: Any, expected_gateway_id: Any, expected_epoch: Any, new_gateway_id: Any, event_id: Any,
-    now: float | None = None) -> dict[str, Any]:
+    store: Persistence, *, placement: HostedPlacement, room_id: Any, expected_gateway_id: Any, expected_epoch: Any,
+    new_gateway_id: Any, event_id: Any, now: float | None = None) -> dict[str, Any]:
     """Fence a verified authority transfer with a compare-and-swap epoch; does not decide *when* takeover is
     safe (a replicated driver calls it only after its lease/quorum policy established that the previous
     owner can no longer commit)."""
@@ -939,45 +492,11 @@ def claim_authority(
     expected_gateway_id = _actor_id(expected_gateway_id, "expected_gateway_id")
     new_gateway_id = _actor_id(new_gateway_id, "new_gateway_id")
     event_id = _event_id(event_id)
-    _require_positive_int(expected_epoch, "expected_epoch")
+    expected_epoch = _require_positive_int(expected_epoch, "expected_epoch")
     now = _now(now)
-    target_epoch = expected_epoch + 1
-    claim_actor_json = _system_actor_json("authority-control")
-    claim_payload_json = _claim_payload_json(expected_gateway_id, new_gateway_id, target_epoch)
-    with _transaction(db_path, immediate=True) as conn:
-        row = _room_row(
-            conn, """SELECT authority_gateway_id, authority_epoch, next_seq, event_bytes
-                FROM hosted_rooms WHERE room_id=? AND disbanded_at IS NULL""", (room_id,), room_id)
-        existing_event = _load_event(conn, room_id, event_id)
-        idempotent = existing_event is not None
-        if idempotent:
-            if _event_content(existing_event) != (
-                "authority.claimed", claim_actor_json, target_epoch, claim_payload_json):
-                raise EventConflictError("event_id already exists with different content")
-            if str(row["authority_gateway_id"]) != new_gateway_id or int(row["authority_epoch"]) != target_epoch:
-                raise AuthoritySupersededError("authority claim succeeded but was later superseded")
-        else:
-            _require_authority(row, expected_gateway_id, expected_epoch, "hosted room authority changed")
-            # Insert the claim event, then CAS the room's authority behind the epoch fence.
-            claim_bytes = _insert_event(
-                conn, row, room_id, int(row["next_seq"]), event_id, "authority.claimed", claim_actor_json, target_epoch,
-                claim_payload_json, now, allow_control=True)
-            _fenced_update(conn, """UPDATE hosted_rooms SET authority_gateway_id=?,
-            authority_epoch=authority_epoch+1, next_seq=next_seq+1,
-            event_bytes=event_bytes+?, revision=revision+1, updated_at=? WHERE room_id=?
-            AND disbanded_at IS NULL AND authority_gateway_id=? AND authority_epoch=?""",
-                (new_gateway_id, claim_bytes, now, room_id, expected_gateway_id, expected_epoch),
-                AuthorityConflictError("hosted room authority changed"))
-            existing_event = _load_event(conn, room_id, event_id)
-        state_row = _reload(
-            conn, """SELECT room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq,
-                revision, created_at, updated_at FROM hosted_rooms WHERE room_id=?""", (room_id,),
-            "claimed room could not be reloaded")
-    if existing_event is None:  # pragma: no cover - both claim paths set it
-        raise RuntimeError("authority claim event could not be reloaded")
-    return {
-        **_room_from_row(state_row, idempotent=idempotent),
-        "claim_event": _event_from_row(existing_event, idempotent=idempotent)}
+    return store.hosted_rooms.claim_authority(
+        placement=placement, room_id=room_id, expected_gateway_id=expected_gateway_id, expected_epoch=expected_epoch,
+        new_gateway_id=new_gateway_id, event_id=event_id, now=now)
 
 
 def disband_room(

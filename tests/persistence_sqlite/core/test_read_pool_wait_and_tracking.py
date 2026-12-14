@@ -139,3 +139,19 @@ def test_returned_slot_before_wait_is_not_lost():
     gen = readpool_mod.slot_generation()
     readpool_mod.notify_slot_returned()
     assert readpool_mod.wait_for_slot_since(gen, 0.0) is True
+
+
+def test_overlapping_same_thread_read_ctx_refcount(db):
+    """If two overlapping ``_read_ctx()`` contexts on the same thread exit in acquisition
+    order, the shared connection stays checked out until the last context exits."""
+    cm1 = db._read_ctx()
+    cm2 = db._read_ctx()
+    c1 = cm1.__enter__()
+    c2 = cm2.__enter__()
+    assert c1 is c2
+    cm1.__exit__(None, None, None)
+    # Pool must still be empty because cm2 still holds a lease on the shared connection.
+    assert db._read_pool.empty()
+    assert c2.execute("SELECT id FROM sessions WHERE id = 's1'").fetchone()[0] == "s1"
+    cm2.__exit__(None, None, None)
+    assert not db._read_pool.empty()

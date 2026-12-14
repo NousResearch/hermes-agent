@@ -5,12 +5,21 @@ import { StrictMode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
+import {
+  immediateMetricsLocks,
+  setMetricsGate,
+  settleMetrics,
+  storedMetricsRecords
+} from '@/store/desktop-metrics-test-locks'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
@@ -188,6 +197,93 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('the first routine saved', () => {
+  const realNavigator = globalThis.navigator
+
+  beforeEach(() => {
+    immediateMetricsLocks()
+    resetDesktopMetricsForTests()
+    $apiRequestScope.set({ connectionId: 'gateway', profile: 'default' })
+    bindDesktopMetrics(null, 'gateway|default')
+    api.createCronJob.mockResolvedValue({ ...brief, id: 'job-new', name: 'Inbox sweep' })
+  })
+
+  afterEach(() => {
+    resetDesktopMetricsForTests()
+    // Only the metrics lock stub: the page's IntersectionObserver stub stays for the other tests.
+    vi.stubGlobal('navigator', realNavigator)
+  })
+
+  async function createOne() {
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(within(created).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Inbox sweep' } })
+    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Summarize my inbox' } })
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.createAction })))
+    await waitFor(() => expect(api.createCronJob).toHaveBeenCalled())
+    await settleMetrics()
+  }
+
+  const sticking = () =>
+    Object.fromEntries(
+      storedMetricsRecords()
+        .flatMap(record => Object.entries(record.today?.actions ?? {}))
+        .filter(([key]) => key.startsWith('ia.sticking.'))
+    )
+
+  it('counts a routine created where the list had none, once', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValue([])
+    renderPage()
+    await screen.findByText(en.cron.emptyTitleNew)
+    await createOne()
+
+    expect(sticking()).toEqual({ 'ia.sticking.first_routine|click': 1 })
+    expect(JSON.stringify(storedMetricsRecords())).not.toMatch(/Inbox sweep|Summarize/)
+  })
+
+  it('is not the first when routines already exist', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    renderPage()
+    await createOne()
+
+    expect(sticking()).toEqual({})
+  })
+
+  it('does not count a save started while consent was off that lands after opt-in', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValue([])
+
+    let land: (job: CronJob) => void = () => undefined
+
+    api.createCronJob.mockImplementationOnce(() => new Promise<CronJob>(resolve => (land = resolve)))
+    renderPage()
+    await screen.findByText(en.cron.emptyTitleNew)
+    await createOne()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await act(async () => land({ ...brief, id: 'job-new', name: 'Inbox sweep' }))
+    await settleMetrics()
+
+    expect(sticking()).toEqual({})
+  })
+
+  it('records nothing while consent is off', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValue([])
+    renderPage()
+    await screen.findByText(en.cron.emptyTitleNew)
+    await createOne()
+
+    expect(storedMetricsRecords()).toEqual([])
+  })
+})
+
 describe('the Routines page', () => {
   it('lands on the full-page Routines list by state, and opens detail with a Routines breadcrumb', async () => {
     renderPage()
@@ -225,6 +321,95 @@ describe('the Routines page', () => {
 
     expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
     expect(screen.getByText(copy.emptyDescription)).toBeTruthy()
+  })
+
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of the empty state, then reloads', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      renderPage()
+
+      expect(await screen.findByText(en.boot.failure.remoteTitle)).toBeTruthy()
+      expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([brief])
+      fireEvent.click(screen.getByRole('button', { name: en.prompts.reconnect }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
+      expect(await screen.findByText('Daily brief')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('replaces an older page-local 503 error with a newer background 401 Reconnect action', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('503: unavailable'))
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: en.common.retry })).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+    })
+
+    expect(screen.getByText(en.boot.failure.remoteTitle)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.common.retry })).toBeNull()
+  })
+
+  it('keeps a known 401 visible while a later background poll is still in flight', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValueOnce([])
+    renderPage()
+
+    expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+    const poll = () => refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await poll()
+    })
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+
+    let answer: (jobs: CronJob[]) => void = () => undefined
+    api.getCronJobs.mockReturnValueOnce(new Promise<CronJob[]>(resolve => (answer = resolve)))
+    let pending: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      pending = poll()
+    })
+
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    await act(async () => {
+      answer([brief])
+      await pending
+    })
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
+  })
+
+  it('surfaces a non-auth cron load failure with Retry instead of the empty state', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    renderPage()
+
+    expect(await screen.findByText(en.cron.failedLoad)).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    api.getCronJobs.mockResolvedValueOnce([brief])
+    fireEvent.click(screen.getByRole('button', { name: en.common.retry }))
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
   })
 
   it('offers Run now and Pause on a routine that is on, Run routine and Resume on a paused one', async () => {
@@ -314,6 +499,18 @@ describe('the Routines page', () => {
     expect(within(summary).getByText(copy.notRunYet)).toBeTruthy()
     expect(within(summary).getByText(copy.keptInRuns)).toBeTruthy()
   })
+
+  it('keeps the status chip beside the H1, out of the heading’s own name', () => {
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
+    const name = heading().parentElement as HTMLElement
+
+    expect(name.className).toContain('portal-page-header-name')
+    expect(heading().textContent).toBe('Daily brief')
+    expect(within(name).getByText(copy.status.on)).toBeTruthy()
+  })
 })
 
 describe('the run history', () => {
@@ -328,7 +525,12 @@ describe('the run history', () => {
   it('offers each run’s View in the row, and says what went wrong in place for a run with no chat', async () => {
     api.getCronJobRuns.mockResolvedValue([
       run('cron_job-brief_1'),
-      { id: 'cron_output:job-brief:1', source: 'cron_output', started_at: 1_699_990_000, title: 'FAILED · Script exited 1' }
+      {
+        id: 'cron_output:job-brief:1',
+        source: 'cron_output',
+        started_at: 1_699_990_000,
+        title: 'FAILED · Script exited 1'
+      }
     ])
     selectRoutine({ id: brief.id, profile: 'default' })
     render(
@@ -348,6 +550,18 @@ describe('the run history', () => {
     expect(screen.getByText('Script exited 1')).toBeTruthy()
   })
 
+  it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
+    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    const table = await screen.findByRole('table')
+
+    // The card gives its whole bleed to the rows (page-section.css card-table): a row's fill and the
+    // hairline above it run to the card's edges, never an inset box inside it.
+    expect(table.parentElement?.getAttribute('data-card')).toBe('table')
+  })
+
   it('loads the next batch as the end of the history scrolls into view', async () => {
     api.getCronJobRuns.mockImplementation(async (_id: string, limit: number) =>
       Array.from({ length: limit }, (_, index) => run(`cron_job-brief_${index}`, { started_at: 1_700_000_000 - index }))
@@ -358,7 +572,9 @@ describe('the run history', () => {
 
     expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, RUNS_BATCH, { profile: 'default' })
     act(() => reachEnd())
-    await waitFor(() => expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, { profile: 'default' }))
+    await waitFor(() =>
+      expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, { profile: 'default' })
+    )
     await waitFor(() => expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(2 * RUNS_BATCH + 1))
   })
 })
@@ -436,7 +652,9 @@ describe('creating a routine', () => {
     expect(within(created).queryByRole('region', { name: copy.templateCategories.email })).toBeNull()
     fireEvent.click(within(created).getByRole('button', { name: /Workday start reminder/ }))
 
-    expect((within(created).getByLabelText(new RegExp(`^${copy.name}`)) as HTMLInputElement).value).toBe('Workday start reminder')
+    expect((within(created).getByLabelText(new RegExp(`^${copy.name}`)) as HTMLInputElement).value).toBe(
+      'Workday start reminder'
+    )
     expect((within(created).getByLabelText(copy.instruction) as HTMLTextAreaElement).value).toBe(
       'Give the user a brief weekday start-of-day nudge.'
     )
@@ -453,18 +671,19 @@ describe('creating a routine', () => {
 
   it('opens for the agent an agent’s page asked for', async () => {
     openRoutineSheet({ mode: 'create', profile: 'ops' })
-    renderPage()
+    renderPage('/cron', { strict: true })
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
 
     expect(within(created).getByRole('combobox', { name: copy.agent }).textContent).toBe('ops')
   })
 
   it('closes the sheet when the page goes away, so coming back starts clean', async () => {
-    const { unmount } = renderPage()
+    const { unmount } = renderPage('/cron', { strict: true })
     await openNewRoutine()
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: null })
 
     unmount()
+    await act(() => new Promise(resolve => setTimeout(resolve)))
 
     expect($routineSheet.get()).toEqual({ mode: 'closed' })
   })

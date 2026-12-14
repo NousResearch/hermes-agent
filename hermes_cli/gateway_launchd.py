@@ -691,7 +691,8 @@ def refresh_launchd_plist_if_needed() -> bool:
     return True
 
 
-def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_path: bool = False):
+def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_path: bool = False,
+                    enable_on_startup: bool = False):
     plist_path = _gw().get_launchd_plist_path()
     label = _gw().get_launchd_label()
     # A plist pinning another home is another install's gateway, --force included; --force-unit-path repoints.
@@ -699,13 +700,23 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
     if not force_unit_path and not definition_belongs_to_home(plist_path, _gw().get_hermes_home(), "overwrite"):
         sys.exit(1)
     # Loading the plist starts the gateway (RunAtLoad), so a no-start install writes it without
-    # loading it. A gateway that launchd already runs is still reloaded; this install did not start it.
+    # loading it. If launchd already runs the gateway, a plain no-start install without --force or
+    # --force-unit-path leaves that job running without reloading it (and avoids bootout below).
     load = start_now or _gw()._launchctl_label_supervising_process(label)
     # A forced reinstall over a live job must remember the incumbent before bootstrap starts.
     # _launchctl_bootstrap() handles EIO by booting the stale label out and retrying once, but
     # that immediate retry races the old gateway's drain (#120629). The install path can wait
     # because it runs outside the supervised gateway process.
     force_old_pid = _gw()._launchctl_supervised_pid(label) if force and load else None
+    if enable_on_startup:
+        # Only the explicit login-start opt-in (`install --start-on-login`) clears a `launchctl
+        # disable`; a plain reinstall or repair keeps a label disabled outside Hermes disabled.
+        # Runs after the ownership guard above; same domain as the `print-disabled` probe.
+        enable = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok — launchd only, never reached on Windows
+        try:
+            subprocess.run(["launchctl", "enable", enable], check=False, timeout=30, **_gw()._CAPTURE_TEXT)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     if plist_path.exists() and not (force or force_unit_path):
         if _gw().launchd_plist_is_current():
@@ -747,6 +758,13 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
         print("Next steps:")
         print("  hermes gateway start              # Start it now")
         print("  hermes gateway status             # Check status")
+        return
+    if not start_now and not (force or force_unit_path):
+        # A no-start install over a job launchd still runs (start at login was turned off by
+        # dropping the plist) leaves it running: bootstrapping a loaded label fails EIO and its
+        # recovery would boot the live gateway out. The new plist loads at the next login.
+        print()
+        print("✓ Service installed; the running gateway keeps running (launchd starts it at your next login)")
         return
 
     if force_old_pid is not None:

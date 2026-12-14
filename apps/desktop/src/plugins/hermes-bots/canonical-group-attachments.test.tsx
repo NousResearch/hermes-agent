@@ -80,3 +80,34 @@ it('downloads only the selected committed attachment from its captured owner', a
   expect(changed).toHaveBeenCalledWith([])
   expect(submit).not.toHaveBeenCalled()
 })
+
+it('lets the room attach several files from one picker without dropping the first', async () => {
+  const first = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
+  const second = new File([new Uint8Array([4, 5, 6])], 'report.pdf', { type: 'application/pdf' })
+  const uploaded = [
+    { attachment_id: 'photo-one', kind: 'image', name: first.name, mime: first.type, size: 3 },
+    { attachment_id: 'report-two', kind: 'pdf', name: second.name, mime: second.type, size: 3 }
+  ]
+
+  request.mockImplementation(async (_route, method, params) => {
+    if (method !== 'groups.attachment.upload') {throw new Error('Unknown gateway method')}
+
+    const match = uploaded.find(item => item.name === params.name)!
+
+    return { ...match }
+  })
+
+  const changed = vi.fn()
+  const submit = vi.fn(event => event.preventDefault())
+  const view = render(<form onSubmit={submit}><CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={changed} /></form>)
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!
+
+  expect(input.multiple).toBe(true)
+
+  fireEvent.change(input, { target: { files: [first, second] } })
+
+  await waitFor(() => expect(changed).toHaveBeenLastCalledWith(uploaded), { timeout: 2000 })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(changed).toHaveBeenCalledWith([uploaded[0]])
+  expect(submit).not.toHaveBeenCalled()
+})

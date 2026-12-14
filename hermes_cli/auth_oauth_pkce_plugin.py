@@ -271,17 +271,11 @@ def _make_pkce_callback_handler(
                 result.update({key: params.get(key, [None])[0] for key in result})
                 err_val = result["error"]
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            if err_val == "access_denied":
-                heading = f"{display_name} sign-in canceled."
-            elif err_val:
-                heading = f"{display_name} authorization failed."
-            else:
-                heading = f"{display_name} authorization received."
-            self.wfile.write(
-                f"<html><body><h1>{heading}</h1>You can close this tab.</body></html>".encode()
+            from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
+
+            send_callback_html(
+                self,
+                render_provider_callback_page(display_name, error=err_val),
             )
 
         def log_message(self, format: str, *args: Any) -> None:

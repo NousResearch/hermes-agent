@@ -16,7 +16,7 @@ import { requestModelMenuToggle } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
-const setApprovalModeForProfile = vi.hoisted(() => vi.fn(async () => {}))
+const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
 const toggleReview = vi.hoisted(() => vi.fn())
 
@@ -25,7 +25,7 @@ vi.mock('@/store/approval-mode', async importOriginal => {
 
   return {
     ...actual,
-    setApprovalModeForProfile
+    setApprovalModeForOwner
   }
 })
 
@@ -37,6 +37,13 @@ vi.mock('@/store/review', async importOriginal => ({
 vi.mock('@/store/interface-mode', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   $showsAdvancedChrome: atom(true)
+}))
+
+// The Git row probes its repo 100 ms after mounting. With no bridge that probe wipes the seeded
+// status and unmounts the row (and any menu opened from it) mid-test, so answer with the seed.
+vi.mock('@/lib/desktop-git', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  desktopGit: () => ({ repoStatus: async () => SEEDED_REPO_STATUS, worktreeList: async () => [] })
 }))
 
 vi.mock('@/store/projects', async importOriginal => {
@@ -106,34 +113,34 @@ function Harness({
   )
 }
 
+const SEEDED_REPO_STATUS = {
+  added: 12,
+  ahead: 0,
+  behind: 0,
+  branch: 'bb/hitbox',
+  changed: 1,
+  conflicted: 0,
+  defaultBranch: 'main',
+  detached: false,
+  files: [],
+  removed: 3,
+  staged: 0,
+  unstaged: 1,
+  untracked: 0
+}
+
 function seedRepoStatus() {
-  $repoStatusByCwd.set({
-    '/home/user/hermes-desktop': {
-      added: 12,
-      ahead: 0,
-      behind: 0,
-      branch: 'bb/hitbox',
-      changed: 1,
-      conflicted: 0,
-      defaultBranch: 'main',
-      detached: false,
-      files: [],
-      removed: 3,
-      staged: 0,
-      unstaged: 1,
-      untracked: 0
-    }
-  })
+  $repoStatusByCwd.set({ '/home/user/hermes-desktop': SEEDED_REPO_STATUS })
 }
 
 describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   beforeEach(() => {
-    setApprovalModeForProfile.mockClear()
+    setApprovalModeForOwner.mockClear()
     setActiveProject.mockClear()
     $widthClass.set('compact')
     $currentCwd.set('/home/user/hermes-desktop')
     $gatewayState.set('open')
-    $approvalModes.set({ default: 'smart' })
+    $approvalModes.set({ 'local::default': 'smart' })
     $projectTree.set([
       {
         id: 'proj-1',
@@ -176,7 +183,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   })
 
   it('folds the 4 pills into a slim summary trigger and surfaces non-default approval mode clearly', () => {
-    $approvalModes.set({ default: 'off' })
+    $approvalModes.set({ 'local::default': 'off' })
     render(<Harness compactControls />)
 
     expect(screen.queryByTestId('composer-project-pill')).toBeNull()
@@ -208,7 +215,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
 
   it('opens the bottom sheet and lets nested dropdown menus change settings without closing the sheet', async () => {
     const onChangeCwd = vi.fn(async () => {})
-    $approvalModes.set({ ops: 'manual' })
+    $approvalModes.set({ 'local::ops': 'manual' })
     render(<Harness compactControls onChangeCwd={onChangeCwd} profile="ops" />)
 
     fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
@@ -219,7 +226,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const approvalTrigger = screen.getByTestId('composer-approval-pill')
     fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
-    await waitFor(() => expect(setApprovalModeForProfile).toHaveBeenCalledWith(expect.any(Function), 'ops', 'smart'))
+    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
     expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
 
     // Nested Project dropdown also stays interactive inside the sheet.
@@ -341,6 +348,22 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     fireEvent.click(await screen.findByText('bb/hitbox'))
     expect(toggleReview).toHaveBeenCalledWith(null, 'main')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+  })
+
+  it('keeps the Workspace row visible inside the compact sheet on a folderless Home chat', async () => {
+    $currentCwd.set('')
+    const onChangeCwd = vi.fn(async () => {})
+    render(<Harness compactControls cwd="" onChangeCwd={onChangeCwd} />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    const projectTrigger = screen.getByTestId('composer-project-pill')
+    expect(projectTrigger.textContent).toContain('Home')
+
+    fireEvent.pointerDown(projectTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 'sess-1'))
   })
 
   it('closes the sheet when a Git row branch action opens the worktree dialog', async () => {

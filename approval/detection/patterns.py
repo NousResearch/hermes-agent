@@ -413,12 +413,40 @@ def _hardline_fallback(command: str) -> str | None:
 
 
 def hardline_scan_incomplete(command: str) -> bool:
-    """True when the hardline scan of *command* ran out of budget before reading all of it."""
+    """True when the hardline scan of *command* ran out of budget before reading all of it, or when
+    the command may expand text as a prompt string (:func:`_may_expand_prompt_string`)."""
     complete = _parser_budget.recorded_scan(command)
     if complete is None:
         detect_hardline_command(command)
         complete = _parser_budget.recorded_scan(command)
-    return complete is False
+    return complete is False or _may_expand_prompt_string(command)
+
+
+# Bash expands `${name@P}` and, under `set -x`, PS4 as prompt strings: prompt escapes are decoded
+# (`\140` is a backtick) and, with `promptvars` on (the default), command substitution then runs, so
+# a value that reads as data (`a='\140touch marker\140'`) executes when expanded. The other
+# @-transforms (Q K k A a E u U L) do not prompt-expand: they produce a word that is not re-parsed —
+# no more hidden than a plain `$name`.
+_QUOTE_CHARS = str.maketrans("", "", "'\"\\")
+
+
+def _may_expand_prompt_string(command: str) -> bool:
+    """Whether *command* contains ``@P}`` or names PS4, wherever it appears.
+
+    Bash only accepts the operator as a literal ``@P}`` (modulo backslash-newline), so the text test
+    is exact for what runs, but where it runs is not judged: heredoc bodies, ANSI-C quoting, quotes
+    inside ``$(…)`` and carriers such as ``xargs bash -c`` or ``trap`` make a quote or comment walk
+    disagree with bash. A quoted or commented mention is flagged too. PS4 is matched as a substring
+    with quotes and backslashes removed (``export P"S4"=…`` assigns it), with no name boundary: an
+    option cluster can carry the name (``printf -vPS4``), so ``GPS4`` or ``$PS40`` prompt too. Both
+    checks also run on the ``$'…'``-decoded text, as the hardline floor reads it: a shell started
+    with ``bash -c $'${a@\\x50}'`` reads the decoded operator. Both are linear in the length."""
+    return any(_names_prompt_expansion(text) for text in (command, expand_ansi_c_quotes(command)))
+
+
+def _names_prompt_expansion(command: str) -> bool:
+    text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
+    return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 
 
 def _detect_hardline_command(command: str) -> tuple:
@@ -713,8 +741,6 @@ DANGEROUS_PATTERNS = [
     # Removing a container or volume is strictly more destructive than stopping it, and the canonical
     # `container` spelling and the prunes (every stopped container, unused volume/image data) are the same
     # verbs (#132483). `docker image rm`/`rmi`/`network rm` stay ungated: a pull or a recreate restores them.
-    # Descriptions must name a word `hermes approvals suggest` treats as destructive (`rm`, `delete`), or
-    # it offers the class for the permanent allowlist.
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:rm|container\s+(?:rm|remove))\b', "docker/podman rm (container destruction)"),
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),

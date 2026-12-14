@@ -245,10 +245,14 @@ function servedProfile(selection: ProfileScope, agents: DesktopRosterAgent[] | u
  * >1 option; hidden otherwise to avoid clutter.
  */
 export function CapabilityScopeSelector({
+  align,
   compact = false,
   quiet = false,
   scope
 }: {
+  /** The trigger lives in a right-aligned header cell: anchoring the menu to the trigger's inline
+   *  start keeps it inside the content column once the header stacks (HADESK-624). */
+  align?: 'center' | 'end' | 'start'
   /** In Plugins, the selector belongs only to the Agent column. */
   compact?: boolean
   /** In the redesigned header the trigger names the scope itself; its look is the header's. */
@@ -271,6 +275,7 @@ export function CapabilityScopeSelector({
           aria-label={quiet ? t.skills.configuringProfile : undefined}
           className={quiet ? undefined : cn('text-xs', compact ? 'h-6 min-w-0 w-full px-2 truncate' : 'h-7 w-56')}
         >
+          {quiet && <span aria-hidden className="capability-scope-dot" />}
           {compact ? (
             <span className="min-w-0 truncate" data-slot="compact-select-value">
               <SelectValue />
@@ -279,7 +284,7 @@ export function CapabilityScopeSelector({
             <SelectValue />
           )}
         </SelectTrigger>
-        <SelectContent className={compact ? 'max-w-(--radix-select-content-available-width)' : undefined}>
+        <SelectContent align={align} className={compact ? 'max-w-(--radix-select-content-available-width)' : undefined}>
           {scope.options.map(option => (
             <SelectItem
               className={compact ? '[&>span:last-child]:min-w-0 [&>span:last-child]:truncate' : undefined}

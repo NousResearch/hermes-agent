@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
+import { cloudPrimaryRow } from '@/app/gateway/hooks/cloud-primary'
 import { leaveIntro } from '@/components/onboarding/first-run/intro'
 import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
@@ -92,8 +93,10 @@ function resolveOnboardingTargetMode(
   }
 
   if (isActivePrimary()) {
-    // Primary route survives selectionRevision races where publish(conn) was skipped.
-    return primaryRoute.mode ?? connection?.mode ?? null
+    // Primary route survives selectionRevision races where publish(conn) was skipped. A Cloud machine
+    // primary is remote before its first dial answers: the app start never waits on that dial (asleep
+    // or cold-starting) to learn there is no first-run check to hold the shell for.
+    return primaryRoute.mode ?? connection?.mode ?? (cloudPrimaryRow() ? 'remote' : null)
   }
 
   const activeRoute = activeGatewayRoute()

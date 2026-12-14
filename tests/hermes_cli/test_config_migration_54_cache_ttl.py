@@ -23,7 +23,7 @@ model:
 
 
 def _run(home, text):
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     home.mkdir()
     (home / "config.yaml").write_text(text, encoding="utf-8")

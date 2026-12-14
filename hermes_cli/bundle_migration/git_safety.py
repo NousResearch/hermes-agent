@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
-from hermes_platform.resolver.git import resolve_usable_git
 
 _OFFICIAL_ORIGIN_SLUGS = frozenset({"nousresearch/hermes-agent"})
 _SEMVER_RE = re.compile(
@@ -21,6 +20,8 @@ _SEMVER_RE = re.compile(
     r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
 )
 _GIT_TIMEOUT_S = 10.0
+# pyproject.toml's version in trees whose release identity lives in git tags, not the package metadata.
+_PLACEHOLDER_VERSIONS = frozenset({"0.0.0"})
 
 _DISPOSABLE_IGNORED_NAMES = frozenset(
     {
@@ -151,13 +152,56 @@ def compare_versions(left: str | None, right: str | None) -> int | None:
     return _compare_prerelease(a[3], b[3])
 
 
+def _resolve_git(git_cmd: str | None = None) -> str | None:
+    """*git_cmd* when given, else the pm-managed git then a usable PATH git; None when none is usable.
+
+    Stock Windows has no PATH git, only pm's pinned Git for Windows, so a PATH-only lookup would
+    fail every inspection of an official checkout. ``_git_binary`` keeps the PATH fallback's
+    refusal of macOS CLT stubs.
+    """
+    if git_cmd is not None:
+        return git_cmd
+    from hermes_cli.boot_bootstrap import _git_binary
+
+    return _git_binary()
+
+
+def _offline_git_env() -> dict[str, str]:
+    """The inherited environment with every network path and prompt of git switched off.
+
+    Source installs can be partial (``blob:none``) clones, where git lazily fetches any object it
+    lacks from the promisor remote, e.g. a bundle commit the clone has never seen. Inspection is
+    read-only and runs at Desktop startup, so it must never reach the network:
+    ``GIT_NO_LAZY_FETCH`` (git 2.45+ and some patched older releases) makes a missing object an
+    immediate error, and ``GIT_ALLOW_PROTOCOL`` set to no real protocol makes any transport
+    (including an older git's lazy fetch) fail at once without connecting.
+    """
+    from terminal_backends.local import build_subprocess_env
+
+    return build_subprocess_env(
+        scrub_secrets=False,
+        inherit_profile_home=False,
+        extra={
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
+
+
 def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple[int, str]:
-    exe = git_cmd if git_cmd is not None else resolve_usable_git()
+    """``(returncode, stdout)``; ``(-1, "")`` when git is unusable, cannot start, or times out.
+
+    Git runs offline (see ``_offline_git_env``): an object missing from a partial clone is an
+    error, never a fetch.
+    """
+    exe = _resolve_git(git_cmd)
     if not exe:
         return (-1, "")
     try:
         proc = subprocess.run(
             [exe, "-C", str(source_root), *args],
+            env=_offline_git_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -171,24 +215,70 @@ def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple
     return (proc.returncode, (proc.stdout or "").strip())
 
 
-def read_checkout_version(source_root: Path) -> str | None:
-    """Read the version declared by *source_root* from ``pyproject.toml`` or ``hermes_cli/__init__.py``."""
+def _concrete_version(value: object) -> str | None:
+    """*value* as a version string, or None for blanks and the ``0.0.0`` source placeholder."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or value in _PLACEHOLDER_VERSIONS:
+        return None
+    return value
+
+
+def _release_tag_version_at_head(source_root: Path, *, git_cmd: str | None = None) -> str | None:
+    """Highest stable release tag pointing exactly at *source_root*'s HEAD, or None.
+
+    Source installs check out a release tag while ``pyproject.toml`` carries the ``0.0.0``
+    placeholder. Only a checkout with its own ``.git`` is asked, and ``--git-dir`` pins git to it
+    so a broken checkout never falls through to an enclosing repository. Local refs only: no
+    fetch, no describe walk. Without a usable git (an explicit *git_cmd*, else the pm-managed or
+    PATH git) the version is unknown.
+    """
+    if not (source_root / ".git").exists():
+        return None
+    git_cmd = _resolve_git(git_cmd)
+    if not git_cmd:
+        return None
+    from hermes_cli.update_channel import STABLE_TAG_RE
+
+    # _run_git already changes into source_root with -C, even when the path is relative.
+    rc, out = _run_git(
+        source_root, "--git-dir=.git", "tag", "--points-at", "HEAD", "--list", "v[0-9]*", git_cmd=git_cmd
+    )
+    if rc != 0:
+        return None
+    versions = [
+        tuple(int(part) for part in tag[1:].split("."))
+        for tag in (line.strip() for line in out.splitlines())
+        if STABLE_TAG_RE.fullmatch(tag)
+    ]
+    versions = [v for v in versions if any(v)]  # a v0.0.0 tag is the placeholder too
+    return ".".join(map(str, max(versions))) if versions else None
+
+
+def read_checkout_version(source_root: Path, *, git_cmd: str | None = None) -> str | None:
+    """The version of the inspected checkout at *source_root*, or None when it cannot be proven.
+
+    A concrete version declared in ``pyproject.toml`` or ``hermes_cli/__init__.py`` (older trees)
+    wins. Current trees declare the ``0.0.0`` placeholder, which is never reported; their version
+    is the stable release tag at HEAD of the checkout's own repository.
+    """
     pyproject = source_root / "pyproject.toml"
     if pyproject.is_file():
         with suppress(OSError, ValueError):
             with pyproject.open("rb") as fh:
-                version = tomllib.load(fh).get("project", {}).get("version")
-            if isinstance(version, str) and version.strip():
-                return version.strip()
+                project = tomllib.load(fh).get("project", {})
+            version = _concrete_version(project.get("version") if isinstance(project, dict) else None)
+            if version:
+                return version
     init_file = source_root / "hermes_cli" / "__init__.py"
     if init_file.is_file():
-        try:
+        with suppress(OSError, UnicodeError):
             match = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", init_file.read_text(encoding="utf-8-sig"))
-            if match:
-                return match.group(1).strip()
-        except (OSError, UnicodeError):
-            return None
-    return None
+            version = _concrete_version(match.group(1)) if match else None
+            if version:
+                return version
+    return _release_tag_version_at_head(source_root, git_cmd=git_cmd)
 
 
 def _has_unpushed_commits(source_root: Path, *, git_cmd: str | None = None) -> tuple[bool, str | None]:
@@ -261,7 +351,10 @@ def inspect_git_state(
     default_redirected = _default_path_redirects_outside_home(default_candidate, hermes_home)
     is_symlinked = _is_link_or_junction(source_root) or (default_redirected and matches_default_target)
     default_managed = not is_symlinked and matches_default_target
-    version = read_checkout_version(source_root)
+    if is_git_repo:
+        # Resolve once for every call below; "" means none is usable, so each call fails closed.
+        git_cmd = _resolve_git(git_cmd) or ""
+    version = read_checkout_version(source_root, git_cmd=git_cmd)
 
     if not is_git_repo:
         return SourceGitState(
@@ -314,7 +407,10 @@ def inspect_git_state(
     rc_origin, origin_out = _run_git(source_root, "remote", "get-url", "origin", git_cmd=git_cmd)
     origin_url = origin_out if rc_origin == 0 and origin_out else None
     official_origin = is_official_origin_url(origin_url)
-    if not official_origin:
+    if rc_origin == -1:
+        # git itself did not run: the remote is unknown, not a fork.
+        keep_reasons.append("git_inspection_failed")
+    elif not official_origin:
         keep_reasons.append("non_official_remote")
 
     has_unpushed, unpushed_reason = _has_unpushed_commits(source_root, git_cmd=git_cmd)
@@ -406,6 +502,9 @@ def assess_downgrade_risk(
         and re.fullmatch(r"[0-9a-f]{40}", bundle_commit, re.IGNORECASE)
         and source_git.commit.lower() != bundle_commit.lower()
     ):
+        # A bundle commit absent from the clone fails both checks without a fetch. Every commit
+        # reachable from HEAD is local even in a partial clone, so it cannot be an ancestor (not
+        # ahead); "is HEAD its ancestor" is unknown, so a newer-dated HEAD is reported (fail-safe).
         rc_ahead, _ = _run_git(source_root, "merge-base", "--is-ancestor", bundle_commit, "HEAD", git_cmd=git_cmd)
         if rc_ahead == 0:
             newer_than_bundle = True

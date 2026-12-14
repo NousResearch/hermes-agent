@@ -128,7 +128,7 @@ def test_ai_api_key_alias_resolves_after_the_primary(monkeypatch, tmp_path, fake
     assert captured["api_key"] == "primary-key"
 
 
-def test_direct_client_config_uses_mittwald_response_format_only(monkeypatch):
+def test_direct_client_config_serves_mittwald(monkeypatch):
     import speech.transcription.transcriber as tt
     from speech.voice.client_config import _resolve_stt_client_config
 
@@ -141,13 +141,12 @@ def test_direct_client_config_uses_mittwald_response_format_only(monkeypatch):
     monkeypatch.setattr(tt, "_resolve_stt_language", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("hermes_cli.config.get_env_value", lambda _name: None)
 
-    assert _resolve_stt_client_config()["response_format"] == "json"
+    result = _resolve_stt_client_config()
 
-    config["provider"] = "groq"
-    config["groq"] = {}
-    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
-
-    assert "response_format" not in _resolve_stt_client_config()
+    assert result["mode"] == "direct"
+    assert result["base_url"] == "https://llm.aihosting.mittwald.de/v1"
+    assert result["model"] == "whisper-large-v3-turbo"
+    assert result["label"] == "mittwald AI Hosting"
 
 
 def test_language_is_sent_as_iso_639_1(monkeypatch, tmp_path, fake_openai):

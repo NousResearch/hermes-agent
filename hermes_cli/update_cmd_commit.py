@@ -98,6 +98,7 @@ POST_MOVE_MODULES = (
     "hermes_cli.gateway_windows",
     "hermes_cli.github_api",
     "hermes_cli.plugins_session_env",
+    "hermes_cli.secret_snapshot",
     "hermes_cli.source_check",
     "hermes_cli.update_cmd_fleet_unit_budget",
     "hermes_cli.update_serve_obligations",

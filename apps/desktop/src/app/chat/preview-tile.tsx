@@ -15,6 +15,7 @@ import { useStore } from '@nanostores/react'
 import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
+  hiddenByPanelToggle,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -278,9 +279,12 @@ export function watchPreviewTiles(): void {
   // switching tabs changes only the active id.
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
+    const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld()) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+    // A tab the panel toggle hid in this chat stays hidden: an explicit open reveals through
+    // `$previewReveal` below.
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !hiddenByPanelToggle(paneId)) {
+      revealTreePane(paneId)
     }
   }
 

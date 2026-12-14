@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
+from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
@@ -116,17 +117,46 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
+_SERVER_LOCKS_GUARD = threading.Lock()
+_SERVER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+
+
+def server_mutation_guard(server_name: str, hermes_home: Optional[str] = None) -> threading.RLock:
+    home = hermes_home or str(get_hermes_home().expanduser().resolve(strict=False))
+    key = (home, server_name)
+    with _SERVER_LOCKS_GUARD:
+        lock = _SERVER_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SERVER_LOCKS[key] = lock
+        return lock
+
+
+def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
+    # Serialize config/runtime mutations per (profile, server) and cancel any in-flight OAuth attempt before writing config.yaml.
+    stale_flow = None
+    with server_mutation_guard(server_name, hermes_home=hermes_home):
+        with _COMMIT_GUARD:
+            stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
+            if stale_flow is not None:
+                stale_flow.cancelled = True
+            mutate()
+    if stale_flow is not None:
+        stale_flow.mark_error("canceled", cancelled=True)
+
+
 def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
     from hermes_cli.mcp_config import _save_mcp_server
 
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
+        # Write .env before config.yaml so watchers never see an entry referencing a missing ${VAR}.
+        if on_commit is not None:
+            on_commit()
         if getattr(flow, "persist_config", True):
             if not _save_mcp_server(server_name, cfg):
                 raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
-        if on_commit is not None:
-            on_commit()
         if flow is not None:
             flow.committed = True
 

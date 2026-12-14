@@ -5,8 +5,9 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
+import { rememberSentImageSource } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -282,6 +283,20 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   return attachmentDisplayText(attachment)
 }
 
+/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend
+ *  (`staged`: the attachments the upload already put on the gateway). */
+export function sentAttachmentRefs(
+  attachments: readonly (ComposerAttachment | null | undefined)[],
+  staged = false
+): string[] {
+  return attachments.flatMap(attachment => {
+    rememberSentImageSource(attachment, staged)
+    const ref = attachment ? optimisticAttachmentRef(attachment) : null
+
+    return ref ? [ref] : []
+  })
+}
+
 export function personalityNamesFromConfig(config: unknown): string[] {
   const root = config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
   const agent = root.agent && typeof root.agent === 'object' ? (root.agent as Record<string, unknown>) : {}
@@ -467,6 +482,24 @@ function turnRowsMeta(
     : {}
 }
 
+/** What AssistantMessage's footer gates on: sealed interims drop the footer, and Branch reads the
+ *  sessions of the reply's active stored rows (branchableAt). */
+function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
+  const sessions = branchRowSessions(message)
+
+  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+}
+
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
+// and whether the row is words said to Voice Chat while a turn worked (captions said after it
+// follow it).
+function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAside?: true } {
+  return {
+    ...(message.submissionId ? { submissionId: message.submissionId } : {}),
+    ...(message.voiceAside ? { voiceAside: true as const } : {})
+  }
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -492,7 +525,14 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
       attachments: [],
       createdAt,
-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
+      metadata: {
+        custom: {
+          attachmentRefs: message.attachmentRefs ?? [],
+          ...reactionMeta,
+          ...timelineMeta,
+          ...submissionMeta(message)
+        }
+      }
     } as ThreadMessage
   }
 
@@ -532,9 +572,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       unstable_annotations: [],
       unstable_data: [],
       steps: [],
-      // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.interim ? { interim: true } : {}),
+        ...footerGates(message),
         ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),

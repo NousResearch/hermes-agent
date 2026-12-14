@@ -38,7 +38,7 @@ _RESULT_DEFAULTS = {
     "completed": True, "interrupted": False, "interrupt_message": None, "api_calls": 0,
     "pending_steer": None, "last_reasoning": None, "response_previewed": False,
     "response_transformed": False, "pre_transform_response": None, "billing_block": None,
-    "auxiliary_usage": {},
+    "auxiliary_usage": {}, "unsaved": None, "warning": None,
 }
 # ``session.usage`` / ``session.stats`` (wave_a2 contract, session-cumulative) → the agent attributes
 # main's status bar, spinner (``↓ N tok``) and /usage read off ``AIAgent``.
@@ -180,6 +180,9 @@ class GatewayAgent:
         self._persist_user_message_timestamp = None
         self._pending_cli_user_message = None
         self._voice_turn_pending = False
+        # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
+        # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
+        self._client_surface_pending: str | None = None
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -738,6 +741,8 @@ class GatewayAgent:
             params["turn_author"] = turn_author
         if self._voice_turn_pending:
             params["voice_turn"] = True
+        if self._client_surface_pending:
+            params["surface"] = self._client_surface_pending
         staged = self._pending_cli_user_message
         if isinstance(staged, dict) and staged.get("display_kind"):
             params["display_kind"] = staged["display_kind"]
@@ -1381,6 +1386,8 @@ class GatewayAgent:
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
         out = {**_RESULT_DEFAULTS, **stored}
+        for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
+            out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
             out["final_response"] = (complete or {}).get("text") or (complete or {}).get("content") or ""
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
@@ -1588,6 +1595,12 @@ _SERVER_REQUESTS = {
     "vault.code": GatewayAgent._ask_vault_code,
     "clarify": GatewayAgent._ask_clarify,
 }
+
+
+def terminal_answers(method: str) -> bool:
+    """Whether a terminal chat answers the server request *method* (its prompts); any other is a window's."""
+    return method in _SERVER_REQUESTS
+
 
 _HANDLERS = {
     "message.delta": GatewayAgent._on_delta,

@@ -237,6 +237,8 @@ class SlashCommandsMixin:
 
     def _cmd_reset(self, args: str, state: SessionState) -> str:
         state.history.clear()
+        from agent.prepared_compaction import forget_for_agent
+        forget_for_agent(state.agent)  # /reset ends the chat: drop its prepared summary and the saved copy
         try:
             reset_session_state = getattr(state.agent, "reset_session_state", None)
             if callable(reset_session_state):

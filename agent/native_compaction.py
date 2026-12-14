@@ -2,21 +2,21 @@
 
 ``context_management=[{"type": "compaction", "compact_threshold": N}]`` makes the server
 summarize older context into an opaque ``compaction`` item once the input crosses N tokens.
-Deliberately narrow: gpt-5.6 on api.openai.com or the ChatGPT Codex backend, plus gpt-6-astra
-(and its ``-900k`` picker alias) on official Codex OAuth. The local compressor
-stays armed as fallback (native threshold clamped below the local trigger); compaction items
+Official Codex OAuth tries every model by default. The direct OpenAI API
+remains opt-in and limited to gpt-5.6. The local compressor stays armed as fallback
+(native threshold clamped below the local trigger); compaction items
 ride the ``codex_reasoning_items`` sidecar. No transport imports (shared gate, no cycles).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
-from agent.reasoning_effort import is_astra_model
+from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 
@@ -24,20 +24,63 @@ logger = logging.getLogger(__name__)
 LOCAL_TRIGGER_SAFETY_MARGIN = 8_192
 # Fallback when automatic mode has no local trigger to follow.
 DEFAULT_COMPACT_THRESHOLD = 200_000
-# Substring match so dated snapshots and variants (gpt-5.6-mini) stay eligible.
-_ELIGIBLE_MODEL_MARKER = "gpt-5.6"
+NativeCompactionMode = bool | Literal["auto"]
+
+
+def native_compaction_settings(cfg: dict[str, Any]) -> tuple[NativeCompactionMode, Optional[int]]:
+    """Parse the compression section identically at startup and on live reload."""
+    raw_mode = cfg.get("codex_responses_native", "auto")
+    mode: NativeCompactionMode = (
+        "auto" if isinstance(raw_mode, str) and raw_mode.strip().lower() == "auto"
+        else isinstance(raw_mode, (str, bool, int)) and is_truthy_value(raw_mode)
+    )
+    raw_threshold = cfg.get("codex_responses_compact_threshold")
+    threshold = _positive_int(raw_threshold, reject=(bool, float))
+    if raw_threshold is not None and threshold is None:
+        logger.warning(
+            "Invalid compression.codex_responses_compact_threshold=%r; "
+            "using the automatic threshold derived from local compression.", raw_threshold,
+        )
+    return mode, threshold
+
+
+def apply_live_compaction_settings(agent: Any, compression: dict[str, Any]) -> None:
+    """Refresh the request policy and both safety gates together, without resetting route verdicts."""
+    mode, threshold = native_compaction_settings(compression)
+    agent.compression_enabled = str(compression.get("enabled", True)).lower() in {"true", "1", "yes"}
+    agent.compression_checkpoint_required = is_truthy_value(compression.get("checkpoint_required"))
+    agent.codex_responses_native_compaction = mode
+    agent.codex_responses_compact_threshold = threshold
+
+
+def is_codex_compaction_route(agent: Any) -> bool:
+    """Only the official subscription Responses route participates in automatic opt-in."""
+    return (
+        getattr(agent, "api_mode", None) == "codex_responses"
+        and (getattr(agent, "provider", None) or "").strip().lower() == "openai-codex"
+        and is_official_codex_base_url(getattr(agent, "base_url", None) or "")
+    )
+
+
+def native_compaction_enabled(agent: Any) -> bool:
+    """Resolve the policy against the live destination, including model switches and fallbacks."""
+    if getattr(agent, "_native_compaction_rejected", False) is True:
+        return False
+    mode = getattr(agent, "codex_responses_native_compaction", False)
+    return mode is True or (mode == "auto" and is_codex_compaction_route(agent))
 
 
 def is_native_compaction_model(
     model: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
 ) -> bool:
-    """Preserve gpt-5.6 eligibility; Astra (``-900k`` is a picker alias of the same wire slug)
-    additionally requires official Codex OAuth."""
-    return _ELIGIBLE_MODEL_MARKER in (model or "").lower() or (
-        is_astra_model(model)
-        and (provider or "").strip().lower() == "openai-codex"
-        and is_official_codex_base_url(base_url or "")
-    )
+    """Decide whether to request compaction, not whether the model will emit a checkpoint."""
+    model = (model or "").strip()
+    if not model:
+        return False
+    if (provider or "").strip().lower() == "openai-codex":
+        return is_official_codex_base_url(base_url or "")
+    # Older direct API models can stall instead of rejecting context_management.
+    return "gpt-5.6" in model.lower()
 
 
 def resolve_native_compaction_capabilities(
@@ -111,14 +154,13 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
 
     ``endpoint`` is the route's ``ResponsesEndpointQuirks``; ``native_compaction=False`` never sends.
 
-    Every gate is re-checked per request so a mid-session model switch or the in-session
-    kill switch (``agent.codex_responses_native_compaction = False``) takes effect next call.
+    Re-check each request so a route switch or provider rejection takes effect next call.
     """
     capabilities = getattr(agent, "runtime_capabilities", None)
     if isinstance(capabilities, dict) and not capabilities.get("native_compaction", False):
         return None
     # compression.enabled: false disables ALL automatic compaction, native included.
-    if not getattr(agent, "codex_responses_native_compaction", False) or not getattr(agent, "compression_enabled", True):
+    if not native_compaction_enabled(agent) or not getattr(agent, "compression_enabled", True):
         return None
     # Server-side compaction is a lossy boundary the provider owns (no pre-compress checkpoint
     # can run first), so the checkpoint-aware compressor stays authoritative. Explicit-True
@@ -374,7 +416,7 @@ _REJECTION_MARKERS = (
 def is_native_compaction_rejection(error: Any, status_code: Any = None) -> bool:
     """True when a provider error is a STRUCTURED rejection of ``context_management``.
 
-    Drives one-shot recovery (strip, disable for the session, retry), so matching is narrow:
+    Drives one-shot recovery (strip, disable for the route, retry), so matching is narrow:
     a transient 5xx that merely ECHOES the request must not downgrade native compaction.
     Requires ``status_code`` 400 (or unknown) AND the field name with rejection language.
 

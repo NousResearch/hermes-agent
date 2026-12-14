@@ -5,7 +5,7 @@ Resolve credentials by running your own helper command at startup — any secret
 ## How it works
 
 1. You configure a helper command in `config.yaml` (never in `.env` — the command is configuration, `.env` holds values).
-2. At startup, after `.env` loads, Hermes runs the helper ONCE via `/bin/sh -c` and parses its stdout as a dotenv blob.
+2. At startup, after `.env` loads, Hermes runs the helper ONCE via `/bin/sh -c` and reads its stdout with the same tokenizer as `.env`: `export` prefixes, `KEY = value`, quoted and multi-line values, and `#` comments read as they do there. `${VAR}` references are not expanded. An unquoted value is cut at ` #` (an inline comment), so quote a value that contains one. Quoted values decode backslash escapes (`\\`, and in double quotes also `\n`, `\"` and the like).
 3. The parsed keys flow through the standard precedence ladder: `.env`/shell win unless `override_existing: true`; mapped sources beat this bulk source on contested vars; first claim wins.
 
 ```yaml

@@ -258,6 +258,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 from hermes_cli.subcommands.cron import build_cron_parser
@@ -440,20 +441,20 @@ def _apply_profile_override() -> None:
     from_sticky_profile = False
 
     # HERMES_HOME already set with no explicit flag: trust it only when it
-    # points at a specific profile dir ("profiles" as immediate parent). If it
+    # points at a specific profile dir (<root>/profiles/<name>, ".." applied). If it
     # points at the hermes root (systemd hardcodes HERMES_HOME=/root/.hermes)
     # we must still read active_profile — the user may have run
     # `hermes profile use` and the gateway should honour it (#22502).
+    from hermes_constants import get_default_hermes_root, profile_layout_root
     hermes_home_env = os.environ.get("HERMES_HOME", "")
-    if profile_name is None and hermes_home_env and Path(hermes_home_env).parent.name == "profiles":
+    if (profile_name is None and hermes_home_env
+            and profile_layout_root(Path(hermes_home_env)) != Path(hermes_home_env)):
         return
 
     if (profile_name is None and not _under_gateway_supervisor(argv)
             and not _startup_fast.is_desktop_ssh_backend_argv(argv)
             and not _s6_supervised_gateway_run(argv)):
         try:
-            from hermes_constants import get_default_hermes_root
-
             active_path = get_default_hermes_root() / "active_profile"
             if active_path.exists():
                 name = active_path.read_text(encoding="utf-8-sig").strip()
@@ -900,20 +901,10 @@ def _termux_should_prefetch_update_check() -> bool:
 
 def _dotenv_has_provider_key(env_file: Path, provider_env_vars: set) -> bool:
     """True if ~/.hermes/.env assigns a non-empty value to any provider key."""
-    if not env_file.exists():
-        return False
-    try:
-        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-            line = line.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            line = line.removeprefix("export ")
-            key, _, val = line.partition("=")
-            if key.strip() in provider_env_vars and val.strip().strip("'\""):
-                return True
-    except Exception:
-        pass
-    return False
+    from hermes_cli.profile_env import load_env_file
+
+    values = load_env_file(env_file)
+    return any(values.get(name, "").strip() for name in provider_env_vars)
 
 
 def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool) -> bool:
@@ -1640,8 +1631,8 @@ def cmd_model(args):
     _require_tty("model")
     if getattr(args, "refresh", False):
         try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
+            from hermes_cli.model_catalog import refresh_catalogs
+            refresh_catalogs()
             print("  Cleared model picker cache.")
         except Exception:
             pass
@@ -2315,7 +2306,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     _sync_bundled_skills_quietly()
 
     # Bridge terminal.* config into TERMINAL_* env for THIS process, like the
-    # CLI (cli.py env_mappings) and gateway (_terminal_env_map) do. The
+    # CLI (cli_config_load) and gateway (gateway/run.py) do via hermes_cli.terminal_env. The
     # dashboard/serve backend runs agents in-process (tui_gateway.ws →
     # server._make_agent) and ticks cron itself when desktop-spawned; without
     # this those consumers saw an unset TERMINAL_ENV and ran every command on
@@ -2947,14 +2938,11 @@ def _try_termux_fast_tui_launch() -> bool:
 def _advertise_agent_env() -> None:
     """Advertise the agent harness to child processes.
 
-    ``AI_AGENT`` is the cross-agent standard (huggingface_hub reads it); the
-    value must be our id in the public agent-harness registry
-    (``hermes-agent``) — matching is exact. ``HERMES_AGENT`` is the
-    Hermes-specific marker. setdefault: never clobber an outer harness.
-
-    ``AI_AGENT`` is the emerging cross-agent standard (huggingface_hub's agent detection reads it; pi and
-    other agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the
-    harness that spawned them. Hermes running inside another agent's terminal).
+    ``AI_AGENT`` is the cross-agent standard (huggingface_hub's agent detection reads it; pi and other
+    agents set it — earendil-works/pi#7493) so generic tooling can attribute subprocesses to the harness
+    that spawned them; the value must be our id in the public agent-harness registry (``hermes-agent``) —
+    matching is exact. ``HERMES_AGENT`` is the Hermes-specific marker. setdefault: never clobber an outer
+    harness (Hermes running inside another agent's terminal).
     """
     os.environ.setdefault("AI_AGENT", "hermes-agent")
     os.environ.setdefault("HERMES_AGENT", "true")
@@ -3163,6 +3151,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
     _set_process_title()
@@ -3228,7 +3217,7 @@ def main():
     if container_info:
         from hermes_cli.main_container import exec_in_container
 
-        exec_in_container(container_info, sys.argv[1:])
+        exec_in_container(container_info, sys.argv[1:], explicit_profile=explicit_cli_profile())
         sys.exit(1)  # unreachable: execve replaces the process or raises
 
     if _try_termux_fast_tui_launch():

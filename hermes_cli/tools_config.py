@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional, Set
 
+from speech.transcription.settings import BUILTIN_STT_LABELS as _STT_LABELS
 from hermes_cli.cli_output import print_info as _print_info
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import cfg_get, load_config, save_config, get_env_value
@@ -34,8 +35,8 @@ from hermes_cli.tools_config_providers import (
 from hermes_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
 from tools.toolsets import (
-    CONFIGURABLE_TOOLSETS, PLATFORMS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value, _configurable_keys,
-    _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
+    CONFIGURABLE_TOOLSETS, PLATFORMS, UNLISTED_TOOLSETS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value,
+    _configurable_keys, _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
 # A pinned catalog plugin imports the first name from this file; processes that started on a release up to
 # v0.23.5 import the other two inside functions. Remove at v0.27.0.
 from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
@@ -89,9 +90,10 @@ def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
 
 
 def _get_effective_configurable_toolsets():
-    """CONFIGURABLE_TOOLSETS + plugin toolsets (appended after built-ins; a plugin key already built-in is skipped)."""
-    result = list(CONFIGURABLE_TOOLSETS)
-    seen = {ts_key for ts_key, _, _ in result}
+    """The toolsets users can switch: CONFIGURABLE_TOOLSETS minus ``UNLISTED_TOOLSETS``, then plugin toolsets
+    (appended after built-ins; a plugin key already built-in is skipped)."""
+    result = [row for row in CONFIGURABLE_TOOLSETS if row[0] not in UNLISTED_TOOLSETS]
+    seen = {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS}
     try:
         projected = _projected_plugin_toolsets()
         if projected is None:
@@ -130,7 +132,8 @@ def _is_configurable(ts_key: str) -> bool:
 
 def _toolset_label(ts_key: str) -> str:
     """Display label for a toolset key (built-in or plugin), falling back to the key itself."""
-    return next((l for k, l, _ in _get_effective_configurable_toolsets() if k == ts_key), ts_key)
+    rows = [*CONFIGURABLE_TOOLSETS, *_get_effective_configurable_toolsets()]
+    return next((l for k, l, _ in rows if k == ts_key), ts_key)
 
 
 # --- Tool Categories: toolset key -> provider options shown when newly enabled. Toolsets not in this map
@@ -159,6 +162,9 @@ _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinf
 # The AI-Hosting key is issued per project in mStudio, not from the profile API-token page.
 _MITTWALD_KEY = _key("MITTWALD_LLM_API_KEY", "mittwald AI Hosting API key",
                      "https://developer.mittwald.de/docs/v2/platform/aihosting/access-and-usage/access/")
+# xAI rows sign in with Grok OAuth (their post_setup); this key is the runtime's other accepted
+# credential, offered beside the sign-in, never required (readiness is the post_setup check).
+_XAI_ALT_KEY = [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]
 
 TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "tts": {
@@ -168,7 +174,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row("Nous Subscription", "subscription", "Managed OpenAI TTS billed to your subscription", tts_provider="openai",
                  **_NOUS, managed_nous_feature="tts", override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
             _row("OpenAI TTS", "paid", "High quality voices", [_OPENAI_VOICE_KEY], tts_provider="openai"),
-            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok"),
+            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
             _row("ElevenLabs", "paid", "Most natural voices", [_ELEVENLABS_KEY], tts_provider="elevenlabs"),
             # Mistral Voxtral TTS — `mistralai` SDK lazy-installs on first use.
             _row("Mistral (Voxtral TTS)", "paid", "Multilingual, native Opus",
@@ -188,21 +195,24 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "stt": {
         "name": "Speech-to-Text", "icon": "🎙️",
         "providers": [
-            _row("Local Whisper", "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
+            _row(_STT_LABELS["local"], "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
                  post_setup="faster_whisper"),
             _row("Nous Subscription", "subscription", "Managed OpenAI transcription billed to your subscription",
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
-            _row("OpenAI", "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
-            _row("Groq", "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
+            _row(_STT_LABELS["openai"], "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
+            _row(_STT_LABELS["groq"], "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
                  [_key("GROQ_API_KEY", "Groq API key", "https://console.groq.com/keys")], stt_provider="groq"),
-            _row("xAI", tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok"),
-            _row("ElevenLabs Scribe", "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
+            _row(_STT_LABELS["xai"], tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
+            _row(_STT_LABELS["elevenlabs"], "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
                  stt_provider="elevenlabs"),
-            _row("Mistral Voxtral", "paid", "voxtral-mini-latest — multilingual",
+            _row(_STT_LABELS["mistral"], "paid", "voxtral-mini-latest — multilingual",
                  [_key("MISTRAL_API_KEY", "Mistral API key", "https://console.mistral.ai/")], stt_provider="mistral"),
-            _row("DeepInfra", "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
-            _row("mittwald AI Hosting", "paid", "whisper-large-v3-turbo or cohere-transcribe-03-2026, EU-hosted",
+            _row(_STT_LABELS["deepinfra"], "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
+            _row(_STT_LABELS["gemini"], "free tier", "gemini-transcribe-1 — 93 languages, smart mode drops filler words",
+                 [_key("GEMINI_API_KEY", "Gemini API key", "https://aistudio.google.com/app/apikey")], stt_provider="gemini"),
+            _row(_STT_LABELS["mittwald"], "paid", "whisper-large-v3-turbo or cohere-transcribe-03-2026, EU-hosted",
                  [_MITTWALD_KEY], stt_provider="mittwald"),
         ],
     },
@@ -249,14 +259,16 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             "Hermes routes X searches through xAI's built-in x_search Responses tool for read-only public X "
             "discovery. Use the xurl skill for authenticated X API reads and account actions. Both credential "
             "sources hit the same https://api.x.ai/v1/responses endpoint — pick whichever you already have. "
-            "SuperGrok OAuth is preferred when both are set (uses your subscription quota instead of API spend)."
+            "When unset, XAI_API_KEY is preferred if both are configured (better citation fidelity); "
+            "selecting a source here pins which credential x_search prefers."
         ),
         "icon": "🐦",
         "providers": [
             _row("xAI Grok OAuth (SuperGrok / Premium+)", "subscription", "Browser login at accounts.x.ai — no API key required",
-                 post_setup="xai_grok"),
+                 x_search_provider="xai-oauth", post_setup="xai_oauth"),
             _row("xAI API key", "paid", "Direct xAI API billing via XAI_API_KEY",
-                 [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]),
+                 [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")],
+                 x_search_provider="xai"),
         ],
     },
     "browser": {
@@ -536,7 +548,8 @@ def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: 
     chosen = curses_checklist(
         f"Tools for {platform_label}", labels, pre_selected, cancel_returns=pre_selected, status_fn=status_fn,
     )
-    return {effective[i][0] for i in chosen}
+    # Unlisted toolsets get no row, so the save keeps whatever state they already had.
+    return {effective[i][0] for i in chosen} | (enabled & UNLISTED_TOOLSETS)
 
 
 # --- Provider-Aware Configuration ---

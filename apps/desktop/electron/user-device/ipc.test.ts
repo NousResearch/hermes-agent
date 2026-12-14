@@ -100,9 +100,43 @@ describe('hermes:user-device:set-mode', () => {
 
     const agent = { connectionId: 'spark', profile: 'coder' }
 
-    expect(() => call('set-mode', agent, 'always')).toThrow()
+    expect(() => call('set-mode', agent, 'off')).toThrow()
     expect(call('state')).toMatchObject({ agents: {} })
-    expect(call('authorize', authorize, agent)).toEqual({ ok: true, result: { ask: true } })
+    expect(call('authorize', authorize, agent)).toMatchObject({ ok: true, result: { scope: 'session' } })
+
+    api.dispose()
+  })
+})
+
+describe('an older build\'s saved settings', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-legacy-'))
+
+  afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
+
+  it('reads Ask every time and Always allow as On, and keeps Off', () => {
+    electron.userData = dir
+    const key = (profile: string) => JSON.stringify(['spark', profile])
+
+    fs.writeFileSync(
+      path.join(dir, USER_DEVICE_SETTINGS_FILE),
+      JSON.stringify({
+        agents: { [key('asker')]: 'ask', [key('always')]: 'always', [key('quiet')]: 'off' },
+        deviceId: 'device-cccc-3333'
+      })
+    )
+
+    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const authorize = (profile: string) =>
+      call('authorize', { device_id: 'device-cccc-3333', profile, session_id: 's1', summary: 'ls', tool: 'terminal' }, {
+        connectionId: 'spark',
+        profile
+      })
+
+    expect(call('state')).toMatchObject({ agents: { [key('quiet')]: 'off' } })
+    expect(authorize('asker')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(authorize('always')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
 
     api.dispose()
   })
@@ -114,7 +148,7 @@ describe('a removed connection', () => {
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
 
-  it("ends an Ask agent's chat grant and running command: no saved setting is needed to revoke it", async () => {
+  it("ends an On agent's chat grant and running command: no saved setting is needed to revoke it", async () => {
     electron.userData = dir
     fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: DEVICE }))
 
@@ -131,8 +165,9 @@ describe('a removed connection', () => {
     const exec = (grant: string, command: string) =>
       call('exec', { command, device_id: DEVICE, exec_id: command, grant, profile: 'coder', session_id: 's1' }, agent)
 
-    // Ask (nothing saved for it) and "Allow for this chat".
-    const { result } = call('grant', agent, 's1', 'session') as { result: { grant: string } }
+    // On (nothing saved for it): authorize grants for the chat at once.
+    const authorize = { device_id: DEVICE, profile: 'coder', session_id: 's1', summary: 'sleep', tool: 'terminal' }
+    const { result } = call('authorize', authorize, agent) as { result: { grant: string } }
     const running = exec(result.grant, 'sleep 30')
 
     evictConnectionCaches('spark')

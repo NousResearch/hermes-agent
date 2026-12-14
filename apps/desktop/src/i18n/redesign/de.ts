@@ -669,6 +669,8 @@ export const deRedesign: RedesignOverlay = {
       grouping: 'Rechner & Agent',
       aliasHint: 'Nur der Anzeigename; Rechner- und Agentenname bleiben unverändert.'
     },
+    hidePinnedDetails: 'Agent und Rechner ausblenden',
+    showPinnedDetails: 'Agent und Rechner einblenden',
     profileRail: 'Agenten-Leiste',
     nav: {
       cron: 'Routinen',
@@ -747,6 +749,9 @@ export const deRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Sprache-zu-Text + Agenten-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an den Agenten)',
+    voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an den Agenten)',
+    voiceEngineGrokLive: 'Grok Voice (Vollduplex, delegiert an den Agenten)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (Vollduplex, delegiert an den Agenten)',
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da sein Chat nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
@@ -810,7 +815,9 @@ export const deRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Der Rechner, auf dem dieses Terminal lief, wurde entfernt; es kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayNoShellBody:
-      'Dieser Rechner bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.'
+      'Dieser Rechner bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
+    terminalGatewayTooOldBody: 'Das Hermes auf diesem Rechner ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Rechner nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.'
   },
   preview: {
     saveScopeChanged:

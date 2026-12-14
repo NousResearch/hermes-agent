@@ -44,6 +44,7 @@ const { $desktopOnboarding } = await import('@/store/onboarding')
 const {
   $voiceLiveStatus,
   autoFallbackMode,
+  liveEngineToStart,
   configuredVoiceChatMode,
   engineStatusFor,
   refreshVoiceLiveStatus,
@@ -223,6 +224,29 @@ describe('autoFallbackMode', () => {
         ['grok-live']
       )
     ).toBe('gpt-live')
+  })
+})
+
+describe('liveEngineToStart', () => {
+  it('starts a chosen GPT-Live on an expired Nous login the call will refresh', () => {
+    const refreshable = {
+      available: true,
+      credentials: { apiKey: false, nous: true, subscription: false },
+      model: 'gpt-live-1.1',
+      nousLogin: 'refresh' as const,
+      reason: null,
+      source: 'Nous subscription',
+      voice: 'cedar'
+    }
+
+    expect(liveEngineToStart(status('gpt-live', { engines: { 'gpt-live': refreshable } }))).toBe('gpt-live')
+  })
+
+  it('falls back to Voice Chat for a chosen engine that cannot start', () => {
+    const missing = { available: false, model: '', reason: 'no key', source: null, voice: '' }
+
+    expect(liveEngineToStart(status('gpt-live', { engines: { 'gpt-live': missing } }))).toBeNull()
+    expect(liveEngineToStart(status('chained'))).toBeNull()
   })
 })
 

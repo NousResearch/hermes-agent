@@ -36,6 +36,7 @@ import {
   autoFallbackMode,
   configuredVoiceChatMode,
   engineStatusFor,
+  liveEngineToStart,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
   setLiveEngineAuth,
@@ -345,15 +346,13 @@ export function useComposerVoice({
   const activateConversation = useCallback(() => {
     const status = $voiceLiveStatus.get()
     const mode = selectedVoiceChatMode(status)
-    let liveMode: null | LiveEngineMode = null
+    const liveMode = liveEngineToStart(status)
 
     if (isLiveEngineMode(mode)) {
       const provider = engineStatusFor(status, mode)
       const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
-      if (provider?.available) {
-        liveMode = mode
-      } else {
+      if (!liveMode) {
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
@@ -529,6 +528,13 @@ export function useComposerVoice({
       ? text => sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')))
       : undefined,
     onAuthFallback: noteAuthFallback,
+    onReleaseUnconfirmed: mode =>
+      notify({
+        id: 'voice-release-unconfirmed',
+        kind: 'warning',
+        message: t.notifications.voice.releaseUnconfirmed(engineShortName(t.composer, mode)),
+        persistent: true
+      }),
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,
     onInterrupt,

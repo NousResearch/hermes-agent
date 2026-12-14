@@ -259,8 +259,29 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     vi.mocked(fetchVoiceLiveStatus).mockImplementation(async () => status)
   })
 
+  it('says Auto never runs on Nous credits when they are the only credential', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, selected: 'auto' })
+    renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect(gpt.queryByText('Next call: your Nous credits (billed per second)')).toBeNull()
+    expect(
+      gpt.getByText('Auto never uses Nous credits: choose GPT-Live to talk on them (billed per second).')
+    ).toBeTruthy()
+  })
+
+  it('says an expired Nous login refreshes when a call starts', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({
+      ...nousOnly,
+      engines: { ...nousOnly.engines, 'gpt-live': { ...nousOnly.engines['gpt-live']!, nousLogin: 'refresh' } }
+    })
+    renderPanel({})
+
+    expect((await row('gpt-live')).getByText('Nous credits: your Nous login refreshes when a call starts')).toBeTruthy()
+  })
+
   it('runs the next call on Nous credits when the user holds no sign-in or key of their own', async () => {
-    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(nousOnly)
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, selected: 'gpt-live' })
     const onAuthChange = renderPanel({})
     const gpt = await row('gpt-live')
 

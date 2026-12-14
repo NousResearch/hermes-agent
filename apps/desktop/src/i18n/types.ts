@@ -514,6 +514,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
       /** The plan refused or ran out and the call moved to the user's Nous credits. */
       authFallbackNous: (engine: string, account: string) => string
+      /** A call on Nous credits ended without the gateway confirming it (persistent warning). */
+      releaseUnconfirmed: (engine: string) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
       useApiKey: (vendor: string) => string
@@ -3181,11 +3183,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessKeyMissing: (vendor: string) => string
     /** `held`: a paid Nous account can run this engine on its credits. */
     voiceAccessNous: (held: boolean) => string
+    /** An expired Nous login the next call refreshes. */
+    voiceAccessNousRefresh: string
     voiceAccessAddKey: string
     /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
     voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
     voiceAccessNextApiKey: (vendor: string) => string
     voiceAccessNextNous: string
+    /** The next call would be on Nous credits, but Auto (the current choice) never uses them. */
+    voiceAccessNextNousNotAuto: string
     /** auto on a chosen GPT-Live with no API key: the plan first, then Nous credits. */
     voiceAccessNextSubscriptionThenNous: (account: string) => string
     voiceAccessNextNone: string

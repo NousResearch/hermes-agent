@@ -310,6 +310,11 @@ async def read(connection, ref, params, *, kind):
             # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
             # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
             target = physical_target(authority, ref)
+            if kind == 'tail':
+                # Transcript file I/O runs AFTER releasing live.event_stream.lock so streamed tokens never stall on disk.
+                path = locked_projection(
+                    authority, live, ref, partial(_project_tail_path, authority, ref, params['subagent_id'], target))
+                return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
@@ -335,6 +340,12 @@ def locked_projection(authority, live, ref, project, *, lock=True):
     from contextlib import nullcontext
     with live.event_stream.lock if lock else nullcontext():
         return _while_live(authority, live, ref, project)
+
+
+def _project_tail_path(authority, ref, subagent_id, target=None):
+    _require_current_route(authority, ref, target=target)
+    _, records = _owner_objects(authority, ref)
+    return _subagent_tail_path(records, subagent_id)
 
 
 def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
@@ -708,10 +719,13 @@ def subagent_row(record):
             'child_session_id': child if isinstance(child, str) and child else None}
 
 
-def subagent_tail(records, subagent_id):
-    result = {'subagent_id': subagent_id, 'available': False, 'text': '', 'truncated': False}
+def _subagent_tail_path(records, subagent_id):
     record = next((r for r in records if r.get('subagent_id') == subagent_id), None)
-    path = getattr(record.get('agent'), '_live_transcript_path', None) if record else None
+    return getattr(record.get('agent'), '_live_transcript_path', None) if record else None
+
+
+def _read_tail_file(subagent_id, path):
+    result = {'subagent_id': subagent_id, 'available': False, 'text': '', 'truncated': False}
     if not path:
         return result
     try:
@@ -722,6 +736,10 @@ def subagent_tail(records, subagent_id):
     except OSError:
         return result
     return {**result, 'available': True, 'text': text, 'truncated': size > _TAIL_BYTES}
+
+
+def subagent_tail(records, subagent_id):
+    return _read_tail_file(subagent_id, _subagent_tail_path(records, subagent_id))
 
 
 def _process_lineage(authority, ref, live):

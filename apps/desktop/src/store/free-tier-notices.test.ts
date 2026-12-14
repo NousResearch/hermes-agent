@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import {
+  $dismissedFreeTierNoticeIds,
+  $freeTierNotices,
+  $limitCardFreeTierNotice,
+  $sidebarFreeTierNotice,
+  $trayFreeTierNotice,
+  dismissFreeTierNotice,
+  type FreeTierNotice,
+  sanitizePortalNoticeUrl,
+  setFreeTierNotices
+} from './free-tier-notices'
+
+const DISMISSED_KEY = 'hermes.desktop.freeTierNotices.dismissed.v1'
+const PORTAL = 'https://portal.nousresearch.com'
+
+function notice(overrides: Partial<FreeTierNotice> = {}): FreeTierNotice {
+  return { id: 'notice-1', placement: 'tray', title: 'A free-tier note', ...overrides }
+}
+
+beforeEach(() => {
+  window.localStorage.clear()
+  $freeTierNotices.set([])
+  $dismissedFreeTierNoticeIds.set([])
+})
+
+describe('sanitizePortalNoticeUrl', () => {
+  it('accepts the Portal origin and its paths', () => {
+    expect(sanitizePortalNoticeUrl(`${PORTAL}/welcome`)).toBe(`${PORTAL}/welcome`)
+    expect(sanitizePortalNoticeUrl(`${PORTAL}/pricing?plan=pro`)).toBe('https://portal.nousresearch.com/pricing?plan=pro')
+    expect(sanitizePortalNoticeUrl(PORTAL)).toBe('https://portal.nousresearch.com/')
+    expect(sanitizePortalNoticeUrl(`${PORTAL}:443/welcome`)).toBe(`${PORTAL}/welcome`)
+  })
+
+  it.each([
+    'http://portal.nousresearch.com/welcome',
+    'javascript:alert(1)',
+    'data:text/html,hello',
+    'https://evil.example/welcome',
+    'https://portal.nousresearch.com.evil.example/welcome',
+    'https://portal.nousresearch.com@evil.example/welcome',
+    'not a url',
+    ''
+  ])('refuses %s', raw => {
+    expect(sanitizePortalNoticeUrl(raw)).toBeNull()
+  })
+
+  it('treats an absent value as no link', () => {
+    expect(sanitizePortalNoticeUrl(undefined)).toBeNull()
+  })
+})
+
+describe('setFreeTierNotices', () => {
+  it('starts empty and stays empty when nothing is provided', () => {
+    expect($freeTierNotices.get()).toEqual([])
+    setFreeTierNotices([])
+    expect($freeTierNotices.get()).toEqual([])
+    expect($trayFreeTierNotice.get()).toBeNull()
+    expect($sidebarFreeTierNotice.get()).toBeNull()
+    expect($limitCardFreeTierNotice.get()).toBeNull()
+  })
+
+  it('drops expired notices and keeps future ones', () => {
+    const now = Date.now()
+
+    setFreeTierNotices([
+      notice({ id: 'expired', expiresAt: now - 1 }),
+      notice({ id: 'future', placement: 'sidebar', expiresAt: now + 60_000 }),
+      notice({ id: 'no-expiry', placement: 'limit_card' })
+    ])
+
+    expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['future', 'no-expiry'])
+    expect($trayFreeTierNotice.get()).toBeNull()
+    expect($sidebarFreeTierNotice.get()?.id).toBe('future')
+    expect($limitCardFreeTierNotice.get()?.id).toBe('no-expiry')
+  })
+
+  it('filters malformed entries and untrusted links while keeping the notice', () => {
+    setFreeTierNotices([
+      notice({ id: '', title: 'No id' }),
+      notice({ id: 'no-title', title: '   ' }),
+      notice({ id: 'bad-placement', placement: 'elsewhere' as FreeTierNotice['placement'] }),
+      notice({ id: 'bad-link', ctaUrl: 'https://evil.example/welcome', ctaLabel: 'Open' })
+    ])
+
+    expect($freeTierNotices.get()).toEqual([
+      { ctaLabel: 'Open', id: 'bad-link', placement: 'tray', title: 'A free-tier note' }
+    ])
+  })
+
+  it('selects the first notice for a placement and trims text', () => {
+    setFreeTierNotices([notice({ id: 'first', title: '  First  ' }), notice({ id: 'second' })])
+
+    expect($freeTierNotices.get()).toHaveLength(2)
+    expect($trayFreeTierNotice.get()).toMatchObject({ id: 'first', title: 'First' })
+  })
+
+  it('drops an exact duplicate', () => {
+    setFreeTierNotices([notice({ id: 'same' }), notice({ id: 'same' })])
+
+    expect($freeTierNotices.get()).toHaveLength(1)
+  })
+})
+
+describe('placement selectors', () => {
+  it('picks the notice for each placement', () => {
+    setFreeTierNotices([
+      notice({ id: 'tray-note', placement: 'tray', title: 'Tray' }),
+      notice({ id: 'sidebar-note', placement: 'sidebar', title: 'Sidebar' }),
+      notice({ id: 'limit-note', placement: 'limit_card', title: 'Limit' })
+    ])
+
+    expect($trayFreeTierNotice.get()?.title).toBe('Tray')
+    expect($sidebarFreeTierNotice.get()?.title).toBe('Sidebar')
+    expect($limitCardFreeTierNotice.get()?.title).toBe('Limit')
+  })
+})
+
+describe('dismissal', () => {
+  it('hides a dismissed notice and persists it', () => {
+    setFreeTierNotices([notice({ id: 'dismiss-me' })])
+    expect($trayFreeTierNotice.get()).not.toBeNull()
+
+    dismissFreeTierNotice('dismiss-me')
+
+    expect($trayFreeTierNotice.get()).toBeNull()
+    expect($dismissedFreeTierNoticeIds.get()).toEqual(['dismiss-me'])
+    expect(window.localStorage.getItem(DISMISSED_KEY)).toContain('dismiss-me')
+  })
+
+  it('keeps the most recent fifty ids', () => {
+    for (let index = 0; index < 60; index += 1) {
+      dismissFreeTierNotice(`notice-${index}`)
+    }
+
+    const dismissed = $dismissedFreeTierNoticeIds.get()
+    expect(dismissed).toHaveLength(50)
+    expect(dismissed[0]).toBe('notice-10')
+    expect(dismissed.at(-1)).toBe('notice-59')
+  })
+
+  it('does not duplicate an id dismissed twice', () => {
+    dismissFreeTierNotice('same')
+    dismissFreeTierNotice('same')
+
+    expect($dismissedFreeTierNoticeIds.get()).toEqual(['same'])
+  })
+})

@@ -66,6 +66,29 @@ class TestSkillManageBatch(unittest.TestCase):
         rules = {w["rule"] for w in r["results"][0]["lint_warnings"]}
         self.assertIn("oversized-body", rules)
 
+    def test_snapshot_locators_do_not_collide(self):
+        # "sample-topic/leaf" and "sample-topic" are distinct skills; snapshotting the
+        # first must not create the directory the second snapshot needs.
+        from pathlib import Path
+
+        from tools.skill_manager_batch import _snapshot_skills
+
+        root = Path(self.home) / "skills"
+        leaf = root / "sample-topic" / "leaf"
+        other = root / "examples" / "sample-topic"
+        for skill_dir, text in ((leaf, "leaf"), (other, "other")):
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(text, encoding="utf-8")
+        found = {"sample-topic/leaf": {"path": str(leaf)}, "sample-topic": {"path": str(other)}}
+        with tempfile.TemporaryDirectory() as snap_root:
+            snapshots, error = _snapshot_skills(
+                ["sample-topic/leaf", "sample-topic"], Path(snap_root), found.get, {})
+            self.assertIsNone(error)
+            self.assertEqual(
+                (snapshots["sample-topic/leaf"][1] / "SKILL.md").read_text(encoding="utf-8"), "leaf")
+            self.assertEqual(
+                (snapshots["sample-topic"][1] / "SKILL.md").read_text(encoding="utf-8"), "other")
+
     def test_midbatch_failure_rolls_back_existing_skill(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
         r = self._call("probe", [

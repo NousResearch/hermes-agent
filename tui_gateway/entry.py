@@ -413,6 +413,10 @@ def _serve():
         _recv_token = perf_telemetry.bind_receive(_t_perf)  # the stamp is at receive: bind it so
         # the pool worker that writes a long handler's reply copies it (contextvars ride the
         # pool's copy_context) and closes finish_pool from arrival, not from submit (t_9d1433b7)
+        # rid (card t_9b6e840a): one id minted at method entry (this loop is the stdio
+        # receive seam), an entry record written here, and the context copies below carry
+        # it to the pool worker's finish_pool. Reset AFTER finish_stdio closes the record.
+        _rid_token = perf_telemetry.note_request_enter(req)
         try:
             resp = dispatch(req)
         except Exception as exc:
@@ -432,6 +436,7 @@ def _serve():
             _write_or_exit(
                 resp, f"response write failed for method={method!r} (broken stdout pipe)")
         perf_telemetry.finish_stdio(_t_perf, req, resp)
+        perf_telemetry.end_request(_rid_token)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any
 
 import perf_metrics
@@ -237,6 +238,86 @@ def receive_t0() -> float | None:
     return _RECEIVE_T0.get()
 
 
+# ── request id: one short rid follows a request end to end (card t_9b6e840a) ──
+#
+# Evan's ask (2026-12-13): "A uuid request-id that follows the a request end to end
+# that will let us time individual calls by marrying up the request-ids… places like
+# method entry and method exit." The server mints rid = uuid4 hex, FIRST 8 CHARS, at
+# dispatch entry and writes ONE ``kind=enter`` journal line there (the method-entry
+# record; the EXISTING completion record is the method-exit record — its kind is
+# unchanged, relabelling would break the metrics kind routing). The rid rides the
+# same carrier the receive stamp proved (``asyncio.to_thread`` and the RPC pool's
+# ``copy_context()``), so a pool worker closing ``finish_pool`` minutes later names
+# the same request. :func:`emit` reads the ContextVar — EVERY record the bound
+# context closes carries ``rid=`` with no plumbing through any helper.
+#
+# The two hard rules, both pinned by tests: rid NEVER reaches a Prometheus label
+# (2.7M new values/day is head death — it rides emit's raw line only, and observe()
+# never sees it; Loki keeps it as LINE CONTENT, logfmt-filtered, per ADR-293
+# Decision 8), and nothing is sampled (Evan's ruling on the storm-ops accept:
+# "Record all of them" — prompt.receipt's ~23/s gets its pair too). 8 hex chars is
+# the card's accepted trade: greppable, ~850 duplicate VALUES expected per full
+# 24 h at 2.7M/day, rare inside the narrow windows real queries carry.
+
+_RID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hermes_perf_rid", default=None)
+
+
+def current_rid() -> str | None:
+    """The rid bound for this context, or ``None`` (unbound threads, CLI, harnesses)."""
+    return _RID.get()
+
+
+def bind_rid(rid: str | None) -> contextvars.Token[str | None] | None:
+    """Bind an ALREADY-minted *rid* for this context (late-closing wrapper sites that
+    saved the id, e.g. the api_server stream aggregate). ``None`` binds nothing."""
+    return None if rid is None else _RID.set(rid)
+
+
+def reset_rid(token: contextvars.Token[str | None] | None) -> None:
+    """Undo :func:`bind_rid`/:func:`begin_request`; safe with the ``None`` token they return."""
+    if token is not None:
+        _RID.reset(token)
+
+
+# Semantic alias: the pairing call site reads begin/end, not bind/reset.
+end_request = reset_rid
+
+
+def begin_request(*, proto: str, surface: str, op: str, conn: str,
+                  session_id: str | None = None) -> contextvars.Token[str | None] | None:
+    """Mint the request id, bind it for this dispatch context, and write the method-entry
+    record. Returns the token for :func:`end_request` at the seam's finally.
+
+    Knob-gated (Decision 1): with ``HERMES_PERF_TELEMETRY`` off this is one bool check
+    and a ``None`` — the rid is a raw-log artefact; the always-on metrics half has no
+    use for it (and must never get one). The entry record carries no ``ms``/``status``:
+    at method entry nothing has happened yet; timing comes from marrying the pair.
+    """
+    if not ENABLED:
+        return None
+    token = _RID.set(uuid.uuid4().hex[:8])
+    emit(proto=proto, surface=surface, op=op, conn=conn, kind="enter",
+         session_id=session_id)
+    return token
+
+
+def note_request_enter(req: Any, transport: Any = None, *, proto: str | None = None,
+                       conn: str | None = None) -> contextvars.Token[str | None] | None:
+    """JSON-RPC sugar over :func:`begin_request`: derives the same op/conn/session fields
+    the matching ``finish_ws``/``finish_stdio`` completion helper will, so the entry and
+    exit lines of one exchange name it identically. ws lanes pass the *transport*;
+    stdio relies on the defaults (it names proto/conn the same way ``finish_stdio`` does).
+    """
+    return begin_request(
+        proto=proto if proto is not None else (_proto_of(transport) if transport is not None else "stdio"),
+        surface="tui_gateway.rpc",
+        op=_method_of(req),
+        conn=conn if conn is not None else (_conn_of(transport) if transport is not None
+                                            else f"pid{os.getpid()}"),
+        session_id=_session_id_of(_params_of(req), None))
+
+
 def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
          ms: float | None = None, status: Any = None, **extra: Any) -> None:
     """Record one completed exchange: ALWAYS bumps the metrics registry (Decision 7),
@@ -253,6 +334,9 @@ def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
         if not _installed and not install():
             return
         parts = [f"proto={proto}", f"surface={surface}", f"op={_value(op)}"]
+        rid = _RID.get()
+        if rid:
+            parts.append(f"rid={rid}")  # minted at dispatch entry; raw line only, never a label
         if ms is not None:
             parts.append(f"ms={ms:.2f}")
         parts.append(f"conn={_value(conn)}")

@@ -48,7 +48,7 @@ class _Frames:
 
     def close(self):
         if self.on:
-            (self.dir / "times.json").write_text(json.dumps(self.times))
+            (self.dir / "times.json").write_text(json.dumps(self.times), encoding="utf-8")
 
 
 def _set_cwd(leg, path):

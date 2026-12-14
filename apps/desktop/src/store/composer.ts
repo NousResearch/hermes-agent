@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
+import { forgetSentImageSource } from '@/lib/sent-image-sources'
 import { persistString, storedString } from '@/lib/storage'
 
 import {
@@ -25,6 +26,7 @@ import { recordDislike, recordFriction } from './desktop-metrics'
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
   if (url?.startsWith('blob:')) {
+    forgetSentImageSource(url)
     try {
       URL.revokeObjectURL(url)
     } catch {

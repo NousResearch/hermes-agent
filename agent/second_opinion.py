@@ -8,15 +8,16 @@ revision later (``--packet <id>``) even after the working tree moved.
 
 The second route gets ONE tool-less completion — it cannot read, write or run anything — on the
 route the user named: one physical attempt through the shared auxiliary request shaping, hooks and
-usage accounting, with no retry and no fallback provider. Agent-backed routes (``external_process``
-providers, which run an agent with its own workspace access) are refused, as are sessions whose
+usage accounting, with no retry, no smaller-cap re-send and no fallback provider. ``auto``/``moa``
+(routes picked by policy) and agent-backed routes (``external_process`` providers, which run an
+agent with its own workspace access; judged by the resolver's canonical name) are refused, as are sessions whose
 terminal runs on a remote backend (the diff is read with local git). Nothing is sent without ``--yes``; ``--max-cost`` skips the
 call when the estimate is above the cap or unknown. The primary agent, its model and its prompt
 cache are untouched. The reply is parsed into agreements, disagreements and the cheapest check
 that would discriminate between the two fixes; each claim is shown with the packet lines it cites,
 and which tests never ran is computed from the packet, not taken from the model. A test counts as
-run only when a command-running tool's output reports a result for it; file reads and searches that
-merely mention the name do not.
+run only when a command-running tool's output reports a result on a line naming exactly that test;
+file reads and searches that merely mention the name do not, and a skip is reported but not executed.
 """
 
 from __future__ import annotations
@@ -41,7 +42,11 @@ _ANCHOR = re.compile(r"^(P|D\d+|T\d+|C\d+)$")
 # Tools whose output is a command's own output (a test run), not a file read or a search.
 _COMMAND_TOOLS = frozenset({"terminal", "execute_code"})
 # A result a test runner printed for one test: pytest/jest/go (`PASSED`, `--- FAIL:`) and unittest (`... ok`).
-_TEST_RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|PASS|FAIL)\b|\.\.\. (ok|FAIL|ERROR|skipped)\b")
+_TEST_RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|PASS|FAIL|SKIP)\b|\.\.\. (ok|FAIL|ERROR|skipped)\b")
+# Results where the runner reported the test but never executed its body.
+_NOT_EXECUTED = frozenset({"SKIPPED", "SKIP"})
+# Provider names that pick a route by policy rather than naming one.
+_SELECTION_POLICIES = frozenset({"auto", "moa"})
 _TASK = "second_opinion"
 
 USAGE = (
@@ -108,14 +113,19 @@ class FrozenPacket:
 
     def render(self) -> str:
         """The exact text the second route reads; its hash is the packet id."""
+        def state(test: TestEvidence) -> str:
+            if test.ran:
+                return f"{test.result} in a command this session ran"
+            if test.result:
+                return f"{test.result} in a command this session ran (reported, not executed)"
+            return "NOT RUN in this session (no runner output for it)"
+
         lines = [f"REPO {self.repo}", f"HEAD {self.head}", f"DIFF {self.diff_range or 'working tree vs HEAD'}",
                  f"PROPOSAL WRITTEN BY {self.author_route or 'unknown'}", ""]
         lines += ["[P] Primary agent's proposal:", self.primary, ""]
         lines += [f"[C{i}] {text}" for i, text in enumerate(self.constraints, 1)]
         for i, test in enumerate(self.tests, 1):
-            state = (f"{test.result} in a command this session ran" if test.ran
-                     else "NOT RUN in this session (no runner output for it)")
-            lines.append(f"[T{i}] test {test.test_id}: {state}")
+            lines.append(f"[T{i}] test {test.test_id}: {state(test)}")
             if test.excerpt:
                 lines.append(test.excerpt)
         if self.focus:
@@ -128,8 +138,9 @@ class FrozenPacket:
         """Anchor -> the packet text it points at (what a citation is shown with)."""
         out = {"P": _t("anchor_primary")}
         out.update({f"C{i}": text for i, text in enumerate(self.constraints, 1)})
-        out.update({f"T{i}": _t("anchor_ran", test=t.test_id, result=t.result) if t.ran else _t("anchor_not_run", test=t.test_id)
-                    for i, t in enumerate(self.tests, 1)})
+        out.update({f"T{i}": _t("anchor_ran", test=t.test_id, result=t.result) if t.ran
+                    else _t("anchor_skipped", test=t.test_id, result=t.result) if t.result
+                    else _t("anchor_not_run", test=t.test_id) for i, t in enumerate(self.tests, 1)})
         out.update({f"D{i}": text for i, text in enumerate(self.diff_lines, 1)})
         return out
 
@@ -247,9 +258,12 @@ def _command_output(message: dict[str, Any]) -> str:
 def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence:
     """The newest result a command-running tool reported for ``test_id``; ``ran=False`` when none did.
 
-    Only output of a command the session ran counts, and only a line naming the test WITH a runner
-    result on it: a ``read_file`` of the test, a search hit or an ``echo`` of its name is not a run."""
+    Only output of a command the session ran counts, and only a line naming exactly this test (not
+    a longer name it prefixes, such as ``test_x_y`` for ``test_x``) WITH a runner result on it: a
+    ``read_file`` of the test, a search hit or an ``echo`` of its name is not a run. A skip is
+    reported (``result``) but not executed (``ran=False``)."""
     names = _tool_names(messages)
+    named = re.compile(rf"(?<![\w-]){re.escape(test_id)}(?![\w.:-])")
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
@@ -257,10 +271,11 @@ def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence
             continue
         lines = _command_output(message).splitlines()
         for i, line in enumerate(lines):
-            if test_id in line and (match := _TEST_RESULT.search(line)):
+            if named.search(line) and (match := _TEST_RESULT.search(line)):
                 start = max(0, i - 5)
                 result = (match.group(1) or match.group(2)).upper()
-                return TestEvidence(test_id, True, "\n".join(lines[start:start + _TEST_EXCERPT_LINES]), result)
+                return TestEvidence(test_id, result not in _NOT_EXECUTED,
+                                    "\n".join(lines[start:start + _TEST_EXCERPT_LINES]), result)
     return TestEvidence(test_id, False)
 
 
@@ -426,22 +441,33 @@ def render_skipped(request: SecondOpinionRequest, packet: FrozenPacket, est: Est
 # ── the call and the report ─────────────────────────────────────────────────
 
 def refuse_agent_backed_route(request: SecondOpinionRequest) -> None:
-    """Only a plain completion endpoint can promise packet-only review. An ``external_process``
-    provider runs an agent (ACP) in the session workspace with its own file bridge, so leaving out
-    ``tools`` would not stop it reading a newer tree or writing files: refuse it before resolving
-    (resolving starts the process)."""
+    """Only one concrete, plain completion endpoint can promise packet-only review. The name is
+    judged in the form the resolver will use (lower-cased, aliases applied), so ``Copilot-ACP``
+    cannot slip past a check made on ``copilot-acp``. ``auto``/``moa`` pick routes by policy, so
+    they are refused. An ``external_process`` provider runs an agent (ACP) in the session workspace
+    with its own file bridge, so leaving out ``tools`` would not stop it reading a newer tree or
+    writing files: refused before resolving (resolving starts the process)."""
+    from agent.auxiliary_client import _normalize_aux_provider
+    from hermes_cli.auth import PROVIDER_REGISTRY
     from providers import get_provider_profile
 
-    profile = get_provider_profile(request.provider)
-    if profile is not None and getattr(profile, "auth_type", "") == "external_process":
-        raise _refuse("agent_route", route=f"{request.provider}:{request.model}")
+    route = f"{request.provider}:{request.model}"
+    canonical = _normalize_aux_provider(request.provider)
+    if canonical in _SELECTION_POLICIES:
+        raise _refuse("not_concrete", route=route)
+    kinds = {getattr(get_provider_profile(canonical), "auth_type", ""),
+             getattr(PROVIDER_REGISTRY.get(canonical), "auth_type", "")}
+    if "external_process" in kinds:
+        raise _refuse("agent_route", route=route)
 
 
 def _single_attempt(provider: str, model: str, messages: list[dict[str, Any]]) -> Any:
     """Exactly one physical request on exactly the named route, through the shared auxiliary request
     shaping (per-model token field, api_mode), ``pre/post_auxiliary_call`` hooks and usage accounting
-    — but none of ``call_llm``'s transient retries, recovery ladder or fallback providers. The route
-    must resolve first, so the unavailable-client fallbacks never substitute another provider."""
+    — but none of ``call_llm``'s transient retries, recovery ladder or fallback providers, and not
+    the shared create path's second sends either (a credit-limited 402 re-sent with a smaller cap,
+    a rejected stream re-sent plain): the route's first answer, or its error, is the result. The
+    route must resolve first, so the unavailable-client fallbacks never substitute another provider."""
     from agent import auxiliary_client as aux
 
     if aux.resolve_provider_client(provider, model=model)[0] is None:
@@ -455,9 +481,11 @@ def _single_attempt(provider: str, model: str, messages: list[dict[str, Any]]) -
         client, via = req.client, req.request_provider
         response = aux._relay_sync_completion(
             client, req.kwargs, provider=via, api_mode=req.resolved_api_mode,
-            create=lambda body: aux._create_with_progress(
+            # force_stream whenever this send streams: that mode surfaces a rejected stream instead of re-sending.
+            create=lambda body: aux._create_with_progress_once(
                 client, body, _TASK, provider=via,
-                force_stream=aux._provider_requires_stream(via, req.base_info or req.resolved_base_url)),
+                force_stream=aux._aux_progress_active()
+                or aux._provider_requires_stream(via, req.base_info or req.resolved_base_url)),
         )
         return aux._validate_llm_response(response, _TASK, provider=via, base_url=req.base_info, client=client)
 

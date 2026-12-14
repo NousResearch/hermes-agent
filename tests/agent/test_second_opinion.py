@@ -34,6 +34,7 @@ REPLY = {
 def route(tmp_path, monkeypatch):
     """A loopback route named ``reviewprov`` plus the request bodies it received."""
     seen: list[dict] = []
+    status: list[int] = []  # queued HTTP statuses for the next requests (default 200)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -41,10 +42,13 @@ def route(tmp_path, monkeypatch):
 
         def do_POST(self):
             seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            code = status.pop(0) if status else 200
             body = json.dumps({"id": "r", "object": "chat.completion", "model": "review-model", "choices": [
                 {"index": 0, "message": {"role": "assistant", "content": json.dumps(REPLY)}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
-            self.send_response(200)
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}} if code == 200 else {
+                "error": {"code": 402, "message": "This request requires more credits, or fewer max_tokens. "
+                          "You requested up to 3000 tokens, but can only afford 1200."}}).encode()
+            self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -68,7 +72,7 @@ def route(tmp_path, monkeypatch):
     (repo / "slug.py").write_text((repo / "slug.py").read_text().replace("9]'", "9]+'"), encoding="utf-8")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("TERMINAL_CWD", str(repo))
-    yield SimpleNamespace(seen=seen, repo=repo)
+    yield SimpleNamespace(seen=seen, status=status, repo=repo)
     server.shutdown()
 
 
@@ -90,9 +94,15 @@ MESSAGES = [
     {"role": "tool", "tool_call_id": "c2", "content": "def test_collapse(): pass\ndef test_trailing(): pass  # PASSED"},
     _call("c3", "search_files", {"pattern": "test_trailing"}),
     {"role": "tool", "tool_call_id": "c3", "content": "test_slug.py:2: def test_trailing(): ... PASSED"},
+    # A real run of OTHER tests: a longer name that starts with test_trailing, and a skipped test.
+    _call("c4", "terminal", {"command": "pytest -v test_slug.py -k 'space or unicode'"}),
+    {"role": "tool", "tool_call_id": "c4", "content": json.dumps({"output": (
+        "test_slug.py::test_trailing_space PASSED [50%]\ntest_slug.py::test_unicode SKIPPED (no icu) [100%]"),
+        "exit_code": 0})},
     {"role": "assistant", "content": "Changed the regex to [^a-z0-9]+; test_collapse passes."},
 ]
-ARG = "second reviewprov:review-model --test test_collapse --test test_trailing --constraint 'keep the signature'"
+ARG = ("second reviewprov:review-model --test test_collapse --test test_trailing --test test_unicode "
+       "--constraint 'keep the signature'")
 
 
 def _review(arg: str) -> str:
@@ -114,9 +124,11 @@ def test_nothing_is_sent_without_consent_and_the_report_links_evidence(route):
     packet_text = request["messages"][-1]["content"]
     assert hashlib.sha256(packet_text.encode()).hexdigest().startswith(packet_id)
     assert "[T1] test test_collapse: FAILED in a command" in packet_text  # the run, not the later read
-    assert "[T2] test test_trailing: NOT RUN" in packet_text  # a read and a search hit are not runs
+    # A read, a search hit and a run of test_trailing_space are not runs of test_trailing.
+    assert "[T2] test test_trailing: NOT RUN" in packet_text
+    assert "[T3] test test_unicode: SKIPPED" in packet_text and "not executed" in packet_text
     assert "D10 `+    return re.sub(r'[^a-z0-9]+', '-', s)`" in report  # each claim shows the line it cites
-    assert "test_trailing" in report.split("Not run in this session")[1]
+    assert "test_trailing, test_unicode" in report.split("Not executed in this session")[1]
     assert "D404" in report.split("Unlinked citations")[1]
     assert "primary stays mainprov:main-model" in report
     assert "Same model" not in report
@@ -151,9 +163,20 @@ def test_routes_and_workspaces_that_cannot_honour_the_packet_are_refused_before_
         "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
         "register_provider(ProviderProfile(name='probeacp', auth_type='external_process', process_command='probeacp'))\n",
         encoding="utf-8")
-    with pytest.raises(ValueError, match="workspace access"):
-        _review("second probeacp:any-model --yes")
+    for name in ("probeacp", "ProbeACP", "PROBEACP"):  # the resolver lower-cases provider names
+        with pytest.raises(ValueError, match="workspace access"):
+            _review(f"second {name}:any-model --yes")
+    for name in ("auto", "Auto", "moa"):  # a selection policy, not one concrete route
+        with pytest.raises(ValueError, match="concrete"):
+            _review(f"second {name}:any-model --yes")
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     with pytest.raises(ValueError, match="docker"):
         _review(ARG + " --yes")
     assert route.seen == []
+
+
+def test_a_credit_limited_rejection_is_one_request_and_is_shown(route):
+    route.status.append(402)  # OpenRouter-style: the shared aux path would re-send with a smaller cap
+    with pytest.raises(Exception, match="can only afford"):
+        _review(ARG + " --yes")
+    assert len(route.seen) == 1 and route.seen[0]["max_tokens"] == 3000

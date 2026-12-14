@@ -1,6 +1,8 @@
 """Inbound audio files and videos ride the turn natively when the model takes them (per-session buffer)."""
 
+import shutil
 import struct
+import subprocess
 import wave
 from types import SimpleNamespace
 
@@ -109,3 +111,24 @@ def test_skipped_clip_paths_stay_out_of_warning_logs(tmp_path, caplog):
     assert any("skipped 1 path" in m for m in loud)
     assert not any("private-name" in m for m in loud), loud
     assert any("private-name" in r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
+
+
+def _audio_only_mp4(path):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", str(path)],
+                   check=True, stdin=subprocess.DEVNULL)
+    return str(path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+async def test_audio_only_clip_labelled_video_rides_as_audio(tmp_path, monkeypatch):
+    """Every client's ``video/*`` MIME is extension-derived: the gateway settles an audio-only .mp4 by its streams."""
+    from agent import media_input
+    from gateway.run_inbound_native_media import consume_native_media
+
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", shutil.which)
+    clip = _audio_only_mp4(tmp_path / "voice.mp4")
+    runner = _make_runner(("native", "native"))
+    src = _source("chat-a")
+    await runner._prepare_inbound_message_text(event=_event(src, clip, "video/mp4", MessageType.VIDEO), source=src, history=[])
+    assert consume_native_media(runner, build_session_key(src)) == {"audio": [clip], "video": [], "video_audio": True}

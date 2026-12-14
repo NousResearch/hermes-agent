@@ -853,7 +853,7 @@ async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = N
     gateway-visible path with ``media.attach``, which decides per model whether it goes in
     natively. Stored beside pasted images under ``HERMES_HOME/images/``.
     """
-    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
 
     def _run():
         data, _mime = _decode_data_url(payload.data_url)
@@ -886,8 +886,10 @@ async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = N
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
 
-        kind = "audio" if ext in AUDIO_EXTENSIONS else "video"
-        mime_type = _CHAT_MEDIA_MIMES.get(ext, f"{kind}/{ext.lstrip('.')}")
+        # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
+        kind = media_kind(target) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
+        subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
+        mime_type = f"{kind}/{subtype}"
         return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
 
     return await asyncio.to_thread(_run)

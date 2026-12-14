@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import base64
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -60,3 +64,20 @@ def test_media_upload_body_is_bounded_above_the_image_cap():
     cap = web_upload_limit._BODY_MAX_BYTES["/api/chat/media-upload"]
     assert cap >= 4 * -(-web_upload_limit.CHAT_MEDIA_MAX_BYTES // 3)
     assert web_upload_limit.CHAT_MEDIA_MAX_BYTES == 64 * 1024 * 1024
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+def test_media_upload_admits_an_audio_only_mp4_as_audio(tmp_path: Path, monkeypatch):
+    """The streams decide, not the extension: an audio-only .mp4 must not be admitted as video
+    (the gateway would send it to frame extraction and the model would get a path note)."""
+    from agent import media_input
+
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", shutil.which)
+    clip = tmp_path / "voice.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", str(clip)],
+                   check=True, stdin=subprocess.DEVNULL)
+    with _client(tmp_path, monkeypatch) as client:
+        response = _post(client, clip.read_bytes(), "voice.mp4", "video/mp4")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["mime_type"] == "audio/mp4"

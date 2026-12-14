@@ -33,6 +33,17 @@ def _session_route(runner, source, session_key: Optional[str], cfg: dict) -> tup
     return provider or _read_main_provider(), model or _read_main_model(), requested, api_mode
 
 
+def _settle_video_kind(audio_file_paths: list[str], video_paths: list[str]) -> tuple[list[str], list[str]]:
+    """Move audio-only ``.mp4``/``.webm``/``.mkv``… clips a client labelled ``video/*`` to the audio
+    files (``agent.media_input.media_kind`` reads the streams), so they are not sent to frame extraction."""
+    from agent.media_input import media_kind
+
+    audio_only = [p for p in video_paths if media_kind(p) == "audio"]
+    if not audio_only:
+        return audio_file_paths, video_paths
+    return [*audio_file_paths, *audio_only], [p for p in video_paths if p not in audio_only]
+
+
 class GatewayInboundNativeMediaMixin:
     def _decide_media_input_modes(self, *, source=None, session_key: Optional[str] = None) -> tuple[str, str]:
         """``(audio_mode, video_mode)``, each ``"native"`` or ``"text"``, for the session's turn model."""
@@ -56,6 +67,8 @@ class GatewayInboundNativeMediaMixin:
         need a path note. The decision does blocking catalog I/O, so it runs off the event loop."""
         if not audio_file_paths and not video_paths:
             return audio_file_paths, video_paths
+        if video_paths:  # a client's video/* MIME comes from the extension; the streams decide (ffprobe: off-loop)
+            audio_file_paths, video_paths = await asyncio.to_thread(_settle_video_kind, audio_file_paths, video_paths)
         audio_mode, video_mode = await asyncio.to_thread(
             self._decide_media_input_modes, source=source, session_key=session_key)
         native_audio = list(audio_file_paths) if audio_mode == "native" else []

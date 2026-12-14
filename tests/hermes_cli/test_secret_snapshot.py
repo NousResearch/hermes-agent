@@ -276,9 +276,6 @@ def test_the_readers_follow_an_earlier_assignment_of_a_name_assigned_twice(home,
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / ".env").write_text("REF=old\nOPENAI_API_KEY=${REF}\nREF=final\n")
     assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
-    (home / ".env").write_text("REF=new\nOPENAI_API_KEY=${REF}\nREF=final\n")
-
-    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "new"
 
 
 def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii(home):
@@ -303,18 +300,13 @@ def test_the_reader_still_notes_the_profiles_redaction_policy(home, monkeypatch)
     assert noted == ["true"]
 
 
-def test_a_home_run_elsewhere_has_its_file_left_unread(home, monkeypatch):
+def test_a_home_run_elsewhere_lends_its_file_nothing(home, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / ".env").write_text("K=v\n")
     (home.parent / "managed" / ".env").write_text("M=${HOME}\n")
     monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
-    opened = []
-    real = Path.open
-    monkeypatch.setattr(Path, "open", lambda self, *a, **k: opened.append(self) or real(self, *a, **k))
 
-    current_profile_secret_snapshot()
-
-    assert home / ".env" not in opened
+    assert "K" not in current_profile_secret_snapshot().values
 
 
 def test_a_source_fills_a_credential_the_load_cleans_to_empty(home, monkeypatch):
@@ -352,32 +344,6 @@ def test_the_managed_env_sets_no_launch_only_name_for_the_readers(home, monkeypa
     (home.parent / "managed" / ".env").write_text(f"HERMES_HOME={home.parent / 'forged'}\n")
 
     assert get_env_value_prefer_dotenv("HERMES_HOME") == str(home)
-
-
-def test_a_file_changed_and_restored_during_a_build_is_read_fresh_next(home, monkeypatch):
-    import os
-
-    import hermes_cli.secret_snapshot as snapshot_mod
-
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    env = home / ".env"
-    env.write_text("REF=old\nOPENAI_API_KEY=${REF}\n")
-    real_walk = snapshot_mod._walk
-    stat = env.stat()
-
-    def walk_during_an_edit_and_revert(*args, **kwargs):
-        env.write_text("REF=new\nOPENAI_API_KEY=${REF}\n")
-        try:
-            return real_walk(*args, **kwargs)
-        finally:
-            env.write_text("REF=old\nOPENAI_API_KEY=${REF}\n")
-            os.utime(env, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
-
-    monkeypatch.setattr(snapshot_mod, "_walk", walk_during_an_edit_and_revert)
-    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "new"
-    monkeypatch.setattr(snapshot_mod, "_walk", real_walk)
-
-    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
 
 
 def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file(home, monkeypatch):

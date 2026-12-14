@@ -1,7 +1,7 @@
 name: gemini-live-inline
 title: "Gemini 4 Live (Inline)"
 repo: https://github.com/nicochase/hermes-gemini-live-inline
-sha: 4f8611fe5ad8ede3e52e67a19a6c507454eea57d
+sha: 5c737cb4ae042fa754a727c1b4a71f32afd89306
 description: >-
   Inline Gemini 4 Live (v1beta) voice and vision directly inside the Hermes composer, with no
   sidebar tab or separate call page. Adds a compact trigger beside Talk to Hermes and a live

@@ -297,8 +297,8 @@ house-deleted (card `t_f19ab9cf`):
 
 They are kept because upstream churns these paths heavily: in the 60 days to
 2026-12-13, `upstream/main` had 163 commits touching `scripts/releases/`,
-341 touching `scripts/ci/`, and 101 touching the release tests
-(`tests/**/test_release*`). Deleting them the KEEP-DELETED way would turn
+341 touching `scripts/ci/`, and 139 touching the release tests
+(`tests/scripts/test_release*`). Deleting them the KEEP-DELETED way would turn
 every upstream merge into delete/modify conflicts.
 
 **Do not run `scripts/release.py` or anything in `scripts/releases/` on this

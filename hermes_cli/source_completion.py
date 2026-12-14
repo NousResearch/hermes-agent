@@ -43,6 +43,7 @@ def complete_source_checkout(
     announce: str | None = None,
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
+    version_tags_fetched: bool = False,
     lock_wait: float = 0.0,
 ) -> bool:
     """Publish commands, build the products, then run post-build maintenance.
@@ -84,7 +85,7 @@ def complete_source_checkout(
             pre_update_snapshot_id=pre_update_snapshot_id,
             pre_update_version=pre_update_version,
             completion_message=completion_message, announce=announce, followups=followups,
-            after_dependencies=after_dependencies,
+            after_dependencies=after_dependencies, version_tags_fetched=version_tags_fetched,
         )
     finally:
         lock.release()
@@ -122,6 +123,7 @@ def _complete_locked(
     announce: str | None,
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
+    version_tags_fetched: bool = False,
 ) -> bool:
     """The completion body; callers hold the update lock already."""
     from hermes_cli.source_build import build_update_products
@@ -154,7 +156,8 @@ def _complete_locked(
 
     def prepare_gateways() -> None:
         nonlocal plugins_ready
-        plugins_ready = after_dependencies() is True
+        if after_dependencies is not None:
+            plugins_ready = after_dependencies() is True
 
     step("launchers", lambda: publish_launchers(root))
     step("build", lambda: build_update_products(
@@ -169,7 +172,7 @@ def _complete_locked(
         had_desktop_app_before_update=desktop,
         pre_update_version=pre_update_version,
         completion_message=completion_message,
-        followups=owed, plugins_ready=plugins_ready,
+        followups=owed, plugins_ready=plugins_ready, version_tags_fetched=version_tags_fetched,
     )))
     tail_done = not owed
     if tail_done:

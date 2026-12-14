@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
-from tools.results import PERSISTED_OUTPUT_TAG, extract_persisted_path
+from tools.results import PERSISTED_OUTPUT_TAG
 
 TASK = "skill-spill-task"
 STUB_MARKER = '"content_returned": false'

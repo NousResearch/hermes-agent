@@ -45,6 +45,7 @@ from tools.mcp.policy import (
     _StdioChildExited,
     _check_circuit_breaker,
     _never_reached_server,
+    managed_tool_exclusions,
     _record_call_outcome,
     _result_is_error,
     _strike,
@@ -1200,13 +1201,17 @@ def _existing_tool_names() -> list[str]:
 
 def _make_tool_filter(name: str, config: dict) -> Callable[[str], bool]:
     """Include/exclude predicate for a server's tool names: ``tools.include`` is a whitelist (``[]`` = register
-    nothing), ``tools.exclude`` a blacklist; entries are exact names or fnmatch globs; include wins over exclude."""
+    nothing), ``tools.exclude`` a blacklist; entries are exact names or fnmatch globs; include wins over exclude.
+    An administrator's managed exclusion is never overridden, not even by a user ``include``."""
     tools_filter = config.get("tools") or {}
     include_raw = tools_filter.get("include")
     include_set = _normalize_name_filter(include_raw, f"mcp_servers.{name}.tools.include")
     exclude_set = _normalize_name_filter(tools_filter.get("exclude"), f"mcp_servers.{name}.tools.exclude")
+    managed_set = set(managed_tool_exclusions(name))
     if isinstance(include_raw, (str, list, tuple, set)):
-        return lambda tool_name: matches_name_filter(tool_name, include_set)
+        return lambda tool_name: (matches_name_filter(tool_name, include_set)
+                                  and not (managed_set and matches_name_filter(tool_name, managed_set)))
+    exclude_set |= managed_set
     return lambda tool_name: not (exclude_set and matches_name_filter(tool_name, exclude_set))
 
 

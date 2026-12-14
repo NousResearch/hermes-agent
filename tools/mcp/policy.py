@@ -157,6 +157,31 @@ def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
     return _NO_TRUST_KEY if configured else _NOT_CONFIGURED
 
 
+def managed_tool_exclusions(server_name: str) -> tuple[str, ...]:
+    """Tool names (or globs) the administrator's managed scope excludes for *server_name*.
+
+    Read from both places a filter can live (``mcp_servers.<name>.tools.exclude`` and the plugin override
+    ``plugins.mcp_tools.<name>.exclude``). The managed overlay deep-merges leaf by leaf, so a user ``include``
+    list sits beside a pinned ``exclude`` and, include winning, would re-enable it: callers AND this in.
+    """
+    from hermes_cli.managed_scope import load_managed_config
+
+    managed = load_managed_config()
+    plugins = managed.get("plugins")
+    servers = managed.get("mcp_servers")
+    native = servers.get(server_name) if isinstance(servers, dict) else None
+    overrides = plugins.get("mcp_tools") if isinstance(plugins, dict) else None
+    filters = (native.get("tools") if isinstance(native, dict) else None,
+               overrides.get(server_name) if isinstance(overrides, dict) else None)
+    names: dict[str, None] = {}
+    for tools in filters:
+        raw = tools.get("exclude") if isinstance(tools, dict) else None
+        for item in [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []:
+            if isinstance(item, str) and item.strip():
+                names[item.strip()] = None
+    return tuple(names)
+
+
 def _configured_trust(server_name: str, key) -> str:
     from tools.mcp.handlers import _normalize_server_trust  # health: allow PLC0415 -- avoid registration<->policy cycle
 

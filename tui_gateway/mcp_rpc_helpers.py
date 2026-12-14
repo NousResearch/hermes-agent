@@ -88,6 +88,7 @@ def summarize_server(
 ) -> dict[str, Any]:
     from hermes_cli.mcp_config import _oauth_tokens_present
     from tools.mcp.models import mcp_server_enabled
+    from tools.mcp.policy import managed_tool_exclusions
 
     cfg = cfg if isinstance(cfg, dict) else {}
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
@@ -111,6 +112,8 @@ def summarize_server(
     }
     if description:
         out["description"] = description
+    if managed := managed_tool_exclusions(name):
+        out["managed_exclude"] = list(managed)
     return out
 
 

@@ -85,6 +85,7 @@ def _mcp_server_summary(
     name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
 ) -> dict[str, Any]:
     from tools.mcp.models import mcp_server_enabled
+    from tools.mcp.policy import managed_tool_exclusions
 
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
     auth = cfg.get("auth")
@@ -106,6 +107,8 @@ def _mcp_server_summary(
     }
     if description:
         out["description"] = description
+    if managed := managed_tool_exclusions(name):
+        out["managed_exclude"] = list(managed)
     return out
 
 

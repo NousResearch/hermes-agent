@@ -4658,6 +4658,7 @@ export interface McpServerSummary {
   source: McpServerSource
   plugin?: string | null
   description?: string | null
+  managed_exclude?: string[] | null
 }
 export type McpServerSource = 'config' | 'plugin'
 export interface McpServersStatusResult {

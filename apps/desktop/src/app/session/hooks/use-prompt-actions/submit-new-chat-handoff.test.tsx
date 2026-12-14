@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $connection, $sessions } from '@/store/session'
+import { $connection, $sessions, $turnStartedAt } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 import type { SessionCreateOverrides } from '../use-session-actions/create-overrides'
@@ -18,6 +18,17 @@ vi.mock('@/store/gateway', async original => ({
 }))
 
 type ClientSessionState = ReturnType<typeof createClientSessionState>
+type CreateForSend = (preview: null | string | undefined, overrides?: SessionCreateOverrides) => Promise<null | string>
+
+interface NewChatRefs {
+  activeSessionIdRef: { current: null | string }
+  selectedStoredSessionIdRef: { current: null | string }
+  routeToken: { current: string }
+  states: Map<string, ClientSessionState>
+  clock: { now: number }
+}
+
+const ENTER = 1_000_000
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -25,46 +36,26 @@ beforeEach(() => {
   $sessionStates.set({})
   $connection.set(null)
   $activeGatewayProfile.set('default')
+  $turnStartedAt.set(null)
 })
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
 
-// Enter in a new chat: prompt.submit goes on the wire before the new chat's view publishes (its
-// render and mount-effect RPCs used to run first), and the pending turn (bubble, busy, waiting row)
-// already sits on the created runtime when the view moves onto it, or the "Waiting for <model>" row
-// unmounts for a frame. The turn clock reads from Enter, not from when session.create came back.
-it('sends prompt.submit before the created view publishes, seeded, with the turn clock at Enter', async () => {
+// A new-chat submit (no active runtime) whose session.create is `create`; the clock reads ENTER.
+function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
   const states = new Map<string, ClientSessionState>()
-  const ENTER = 1_000_000
-  let now = ENTER
-  vi.spyOn(Date, 'now').mockImplementation(() => now)
 
-  const activeSessionIdRef = { current: null as null | string }
-  const selectedStoredSessionIdRef = { current: null as null | string }
-  let atHandoff: { state?: ClientSessionState; submits: number } | undefined
+  const refs: NewChatRefs = {
+    activeSessionIdRef: { current: null },
+    selectedStoredSessionIdRef: { current: null },
+    routeToken: { current: 'new-route' },
+    states,
+    clock: { now: ENTER }
+  }
 
-  const createBackendSessionForSend = vi.fn(async (_preview?: null | string, overrides?: SessionCreateOverrides) => {
-    now = ENTER + 2_000 // session.create took two seconds
-    activeSessionIdRef.current = 'rt-new'
-    selectedStoredSessionIdRef.current = 'stored-new'
-    states.set('rt-new', createClientSessionState('stored-new'))
-
-    const publish = () => {
-      overrides?.onRuntimeCreated?.('rt-new', 'stored-new')
-      // The view switches to the created runtime here (setActiveSessionId in the real create).
-      atHandoff = { state: states.get('rt-new'), submits: submits() }
-    }
-
-    if (overrides?.holdViewPublish) {
-      overrides.holdViewPublish(publish)
-    } else {
-      publish()
-    }
-
-    return 'rt-new'
-  })
+  vi.spyOn(Date, 'now').mockImplementation(() => refs.clock.now)
 
   const requestGateway = vi.fn(async (_method: string, params?: Record<string, unknown>) => ({
     session_id: 'rt-new',
@@ -72,17 +63,15 @@ it('sends prompt.submit before the created view publishes, seeded, with the turn
     submission_id: params?.submission_id
   })) as unknown as GatewayRequest & ReturnType<typeof vi.fn>
 
-  const submits = () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit').length
-
   const deps = {
-    activeSessionIdRef,
-    selectedStoredSessionIdRef,
+    activeSessionIdRef: refs.activeSessionIdRef,
+    selectedStoredSessionIdRef: refs.selectedStoredSessionIdRef,
     busyRef: { current: false },
     copy: en.desktop,
-    createBackendSessionForSend,
+    createBackendSessionForSend: vi.fn(create(refs)),
     getRoutedStoredSessionId: () => null,
     getRuntimeIdForStoredSession: (id: string) => (id === 'stored-new' ? 'rt-new' : null),
-    getRouteToken: () => 'new-route',
+    getRouteToken: () => refs.routeToken.current,
     requestGateway,
     runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
     resumeStoredSession: vi.fn(),
@@ -97,8 +86,48 @@ it('sends prompt.submit before the created view publishes, seeded, with the turn
 
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
+  return {
+    refs,
+    send: (text = 'first message') => result.current(text),
+    submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit').length
+  }
+}
+
+// What the real create does once the runtime exists: select it, then hand the caller the view
+// publication when asked to hold it.
+function createdRuntime(refs: NewChatRefs, overrides: SessionCreateOverrides | undefined, publish: () => void) {
+  refs.activeSessionIdRef.current = 'rt-new'
+  refs.selectedStoredSessionIdRef.current = 'stored-new'
+  refs.states.set('rt-new', createClientSessionState('stored-new'))
+
+  if (overrides?.holdViewPublish) {
+    overrides.holdViewPublish(publish)
+  } else {
+    publish()
+  }
+
+  return 'rt-new'
+}
+
+// Enter in a new chat: prompt.submit goes on the wire before the new chat's view publishes (its
+// render and mount-effect RPCs used to run first), and the pending turn (bubble, busy, waiting row)
+// already sits on the created runtime when the view moves onto it, or the "Waiting for <model>" row
+// unmounts for a frame. The turn clock reads from Enter, not from when session.create came back.
+it('sends prompt.submit before the created view publishes, seeded, with the turn clock at Enter', async () => {
+  let atHandoff: { state?: ClientSessionState; submits: number } | undefined
+
+  const { refs, send, submits } = newChatSubmit(refs => async (_preview, overrides) => {
+    refs.clock.now = ENTER + 2_000 // session.create took two seconds
+
+    return createdRuntime(refs, overrides, () => {
+      overrides?.onRuntimeCreated?.('rt-new', 'stored-new')
+      // The view switches to the created runtime here (setActiveSessionId in the real create).
+      atHandoff = { state: refs.states.get('rt-new'), submits: submits() }
+    })
+  })
+
   await act(async () => {
-    expect(await result.current('first message')).toBe(true)
+    expect(await send()).toBe(true)
   })
 
   expect(atHandoff?.submits).toBe(1)
@@ -107,6 +136,33 @@ it('sends prompt.submit before the created view publishes, seeded, with the turn
   expect(atHandoff?.state?.messages.filter(message => message.role === 'user')).toHaveLength(1)
   expect(atHandoff?.state?.turnStartedAt).toBe(ENTER)
   // The later idempotent seed keeps the one bubble and the Enter-time clock.
-  expect(states.get('rt-new')?.messages.filter(message => message.role === 'user')).toHaveLength(1)
-  expect(states.get('rt-new')?.turnStartedAt).toBe(ENTER)
+  expect(refs.states.get('rt-new')?.messages.filter(message => message.role === 'user')).toHaveLength(1)
+  expect(refs.states.get('rt-new')?.turnStartedAt).toBe(ENTER)
+})
+
+// The draft's waiting row counts from Enter; a create that fails takes that clock down with it,
+// but never a clock another turn has set since.
+it('clears the Enter clock it seeded when session.create fails', async () => {
+  const { send, submits } = newChatSubmit(() => async () => {
+    throw new Error('create failed')
+  })
+
+  await act(async () => {
+    expect(await send()).toBe(false)
+  })
+
+  expect(submits()).toBe(0)
+  expect($turnStartedAt.get()).toBeNull()
+
+  const { send: sendAgain } = newChatSubmit(() => async () => {
+    $turnStartedAt.set(ENTER + 5) // a successor turn owns the clock now
+
+    return null
+  })
+
+  await act(async () => {
+    expect(await sendAgain()).toBe(false)
+  })
+
+  expect($turnStartedAt.get()).toBe(ENTER + 5)
 })

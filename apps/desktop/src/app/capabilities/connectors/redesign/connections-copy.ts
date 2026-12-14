@@ -269,6 +269,8 @@ export const en: ConnectionsCopy = {
       provenance: (account, app, argument, item) => `Drafted as ${account} from ${app} ${argument} ${item}. Not sent.`,
       pickAccount: 'the account you choose',
       result: {
+        ambiguous_account: account =>
+          `${account} has no name and another account of this app is signed in, so Hermes can’t tell which one answers. Name it, then test again; nothing was read.`,
         empty: account => `The read returned no item, so ${account} is not confirmed.`,
         failed: () => `The read failed; this account is not confirmed.`,
         not_signed_in: account => `${account} needs to sign in again; nothing was read.`,
@@ -276,7 +278,8 @@ export const en: ConnectionsCopy = {
         refused: () => `Hermes refused this test; nothing was read.`,
         unconfirmed: account => `The app didn’t say which account answered, so ${account} is not confirmed.`,
         wrong_account: (account, answeredBy) =>
-          `A different account (${answeredBy}) answered, so ${account} is not confirmed.`
+          `A different account (${answeredBy}) answered, so ${account} is not confirmed.`,
+        wrong_item: account => `The read returned a different item than the one you named, so ${account} is not confirmed.`
       },
       reconnect: account => `Reconnect ${account}`,
       sendUnverified: (account, app) =>

@@ -237,10 +237,19 @@ function CheckOutcome(props: CheckOutcomeProps) {
   const copy = useConnectionsCopy().access.check
   const draft = useDraftReply(props.profile, props.slug)
   const drafted = draft.data && sameRequest(draft.variables, props.request) ? draft.data : undefined
+  // The draft read the item again: its outcome is the account's current one and replaces the test's,
+  // so a success never stays on screen beside the failure that followed it.
+  const latest = drafted?.check ?? result
 
   return (
-    <div className="grid gap-1" data-check-status={result.status} role="status">
-      <StatusLine account={account} result={result} />
+    <div
+      className="grid gap-1"
+      data-check-status={latest.status}
+      // A draft whose read failed is blocked; a written one marks itself unsent below.
+      data-draft={drafted && drafted.check.status !== 'ok' ? 'blocked' : undefined}
+      role="status"
+    >
+      <StatusLine account={account} result={latest} />
       {result.status === 'ok' && !drafted ? (
         <div className="flex items-center gap-2">
           <p className={cn(META, 'min-w-0 flex-1')}>{copy.draftHint}</p>
@@ -250,8 +259,8 @@ function CheckOutcome(props: CheckOutcomeProps) {
         </div>
       ) : null}
       {draft.isError ? <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.draftFailed}</p> : null}
-      {drafted ? <DraftPreview {...props} drafted={drafted} /> : null}
-      {RECONNECT.has(result.status) ? <ReconnectLine account={account} onReconnect={onReconnect} /> : null}
+      {drafted?.check.status === 'ok' ? <DraftPreview {...props} drafted={drafted} /> : null}
+      {RECONNECT.has(latest.status) ? <ReconnectLine account={account} onReconnect={onReconnect} /> : null}
     </div>
   )
 }
@@ -260,19 +269,9 @@ interface DraftPreviewProps extends CheckOutcomeProps {
   drafted: NonNullable<ReturnType<typeof useDraftReply>['data']>
 }
 
-function DraftPreview({ account, appName, argument, drafted, onReconnect, request, writeTools }: DraftPreviewProps) {
+function DraftPreview({ account, appName, argument, drafted, request, writeTools }: DraftPreviewProps) {
   const copy = useConnectionsCopy().access.check
   const name = accountName(account)
-
-  // The read behind the draft failed this time: show why, offer only this account's repair.
-  if (drafted.check.status !== 'ok') {
-    return (
-      <div className="grid gap-1" data-draft="blocked">
-        <StatusLine account={account} result={drafted.check} />
-        {RECONNECT.has(drafted.check.status) ? <ReconnectLine account={account} onReconnect={onReconnect} /> : null}
-      </div>
-    )
-  }
 
   if (!drafted.draft) {
     return <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.draftFailed}</p>

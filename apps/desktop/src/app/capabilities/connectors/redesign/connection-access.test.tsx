@@ -336,4 +336,34 @@ describe('ConnectionSheet access check', () => {
     expect(await within(accessCard()).findByText('The read returned no item, so home is not confirmed.')).toBeTruthy()
     expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
   })
+
+  it('replaces the earlier success when the draft read fails, so the two never show together', async () => {
+    RUN.mockResolvedValue(result('ok', 'home'))
+    DRAFT.mockResolvedValue({ check: result('not_signed_in'), draft: null, draft_failed: false })
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+    fireEvent.click(await within(accessCard()).findByRole('button', { name: 'Draft a reply as home' }))
+
+    expect(await within(accessCard()).findByText('home needs to sign in again; nothing was read.')).toBeTruthy()
+    expect(within(accessCard()).queryByText('home read the item.')).toBeNull()
+    expect(within(accessCard()).queryByText('Unsent draft')).toBeNull()
+    expect(within(accessCard()).getByRole('button', { name: 'Reconnect home' })).toBeTruthy()
+  })
+
+  it('names another item and an untraceable unnamed account as not confirmed', async () => {
+    RUN.mockResolvedValue(result('wrong_item'))
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+    expect(
+      await within(accessCard()).findByText(
+        'The read returned a different item than the one you named, so home is not confirmed.'
+      )
+    ).toBeTruthy()
+    expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
+
+    RUN.mockResolvedValue(result('ambiguous_account'))
+    fireEvent.click(within(accessCard()).getByRole('button', { name: 'Run test' }))
+    expect(await within(accessCard()).findByText(/can’t tell which one answers/)).toBeTruthy()
+    expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
+  })
 })

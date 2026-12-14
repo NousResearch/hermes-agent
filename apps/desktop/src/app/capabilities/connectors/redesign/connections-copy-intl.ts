@@ -28,6 +28,8 @@ export const ja: ConnectionsCopy = {
         `${account} として ${app} の ${argument} ${item} から作成。未送信。`,
       pickAccount: '選んだアカウント',
       result: {
+        ambiguous_account: account =>
+          `${account} には名前がなく、このアプリの別のアカウントもサインイン中のため、どちらが応答するか Hermes には判別できません。名前を付けてから再度テストしてください。何も読み取っていません。`,
         empty: account => `読み取り結果に項目がなかったため、${account} は確認されていません。`,
         failed: () => `読み取りに失敗しました。このアカウントは確認されていません。`,
         not_signed_in: account => `${account}は再サインインが必要です。何も読み取られていません。`,
@@ -35,7 +37,8 @@ export const ja: ConnectionsCopy = {
         refused: () => `Hermesはこの確認を拒否しました。何も読み取られていません。`,
         unconfirmed: account => `どのアカウントが応答したかアプリが示さなかったため、${account} は確認されていません。`,
         wrong_account: (account, answeredBy) =>
-          `別のアカウント(${answeredBy})が応答したため、${account}は確認されていません。`
+          `別のアカウント(${answeredBy})が応答したため、${account}は確認されていません。`,
+        wrong_item: account => `指定したものとは別の項目が返されたため、${account} は確認されていません。`
       },
       reconnect: account => `${account}を再接続`,
       sendUnverified: (account, app) =>
@@ -348,13 +351,16 @@ export const zh: ConnectionsCopy = {
       provenance: (account, app, argument, item) => `以 ${account} 身份根据 ${app} ${argument} ${item} 撰写。未发送。`,
       pickAccount: '你选择的账号',
       result: {
+        ambiguous_account: account =>
+          `${account} 没有名称，且此应用的另一个账号也已登录，Hermes 无法判断由哪个账号作答。请先为它命名再测试；未读取任何内容。`,
         empty: account => `读取未返回任何项目，因此 ${account} 未得到确认。`,
         failed: () => `读取失败;此账号未得到确认。`,
         not_signed_in: account => `${account} 需要重新登录;未读取任何内容。`,
         ok: account => `${account} 已读取该项。`,
         refused: () => `Hermes 拒绝了此测试;未读取任何内容。`,
         unconfirmed: account => `应用未说明是哪个账号作答，因此 ${account} 未得到确认。`,
-        wrong_account: (account, answeredBy) => `由另一个账号(${answeredBy})响应,因此 ${account} 未得到确认。`
+        wrong_account: (account, answeredBy) => `由另一个账号(${answeredBy})响应,因此 ${account} 未得到确认。`,
+        wrong_item: account => `读取返回的不是你指定的项目，因此 ${account} 未得到确认。`
       },
       reconnect: account => `重新连接 ${account}`,
       sendUnverified: (account, app) =>
@@ -661,13 +667,16 @@ export const zhHant: ConnectionsCopy = {
       provenance: (account, app, argument, item) => `以 ${account} 身分根據 ${app} ${argument} ${item} 撰寫。未傳送。`,
       pickAccount: '你選擇的帳號',
       result: {
+        ambiguous_account: account =>
+          `${account} 沒有名稱，且此應用程式的另一個帳號也已登入，Hermes 無法判斷由哪個帳號回應。請先為它命名再測試；未讀取任何內容。`,
         empty: account => `讀取未傳回任何項目，因此 ${account} 未獲確認。`,
         failed: () => `讀取失敗;此帳號未獲確認。`,
         not_signed_in: account => `${account} 需要重新登入;未讀取任何內容。`,
         ok: account => `${account} 已讀取該項。`,
         refused: () => `Hermes 拒絕了此測試;未讀取任何內容。`,
         unconfirmed: account => `應用程式未說明是哪個帳號回應，因此 ${account} 未獲確認。`,
-        wrong_account: (account, answeredBy) => `由另一個帳號(${answeredBy})回應,因此 ${account} 未獲確認。`
+        wrong_account: (account, answeredBy) => `由另一個帳號(${answeredBy})回應,因此 ${account} 未獲確認。`,
+        wrong_item: account => `讀取傳回的不是你指定的項目，因此 ${account} 未獲確認。`
       },
       reconnect: account => `重新連結 ${account}`,
       sendUnverified: (account, app) =>
@@ -992,6 +1001,8 @@ export const ru: ConnectionsCopy = {
         `Черновик от имени ${account} по ${app} ${argument} ${item}. Не отправлен.`,
       pickAccount: 'выбранного аккаунта',
       result: {
+        ambiguous_account: account =>
+          `У ${account} нет имени, и в этом приложении выполнен вход в другой аккаунт, поэтому Hermes не может определить, какой из них ответит. Дайте ему имя и проверьте снова; ничего не прочитано.`,
         empty: account => `Чтение не вернуло элемент, поэтому ${account} не подтверждён.`,
         failed: () => `Чтение не удалось; аккаунт не подтверждён.`,
         not_signed_in: account => `${account} нужно войти снова; ничего не прочитано.`,
@@ -999,7 +1010,8 @@ export const ru: ConnectionsCopy = {
         refused: () => `Hermes отклонил эту проверку; ничего не прочитано.`,
         unconfirmed: account => `Приложение не сообщило, какой аккаунт ответил, поэтому ${account} не подтверждён.`,
         wrong_account: (account, answeredBy) =>
-          `Ответил другой аккаунт (${answeredBy}), поэтому ${account} не подтверждён.`
+          `Ответил другой аккаунт (${answeredBy}), поэтому ${account} не подтверждён.`,
+        wrong_item: account => `Чтение вернуло не тот элемент, который вы указали, поэтому ${account} не подтверждён.`
       },
       reconnect: account => `Переподключить ${account}`,
       sendUnverified: (account, app) =>
@@ -1313,13 +1325,16 @@ export const ar: ConnectionsCopy = {
       provenance: (account, app, argument, item) => `صيغت باسم ${account} من ${app} ${argument} ${item}. لم تُرسل.`,
       pickAccount: 'الحساب الذي تختاره',
       result: {
+        ambiguous_account: account =>
+          `لا يحمل ${account} اسمًا وهناك حساب آخر لهذا التطبيق مسجَّل الدخول، لذا لا يستطيع Hermes معرفة أيهما سيجيب. سمِّه ثم اختبر مجددًا؛ لم تتم قراءة أي شيء.`,
         empty: account => `لم تُرجع القراءة أي عنصر، لذا لم يتم تأكيد ${account}.`,
         failed: () => `فشلت القراءة؛ هذا الحساب غير مؤكد.`,
         not_signed_in: account => `يحتاج ${account} إلى تسجيل الدخول مجددًا؛ لم يُقرأ شيء.`,
         ok: account => `قرأ ${account} العنصر.`,
         refused: () => `رفض Hermes هذا الاختبار؛ لم يُقرأ شيء.`,
         unconfirmed: account => `لم يذكر التطبيق أي حساب أجاب، لذا لم يتم تأكيد ${account}.`,
-        wrong_account: (account, answeredBy) => `أجاب حساب آخر (${answeredBy})، لذا ${account} غير مؤكد.`
+        wrong_account: (account, answeredBy) => `أجاب حساب آخر (${answeredBy})، لذا ${account} غير مؤكد.`,
+        wrong_item: account => `أرجعت القراءة عنصرًا غير الذي حددته، لذا لم يتم تأكيد ${account}.`
       },
       reconnect: account => `إعادة ربط ${account}`,
       sendUnverified: (account, app) =>

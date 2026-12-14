@@ -28,6 +28,8 @@ export const fr: ConnectionsCopy = {
         `Rédigé en tant que ${account} à partir de ${app} ${argument} ${item}. Non envoyé.`,
       pickAccount: 'le compte choisi',
       result: {
+        ambiguous_account: account =>
+          `${account} n’a pas de nom et un autre compte de cette app est connecté : Hermes ne peut pas savoir lequel répond. Nommez-le, puis testez à nouveau ; rien n’a été lu.`,
         empty: account => `La lecture n’a renvoyé aucun élément : ${account} n’est pas confirmé.`,
         failed: () => `La lecture a échoué ; ce compte n’est pas confirmé.`,
         not_signed_in: account => `${account} doit se reconnecter ; rien n’a été lu.`,
@@ -35,7 +37,8 @@ export const fr: ConnectionsCopy = {
         refused: () => `Hermes a refusé ce test ; rien n’a été lu.`,
         unconfirmed: account => `L’app n’a pas indiqué quel compte a répondu : ${account} n’est pas confirmé.`,
         wrong_account: (account, answeredBy) =>
-          `Un autre compte (${answeredBy}) a répondu : ${account} n’est pas confirmé.`
+          `Un autre compte (${answeredBy}) a répondu : ${account} n’est pas confirmé.`,
+        wrong_item: account => `La lecture a renvoyé un autre élément que celui indiqué : ${account} n’est pas confirmé.`
       },
       reconnect: account => `Reconnecter ${account}`,
       sendUnverified: (account, app) =>
@@ -351,6 +354,8 @@ export const de: ConnectionsCopy = {
         `Entworfen als ${account} aus ${app} ${argument} ${item}. Nicht gesendet.`,
       pickAccount: 'das gewählte Konto',
       result: {
+        ambiguous_account: account =>
+          `${account} hat keinen Namen und ein anderes Konto dieser App ist angemeldet, daher kann Hermes nicht erkennen, welches antwortet. Benennen Sie es und testen Sie erneut; nichts wurde gelesen.`,
         empty: account => `Das Lesen lieferte kein Element, daher ist ${account} nicht bestätigt.`,
         failed: () => `Das Lesen ist fehlgeschlagen; dieses Konto ist nicht bestätigt.`,
         not_signed_in: account => `${account} muss sich neu anmelden; nichts wurde gelesen.`,
@@ -359,7 +364,8 @@ export const de: ConnectionsCopy = {
         unconfirmed: account =>
           `Die App hat nicht gesagt, welches Konto geantwortet hat, daher ist ${account} nicht bestätigt.`,
         wrong_account: (account, answeredBy) =>
-          `Ein anderes Konto (${answeredBy}) hat geantwortet, daher ist ${account} nicht bestätigt.`
+          `Ein anderes Konto (${answeredBy}) hat geantwortet, daher ist ${account} nicht bestätigt.`,
+        wrong_item: account => `Das Lesen lieferte ein anderes Element als das angegebene, daher ist ${account} nicht bestätigt.`
       },
       reconnect: account => `${account} neu verbinden`,
       sendUnverified: (account, app) =>
@@ -675,6 +681,8 @@ export const es: ConnectionsCopy = {
         `Redactado como ${account} a partir de ${app} ${argument} ${item}. No enviado.`,
       pickAccount: 'la cuenta que elijas',
       result: {
+        ambiguous_account: account =>
+          `${account} no tiene nombre y otra cuenta de esta app tiene la sesión iniciada, así que Hermes no puede saber cuál responde. Ponle nombre y vuelve a probar; no se leyó nada.`,
         empty: account => `La lectura no devolvió ningún elemento, así que ${account} no está confirmada.`,
         failed: () => `La lectura falló; esta cuenta no está confirmada.`,
         not_signed_in: account => `${account} debe volver a iniciar sesión; no se leyó nada.`,
@@ -682,7 +690,8 @@ export const es: ConnectionsCopy = {
         refused: () => `Hermes rechazó esta prueba; no se leyó nada.`,
         unconfirmed: account => `La app no indicó qué cuenta respondió, así que ${account} no está confirmada.`,
         wrong_account: (account, answeredBy) =>
-          `Respondió otra cuenta (${answeredBy}), así que ${account} no está confirmada.`
+          `Respondió otra cuenta (${answeredBy}), así que ${account} no está confirmada.`,
+        wrong_item: account => `La lectura devolvió un elemento distinto del indicado, así que ${account} no está confirmada.`
       },
       reconnect: account => `Volver a conectar ${account}`,
       sendUnverified: (account, app) =>

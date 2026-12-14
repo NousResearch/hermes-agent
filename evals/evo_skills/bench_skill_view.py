@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -116,8 +117,9 @@ def ab(args) -> None:
         for arm in order:
             res[arm] = run_arm(args.base if arm == "A" else args.cand, home, op, name, args.reps, args.core)
         a, b = res["A"], res["B"]
-        stress_dir = f"*/*/stress-skill-{name.split('-')[1]}" if name.startswith("stress-") else None
-        expect = name != "no-such-skill" and (not stress_dir or any(Path(home, "ext", "stress").glob(stress_dir)))
+        m = re.fullmatch(r"stress-(\d+)-declared|stress-skill-(\d+)", name)  # both generated name forms
+        expect = name != "no-such-skill" and (not m or any(
+            Path(home, "ext", "stress").glob(f"*/*/stress-skill-{m[1] or m[2]}")))
         assert a["success"] is b["success"] is expect, f"{home} {op} {name}: fixture miss {a['success']}/{b['success']}"
         assert a["module"].startswith(str(Path(args.base).resolve())), a["module"]
         assert b["module"].startswith(str(Path(args.cand).resolve())), b["module"]

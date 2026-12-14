@@ -10,6 +10,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -104,3 +106,35 @@ async def report_voice_reply(adapter, source, error: Optional[str]) -> None:
     except Exception as e:
         told.discard(chat_id)
         logger.warning("[%s] voice reply failure notice not delivered: %s", adapter.name, e, exc_info=True)
+
+
+@dataclass(frozen=True)
+class SpokenReply:
+    """What ``speak_reply`` delivered: ``played`` any audio; ``caption_delivered`` the reply text
+    rode along as the audio's caption (Telegram), so the text send is skipped."""
+    played: bool = False
+    caption_delivered: bool = False
+
+
+async def speak_reply(adapter, event, session_key, turn_marker, text_content, media_files, metadata,
+                      record_delivery) -> SpokenReply:
+    """The voice reply to a voice input, played before its text. Both adapter-side final sends run
+    this: the adapter's own lifecycle and ``session_ingress.deliver_response`` (a busy follow-up's
+    observer, a settled reply). The runner leaves voice input to it (``_should_send_voice_reply``), so
+    a send that skipped it delivered a voice turn's reply as text only. ``turn_marker`` carries the run generation that keys streaming
+    TTS suppression. Generated files are removed after playback."""
+    if not adapter._wants_auto_tts(event, session_key, turn_marker, text_content, media_files):
+        return SpokenReply()
+    paths, requested_path = await adapter._synthesize_auto_tts(text_content, event.source)
+    caption_delivered = False
+    for index, path in enumerate(paths):
+        try:
+            caption_delivered |= await adapter._play_tts_file(
+                event, text_content, path, index == 0, metadata, record_delivery)
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+    if not paths and requested_path is not None:
+        with contextlib.suppress(OSError):
+            os.remove(requested_path)
+    return SpokenReply(played=bool(paths), caption_delivered=caption_delivered)

@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
+    grok_supported_efforts, is_grok_47_family, requested_effort, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -314,10 +314,10 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     # repeatedly leaked internal levels like "ultra" to the wire (#89503 class) or clamped one rung below a
     # model's real ceiling (#87279).
     if params.get("is_xai_responses", False):
-        from agent.model_metadata import is_grok_46_family
-
-        # Grok 4.6 accepts xhigh; older Grok tops out at high.
-        supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
+        supported = grok_supported_efforts(model)
+        # Leave 4.7's default (High) in charge when no effort was selected. "none" is a 400.
+        if not supported or (is_grok_47_family(model) and requested_effort(reasoning_config) in (None, "none")):
+            return None, reasoning_enabled
     else:
         base_url = params.get("base_url")
         is_codex_backend = params.get("is_codex_backend") is True
@@ -410,7 +410,8 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
         is_codex_backend or _is_official_openai_responses_route(model, base_url)
     ):
         return CODEX_LEGACY_EFFORTS
-    return codex_supported_efforts(str(model or ""))
+    native = (not base_url or is_official_codex_base_url(base_url)) if is_codex_backend else _is_openai_api_origin(base_url)
+    return codex_supported_efforts(str(model or ""), native=native)
 
 
 def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: frozenset[str]) -> dict[str, Any]:
@@ -619,7 +620,7 @@ def _sends_all_turns(model: Any, params: dict[str, Any]) -> bool:
 
 
 def _reasoning_fields(
-    model: str, params: dict[str, Any], *, effort: Any, enabled: bool, replay_encrypted_reasoning: bool,
+    params: dict[str, Any], *, effort: Any, enabled: bool, replay_encrypted_reasoning: bool,
     is_xai_responses: bool, profile_reasoning: bool, all_turns: bool = False,
 ) -> dict[str, Any]:
     """``reasoning`` / ``include`` request fields for the endpoint family.
@@ -634,10 +635,8 @@ def _reasoning_fields(
     include = ["reasoning.encrypted_content"] if replay_encrypted_reasoning else []
     fields: dict[str, Any] = {}
     if enabled and is_xai_responses:
-        from agent.model_metadata import grok_supports_reasoning_effort
-
         fields["include"] = include
-        if grok_supports_reasoning_effort(model):
+        if effort is not None:
             fields["reasoning"] = {"effort": effort}
     elif enabled:
         if profile_reasoning:
@@ -792,7 +791,6 @@ class ResponsesApiTransport(ProviderTransport):
         context_management = params.get("context_management")
         native_compaction_active = _native_compaction_active(context_management)
 
-        reasoning_effort, reasoning_enabled = _resolve_reasoning(model, params)
         response_tools, self._last_wire_aliases = _alias_wire_tools(
             self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
         )
@@ -801,7 +799,11 @@ class ResponsesApiTransport(ProviderTransport):
         from agent.model_metadata import strip_codex_context_variant_suffix as _strip_ctx_variant
         request_overrides = params.get("request_overrides") or {}
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
-        wire_model = _strip_ctx_variant(request_overrides.get("model", model))
+        target = request_overrides.get("model", model)
+        wire_model = _strip_ctx_variant(target)
+        # Native ladders follow the target. Router profiles declare effort against the selected name.
+        native = is_xai_responses or is_codex_backend or _is_openai_api_origin(params.get("base_url"))
+        reasoning_effort, reasoning_enabled = _resolve_reasoning(target if native else model, params)
         kwargs: dict[str, Any] = {
             # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
             "model": wire_model,
@@ -839,7 +841,7 @@ class ResponsesApiTransport(ProviderTransport):
             reasoning_enabled and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
         )
         kwargs.update(_reasoning_fields(
-            model, params, effort=reasoning_effort, enabled=reasoning_enabled,
+            params, effort=reasoning_effort, enabled=reasoning_enabled,
             replay_encrypted_reasoning=replay_encrypted_reasoning,
             is_xai_responses=is_xai_responses, profile_reasoning=endpoint.profile_reasoning,
             all_turns=self._last_sent_all_turns,

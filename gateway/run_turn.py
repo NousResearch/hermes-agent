@@ -1658,23 +1658,22 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _private = self._reply_is_private(_turn_event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not await self._rotate_durable_active_turn(session_key, _private, source, _turn_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return result
-        # Re-baseline the cached agent's message_count snapshot before recursing into the in-band queued
-        # (/queue) follow-up turn. The first turn has completed and flushed its own user + assistant rows to
-        # the SessionDB, so the cross-process coherence guard (#45966) — which this recursive _run_agent
-        # call re-enters — would otherwise see the grown on-disk count against the stale build-time snapshot
-        # and rebuild the agent on THIS process's OWN writes, destroying the prompt-cache prefix #46237 was
-        # merged to preserve. The existing re-baseline in _handle_message_with_agent only runs after the
-        # whole _run_agent chain unwinds — too late for the in-band follow-up. Use the same (session_key,
-        # session_id) the recursive call runs under so the snapshot matches exactly what the follow-up's guard will consult. Fail-safe in helper.
         # Acknowledge the follow-up like an idle-session message (base.py's hook site never sees an in-band
         # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
         from gateway.run_turn_followup_ack import _followup_cancel_outcome, _run_followup_processing_hook
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
         # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
+            # The outer handler refreshes only after recursion. Re-baseline this session now so
+            # the coherence guard (#45966) won't mistake our own writes for another process's
+            # and rebuild the cached agent, losing the prompt prefix (#46237).
             await self._refresh_agent_cache_message_count(session_key, session_id)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
             with self._follow_up_turn_scope(session_key, source, _turn_event, pending, private=_private):
+                # A late /steer shares the admission. The first reply can keep streaming after
+                # the steer is accepted, so close it only when the next turn actually starts.
+                if seal := getattr(turn_ctx, "seal_streamed_reply", None):
+                    seal()
                 followup_result = await self._run_agent(
                     message=next_message, context_prompt=turn_ctx.context_prompt, history=updated_history,
                     source=next_source, session_id=session_id, session_key=next_session_key,

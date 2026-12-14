@@ -217,6 +217,11 @@ def _fmt_duration(seconds: Optional[float]) -> str:
     return f"{seconds:.1f}s" if seconds < 60 else f"{s // 60}m{s % 60:02d}s"
 
 
+def media_duration_label(path: str | Path) -> str:
+    """The clip's length as hint lines show it (``3.1s``, ``2m05s``, ``length unknown``), for attach notices."""
+    return _fmt_duration(_probe(Path(path)).duration)
+
+
 def _require_ffmpeg() -> str:
     ffmpeg = _resolve_ffmpeg_tool("ffmpeg")
     if not ffmpeg:
@@ -404,6 +409,7 @@ __all__ = [
     "build_native_media_parts",
     "decide_media_input_mode",
     "lookup_supports_audio",
+    "media_duration_label",
     "media_kind",
     "prepare_audio",
     "prepare_video",

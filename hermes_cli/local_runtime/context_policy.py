@@ -192,8 +192,8 @@ def _largest_fitting_window(profile: ModelProfile, live: HardwareBudget, *, mtp_
     (``decision.window >= window``) non-spilled: a smaller non-spill fallback is a rejection,
     not a fit. Memory grows monotonically with the window, so the binary search at the
     engine's 64-token n_ctx granularity converges in ~log2(range/64) pure-arithmetic probes.
-    Rung-quantized fallbacks leave the space between rungs on the table: a pinned 660K window
-    once fell to 497664 at a cold boot where ~625K fit beside the desktop (2026-12-06).
+    Rung-quantized fallbacks leave the space between rungs on the table: a pinned window can
+    fall a full rung short of what the live card actually holds (2026-12-06).
     """
     def fits(window: int) -> bool:
         decision = plan_launch(profile, live, mtp_capable=mtp_capable,
@@ -244,8 +244,7 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
             # floor-hold branch), or the physics check rejected it and returned a smaller
             # NON-spilled rung — the RAM-poor variant a spill-only trigger never sees. Either
             # way, climb continuously from the fitted rung toward the ceiling: rung
-            # quantization alone once dropped a pinned 660K window to 497664 at a cold boot
-            # where ~625K fit beside the desktop.
+            # quantization alone can drop a pinned window a full rung short (2026-12-06).
             if now.decision.spilled:
                 now = plan_launch(profile, live, mtp_capable=mtp_capable,
                                   fixed_overhead=fixed_overhead)

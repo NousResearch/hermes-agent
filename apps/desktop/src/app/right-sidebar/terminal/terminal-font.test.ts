@@ -1,10 +1,16 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  $terminalFontFamily,
   applyTerminalFontFamily,
+  BASE_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_FAMILY,
   prepareTerminalFontFamily,
-  resolveTerminalFontFamily
+  resolveTerminalFontFamily,
+  scaledTerminalFontSize,
+  startTerminalFontPrewarm,
+  warmTerminalFontFamily
 } from './terminal-font'
 
 describe('terminal font resolution', () => {
@@ -21,6 +27,70 @@ describe('terminal font resolution', () => {
     expect(resolveTerminalFontFamily("'Hack Nerd Font', monospace")).toBe(
       `'Hack Nerd Font', monospace, ${DEFAULT_TERMINAL_FONT_FAMILY}`
     )
+  })
+})
+
+describe('terminal font prewarm', () => {
+  it('loads the configured family once, and again when the preference changes', async () => {
+    const load = vi.fn<(font: string, text?: string) => Promise<FontFace[]>>(async () => [])
+    // Spy only on a real FontFaceSet; the jsdom stand-in already uses the mock.
+    const fonts = document.fonts ?? ({ load } as unknown as FontFaceSet)
+    const spy = document.fonts ? vi.spyOn(fonts, 'load').mockImplementation(load) : null
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    $terminalFontFamily.set('')
+
+    try {
+      startTerminalFontPrewarm()
+      await fonts.ready
+      await Promise.resolve()
+      await Promise.resolve()
+      const warmed = load.mock.calls.length
+      // One boot warm: the bundled face in 400, 700 and italic 400.
+      expect(warmed).toBe(3)
+      expect(String(load.mock.calls[0]?.[0])).toContain('JetBrains Mono')
+      expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
+
+      startTerminalFontPrewarm()
+      await Promise.resolve()
+      expect(load.mock.calls.length).toBe(warmed)
+
+      $terminalFontFamily.set('MesloLGS NF')
+      await Promise.resolve()
+      expect(load.mock.calls.length).toBeGreaterThan(warmed)
+      expect(load.mock.calls.some(call => String(call[0]).includes('MesloLGS NF'))).toBe(true)
+      expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
+    } finally {
+      $terminalFontFamily.set('')
+      spy?.mockRestore()
+    }
+  })
+})
+
+describe('terminal font warming', () => {
+  const loadedFaces = async (stack: string, check: (spec: string) => boolean = () => false) => {
+    const load = vi.fn<(font: string) => Promise<FontFace[]>>(async () => [])
+    await warmTerminalFontFamily(stack, { check, load } as unknown as FontFaceSet)
+
+    return [...new Set(load.mock.calls.map(([spec]) => spec.replace(/^(italic )?\d+ 11px /, '')))]
+  }
+
+  it('keeps a quoted family that holds a comma whole', async () => {
+    await expect(loadedFaces("'Mono, Custom', monospace")).resolves.toEqual(["'Mono, Custom'", "'JetBrains Mono'"])
+  })
+
+  it('quotes an unquoted family with an apostrophe so the font shorthand parses', async () => {
+    await expect(loadedFaces("Foo's Mono, monospace")).resolves.toEqual(["'Foo\\'s Mono'", "'JetBrains Mono'"])
+  })
+
+  it('still warms, and resolves, when check() cannot parse a spec', async () => {
+    const check = () => {
+      throw new SyntaxError('Could not resolve')
+    }
+
+    await expect(loadedFaces("'Mono, Custom', monospace", check)).resolves.toEqual([
+      "'Mono, Custom'",
+      "'JetBrains Mono'"
+    ])
   })
 })
 
@@ -80,5 +150,17 @@ describe('terminal font lifecycle', () => {
 
     expect(term.options.fontFamily).toBe('newer')
     expect(term.refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('scaledTerminalFontSize', () => {
+  it('scales the base font size across Webapp UI scales and falls back cleanly on invalid inputs', () => {
+    expect(scaledTerminalFontSize(1)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(1.25)).toBe(13.75)
+    expect(scaledTerminalFontSize(1.5)).toBe(16.5)
+    expect(scaledTerminalFontSize(0.8)).toBe(8.8)
+    expect(scaledTerminalFontSize(0)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(-1)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(Number.NaN)).toBe(BASE_TERMINAL_FONT_SIZE)
   })
 })

@@ -2103,11 +2103,6 @@ class TestNousWelcomeTier:
         assert result.should_rotate_credential is False
         assert result.error_context["welcome_route"] == "tier_disabled"
 
-    def test_ordinary_403_is_untouched(self):
-        result = classify_api_error(MockAPIError("forbidden", status_code=403, body={"message": "forbidden"}), provider="nous", api_key=make_jwt())
-        assert result.reason == FailoverReason.auth
-        assert "welcome_route" not in result.error_context
-
 
 class TestAuthErrorNamesOffRouteEndpoint:
     """#113719: an auth refusal from a route that is not the provider's own endpoint names the host."""

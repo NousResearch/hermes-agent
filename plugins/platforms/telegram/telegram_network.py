@@ -64,6 +64,11 @@ def tcp_keepalive_socket_options() -> list[tuple[int, int, int]]:
 # DNS-over-HTTPS providers: discover Telegram API IPs the (possibly unreachable) local resolver may not
 # return. Bounded so connect() isn't delayed.
 _DOH_TIMEOUT = 4.0
+# How long past the first usable DoH answer discovery may still collect the other
+# provider's reply (happy-path aggregation) before returning what it already has.
+# Short vs the shared _DOH_TIMEOUT budget: a near-instant peer still aggregates,
+# a slow one cannot hold a cold start until the budget is spent (#169812).
+_DOH_AGGREGATION_GRACE_S = 0.25
 # A real A-record answer is well under 1 KiB; anything past this is a misbehaving endpoint, captive
 # portal or proxy, so that provider is ignored rather than buffered (#55087).
 _DOH_MAX_BODY_BYTES = 64 * 1024
@@ -530,9 +535,59 @@ async def discover_fallback_ips(verify=None) -> list[str]:
     ``verify`` is the Telegram client's TLS context (``telegram_verify``), default the platform one.
     """
     verify = platform_ssl_context() if verify is None else verify
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _DOH_TIMEOUT
     async with httpx.AsyncClient(timeout=httpx.Timeout(_DOH_TIMEOUT), verify=verify) as client:
         system_dns_task = asyncio.ensure_future(asyncio.to_thread(_resolve_system_dns))
-        results = await asyncio.gather(*[_query_doh_provider(client, p) for p in _DOH_PROVIDERS], return_exceptions=True)
+        # First usable answer wins (#169812): gather() waited for the slowest
+        # provider (or the whole 4 s budget) even when another resolver had
+        # already returned valid A records. Provider tasks still run in
+        # configured order so results that arrive together aggregate exactly
+        # as before; a short grace after the first usable reply collects a
+        # near-instant peer, then the rest are cancelled rather than left to
+        # leak. The overall _DOH_TIMEOUT deadline bounds the no-usable-reply
+        # case (seeds), and httpx's per-request timeout still bounds each real
+        # query. ``_query_doh_provider`` never raises for real providers; a
+        # raising one is just a failed provider.
+        provider_tasks = [asyncio.ensure_future(_query_doh_provider(client, p)) for p in _DOH_PROVIDERS]
+        results: list = [None] * len(provider_tasks)
+
+        async def _collect() -> None:
+            usable_at: float | None = None
+            pending: set[asyncio.Task] = set(provider_tasks)
+            while pending:
+                wait_until = deadline
+                if usable_at is not None:
+                    wait_until = min(wait_until, usable_at + _DOH_AGGREGATION_GRACE_S)
+                timeout = max(wait_until - loop.time(), 0.0)
+                done, pending = await asyncio.wait(
+                    pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    break  # grace elapsed with usable records in hand, or deadline spent
+                for index, task in enumerate(provider_tasks):
+                    if task in done and not task.cancelled() and task.exception() is None:
+                        results[index] = task.result()
+                        if usable_at is None and _normalize_fallback_ips(results[index] or []):
+                            usable_at = loop.time()
+                if not pending:
+                    break
+
+        try:
+            await _collect()
+        except asyncio.CancelledError:
+            # Discovery itself was cancelled (caller shutdown): cancel the
+            # providers, await their cleanup, then propagate.
+            for task in provider_tasks:
+                task.cancel()
+            await asyncio.gather(*provider_tasks, return_exceptions=True)
+            raise
+        # Cancel whatever is still running (grace expiry, deadline, or a
+        # provider that finished with only unusable records at the
+        # deadline) and await it, so no query task outlives discovery.
+        for task in provider_tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*provider_tasks, return_exceptions=True)
     # The getaddrinfo leg has no timeout of its own and only feeds the log line below — bound it.
     # The system-resolver leg runs socket.getaddrinfo in a worker thread with no timeout of its own — a
     # wedged OS resolver (broken VPN/DNS) can sit for minutes. Its result only feeds the no-usable-answers

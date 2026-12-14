@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
-import { MotionGlobalConfig } from 'motion/react'
-import { createElement, type ReactElement, type ReactNode } from 'react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { NotificationStack } from '@/components/notifications'
 import type * as Hermes from '@/hermes'
 import { getStatus } from '@/hermes'
-import { I18nProvider, type Locale, resolveTranslations, TRANSLATIONS } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $setupReadyTick, notifySetupReady } from '@/store/live-sync'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -32,11 +28,6 @@ async function flushAsync() {
   })
 }
 
-// This file is about status RPC cadence, not card choreography: the notification
-// stack's exit animation would otherwise straddle the fake→real timer swap between
-// locales and leave a departing card in the next test's DOM.
-MotionGlobalConfig.skipAnimations = true
-
 beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -55,71 +46,6 @@ afterEach(() => {
 })
 
 describe('useStatusSnapshot', () => {
-  it.each(Object.keys(TRANSLATIONS) as Locale[])(
-    'localizes and deduplicates shared-profile warnings in %s',
-    async (locale: Locale): Promise<void> => {
-      // The wording the active shell renders (the redesign by default).
-      const copy = resolveTranslations(locale)
-      const warning: string = copy.notifications.sharedProfileWarning
-
-      expect(warning).toBeTypeOf('string')
-
-      const wrapper: (props: { children: ReactNode }) => ReactElement = ({
-        children
-      }: {
-        children: ReactNode
-      }): ReactElement => createElement(I18nProvider, { configClient: null, initialLocale: locale, children })
-
-      const requestGateway: GatewayRequester = vi.fn().mockResolvedValue({}) as unknown as GatewayRequester
-
-      render(createElement(NotificationStack), { wrapper })
-
-      const { rerender }: { rerender: (props: { scope: string }) => void } = renderHook(
-        ({ scope }: { scope: string }): ReturnType<typeof useStatusSnapshot> =>
-          useStatusSnapshot('open', requestGateway, scope),
-        {
-          initialProps: { scope: 'local-default' },
-          wrapper
-        }
-      )
-
-      await flushAsync()
-      expect(screen.queryByText(warning)).toBeNull()
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: true } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.getByText(warning)).toBeTruthy()
-      // Dismiss departs through the card stack (store row on a microtask, then the exit).
-      await act(async (): Promise<void> => {
-        fireEvent.click(screen.getByRole('button', { name: copy.notifications.dismiss }))
-        await vi.advanceTimersByTimeAsync(100)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: false } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: true } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.getByText(warning)).toBeTruthy()
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: false } as never)
-      rerender({ scope: 'local-work' })
-      await flushAsync()
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(100)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-    }
-  )
-
   it('drops the free-tier verdict on a profile or source switch, not on a gateway flap', async () => {
     const requestGateway = vi.fn().mockRejectedValue(new Error('offline')) as unknown as GatewayRequester
     const signedOut = { available: true, enabled: true, has_guest: true, label: '', model: '', notice_pending: false }

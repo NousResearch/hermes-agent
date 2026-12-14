@@ -402,8 +402,6 @@ export const en: Translations = {
   boot: enBoot.boot,
 
   notifications: {
-    sharedProfileWarning:
-      'Another Hermes installation is using this profile. Both installations share its settings and data, so changes can conflict. You can continue, or close the other installation before making changes.',
     region: 'Notifications',
     hide: 'Hide',
     show: 'Show',
@@ -3912,6 +3910,9 @@ export const en: Translations = {
       stopLoopConfirmTitle: 'Stop loop?',
       stopLoopConfirmBody: 'Are you sure you want to stop this loop?',
       dismissLoop: 'Dismiss loop',
+      dismissGoal: 'Dismiss goal',
+      goalIdleHours: hours => `idle ${hours}h`,
+      goalIdleDays: days => `idle ${days}d`,
       loopPromptLabel: 'Prompt',
       loopCadenceLabel: 'Cadence',
       loopUntilLabel: 'Until condition',

@@ -32,6 +32,28 @@ export function goalDisplayState(goal: SessionControlGoal): GoalDisplayState {
   return goal.status === 'done' ? 'done' : 'active'
 }
 
+/** A goal untouched this long while the session sits idle has died off: nothing will move it again. */
+export const GOAL_STALE_AFTER_MS = 6 * 60 * 60 * 1000
+
+/** How long the goal has gone without a turn, or null while something can still move it: a turn
+ *  is running, or a wait barrier (timer, process, session) owns the next step. `updated_at` is the
+ *  last goal turn; a goal that never ran counts from creation. */
+export function goalIdleMs(goal: SessionControlGoal, sessionBusy: boolean, now: number): null | number {
+  if (sessionBusy || goal.wait_barrier) {
+    return null
+  }
+
+  const lastSeconds = goal.updated_at ?? goal.created_at
+
+  return lastSeconds ? Math.max(0, now - lastSeconds * 1000) : null
+}
+
+/** Done goals, and goals idle past GOAL_STALE_AFTER_MS, get a one-click dismiss instead of the
+ *  destructive "clear the active goal" confirm: there is no running work left to lose. */
+export function goalIsDismissable(goal: SessionControlGoal, idleMs: null | number): boolean {
+  return goal.status === 'done' || (idleMs !== null && idleMs >= GOAL_STALE_AFTER_MS)
+}
+
 /** The actions a state offers: blocked and waiting-on-you goals are paused ones (resume, clear). */
 export function goalActionState(state: GoalDisplayState): Exclude<GoalDisplayState, 'blocked' | 'needsYou'> {
   return state === 'blocked' || state === 'needsYou' ? 'paused' : state

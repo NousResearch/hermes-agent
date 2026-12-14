@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "Verskaffer-opstelling is nie voltooi nie. Voer 'hermes model' uit om weer te probeer."
     unknown_toolsets: "Waarskuwing: Onbekende gereedskapstelle: {names}"
     stdin_unusable: "\nFout: stdin is nie bruikbaar nie ({error}).\nDit kan met sekere Python-installasies gebeur (bv. uv-bestuurde cPython op macOS)\nwaar kqueue nie fd 0 kan registreer nie.\nProbeer Python via pyenv of Homebrew herinstalleer en voer dan weer uit: hermes setup"
-    warning: "Waarskuwing: {warning}"
   chat:
     initializing_agent: "Inisialiseer agent..."
     context_refs: "[@ konteks: {count} verwysing(s), {tokens} tokens]"

@@ -9,6 +9,7 @@ existing call sites and tests patching ``run_agent.<helper>`` keep working.
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from collections import OrderedDict
@@ -65,11 +66,28 @@ def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response
 _API_HOPS = (("hdr", "headers"), ("ttfb", "first_chunk"), ("ttft", "first_delta"))
 
 
+def _best_effort(default: Any = None):
+    """Timing is diagnostics: a fault in it is logged at DEBUG and returns ``default``, never
+    propagating into a stream, the usage accounting or the turn pipeline."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                logger.debug("timing diagnostic %s failed", fn.__name__, exc_info=True)
+                return default
+        return guarded
+    return wrap
+
+
+@_best_effort()
 def api_timing_start(agent: Any) -> None:
     """The request is about to be sent: open a fresh attempt clock."""
     agent._api_timing = {"send": time.monotonic()}
 
 
+@_best_effort()
 def api_timing_mark(agent: Any, hop: str) -> None:
     """Stamp ``headers`` / ``first_chunk`` / ``first_delta`` once per attempt (first stamp wins)."""
     timing = getattr(agent, "_api_timing", None)
@@ -77,6 +95,7 @@ def api_timing_mark(agent: Any, hop: str) -> None:
         timing[hop] = time.monotonic()
 
 
+@_best_effort("")
 def api_timing_field(agent: Any) -> str:
     """`` hdr=<s> ttfb=<s> ttft=<s> first=<kind>`` (seconds since the send) for the hops this attempt
     reached; ``first`` names what the first output was (text / reasoning / tool / delta)."""
@@ -125,6 +144,7 @@ class TurnTrace:
         return f"session={self.session_id or '-'} {hops} (ms since received) {notes}".rstrip()
 
 
+@_best_effort()
 def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
     """Stamp ``hop`` on the turn's trace, starting one now when the context has none, or only an
     earlier turn's (it already passed ``hop``): turns that skip the admission ledger get a line too."""
@@ -142,6 +162,7 @@ def claim_turn_trace(admission_id: Any, session_id: str) -> Any:
     return TURN_TRACE.set(trace.mark("claimed"))
 
 
+@_best_effort()
 def park_turn_trace(key: Any, trace: TurnTrace) -> None:
     """Hold an admitted input's trace until its turn claims it (bounded: an input never run is dropped)."""
     _parked[str(key)] = trace
@@ -149,16 +170,19 @@ def park_turn_trace(key: Any, trace: TurnTrace) -> None:
         _parked.popitem(last=False)
 
 
+@_best_effort()
 def turn_trace_mark(hop: str, **notes: Any) -> None:
     if (trace := TURN_TRACE.get()) is not None:
         trace.mark(hop, **notes)
 
 
+@_best_effort()
 def turn_trace_span(name: str, started: float, **notes: Any) -> None:
     if (trace := TURN_TRACE.get()) is not None:
         trace.span(name, started, **notes)
 
 
+@_best_effort()
 def note_first_output(agent: Any, kind: str) -> None:
     """The attempt's first meaningful output (``text``, ``reasoning``, ``tool`` call, or a wire's
     untyped ``delta``), stamped by the wire itself, not by the spinner callback: stamp the API clock

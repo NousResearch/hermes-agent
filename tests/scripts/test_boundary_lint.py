@@ -146,6 +146,15 @@ def spawn(box, board):
         return box.spawn(1)
     except (TypeError, ValueError):
         return box.spawn(1)
+
+
+def defer(box):
+    try:
+        on_done = lambda: box.send(1, 2)  # defined here, run later: not a call of this try
+        box.read()
+    except TypeError:
+        box.send(1)
+    return on_done
 """
 _TURN_PHASE = """\
 def phase(agent, name):

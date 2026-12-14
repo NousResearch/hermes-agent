@@ -24,12 +24,17 @@ class RecordingWorker:
         return "worker output"
 
 
-def write_config(*, servers: dict, confirm: bool | None = None) -> None:
+def write_config(*, servers: dict, confirm: bool | None = None, language: str | None = None) -> None:
+    from agent.i18n import reset_language_cache
+
     # Tool search off keeps MCP tools in the agent's own tool list instead of behind the bridge.
     cfg: dict = {"mcp_servers": servers, "tools": {"tool_search": {"enabled": "off"}}}
     if confirm is not None:
         cfg["approvals"] = {"mcp_reload_confirm": confirm}
+    if language is not None:
+        cfg["display"] = {"language": language}
     (get_hermes_home() / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")  # JSON is YAML
+    reset_language_cache()
 
 
 def read_config() -> dict:

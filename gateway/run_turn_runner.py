@@ -431,6 +431,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
         segment_has_deltas = False
+        if local_viewer_route:
+            def seal_streamed_reply() -> None:
+                nonlocal segment_has_deltas
+                if segment_has_deltas and ctx._run_still_current():
+                    # Seal only what viewers already saw. The follow-up owns message.complete.
+                    self._publish_execution("message.interim", {"text": "", "already_streamed": True})
+                    segment_has_deltas = False
+
+            ctx.seal_streamed_reply = seal_streamed_reply
+
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
                 nonlocal segment_has_deltas

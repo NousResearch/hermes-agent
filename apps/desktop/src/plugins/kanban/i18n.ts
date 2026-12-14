@@ -27,6 +27,8 @@ type KanbanMessages = {
   newTask: string
   filterCards: string
   noMatch: string
+  clearFilters: string
+  removeFilter: (label: string) => string
   noTasks: string
   open: string
   select: (modifier: string) => string
@@ -258,6 +260,8 @@ export const en: KanbanMessages = {
   newTask: 'New task',
   filterCards: 'Filter cards…',
   noMatch: 'No tasks match the filters',
+  clearFilters: 'Clear filters',
+  removeFilter: label => `Remove filter: ${label}`,
   noTasks: 'No tasks on this board',
   open: 'Open',
   select: modifier => `Select (${modifier}-click)`,
@@ -491,6 +495,8 @@ const ja: KanbanMessages = {
   newTask: '新しいタスク',
   filterCards: 'カードを絞り込み…',
   noMatch: 'フィルタに一致するタスクはありません',
+  clearFilters: 'フィルターをクリア',
+  removeFilter: label => `フィルターを解除: ${label}`,
   noTasks: 'このボードにタスクはありません',
   open: '開く',
   select: modifier => `選択（${modifier}クリック）`,
@@ -723,6 +729,8 @@ const zh: KanbanMessages = {
   newTask: '新建任务',
   filterCards: '筛选卡片…',
   noMatch: '没有符合筛选条件的任务',
+  clearFilters: '清除筛选',
+  removeFilter: label => `移除筛选条件：${label}`,
   noTasks: '此面板暂无任务',
   open: '打开',
   select: modifier => `选择（${modifier}点击）`,
@@ -952,6 +960,8 @@ const zhHant: KanbanMessages = {
   newTask: '新增任務',
   filterCards: '篩選卡片…',
   noMatch: '沒有符合篩選條件的任務',
+  clearFilters: '清除篩選',
+  removeFilter: label => `移除篩選條件：${label}`,
   noTasks: '此面板尚無任務',
   open: '開啟',
   select: modifier => `選取（${modifier}點擊）`,

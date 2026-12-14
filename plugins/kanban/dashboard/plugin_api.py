@@ -682,6 +682,22 @@ _OVERRIDE_OPS = (
 )
 
 
+def _last_proof_refusal_detail(conn, task_id: str) -> Optional[str]:
+    """Latest K-A2 proof-refusal detail: why a review move was refused.
+
+    ``request_review`` returns a bare False, so the actionable reason lives in
+    the ``review_proof_refused`` event it writes; the dashboard surfaces it
+    instead of the generic "transition not valid" toast.
+    """
+    for event in reversed(kanban_db.list_events(conn, task_id)):
+        if event.kind != "review_proof_refused":
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        detail = payload.get("detail")
+        return detail if isinstance(detail, str) and detail.strip() else None
+    return None
+
+
 def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_deferred: bool) -> None:
     """PATCH status phase: 400 on a rejected verb, 409 when the transition is refused
     (naming the blocking parent(s) for ``ready``/``done``/``review`` so the UI renders an actionable toast)."""
@@ -695,6 +711,10 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
             ok = kanban_db.assign_task(conn, task_id, None)
     if ok:
         return
+    if s == "review":
+        proof = _last_proof_refusal_detail(conn, task_id)
+        if proof:
+            raise _conflict(f"Cannot move to 'review': {proof}")
     blockers = _parents_blocking_ready(conn, task_id) if s == "ready" else []
     if blockers:
         names = ", ".join(f"{p['title']!r} ({p['id']}, status={p['status']})" for p in blockers)

@@ -267,6 +267,8 @@ gateway:
       blocked: "⏸ {head} blocked{reason}"
       crashed: "✖ {head} — its worker stopped unexpectedly; it will be retried automatically."
       status: "🔄 {head} → {status}"
+      digest: "🔁 {head} — {count} grouped failure/retry event(s) over the last {window_minutes} min: {breakdown}.\n{last_line}"
+      digest_last: "Latest: {kind}{detail} (through event #{event_id})"
       board_tag: "[{board}] "
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"

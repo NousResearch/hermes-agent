@@ -4130,6 +4130,7 @@ export const frOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Prochain appel : votre forfait ${account}, puis votre clé API s'il est épuisé` : `Prochain appel : votre forfait ${account}`),
     voiceAccessNextApiKey: vendor => `Prochain appel : votre clé API ${vendor} (facturée à la minute)`,
     voiceAccessNextNous: 'Prochain appel : vos crédits Nous (facturés à la seconde)',
+    voiceAccessNextSubscriptionThenNous: account => `Prochain appel : votre forfait ${account}, puis vos crédits Nous s’il est épuisé (facturés à la seconde)`,
     voiceAccessNextNone: 'Prochain appel : pas encore disponible.',
     voiceAccessNextPinned: 'Prochain appel : indisponible avec ce choix. Connectez-vous ou choisissez une autre option ci-dessus.',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',

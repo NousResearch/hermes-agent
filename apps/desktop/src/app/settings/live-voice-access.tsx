@@ -141,6 +141,7 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
       {engines.map(mode => (
         <EngineAccessRow
           authFor={authFor}
+          chosen={status.selected === mode}
           held={
             status.engines[mode]?.credentials ?? {
               apiKey: false,
@@ -161,6 +162,8 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
 
 interface EngineAccessRowProps {
   authFor: (key: string) => unknown
+  /** `voice_chat_mode` names this engine (not Auto). */
+  chosen: boolean
   held: HeldCredentials
   keysEditable: boolean
   mode: LiveEngineMode
@@ -186,14 +189,20 @@ function nextCallLine(
   auth: LiveAuthMode,
   held: HeldCredentials,
   plan: string,
-  vendor: string
+  vendor: string,
+  chosen: boolean
 ): string {
   const next = nextLiveCredential(auth, held)
+  // Nous credits back up the plan only on an engine the user chose (never under Auto).
+  const nousBackup = auth === 'auto' && !held.apiKey && held.nous === true && chosen
 
   const lines: Record<LiveCredentialKind, () => string> = {
     api_key: () => c.voiceAccessNextApiKey(vendor),
     nous: () => c.voiceAccessNextNous,
-    subscription: () => c.voiceAccessNextSubscription(plan, held.apiKey && auth === 'auto')
+    subscription: () =>
+      nousBackup
+        ? c.voiceAccessNextSubscriptionThenNous(plan)
+        : c.voiceAccessNextSubscription(plan, held.apiKey && auth === 'auto')
   }
 
   if (next) {
@@ -203,7 +212,16 @@ function nextCallLine(
   return held.apiKey || held.subscription || held.nous ? c.voiceAccessNextPinned : c.voiceAccessNextNone
 }
 
-function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, ready, scope }: EngineAccessRowProps) {
+function EngineAccessRow({
+  authFor,
+  chosen,
+  held,
+  keysEditable,
+  mode,
+  onAuthChange,
+  ready,
+  scope
+}: EngineAccessRowProps) {
   const { t } = useI18n()
   const c = t.composer
   const kinds = useVoiceKindsCopy()
@@ -278,7 +296,7 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, read
           {c.voiceAccessNous(held.nous === true)}
         </span>
       ) : null}
-      <span className="text-xs">{nextCallLine(c, auth, held, signIn?.plan ?? vendor, vendor)}</span>
+      <span className="text-xs">{nextCallLine(c, auth, held, signIn?.plan ?? vendor, vendor, chosen)}</span>
     </div>
   )
 }

@@ -68,8 +68,7 @@ def creds(monkeypatch):
                         lambda: (state.api_key, "OPENAI_API_KEY" if state.api_key else ""))
     monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account)
-    monkeypatch.setattr(nous_account, "cached_nous_portal_account_info", lambda **_kw: None)
-    monkeypatch.setattr(nous_account, "stored_token_account_info", account)
+    monkeypatch.setattr(nous_account, "local_nous_portal_account_info", account)
     monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", token)
     monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", token)
     monkeypatch.setenv("TOOL_GATEWAY_DOMAIN", "gw.test")
@@ -279,6 +278,7 @@ def test_status_never_refreshes_the_nous_login(creds, monkeypatch):
         raise AssertionError("status must not take the refreshing account path")
 
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", refreshing)
+    monkeypatch.setattr(nous_account, "stored_token_account_info", refreshing)
     monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", refreshing)
 
     status = live.gpt_live_status({"gpt_live": {}})

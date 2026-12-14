@@ -4116,6 +4116,7 @@ export const esOverrides = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Próxima llamada: tu plan de ${account} y, si se agota, tu clave API` : `Próxima llamada: tu plan de ${account}`),
     voiceAccessNextApiKey: vendor => `Próxima llamada: tu clave API de ${vendor} (se cobra por minuto)`,
     voiceAccessNextNous: 'Próxima llamada: tus créditos de Nous (se cobra por segundo)',
+    voiceAccessNextSubscriptionThenNous: account => `Próxima llamada: tu plan de ${account} y, si se agota, tus créditos de Nous (se cobra por segundo)`,
     voiceAccessNextNone: 'Próxima llamada: aún no disponible.',
     voiceAccessNextPinned: 'Próxima llamada: no disponible con esta opción. Inicia sesión o elige otra opción arriba.',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',

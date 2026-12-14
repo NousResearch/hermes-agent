@@ -451,11 +451,12 @@ export function useComposerVoice({
     const engine = engineStatusFor($voiceLiveStatus.get(), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
-    // auto with a key: the key was tried after the plan, so the failure is the key's (the hook's
-    // own toast carries the vendor detail); only a call that ended on the plan is the plan's.
+    // auto with a key or Nous credits: those were tried after the plan, so the failure is theirs (the
+    // hook's own toast carries the reason); only a call that ended on the plan is the plan's.
     const endedOnPlan =
       engine?.credentials?.subscription &&
-      (engine.auth === 'subscription' || (engine.auth === 'auto' && !engine.credentials.apiKey))
+      (engine.auth === 'subscription' ||
+        (engine.auth === 'auto' && !engine.credentials.apiKey && !engine.credentials.nous))
 
     if (!signIn || !endedOnPlan) {
       return false

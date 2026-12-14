@@ -69,6 +69,7 @@ export const zhHantChat = {
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通話：你的 ${account} 方案，用完後改用 API 金鑰` : `下次通話：你的 ${account} 方案`),
     voiceAccessNextApiKey: vendor => `下次通話：你的 ${vendor} API 金鑰（按分鐘計費）`,
     voiceAccessNextNous: '下次通話：你的 Nous 額度（按秒計費）',
+    voiceAccessNextSubscriptionThenNous: account => `下次通話：你的 ${account} 方案，用完後使用你的 Nous 額度（按秒計費）`,
     voiceAccessNextNone: '下次通話：暫時無法使用。',
     voiceAccessNextPinned: '下次通話：此選項下無法使用。請登入，或在上方選擇其他選項。',
     voiceEngineGeminiLiveShort: 'Gemini Live',

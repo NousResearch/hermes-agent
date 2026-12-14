@@ -307,7 +307,7 @@ export function releaseWakeForConnectionSwitch(): void {
 }
 
 /** The armed listener's home, else a new one: `socket` (an explicit requester) or the agent on screen. */
-async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
+async function wakeHome(socket?: WakeRequester, expected?: WakeHome): Promise<WakeRequester> {
   if (socket) {
     leaveWakeHome()
     home = {
@@ -347,6 +347,12 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
 
   if (home) {
     // Another arm took a home while this one dialed.
+    release()
+
+    return wakeRequester
+  }
+
+  if (expected && (gateway !== expected.socket || route.profile !== expected.profile || route.connectionId !== expected.connectionId)) {
     release()
 
     return wakeRequester
@@ -672,9 +678,19 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
       // persist: true — a deliberate click is consent, so the backend flips
       // wake_word.enabled in config.yaml (on/off) and the choice sticks for
       // future sessions. Auto-arm (armWakeWord) never passes it.
-      issuer = home ? { home, route: activeGatewayRoute(), socket: $gateway.get() } : undefined
+      if (home) {
+        const { connectionId, profile } = home
+        issuer = socket
+          ? { home, route: activeGatewayRoute(), socket: $gateway.get() }
+          : { home, route: { connectionId, profile }, socket: home.socket as WakeSocket }
+      }
       const result = await request<WakeStartResponse>('wake.start', { persist: true, surface: 'gui', client_capture: true })
-      if (!issuer || !movedFrom(issuer)) {
+      // Timeout dropped the route hold and reconnect watcher. Restore both before the
+      // feeder starts, or the next agent switch redirects every subsequent request.
+      if (result?.started && issuer && !home && !movedFrom(issuer)) {
+        await wakeHome(socket, issuer.home).catch(() => undefined)
+      }
+      if (!issuer || (!movedFrom(issuer) && (!result?.started || home))) {
         applyWakeStartResult(result)
       } else {
         if (result?.started) {

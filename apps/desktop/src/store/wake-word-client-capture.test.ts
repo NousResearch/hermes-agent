@@ -231,8 +231,12 @@ describe('one socket per arm', () => {
 
         if (outcome === 'same home') {
           expect($wakeWord.get()).toMatchObject({ listening: true, phrase: 'hey slow', notice: '' })
+          sockets.onScreen = next
           await capture.options?.request('wake.feed')
-          expect(methods(armed)).toEqual(['wake.start', 'wake.feed'])
+          await pauseWakeWord()
+          await toggleWakeWord()
+          expect(methods(armed)).toEqual(['wake.start', 'wake.feed', 'wake.pause', 'wake.stop'])
+          expect(next.request).not.toHaveBeenCalled()
         } else {
           expect(next.request).not.toHaveBeenCalled()
           expect(capture.options).toBeNull()
@@ -280,6 +284,33 @@ describe('one socket per arm', () => {
       expect(methods(next)).toContain('wake.start')
     } finally {
       sockets.profile = 'work'
+    }
+  })
+
+  it('compares the released listener with its socket, not the foreground at retry', async () => {
+    const armed = fakeSocket()
+    const next = fakeSocket()
+    sockets.onScreen = armed
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new WakeFeedError('feed refused', 'not_owner'))
+    capture.options = null
+    sockets.onScreen = next
+    armed.request.mockClear()
+    let finish!: (result: unknown) => void
+    armed.request.mockImplementationOnce((() => new Promise(resolve => (finish = resolve))) as never)
+    vi.useFakeTimers()
+    try {
+      const toggle = toggleWakeWord()
+      await vi.advanceTimersByTimeAsync(120_001)
+      await toggle
+      finish({ capture: 'client', frame_length: 1280, started: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(methods(armed)).toEqual(['wake.start', 'wake.stop'])
+      expect(capture.options).toBeNull()
+      expect(next.request).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
     }
   })
 

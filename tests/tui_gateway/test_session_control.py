@@ -499,6 +499,18 @@ class TestUpdatePublication:
             def join(self, timeout=None):
                 return None
 
+        def _inline_spawn_context_thread(target, *, name, daemon=True, args=(), kwargs=None):
+            # Unstarted _InlineThread through the prompt-turn seam (t_b38f0229
+            # recipe via t_17050a28): patch the MODULE OBJECT ``agent.
+            # memory_provider`` (never the dotted-string form — compat-Finder
+            # no-op in a fresh process), and never the shared ``threading``
+            # module — a perf_telemetry install inside a global Thread hijack
+            # runs QueueListener's forever loop on the main thread (knob-on hang).
+            return _InlineThread(target=target, name=name, daemon=daemon, args=args, kwargs=kwargs)
+
+        import agent.memory_provider as _memory_provider
+        import perf_telemetry
+
         for name, value in {
             "_wire_callbacks": lambda sid_: None, "_sync_agent_model_with_config": lambda sid_, s: None,
             "_session_cwd": lambda s: str(tmp_path), "_register_session_cwd": lambda s: None,
@@ -506,7 +518,9 @@ class TestUpdatePublication:
             "_get_usage": lambda agent: {}, "_hermes_home": tmp_path,
         }.items():
             monkeypatch.setattr(server, name, value)
-        monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+        monkeypatch.setattr(_memory_provider, "spawn_context_thread", _inline_spawn_context_thread)
+        # Hermetic telemetry knob (t_b38f0229 pin): offline is a fixture guarantee.
+        monkeypatch.setattr(perf_telemetry, "ENABLED", False)
         # Deterministic judge: the model-graded verdict is not under test, the ordering is.
         from hermes_cli.goals import GoalManager
 

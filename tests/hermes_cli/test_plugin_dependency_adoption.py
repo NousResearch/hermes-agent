@@ -14,6 +14,8 @@ import importlib.util
 import logging
 import shutil
 
+import pytest
+
 from tests.hermes_cli.plugin_worker_support import (
     boot as boot, isolated_python as isolated_python, plugin_world as plugin_world, publish_plugins)  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
@@ -87,3 +89,44 @@ def test_memory_setup_imports_a_provider_sdk_its_own_sync_published(plugin_world
 
     assert memory_setup.prepare_memory_provider_dependencies("adds")[1] == "installed"
     assert importlib.util.find_spec("plugin_proof_other") is not None
+
+
+@pytest.mark.parametrize("change_loaded_dep", [False, True])
+def test_restored_memory_provider_loads_after_desktop_stops_waiting(plugin_world, boot, change_loaded_dep):
+    """The gateway boots before the installer publishes. Even a cached provider may need its SDK later."""
+    from plugins.memory import load_memory_provider
+    from pm.environments_adopt import restart_needed
+
+    world = plugin_world
+    boot(publish_plugins(world, {"base": ["plugin-proof-dep==1.0"]}))
+    import plugin_proof_dep
+
+    provider = world.home / "plugins" / "recall"
+    provider.mkdir()
+    (provider / "pyproject.toml").write_text(
+        '[project]\nname="recall"\nversion="1"\ndependencies=["plugin-proof-other"]\n'
+        '[tool.uv]\npackage=false\n', encoding="utf-8")
+    (provider / "__init__.py").write_text(
+        "class Provider:\n"
+        "    def recall(self):\n"
+        "        import plugin_proof_other\n"
+        "        return plugin_proof_other.__version__\n"
+        "def register(ctx):\n"
+        "    ctx.register_memory_provider(Provider())\n", encoding="utf-8")
+    before = load_memory_provider("recall", register_skills=False)
+    assert before is not None
+    with pytest.raises(ModuleNotFoundError, match="plugin_proof_other"):
+        before.recall()
+
+    pin = "2.0" if change_loaded_dep else "1.0"
+    publish_plugins(world, {"next": [f"plugin-proof-dep=={pin}"], "recall": ["plugin-proof-other"]})
+    assert restart_needed(world.core)
+    after = load_memory_provider("recall", register_skills=False)
+    assert after is not None
+    assert plugin_proof_dep.__version__ == "1.0"
+    if change_loaded_dep:
+        assert restart_needed(world.core)
+        assert importlib.util.find_spec("plugin_proof_other") is None
+    else:
+        assert after.recall() == "1.0"
+        assert restart_needed(world.core) is None

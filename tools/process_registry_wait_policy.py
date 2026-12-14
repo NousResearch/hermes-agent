@@ -192,6 +192,14 @@ def _with_poll_to_wait_note(action: str, sid: str, result: dict) -> dict:
     return result
 
 
+def _add_wait_guidance(session, result: dict) -> None:
+    """A notification flag is not proof that the waiting agent receives the exit."""
+    advice = (" You will be notified on exit — do other work instead of waiting again."
+              if _can_deliver_completion() and _caller_receives_completion(session)
+              else " No automatic update here; wait again if you need the result.")
+    result["timeout_note"] = result.get("timeout_note", "") + advice
+
+
 def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     """Post-process one ``process_manage`` session action result (see module docstring)."""
     if not isinstance(result, dict) or not _enabled():
@@ -211,6 +219,8 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
+    if action == "wait" and session.notify_on_complete:
+        _add_wait_guidance(session, result)
     if session.exited or _count_unchanged(session) < _PROMOTE_AFTER:
         return result
     if not _can_deliver_completion():

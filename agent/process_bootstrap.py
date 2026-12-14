@@ -70,6 +70,21 @@ class _HappyEyeballsSyncBackend:
         self._default_backend().sleep(seconds)
 
 
+# Idle keep-alive reap. 20 s stays below reverse proxies' 30-60 s idle timeouts, so no pooled socket
+# lingers in CLOSE-WAIT (#54049, #67012). Hosts listed here were measured to keep an idle connection
+# open for minutes (inference-api.nousresearch.com: still reused after 185 s), so their pool keeps one
+# for 120 s and a turn sent after the user read the last reply skips a fresh TCP+TLS handshake.
+_DEFAULT_KEEPALIVE_EXPIRY = 20.0
+_LONG_IDLE_KEEPALIVE_EXPIRY = 120.0
+_LONG_IDLE_HOSTS = frozenset({"inference-api.nousresearch.com"})
+
+
+def _keepalive_expiry(base_url: str) -> float:
+    if base_url_hostname(base_url).lower() in _LONG_IDLE_HOSTS:
+        return _LONG_IDLE_KEEPALIVE_EXPIRY
+    return _DEFAULT_KEEPALIVE_EXPIRY
+
+
 def _uses_codex_cloud_transport(base_url: str) -> bool:
     return base_url_hostname(base_url).lower() == "chatgpt.com" and "/backend-api/codex" in str(base_url).lower()
 
@@ -241,7 +256,7 @@ def _shared_transport_key(base_url: str, verify: Any, proxy: Optional[str]) -> t
         verify_key = ("path", verify)
     else:
         verify_key = ("id", id(verify))  # SSLContext / custom object: share by identity only
-    return (verify_key, proxy, _uses_codex_cloud_transport(base_url))
+    return (verify_key, proxy, _uses_codex_cloud_transport(base_url), _keepalive_expiry(base_url))
 
 
 def _get_shared_transport(key: tuple, build) -> Any:
@@ -273,7 +288,8 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
     Explicit no-proxy mounts disable httpx's ``trust_env`` path so macOS system
     proxies (which omit the ExceptionsList) are never applied. ``keepalive_expiry``
     reaps idle connections before reverse proxies' 30-60 s timeouts (a custom
-    socket_options transport broke streaming and stripped TCP_NODELAY). ``verify``
+    socket_options transport broke streaming and stripped TCP_NODELAY); hosts measured to keep idle
+    connections longer get a longer one (``_keepalive_expiry``). ``verify``
     goes on the client AND the mounts, since a mounted transport owns its SSL context.
 
     Every call returns a NEW ``httpx.Client`` (per-client close semantics), but sync clients
@@ -288,7 +304,8 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
     try:
         import httpx
         proxy = _get_proxy_for_base_url(base_url)
-        limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=20.0)
+        expiry = _keepalive_expiry(base_url)
+        limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=expiry)
         timeout = httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)  # read=None for SSE streaming
         transport_cls = httpx.AsyncHTTPTransport if async_mode else httpx.HTTPTransport
         client_cls = httpx.AsyncClient if async_mode else httpx.Client
@@ -303,7 +320,7 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
             # fan-out of concurrently streaming children. (Client-level ``limits`` never reach
             # mounted transports — they used to run on httpx defaults, keepalive_expiry=5s.)
             direct_limits = limits if async_mode else httpx.Limits(
-                max_keepalive_connections=50, max_connections=1000, keepalive_expiry=20.0,
+                max_keepalive_connections=50, max_connections=1000, keepalive_expiry=expiry,
             )
 
             def _build_direct():

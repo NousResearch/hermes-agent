@@ -131,6 +131,12 @@ export const runConnectorCheck = (
   params: Omit<RpcMethods['connectors.check']['params'], 'consent' | 'profile'>
 ) => call(scope, 'connectors.check', { ...params, consent: true }, 'foreground')
 
+/** Reads the same item as the same account and returns an unsent reply; nothing is sent or stored. */
+export const runConnectorDraft = (
+  scope: ProfileScope,
+  params: Omit<RpcMethods['connectors.draft']['params'], 'consent' | 'profile'>
+) => call(scope, 'connectors.draft', { ...params, consent: true }, 'foreground')
+
 export const accountOperationStatus = (scope: ProfileScope, opId: string) =>
   call(scope, 'connectors.operation.status', { op_id: opId, owner: ACCOUNT_OWNER })
 

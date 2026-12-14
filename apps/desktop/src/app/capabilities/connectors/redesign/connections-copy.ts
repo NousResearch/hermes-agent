@@ -1,3 +1,5 @@
+import type { ConnectorCheckStatus } from '@hermes/shared'
+
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
@@ -23,25 +25,28 @@ export interface ConnectionsCopy {
       account: string
       cancel: string
       consent: (account: string) => string
+      copyDraft: string
       current: (when: string) => string
       draft: (account: string) => string
+      draftFailed: string
+      draftHint: string
       draftOnly: (app: string) => string
-      draftPrompt: (app: string, account: string, field: string, value: string) => string
-      draftUnsent: string
+      draftTitle: string
       expired: (when: string) => string
-      field: string
+      item: (argument: string) => string
       lastFailed: string
       never: string
       noCheck: (app: string) => string
       noSwitch: (account: string) => string
       pickAccount: string
+      provenance: (account: string, app: string, argument: string, item: string) => string
       reconnect: (account: string) => string
-      result: Record<'failed' | 'not_signed_in' | 'ok' | 'refused' | 'wrong_account', (account: string, answeredBy: string) => string>
+      result: Record<ConnectorCheckStatus, (account: string, answeredBy: string) => string>
       run: string
+      sendUnverified: (account: string, app: string) => string
       start: string
       title: string
       tool: string
-      value: string
     }
     failed: string
     failedHint: string
@@ -245,32 +250,41 @@ export const en: ConnectionsCopy = {
     check: {
       account: 'Account',
       cancel: 'Cancel',
-      consent: account => `Read this one item once as ${account} to test access. Hermes shows only whether it worked; the item is not shown or saved.`,
+      consent: account =>
+        `Read this one item once as ${account} to test access. Hermes shows only whether it worked; the item is not shown or saved.`,
       current: when => `last successful read ${when}`,
       draft: account => `Draft a reply as ${account}`,
-      draftOnly: app => `Hermes can’t send from ${app} here, so it will only draft; nothing is sent.`,
-      draftPrompt: (app, account, field, value) => `Using my ${app} account “${account}” (connector_alias ${account}), read the item where ${field} is ${value} and draft a reply to it. Show me the draft only; do not send anything.`,
-      draftUnsent: 'The draft opens in a new chat, unsent.',
+      copyDraft: 'Copy draft',
+      draftFailed: 'The item was read, but Hermes could not write a draft. Try again.',
+      draftHint:
+        'Hermes reads this item again as the same account and asks your model for a reply. Nothing is sent or saved.',
+      draftOnly: app => `Hermes has no send tool on for ${app}, so this stays a draft. Copy it to send it yourself.`,
+      draftTitle: 'Unsent draft',
       expired: when => `last successful read ${when}, no longer current. Test again.`,
-      field: 'Item field (for example message_id)',
+      item: argument => `Item ID (${argument})`,
       lastFailed: 'last test failed',
       never: 'not tested yet',
       noCheck: app => `Hermes has no read-only test for ${app}, so it won’t test this app.`,
       noSwitch: account => `Hermes won’t switch to another account. Reconnect ${account} to fix it.`,
+      provenance: (account, app, argument, item) => `Drafted as ${account} from ${app} ${argument} ${item}. Not sent.`,
       pickAccount: 'the account you choose',
       result: {
+        empty: account => `The read returned no item, so ${account} is not confirmed.`,
         failed: () => `The read failed; this account is not confirmed.`,
         not_signed_in: account => `${account} needs to sign in again; nothing was read.`,
         ok: account => `${account} read the item.`,
         refused: () => `Hermes refused this test; nothing was read.`,
-        wrong_account: (account, answeredBy) => `A different account (${answeredBy}) answered, so ${account} is not confirmed.`
+        unconfirmed: account => `The app didn’t say which account answered, so ${account} is not confirmed.`,
+        wrong_account: (account, answeredBy) =>
+          `A different account (${answeredBy}) answered, so ${account} is not confirmed.`
       },
       reconnect: account => `Reconnect ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes has not checked that ${account} may send in ${app}, so it sends nothing. Copy the draft to send it yourself.`,
       run: 'Run test',
       start: 'Test access…',
       title: 'Test access',
-      tool: 'Read with',
-      value: 'Item ID'
+      tool: 'Read with'
     },
     failed: 'Couldn’t load tools',
     failedHint: 'Your sign-in is unaffected. Try again in a moment.',
@@ -400,7 +414,8 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   provider: {
@@ -433,7 +448,8 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
+    availableSubtitle:
+      "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -530,8 +546,7 @@ export const en: ConnectionsCopy = {
     noResultsTitle: 'No tools match',
     off: 'Off',
     on: 'On',
-    pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+    pageSummary: (on, total, app) => `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,

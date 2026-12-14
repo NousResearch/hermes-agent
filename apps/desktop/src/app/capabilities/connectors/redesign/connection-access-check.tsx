@@ -3,8 +3,10 @@ import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { CopyButton } from '@/components/ui/copy-button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { relativeTime } from '@/lib/time'
@@ -15,7 +17,11 @@ import {
   type CheckFreshness,
   checkFreshness,
   checkKey,
+  type CheckRequest,
+  type CheckTool,
+  sameRequest,
   useAccessChecks,
+  useDraftReply,
   useRunAccessCheck
 } from '../data/access-checks'
 import { accountName } from '../data/join'
@@ -23,30 +29,7 @@ import type { AccountRow, ToolInput } from '../types'
 
 import { useConnectionsCopy } from './connections-copy'
 
-/** A reply the user asked Hermes to draft from the item a check just read, as that one account. */
-export interface DraftRequest {
-  account: string
-  field: string
-  value: string
-}
-
-/** Opens a new chat in the drawer's agent with the draft request in its composer, unsent: the user
- *  reads it and sends it. Never over words already typed there. */
-export async function startDraftChat(scope: ProfileScope, prompt: string) {
-  const route = scope instanceof Object ? scope : { connectionId: null, profile: scope }
-  // Loaded on click: the chat and composer stores are not the Connections drawer's to import.
-  const [{ startSimplifiedAgentSession }, { $composerDraft, setComposerDraft }] = await Promise.all([
-    import('../../../chat/sidebar/simplified-new-session-model'),
-    import('@/store/composer')
-  ])
-
-  startSimplifiedAgentSession({ connectionId: route.connectionId ?? null, profile: route.profile ?? '' })
-  window.setTimeout(() => {
-    if (!$composerDraft.get().trim()) {
-      setComposerDraft(prompt)
-    }
-  }, 300)
-}
+type CheckCopy = ReturnType<typeof useConnectionsCopy>['access']['check']
 
 interface AccessCheckProps {
   /** Signed-in accounts only: a check never addresses a pending or expired one. */
@@ -54,21 +37,19 @@ interface AccessCheckProps {
   appName: string
   listing: readonly ToolInput[]
   listingReady: boolean
-  onDraft: (request: DraftRequest) => void
   onReconnect: (account: AccountRow) => void
   profile: ProfileScope
   slug: string
+  /** Write tools of the app this agent may use; it says nothing about what the chosen account may send. */
   writeTools: number
 }
 
 const META = 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)'
 const ROW = 'border-t border-(--portal-stroke-divider) py-1'
+// Statuses where the chosen account is the one to repair; Hermes never offers another account instead.
+const RECONNECT = new Set<ConnectorCheckResult['status']>(['not_signed_in', 'unconfirmed', 'wrong_account'])
 
-function freshnessText(
-  copy: ReturnType<typeof useConnectionsCopy>['access']['check'],
-  fresh: CheckFreshness,
-  locale: string
-) {
+function freshnessText(copy: CheckCopy, fresh: CheckFreshness, locale: string) {
   switch (fresh.kind) {
     case 'current':
       return copy.current(relativeTime(fresh.at, Date.now(), locale))
@@ -87,8 +68,8 @@ export function AccessCheck(props: AccessCheckProps) {
   const { locale } = useI18n()
   const checks = useAccessChecks(profile, slug)
   const [open, setOpen] = useState(false)
-  const tools = checkableTools(checks.readTools, listing)
-  // Refused before anything is sent: no tool Hermes trusts to only read.
+  const tools = checkableTools(checks.itemTools, listing)
+  // Refused before anything is sent: no tool Hermes trusts to read exactly one item.
   const refused = !checks.loading && !checks.failed && listingReady && tools.length === 0
 
   return (
@@ -117,41 +98,30 @@ export function AccessCheck(props: AccessCheckProps) {
 
 interface CheckFormProps extends AccessCheckProps {
   onCancel: () => void
-  tools: ToolInput[]
+  tools: CheckTool[]
 }
 
-function CheckForm({
-  accounts,
-  appName,
-  onCancel,
-  onDraft,
-  onReconnect,
-  profile,
-  slug,
-  tools,
-  writeTools
-}: CheckFormProps) {
+function CheckForm({ accounts, appName, onCancel, onReconnect, profile, slug, tools, writeTools }: CheckFormProps) {
   const copy = useConnectionsCopy().access.check
   const run = useRunAccessCheck(profile, slug)
   // With two or more accounts nothing is preselected: the user names the account every time.
   const [accountId, setAccountId] = useState<null | string>(accounts.length === 1 ? accounts[0].connection_id : null)
-  const [tool, setTool] = useState(tools[0].slug)
-  const [field, setField] = useState('')
-  const [value, setValue] = useState('')
+  const [tool, setTool] = useState(tools[0].tool.slug)
+  const [item, setItem] = useState('')
   const [consent, setConsent] = useState(false)
   const account = accounts.find(row => row.connection_id === accountId) ?? null
-  const ready = account !== null && consent && !run.isPending && (field.trim() === '') === (value.trim() === '')
+  const argument = tools.find(row => row.tool.slug === tool)?.argument ?? ''
+  const request: CheckRequest | null = account
+    ? { connection_id: account.connection_id, item: item.trim(), tool }
+    : null
+  const ready = request !== null && request.item !== '' && consent && !run.isPending
+  // A result describes the request it answered: any edit (even while it was in flight) hides it.
+  const submitted = run.data && sameRequest(run.variables, request) ? run.variables : undefined
 
-  const submit = () => {
-    if (!account || !ready) {
-      return
-    }
-
-    run.mutate({
-      account: accounts.length === 1 && !account.alias ? null : (account.alias ?? null),
-      arguments: field.trim() ? { [field.trim()]: value.trim() } : {},
-      tool
-    })
+  // Consent names one account and one item, so changing either asks again.
+  const edit = (apply: () => void) => {
+    apply()
+    setConsent(false)
   }
 
   return (
@@ -163,10 +133,7 @@ function CheckForm({
             <Button
               aria-pressed={row.connection_id === accountId}
               key={row.connection_id}
-              onClick={() => {
-                setAccountId(row.connection_id)
-                run.reset()
-              }}
+              onClick={() => edit(() => setAccountId(row.connection_id))}
               size="sm"
               variant={row.connection_id === accountId ? 'secondary' : 'ghost'}
             >
@@ -177,61 +144,53 @@ function CheckForm({
       ) : null}
       <label className="grid gap-1">
         <span className={META}>{copy.tool}</span>
-        <Select onValueChange={setTool} value={tool}>
+        <Select onValueChange={next => edit(() => setTool(next))} value={tool}>
           <SelectTrigger aria-label={copy.tool}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {tools.map(row => (
-              <SelectItem key={row.slug} value={row.slug}>
-                {row.name || row.slug}
+              <SelectItem key={row.tool.slug} value={row.tool.slug}>
+                {row.tool.name || row.tool.slug}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
       </label>
-      <div className="grid grid-cols-2 gap-2">
-        <Input
-          aria-label={copy.field}
-          onChange={event => setField(event.target.value)}
-          placeholder={copy.field}
-          value={field}
-        />
-        <Input
-          aria-label={copy.value}
-          onChange={event => setValue(event.target.value)}
-          placeholder={copy.value}
-          value={value}
-        />
-      </div>
+      <Input
+        aria-label={copy.item(argument)}
+        onChange={event => edit(() => setItem(event.target.value))}
+        placeholder={copy.item(argument)}
+        value={item}
+      />
       <label className="flex items-start gap-2">
         <Checkbox checked={consent} onCheckedChange={next => setConsent(next === true)} />
         <span className={META}>{copy.consent(account ? accountName(account) : copy.pickAccount)}</span>
       </label>
       <div className="flex items-center gap-2">
-        <Button disabled={!ready} loading={run.isPending} onClick={submit} size="sm">
+        <Button disabled={!ready} loading={run.isPending} onClick={() => request && run.mutate(request)} size="sm">
           {copy.run}
         </Button>
         <Button onClick={onCancel} size="sm" variant="ghost">
           {copy.cancel}
         </Button>
       </div>
-      {run.data && account ? (
+      {submitted && run.data && account ? (
         <CheckOutcome
           account={account}
           appName={appName}
-          draft={
-            field.trim()
-              ? { account: account.alias ?? accountName(account), field: field.trim(), value: value.trim() }
-              : null
-          }
-          onDraft={onDraft}
+          argument={argument}
           onReconnect={onReconnect}
+          profile={profile}
+          request={submitted}
           result={run.data}
+          slug={slug}
           writeTools={writeTools}
         />
       ) : null}
-      {run.isError ? <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.result.failed('', '')}</p> : null}
+      {run.isError && sameRequest(run.variables, request) ? (
+        <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.result.failed('', '')}</p>
+      ) : null}
     </div>
   )
 }
@@ -239,38 +198,97 @@ function CheckForm({
 interface CheckOutcomeProps {
   account: AccountRow
   appName: string
-  draft: DraftRequest | null
-  onDraft: (request: DraftRequest) => void
+  argument: string
   onReconnect: (account: AccountRow) => void
+  profile: ProfileScope
+  /** The request this result answered: the draft reads exactly this, never the form's later values. */
+  request: CheckRequest
   result: ConnectorCheckResult
+  slug: string
   writeTools: number
 }
 
-function CheckOutcome({ account, appName, draft, onDraft, onReconnect, result, writeTools }: CheckOutcomeProps) {
+function StatusLine({ account, result }: { account: AccountRow; result: ConnectorCheckResult }) {
   const copy = useConnectionsCopy().access.check
   const ok = result.status === 'ok'
 
   return (
+    <p className={ok ? 'text-(--portal-text-primary)' : 'text-(--portal-text-danger)'}>
+      {copy.result[result.status](accountName(account), result.answered_by ?? '')}
+    </p>
+  )
+}
+
+function ReconnectLine({ account, onReconnect }: { account: AccountRow; onReconnect: (account: AccountRow) => void }) {
+  const copy = useConnectionsCopy().access.check
+
+  return (
+    <div className="flex items-center gap-2">
+      <p className={cn(META, 'min-w-0 flex-1')}>{copy.noSwitch(accountName(account))}</p>
+      <Button onClick={() => onReconnect(account)} size="sm" variant="ghost">
+        {copy.reconnect(accountName(account))}
+      </Button>
+    </div>
+  )
+}
+
+function CheckOutcome(props: CheckOutcomeProps) {
+  const { account, onReconnect, result } = props
+  const copy = useConnectionsCopy().access.check
+  const draft = useDraftReply(props.profile, props.slug)
+  const drafted = draft.data && sameRequest(draft.variables, props.request) ? draft.data : undefined
+
+  return (
     <div className="grid gap-1" data-check-status={result.status} role="status">
-      <p className={ok ? 'text-(--portal-text-primary)' : 'text-(--portal-text-danger)'}>
-        {copy.result[result.status](accountName(account), result.answered_by ?? '')}
-      </p>
-      {ok && draft ? (
+      <StatusLine account={account} result={result} />
+      {result.status === 'ok' && !drafted ? (
         <div className="flex items-center gap-2">
-          <p className={cn(META, 'min-w-0 flex-1')}>{writeTools > 0 ? copy.draftUnsent : copy.draftOnly(appName)}</p>
-          <Button onClick={() => onDraft(draft)} size="sm" variant="secondary">
+          <p className={cn(META, 'min-w-0 flex-1')}>{copy.draftHint}</p>
+          <Button loading={draft.isPending} onClick={() => draft.mutate(props.request)} size="sm" variant="secondary">
             {copy.draft(accountName(account))}
           </Button>
         </div>
       ) : null}
-      {result.status === 'not_signed_in' || result.status === 'wrong_account' ? (
-        <div className="flex items-center gap-2">
-          <p className={cn(META, 'min-w-0 flex-1')}>{copy.noSwitch(accountName(account))}</p>
-          <Button onClick={() => onReconnect(account)} size="sm" variant="ghost">
-            {copy.reconnect(accountName(account))}
-          </Button>
-        </div>
-      ) : null}
+      {draft.isError ? <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.draftFailed}</p> : null}
+      {drafted ? <DraftPreview {...props} drafted={drafted} /> : null}
+      {RECONNECT.has(result.status) ? <ReconnectLine account={account} onReconnect={onReconnect} /> : null}
+    </div>
+  )
+}
+
+interface DraftPreviewProps extends CheckOutcomeProps {
+  drafted: NonNullable<ReturnType<typeof useDraftReply>['data']>
+}
+
+function DraftPreview({ account, appName, argument, drafted, onReconnect, request, writeTools }: DraftPreviewProps) {
+  const copy = useConnectionsCopy().access.check
+  const name = accountName(account)
+
+  // The read behind the draft failed this time: show why, offer only this account's repair.
+  if (drafted.check.status !== 'ok') {
+    return (
+      <div className="grid gap-1" data-draft="blocked">
+        <StatusLine account={account} result={drafted.check} />
+        {RECONNECT.has(drafted.check.status) ? <ReconnectLine account={account} onReconnect={onReconnect} /> : null}
+      </div>
+    )
+  }
+
+  if (!drafted.draft) {
+    return <p className={cn(META, 'text-(--portal-text-danger)')}>{copy.draftFailed}</p>
+  }
+
+  return (
+    <div className="mt-1 grid gap-1" data-draft="unsent">
+      <p className="text-(--portal-text-primary)">{copy.draftTitle}</p>
+      <p className={META}>{copy.provenance(name, appName, argument, request.item)}</p>
+      <Textarea aria-label={copy.draftTitle} className="min-h-28" readOnly value={drafted.draft} />
+      <div className="flex items-center gap-2">
+        <p className={cn(META, 'min-w-0 flex-1')}>
+          {writeTools > 0 ? copy.sendUnverified(name, appName) : copy.draftOnly(appName)}
+        </p>
+        <CopyButton buttonSize="sm" label={copy.copyDraft} showLabel text={drafted.draft} />
+      </div>
     </div>
   )
 }

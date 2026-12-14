@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ConnectorCheckResult, ConnectorChecksResult } from '@hermes/shared'
+import type { ConnectorCheckResult, ConnectorChecksResult, ConnectorDraftResult } from '@hermes/shared'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -20,8 +20,15 @@ const { TOOLS_VIEW } = vi.hoisted(() => ({
 
 vi.mock('../data/queries', () => ({ useConnectorTools: () => TOOLS_VIEW.current }))
 
-const { CHECKS, RUN } = vi.hoisted(() => ({
-  CHECKS: { current: { read_tools: ['find_files'], records: [] } as ConnectorChecksResult },
+const ITEM_TOOLS = [{ argument: 'file_id', tool: 'find_files' }]
+
+const { CHECKS, DRAFT, RUN } = vi.hoisted(() => ({
+  CHECKS: {
+    current: { item_tools: [{ argument: 'file_id', tool: 'find_files' }], records: [] } as ConnectorChecksResult
+  },
+  DRAFT: vi.fn(async (..._args: unknown[]): Promise<ConnectorDraftResult> => {
+    throw new Error('unset')
+  }),
   RUN: vi.fn(async (..._args: unknown[]): Promise<ConnectorCheckResult> => {
     throw new Error('unset')
   })
@@ -30,7 +37,8 @@ const { CHECKS, RUN } = vi.hoisted(() => ({
 vi.mock('../data/rpc', async importOriginal => ({
   ...(await importOriginal<typeof ConnectorRpc>()),
   connectorChecks: async () => CHECKS.current,
-  runConnectorCheck: (...args: unknown[]) => RUN(...args)
+  runConnectorCheck: (...args: unknown[]) => RUN(...args),
+  runConnectorDraft: (...args: unknown[]) => DRAFT(...args)
 }))
 
 const READ_TOOL = {
@@ -126,7 +134,8 @@ afterEach(() => {
   cleanup()
   queryClient.clear()
   RUN.mockReset()
-  CHECKS.current = { read_tools: ['find_files'], records: [] }
+  DRAFT.mockReset()
+  CHECKS.current = { item_tools: ITEM_TOOLS, records: [] }
 })
 
 describe('ConnectionSheet access summary', () => {
@@ -171,9 +180,10 @@ describe('ConnectionSheet access summary', () => {
 const HOME: AccountRow = { ...WORK, alias: 'home', connection_id: 'ca_home' }
 
 const result = (status: ConnectorCheckResult['status'], answeredBy: null | string = null): ConnectorCheckResult => ({
+  account: 'home',
   answered_by: answeredBy,
   message: '',
-  record: { account: 'home', last_checked_at: 1, last_status: status },
+  record: { account: 'home', connection_id: 'ca_home', last_checked_at: 1, last_status: status },
   status
 })
 
@@ -202,8 +212,8 @@ describe('ConnectionSheet access summary, sign-in states', () => {
 })
 
 describe('ConnectionSheet access check', () => {
-  it('refuses to test an app with no read-only tool before anything is sent', async () => {
-    CHECKS.current = { read_tools: [], records: [] }
+  it('refuses to test an app with no single-item read before anything is sent', async () => {
+    CHECKS.current = { item_tools: [], records: [] }
     renderDrive(tools({ tools: [{ ...READ_TOOL, facet: 'write', slug: 'upload_file' }] }))
 
     expect(await within(accessCard()).findByText(/has no read-only test for Google Drive/)).toBeTruthy()
@@ -211,57 +221,104 @@ describe('ConnectionSheet access check', () => {
     expect(RUN).not.toHaveBeenCalled()
   })
 
-  it('shows an old success as expired, not as current proof', async () => {
+  it('shows an old success as expired, and never lends one account’s proof to another with the same name', async () => {
     const at = Date.now() / 1000 - 2 * 86400
+    const fresh = Date.now() / 1000 - 60
     CHECKS.current = {
-      read_tools: ['find_files'],
+      item_tools: ITEM_TOOLS,
       records: [
-        { account: 'Work', expires_at: at + 86400, last_checked_at: at, last_status: 'ok', last_success_at: at }
+        {
+          account: 'Work',
+          connection_id: 'ca_work',
+          expires_at: at + 86400,
+          last_checked_at: at,
+          last_status: 'ok',
+          last_success_at: at
+        },
+        // A removed account that used the name "home": its proof stays with its own id.
+        {
+          account: 'home',
+          connection_id: 'ca_old_home',
+          expires_at: fresh + 86400,
+          last_checked_at: fresh,
+          last_status: 'ok',
+          last_success_at: fresh
+        }
       ]
     }
-    renderDrive(tools({ tools: [READ_TOOL] }))
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
 
     expect(await within(accessCard()).findByText(/no longer current/)).toBeTruthy()
+    const home = accessCard().querySelector('[data-check-account="ca_home"]') as HTMLElement
+    expect(home.textContent).toMatch(/not tested yet/)
   })
 
-  it('reads one item only as the account the user names, then offers an unsent draft from that account', async () => {
-    RUN.mockResolvedValue(result('ok', 'home'))
-    const onReconnect = vi.fn()
-    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME], onReconnect)
-
+  async function runAsHome() {
     fireEvent.click(await within(accessCard()).findByRole('button', { name: 'Test access…' }))
     const run = within(accessCard()).getByRole('button', { name: 'Run test' })
     fireEvent.click(within(accessCard()).getByRole('checkbox'))
     expect(run).toHaveProperty('disabled', true)
 
     fireEvent.click(within(accessCard()).getByRole('button', { name: 'home' }))
-    fireEvent.change(within(accessCard()).getByLabelText('Item field (for example message_id)'), {
-      target: { value: 'file_id' }
-    })
-    fireEvent.change(within(accessCard()).getByLabelText('Item ID'), { target: { value: 'f1' } })
+    fireEvent.change(within(accessCard()).getByLabelText('Item ID (file_id)'), { target: { value: 'f1' } })
+    // Naming the account or item asks for consent again.
+    expect(run).toHaveProperty('disabled', true)
+    fireEvent.click(within(accessCard()).getByRole('checkbox'))
     fireEvent.click(run)
-
     await waitFor(() => expect(RUN).toHaveBeenCalledTimes(1))
+  }
+
+  it('reads one item only as the account the user names, and drafts an unsent reply from exactly that read', async () => {
+    RUN.mockResolvedValue(result('ok', 'home'))
+    DRAFT.mockResolvedValue({
+      check: result('ok', 'home'),
+      draft: 'Thanks, I will review it today.',
+      draft_failed: false
+    })
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+
     expect(RUN.mock.calls[0][1]).toEqual({
-      account: 'home',
-      arguments: { file_id: 'f1' },
+      connection_id: 'ca_home',
+      item: 'f1',
       slug: 'googledrive',
       tool: 'find_files'
     })
     expect(await within(accessCard()).findByText('home read the item.')).toBeTruthy()
-    expect(within(accessCard()).getByText(/will only draft; nothing is sent/)).toBeTruthy()
-    expect(within(accessCard()).getByRole('button', { name: 'Draft a reply as home' })).toBeTruthy()
+    fireEvent.click(within(accessCard()).getByRole('button', { name: 'Draft a reply as home' }))
+
+    expect(await within(accessCard()).findByText('Unsent draft')).toBeTruthy()
+    expect(DRAFT.mock.calls[0][1]).toEqual({
+      connection_id: 'ca_home',
+      item: 'f1',
+      slug: 'googledrive',
+      tool: 'find_files'
+    })
+    expect(within(accessCard()).getByDisplayValue('Thanks, I will review it today.')).toBeTruthy()
+    expect(within(accessCard()).getByText('Drafted as home from Google Drive file_id f1. Not sent.')).toBeTruthy()
+    // No write tool is on: the draft says so and offers no send.
+    expect(within(accessCard()).getByText(/so this stays a draft/)).toBeTruthy()
+    expect(within(accessCard()).queryByRole('button', { name: /^Send/ })).toBeNull()
+  })
+
+  it('drops a result once the item is edited, even one that was still in flight', async () => {
+    let answer: (value: ConnectorCheckResult) => void = () => {}
+    RUN.mockReturnValue(new Promise(resolve => (answer = resolve)))
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+
+    fireEvent.change(within(accessCard()).getByLabelText('Item ID (file_id)'), { target: { value: 'f2' } })
+    answer(result('ok', 'home'))
+    await waitFor(() => expect(within(accessCard()).getByRole('button', { name: 'Run test' })).toBeTruthy())
+    expect(within(accessCard()).queryByText('home read the item.')).toBeNull()
+    expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
   })
 
   it('never counts or switches to another account that answered, and offers only to reconnect the chosen one', async () => {
     RUN.mockResolvedValue(result('wrong_account', 'Work'))
     const onReconnect = vi.fn()
     renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME], onReconnect)
-
-    fireEvent.click(await within(accessCard()).findByRole('button', { name: 'Test access…' }))
-    fireEvent.click(within(accessCard()).getByRole('button', { name: 'home' }))
-    fireEvent.click(within(accessCard()).getByRole('checkbox'))
-    fireEvent.click(within(accessCard()).getByRole('button', { name: 'Run test' }))
+    await runAsHome()
 
     expect(
       await within(accessCard()).findByText('A different account (Work) answered, so home is not confirmed.')
@@ -269,5 +326,14 @@ describe('ConnectionSheet access check', () => {
     expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
     fireEvent.click(within(accessCard()).getByRole('button', { name: 'Reconnect home' }))
     expect(onReconnect).toHaveBeenCalledWith(HOME)
+  })
+
+  it('shows a read that came back empty as not confirmed, never as working', async () => {
+    RUN.mockResolvedValue(result('empty', 'home'))
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+
+    expect(await within(accessCard()).findByText('The read returned no item, so home is not confirmed.')).toBeTruthy()
+    expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
   })
 })

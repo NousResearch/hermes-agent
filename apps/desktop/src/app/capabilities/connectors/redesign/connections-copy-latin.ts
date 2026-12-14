@@ -7,32 +7,43 @@ export const fr: ConnectionsCopy = {
     check: {
       account: 'Compte',
       cancel: 'Annuler',
-      consent: account => `Lire cet élément une fois en tant que ${account} pour tester l’accès. Hermes indique seulement si cela a fonctionné ; l’élément n’est ni affiché ni enregistré.`,
+      consent: account =>
+        `Lire cet élément une fois en tant que ${account} pour tester l’accès. Hermes indique seulement si cela a fonctionné ; l’élément n’est ni affiché ni enregistré.`,
       current: when => `dernière lecture réussie ${when}`,
       draft: account => `Rédiger une réponse en tant que ${account}`,
-      draftOnly: app => `Hermes ne peut pas envoyer depuis ${app} ici : il rédige seulement, rien n’est envoyé.`,
-      draftPrompt: (app, account, field, value) => `Avec mon compte ${app} « ${account} » (connector_alias ${account}), lis l’élément où ${field} vaut ${value} et rédige une réponse. Montre-moi seulement le brouillon ; n’envoie rien.`,
-      draftUnsent: 'Le brouillon s’ouvre dans une nouvelle conversation, sans être envoyé.',
+      copyDraft: 'Copier le brouillon',
+      draftFailed: 'L’élément a été lu, mais Hermes n’a pas pu rédiger de brouillon. Réessayez.',
+      draftHint:
+        'Hermes relit cet élément avec le même compte et demande une réponse à votre modèle. Rien n’est envoyé ni enregistré.',
+      draftOnly: app =>
+        `Aucun outil d’envoi n’est activé pour ${app} : cela reste un brouillon. Copiez-le pour l’envoyer vous-même.`,
+      draftTitle: 'Brouillon non envoyé',
       expired: when => `dernière lecture réussie ${when}, plus à jour. Testez à nouveau.`,
-      field: 'Champ de l’élément (par ex. message_id)',
+      item: argument => `ID de l’élément (${argument})`,
       lastFailed: 'dernier test échoué',
       never: 'pas encore testé',
       noCheck: app => `Hermes n’a pas de test en lecture seule pour ${app} ; cette app ne sera pas testée.`,
       noSwitch: account => `Hermes ne passera pas à un autre compte. Reconnectez ${account} pour corriger.`,
+      provenance: (account, app, argument, item) =>
+        `Rédigé en tant que ${account} à partir de ${app} ${argument} ${item}. Non envoyé.`,
       pickAccount: 'le compte choisi',
       result: {
+        empty: account => `La lecture n’a renvoyé aucun élément : ${account} n’est pas confirmé.`,
         failed: () => `La lecture a échoué ; ce compte n’est pas confirmé.`,
         not_signed_in: account => `${account} doit se reconnecter ; rien n’a été lu.`,
         ok: account => `${account} a lu l’élément.`,
         refused: () => `Hermes a refusé ce test ; rien n’a été lu.`,
-        wrong_account: (account, answeredBy) => `Un autre compte (${answeredBy}) a répondu : ${account} n’est pas confirmé.`
+        unconfirmed: account => `L’app n’a pas indiqué quel compte a répondu : ${account} n’est pas confirmé.`,
+        wrong_account: (account, answeredBy) =>
+          `Un autre compte (${answeredBy}) a répondu : ${account} n’est pas confirmé.`
       },
       reconnect: account => `Reconnecter ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes n’a pas vérifié que ${account} peut envoyer dans ${app} : rien n’est envoyé. Copiez le brouillon pour l’envoyer vous-même.`,
       run: 'Lancer le test',
       start: 'Tester l’accès…',
       title: 'Tester l’accès',
-      tool: 'Lire avec',
-      value: 'ID de l’élément'
+      tool: 'Lire avec'
     },
     failed: 'Impossible de charger les outils',
     failedHint: 'Votre connexion n’est pas affectée. Réessayez dans un instant.',
@@ -169,9 +180,11 @@ export const fr: ConnectionsCopy = {
     account: name => `Compte ${name}`,
     chooseMainModel: 'Choisir le modèle principal',
     descriptions: { chatgpt: 'Utilisez les modèles de votre forfait ChatGPT Plus ou Pro' },
-    disconnectBody: name => `Cela déconnecte tous les comptes ${name} enregistrés pour cet agent sur cette machine, et leurs modèles quittent le sélecteur de modèle. Les agents qui partagent la connexion ${name} de cet agent la perdent aussi. Vous pouvez vous reconnecter à tout moment.`,
+    disconnectBody: name =>
+      `Cela déconnecte tous les comptes ${name} enregistrés pour cet agent sur cette machine, et leurs modèles quittent le sélecteur de modèle. Les agents qui partagent la connexion ${name} de cet agent la perdent aussi. Vous pouvez vous reconnecter à tout moment.`,
     models: 'Modèles',
-    modelsBody: name => `Les modèles ${name} sont dans le sélecteur de modèle. Choisissez-en un pour n’importe quel chat, ou faites-en votre modèle principal.`
+    modelsBody: name =>
+      `Les modèles ${name} sont dans le sélecteur de modèle. Choisissez-en un pour n’importe quel chat, ou faites-en votre modèle principal.`
   },
   removeAccount: {
     body: name => `${name} sera retiré de cette connexion. L’appli reste connectée avec vos autres comptes.`,
@@ -194,7 +207,8 @@ export const fr: ConnectionsCopy = {
     addAnotherAccount: '+ Ajouter un autre compte',
     availableLocalSubtitle: 'Désactivé, cet agent ne voit plus les outils du serveur. Il reste installé et configuré.',
     availableLocalTitle: 'Disponible pour cet agent',
-    availableSubtitle: "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
+    availableSubtitle:
+      "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
     availableToAgents: 'Disponible pour les agents',
     cancelConnection: 'Annuler la connexion',
     changeAfterConnect: 'Vous pourrez les modifier après la connexion.',
@@ -213,7 +227,8 @@ export const fr: ConnectionsCopy = {
     permissionsTooltip: app =>
       `${app} définit si chaque outil est en Lecture, Écriture ou Destructif. Vous choisissez ceux qui sont activés.`,
     previewAll: count => `Aperçu des ${count}`,
-    removeAccountBody: app => `Les agents ne peuvent plus utiliser ce compte ${app}. Les autres comptes restent connectés.`,
+    removeAccountBody: app =>
+      `Les agents ne peuvent plus utiliser ce compte ${app}. Les autres comptes restent connectés.`,
     removeAccountTitle: alias => `Supprimer « ${alias} » ?`,
     removeFailed: alias => `Impossible de supprimer « ${alias} ». Vérifiez votre connexion et `,
     removedSuccess: alias => `« ${alias} » a bien été supprimé`,
@@ -307,7 +322,6 @@ export const fr: ConnectionsCopy = {
   }
 }
 
-
 export const de: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `Nicht angemeldet: ${accounts}`,
@@ -315,32 +329,45 @@ export const de: ConnectionsCopy = {
     check: {
       account: 'Konto',
       cancel: 'Abbrechen',
-      consent: account => `Dieses eine Element einmal als ${account} lesen, um den Zugriff zu testen. Hermes zeigt nur, ob es geklappt hat; das Element wird weder angezeigt noch gespeichert.`,
+      consent: account =>
+        `Dieses eine Element einmal als ${account} lesen, um den Zugriff zu testen. Hermes zeigt nur, ob es geklappt hat; das Element wird weder angezeigt noch gespeichert.`,
       current: when => `zuletzt erfolgreich gelesen ${when}`,
       draft: account => `Antwort als ${account} entwerfen`,
-      draftOnly: app => `Hermes kann hier nicht über ${app} senden, daher nur ein Entwurf; nichts wird gesendet.`,
-      draftPrompt: (app, account, field, value) => `Lies mit meinem ${app}-Konto „${account}“ (connector_alias ${account}) das Element, bei dem ${field} gleich ${value} ist, und entwirf eine Antwort. Zeig mir nur den Entwurf; sende nichts.`,
-      draftUnsent: 'Der Entwurf öffnet sich ungesendet in einem neuen Chat.',
+      copyDraft: 'Entwurf kopieren',
+      draftFailed: 'Das Element wurde gelesen, aber Hermes konnte keinen Entwurf schreiben. Versuchen Sie es erneut.',
+      draftHint:
+        'Hermes liest dieses Element erneut mit demselben Konto und lässt Ihr Modell eine Antwort schreiben. Nichts wird gesendet oder gespeichert.',
+      draftOnly: app =>
+        `Für ${app} ist kein Sende-Tool aktiv, daher bleibt es ein Entwurf. Kopieren Sie ihn, um ihn selbst zu senden.`,
+      draftTitle: 'Nicht gesendeter Entwurf',
       expired: when => `zuletzt erfolgreich gelesen ${when}, nicht mehr aktuell. Erneut testen.`,
-      field: 'Elementfeld (z. B. message_id)',
+      item: argument => `Element-ID (${argument})`,
       lastFailed: 'letzter Test fehlgeschlagen',
       never: 'noch nicht getestet',
       noCheck: app => `Hermes hat keinen schreibgeschützten Test für ${app} und testet diese App daher nicht.`,
-      noSwitch: account => `Hermes wechselt nicht zu einem anderen Konto. Verbinde ${account} erneut, um das zu beheben.`,
+      noSwitch: account =>
+        `Hermes wechselt nicht zu einem anderen Konto. Verbinde ${account} erneut, um das zu beheben.`,
+      provenance: (account, app, argument, item) =>
+        `Entworfen als ${account} aus ${app} ${argument} ${item}. Nicht gesendet.`,
       pickAccount: 'das gewählte Konto',
       result: {
+        empty: account => `Das Lesen lieferte kein Element, daher ist ${account} nicht bestätigt.`,
         failed: () => `Das Lesen ist fehlgeschlagen; dieses Konto ist nicht bestätigt.`,
         not_signed_in: account => `${account} muss sich neu anmelden; nichts wurde gelesen.`,
         ok: account => `${account} hat das Element gelesen.`,
         refused: () => `Hermes hat diesen Test abgelehnt; nichts wurde gelesen.`,
-        wrong_account: (account, answeredBy) => `Ein anderes Konto (${answeredBy}) hat geantwortet, daher ist ${account} nicht bestätigt.`
+        unconfirmed: account =>
+          `Die App hat nicht gesagt, welches Konto geantwortet hat, daher ist ${account} nicht bestätigt.`,
+        wrong_account: (account, answeredBy) =>
+          `Ein anderes Konto (${answeredBy}) hat geantwortet, daher ist ${account} nicht bestätigt.`
       },
       reconnect: account => `${account} neu verbinden`,
+      sendUnverified: (account, app) =>
+        `Hermes hat nicht geprüft, ob ${account} in ${app} senden darf, und sendet nichts. Kopieren Sie den Entwurf, um ihn selbst zu senden.`,
       run: 'Test starten',
       start: 'Zugriff testen…',
       title: 'Zugriff testen',
-      tool: 'Lesen mit',
-      value: 'Element-ID'
+      tool: 'Lesen mit'
     },
     failed: 'Tools konnten nicht geladen werden',
     failedHint: 'Deine Anmeldung ist davon nicht betroffen. Versuche es gleich noch einmal.',
@@ -477,9 +504,11 @@ export const de: ConnectionsCopy = {
     account: name => `${name}-Konto`,
     chooseMainModel: 'Hauptmodell wählen',
     descriptions: { chatgpt: 'Nutze die Modelle deines ChatGPT-Plus- oder -Pro-Plans' },
-    disconnectBody: name => `Das meldet alle ${name}-Konten ab, die für diesen Agenten auf diesem Rechner gespeichert sind, und ihre Modelle verschwinden aus der Modellauswahl. Agenten, die die ${name}-Anmeldung dieses Agenten mitnutzen, verlieren sie ebenfalls. Du kannst dich jederzeit wieder verbinden.`,
+    disconnectBody: name =>
+      `Das meldet alle ${name}-Konten ab, die für diesen Agenten auf diesem Rechner gespeichert sind, und ihre Modelle verschwinden aus der Modellauswahl. Agenten, die die ${name}-Anmeldung dieses Agenten mitnutzen, verlieren sie ebenfalls. Du kannst dich jederzeit wieder verbinden.`,
     models: 'Modelle',
-    modelsBody: name => `${name}-Modelle stehen in der Modellauswahl. Wähle eines für jeden Chat oder mach es zu deinem Hauptmodell.`
+    modelsBody: name =>
+      `${name}-Modelle stehen in der Modellauswahl. Wähle eines für jeden Chat oder mach es zu deinem Hauptmodell.`
   },
   removeAccount: {
     body: name => `${name} wird aus dieser Verbindung entfernt. Die App bleibt mit deinen anderen Konten verbunden.`,
@@ -500,9 +529,11 @@ export const de: ConnectionsCopy = {
     accounts: 'Konten',
     addAnAccount: '+ Konto hinzufügen',
     addAnotherAccount: '+ Weiteres Konto hinzufügen',
-    availableLocalSubtitle: 'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
+    availableLocalSubtitle:
+      'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
     availableLocalTitle: 'Für diesen Agenten verfügbar',
-    availableSubtitle: 'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
+    availableSubtitle:
+      'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
     availableToAgents: 'Für Agenten verfügbar',
     cancelConnection: 'Verbindung abbrechen',
     changeAfterConnect: 'Du kannst dies nach dem Verbinden ändern.',
@@ -522,8 +553,7 @@ export const de: ConnectionsCopy = {
     permissionsTooltip: app =>
       `${app} legt fest, ob ein Werkzeug Lesen, Schreiben oder Destruktiv ist. Du wählst, welche an sind.`,
     previewAll: count => `Alle ${count} ansehen`,
-    removeAccountBody: app =>
-      `Agenten können dieses ${app}-Konto nicht mehr nutzen. Andere Konten bleiben verbunden.`,
+    removeAccountBody: app => `Agenten können dieses ${app}-Konto nicht mehr nutzen. Andere Konten bleiben verbunden.`,
     removeAccountTitle: alias => `„${alias}“ entfernen?`,
     removeFailed: alias => `„${alias}“ konnte nicht entfernt werden. Prüfe deine Verbindung und `,
     removedSuccess: alias => `„${alias}“ wurde entfernt`,
@@ -617,7 +647,6 @@ export const de: ConnectionsCopy = {
   }
 }
 
-
 export const es: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `Sin sesión: ${accounts}`,
@@ -625,32 +654,43 @@ export const es: ConnectionsCopy = {
     check: {
       account: 'Cuenta',
       cancel: 'Cancelar',
-      consent: account => `Leer este elemento una vez como ${account} para probar el acceso. Hermes solo muestra si funcionó; el elemento no se muestra ni se guarda.`,
+      consent: account =>
+        `Leer este elemento una vez como ${account} para probar el acceso. Hermes solo muestra si funcionó; el elemento no se muestra ni se guarda.`,
       current: when => `última lectura correcta ${when}`,
       draft: account => `Redactar una respuesta como ${account}`,
-      draftOnly: app => `Hermes no puede enviar desde ${app} aquí, así que solo redacta; no se envía nada.`,
-      draftPrompt: (app, account, field, value) => `Con mi cuenta de ${app} «${account}» (connector_alias ${account}), lee el elemento donde ${field} es ${value} y redacta una respuesta. Muéstrame solo el borrador; no envíes nada.`,
-      draftUnsent: 'El borrador se abre en un chat nuevo, sin enviar.',
+      copyDraft: 'Copiar borrador',
+      draftFailed: 'Se leyó el elemento, pero Hermes no pudo escribir un borrador. Inténtalo de nuevo.',
+      draftHint:
+        'Hermes vuelve a leer este elemento con la misma cuenta y pide una respuesta a tu modelo. No se envía ni se guarda nada.',
+      draftOnly: app =>
+        `No hay ninguna herramienta de envío activa para ${app}, así que queda como borrador. Cópialo para enviarlo tú.`,
+      draftTitle: 'Borrador sin enviar',
       expired: when => `última lectura correcta ${when}, ya no vigente. Prueba de nuevo.`,
-      field: 'Campo del elemento (p. ej. message_id)',
+      item: argument => `ID del elemento (${argument})`,
       lastFailed: 'la última prueba falló',
       never: 'aún sin probar',
       noCheck: app => `Hermes no tiene una prueba de solo lectura para ${app}, así que no probará esta app.`,
       noSwitch: account => `Hermes no cambiará a otra cuenta. Vuelve a conectar ${account} para corregirlo.`,
+      provenance: (account, app, argument, item) =>
+        `Redactado como ${account} a partir de ${app} ${argument} ${item}. No enviado.`,
       pickAccount: 'la cuenta que elijas',
       result: {
+        empty: account => `La lectura no devolvió ningún elemento, así que ${account} no está confirmada.`,
         failed: () => `La lectura falló; esta cuenta no está confirmada.`,
         not_signed_in: account => `${account} debe volver a iniciar sesión; no se leyó nada.`,
         ok: account => `${account} leyó el elemento.`,
         refused: () => `Hermes rechazó esta prueba; no se leyó nada.`,
-        wrong_account: (account, answeredBy) => `Respondió otra cuenta (${answeredBy}), así que ${account} no está confirmada.`
+        unconfirmed: account => `La app no indicó qué cuenta respondió, así que ${account} no está confirmada.`,
+        wrong_account: (account, answeredBy) =>
+          `Respondió otra cuenta (${answeredBy}), así que ${account} no está confirmada.`
       },
       reconnect: account => `Volver a conectar ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes no ha comprobado que ${account} pueda enviar en ${app}, así que no envía nada. Copia el borrador para enviarlo tú.`,
       run: 'Ejecutar prueba',
       start: 'Probar acceso…',
       title: 'Probar acceso',
-      tool: 'Leer con',
-      value: 'ID del elemento'
+      tool: 'Leer con'
     },
     failed: 'No se pudieron cargar las herramientas',
     failedHint: 'Tu inicio de sesión no se ve afectado. Vuelve a intentarlo en un momento.',
@@ -787,9 +827,11 @@ export const es: ConnectionsCopy = {
     account: name => `Cuenta de ${name}`,
     chooseMainModel: 'Elegir modelo principal',
     descriptions: { chatgpt: 'Usa los modelos de tu plan ChatGPT Plus o Pro' },
-    disconnectBody: name => `Esto cierra la sesión de todas las cuentas de ${name} guardadas para este agente en esta máquina, y sus modelos salen del selector de modelos. Los agentes que comparten el inicio de sesión de ${name} de este agente también lo pierden. Puedes volver a conectarte cuando quieras.`,
+    disconnectBody: name =>
+      `Esto cierra la sesión de todas las cuentas de ${name} guardadas para este agente en esta máquina, y sus modelos salen del selector de modelos. Los agentes que comparten el inicio de sesión de ${name} de este agente también lo pierden. Puedes volver a conectarte cuando quieras.`,
     models: 'Modelos',
-    modelsBody: name => `Los modelos de ${name} están en el selector de modelos. Elige uno para cualquier chat o conviértelo en tu modelo principal.`
+    modelsBody: name =>
+      `Los modelos de ${name} están en el selector de modelos. Elige uno para cualquier chat o conviértelo en tu modelo principal.`
   },
   removeAccount: {
     body: name => `${name} se quitará de esta conexión. La app seguirá conectada con tus otras cuentas.`,
@@ -810,9 +852,11 @@ export const es: ConnectionsCopy = {
     accounts: 'Cuentas',
     addAnAccount: '+ Añadir una cuenta',
     addAnotherAccount: '+ Añadir otra cuenta',
-    availableLocalSubtitle: 'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
+    availableLocalSubtitle:
+      'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
     availableLocalTitle: 'Disponible para este agente',
-    availableSubtitle: 'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
+    availableSubtitle:
+      'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
     availableToAgents: 'Disponible para los agentes',
     cancelConnection: 'Cancelar conexión',
     changeAfterConnect: 'Puedes cambiarlas después de conectar.',
@@ -826,8 +870,7 @@ export const es: ConnectionsCopy = {
       write: 'Crear y editar'
     },
     finishSignIn: 'Terminar de iniciar sesión',
-    finishSignInBody: app =>
-      `Aprueba el acceso en la página de ${app} en tu navegador y luego vuelve aquí.`,
+    finishSignInBody: app => `Aprueba el acceso en la página de ${app} en tu navegador y luego vuelve aquí.`,
     notConnected: 'No conectada',
     permissionsTooltip: app =>
       `${app} decide si cada herramienta es de Lectura, Escritura o Destructiva. Tú eliges cuáles están activas.`,
@@ -926,4 +969,3 @@ export const es: ConnectionsCopy = {
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
   }
 }
-

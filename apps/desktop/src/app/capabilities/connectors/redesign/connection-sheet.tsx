@@ -19,7 +19,6 @@ import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { AccessCard, toolsUnconfirmed, writeToolCount } from './connection-access'
-import { startDraftChat } from './connection-access-check'
 import {
   AccountSection,
   AvailabilitySection,
@@ -354,13 +353,6 @@ export function ConnectionSheet({
                 accounts={accounts}
                 appName={card.name}
                 hostedConnected={hostedConnected}
-                onDraft={draft => {
-                  onClose()
-                  void startDraftChat(
-                    profile,
-                    copy.access.check.draftPrompt(card.name, draft.account, draft.field, draft.value)
-                  )
-                }}
                 onReconnect={onReconnect}
                 profile={profile}
                 slug={card.slug}

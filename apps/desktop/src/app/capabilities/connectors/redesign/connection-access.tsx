@@ -6,7 +6,7 @@ import { accountName } from '../data/join'
 import type { ConnectorToolsView } from '../data/queries'
 import type { AccountRow, ToolInput } from '../types'
 
-import { AccessCheck, type DraftRequest } from './connection-access-check'
+import { AccessCheck } from './connection-access-check'
 import { CARD, CARD_TITLE } from './connection-sheet-parts'
 import { useConnectionsCopy } from './connections-copy'
 
@@ -45,7 +45,8 @@ export function toolsAccess(view: ListingView): ToolsAccess {
 export const toolsUnconfirmed = (hostedConnected: boolean, accounts: readonly AccountRow[], view: ListingView) =>
   hostedConnected && checkAccounts(accounts).length > 0 && toolsAccess(view) !== 'found'
 
-/** Write tools of the app this agent may still use: none means a reply can only be drafted. */
+/** Write tools of the app this agent may still use: none means a reply can only be drafted. It says
+ *  nothing about what one account may send, so the draft never claims that. */
 export function writeToolCount(listing: readonly ToolInput[], hosted: null | { disabledTools?: readonly string[] }) {
   const disabled = new Set(hosted?.disabledTools ?? [])
 
@@ -56,7 +57,6 @@ interface AccessCardProps {
   accounts: readonly AccountRow[]
   appName: string
   hostedConnected: boolean
-  onDraft: (request: DraftRequest) => void
   onReconnect: (account: AccountRow) => void
   profile: ProfileScope
   slug: string
@@ -69,7 +69,6 @@ export function AccessCard({
   accounts,
   appName,
   hostedConnected,
-  onDraft,
   onReconnect,
   profile,
   slug,
@@ -141,7 +140,6 @@ export function AccessCard({
           appName={appName}
           listing={tools.tools}
           listingReady={access === 'found' || access === 'stale' || access === 'none'}
-          onDraft={onDraft}
           onReconnect={onReconnect}
           profile={profile}
           slug={slug}

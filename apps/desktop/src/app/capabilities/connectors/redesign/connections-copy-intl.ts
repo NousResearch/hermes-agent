@@ -7,32 +7,43 @@ export const ja: ConnectionsCopy = {
     check: {
       account: 'アカウント',
       cancel: 'キャンセル',
-      consent: account => `アクセスを確認するため、${account}としてこの項目を1回だけ読み取ります。Hermesは成功したかどうかだけを表示し、項目の内容は表示も保存もしません。`,
+      consent: account =>
+        `アクセスを確認するため、${account}としてこの項目を1回だけ読み取ります。Hermesは成功したかどうかだけを表示し、項目の内容は表示も保存もしません。`,
       current: when => `最終読み取り成功 ${when}`,
       draft: account => `${account}として返信を下書き`,
-      draftOnly: app => `ここでは${app}から送信できないため、下書きのみ作成します。何も送信されません。`,
-      draftPrompt: (app, account, field, value) => `${app}のアカウント「${account}」(connector_alias ${account})で、${field}が${value}の項目を読み、返信を下書きしてください。下書きだけを見せて、何も送信しないでください。`,
-      draftUnsent: '下書きは送信されないまま新しいチャットで開きます。',
+      copyDraft: '下書きをコピー',
+      draftFailed: '項目は読み取れましたが、下書きを作成できませんでした。もう一度お試しください。',
+      draftHint:
+        'Hermes は同じアカウントでこの項目をもう一度読み取り、モデルに返信を書かせます。何も送信・保存されません。',
+      draftOnly: app =>
+        `${app} の送信ツールがオンになっていないため、下書きのままです。コピーしてご自身で送信してください。`,
+      draftTitle: '未送信の下書き',
       expired: when => `最終読み取り成功 ${when}(期限切れ)。もう一度確認してください。`,
-      field: '項目のフィールド(例: message_id)',
+      item: argument => `項目 ID（${argument}）`,
       lastFailed: '前回の確認は失敗',
       never: '未確認',
       noCheck: app => `${app}には読み取り専用の確認方法がないため、Hermesはこのアプリを確認しません。`,
       noSwitch: account => `Hermesは別のアカウントに切り替えません。${account}を再接続してください。`,
+      provenance: (account, app, argument, item) =>
+        `${account} として ${app} の ${argument} ${item} から作成。未送信。`,
       pickAccount: '選んだアカウント',
       result: {
+        empty: account => `読み取り結果に項目がなかったため、${account} は確認されていません。`,
         failed: () => `読み取りに失敗しました。このアカウントは確認されていません。`,
         not_signed_in: account => `${account}は再サインインが必要です。何も読み取られていません。`,
         ok: account => `${account}が項目を読み取りました。`,
         refused: () => `Hermesはこの確認を拒否しました。何も読み取られていません。`,
-        wrong_account: (account, answeredBy) => `別のアカウント(${answeredBy})が応答したため、${account}は確認されていません。`
+        unconfirmed: account => `どのアカウントが応答したかアプリが示さなかったため、${account} は確認されていません。`,
+        wrong_account: (account, answeredBy) =>
+          `別のアカウント(${answeredBy})が応答したため、${account}は確認されていません。`
       },
       reconnect: account => `${account}を再接続`,
+      sendUnverified: (account, app) =>
+        `${account} が ${app} で送信できるかは確認していないため、Hermes は何も送信しません。下書きをコピーしてご自身で送信してください。`,
       run: '確認を実行',
       start: 'アクセスを確認…',
       title: 'アクセスを確認',
-      tool: '読み取りに使うツール',
-      value: '項目ID'
+      tool: '読み取りに使うツール'
     },
     failed: 'ツールを読み込めませんでした',
     failedHint: 'サインインには影響ありません。しばらくしてからもう一度お試しください。',
@@ -147,7 +158,8 @@ export const ja: ConnectionsCopy = {
     close: '閉じる',
     findCategory: 'カテゴリを検索',
     noResultsBody: 'このフィルターに一致するものはありません。クリアするとすべてのアプリが表示されます。',
-    noResultsQuery: query => `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
+    noResultsQuery: query =>
+      `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
     noResultsTitle: '一致する接続がありません',
     resultCount: count => `${count} 件の接続`,
     searchCategory: name => `${name} を検索`,
@@ -169,7 +181,8 @@ export const ja: ConnectionsCopy = {
     account: name => `${name} アカウント`,
     chooseMainModel: 'メインモデルを選ぶ',
     descriptions: { chatgpt: 'ChatGPT Plus または Pro プランのモデルを使えます' },
-    disconnectBody: name => `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
+    disconnectBody: name =>
+      `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
     models: 'モデル',
     modelsBody: name => `${name} のモデルはモデルピッカーにあります。チャットごとに選ぶか、メインモデルに設定できます。`
   },
@@ -192,9 +205,11 @@ export const ja: ConnectionsCopy = {
     accounts: 'アカウント',
     addAnAccount: '＋ アカウントを追加',
     addAnotherAccount: '＋ 別のアカウントを追加',
-    availableLocalSubtitle: 'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
+    availableLocalSubtitle:
+      'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
     availableLocalTitle: 'このエージェントで利用可能',
-    availableSubtitle: 'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
+    availableSubtitle:
+      'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
     availableToAgents: 'エージェントで利用可能',
     cancelConnection: '接続をキャンセル',
     changeAfterConnect: '接続後に変更できます。',
@@ -208,8 +223,7 @@ export const ja: ConnectionsCopy = {
       write: '作成と編集'
     },
     finishSignIn: 'サインインを完了',
-    finishSignInBody: app =>
-      `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
+    finishSignInBody: app => `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
     notConnected: '未接続',
     permissionsTooltip: app =>
       `${app} が各ツールを読み取り・書き込み・破壊的のどれにするかを決めます。オンにするものはあなたが選びます。`,
@@ -309,7 +323,6 @@ export const ja: ConnectionsCopy = {
   }
 }
 
-
 export const zh: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `未登录:${accounts}`,
@@ -317,32 +330,39 @@ export const zh: ConnectionsCopy = {
     check: {
       account: '账号',
       cancel: '取消',
-      consent: account => `以 ${account} 的身份读取这一项一次,以测试访问权限。Hermes 只显示是否成功,不会显示或保存该项内容。`,
+      consent: account =>
+        `以 ${account} 的身份读取这一项一次,以测试访问权限。Hermes 只显示是否成功,不会显示或保存该项内容。`,
       current: when => `上次读取成功 ${when}`,
       draft: account => `以 ${account} 起草回复`,
-      draftOnly: app => `Hermes 无法在此通过 ${app} 发送,因此只起草,不会发送任何内容。`,
-      draftPrompt: (app, account, field, value) => `使用我的 ${app} 账号“${account}”(connector_alias ${account}),读取 ${field} 为 ${value} 的那一项并起草回复。只给我看草稿,不要发送任何内容。`,
-      draftUnsent: '草稿会在新对话中打开,不会发送。',
+      copyDraft: '复制草稿',
+      draftFailed: '已读取该项目，但 Hermes 无法写出草稿。请重试。',
+      draftHint: 'Hermes 会以同一账号再次读取此项目，并让你的模型撰写回复。不会发送或保存任何内容。',
+      draftOnly: app => `${app} 未开启发送工具，因此这只是草稿。复制后可自行发送。`,
+      draftTitle: '未发送的草稿',
       expired: when => `上次读取成功 ${when},已过期。请重新测试。`,
-      field: '项字段(例如 message_id)',
+      item: argument => `项目 ID（${argument}）`,
       lastFailed: '上次测试失败',
       never: '尚未测试',
       noCheck: app => `Hermes 没有适用于 ${app} 的只读测试,因此不会测试此应用。`,
       noSwitch: account => `Hermes 不会切换到其他账号。请重新连接 ${account} 来修复。`,
+      provenance: (account, app, argument, item) => `以 ${account} 身份根据 ${app} ${argument} ${item} 撰写。未发送。`,
       pickAccount: '你选择的账号',
       result: {
+        empty: account => `读取未返回任何项目，因此 ${account} 未得到确认。`,
         failed: () => `读取失败;此账号未得到确认。`,
         not_signed_in: account => `${account} 需要重新登录;未读取任何内容。`,
         ok: account => `${account} 已读取该项。`,
         refused: () => `Hermes 拒绝了此测试;未读取任何内容。`,
+        unconfirmed: account => `应用未说明是哪个账号作答，因此 ${account} 未得到确认。`,
         wrong_account: (account, answeredBy) => `由另一个账号(${answeredBy})响应,因此 ${account} 未得到确认。`
       },
       reconnect: account => `重新连接 ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes 未确认 ${account} 能否在 ${app} 中发送，因此不会发送任何内容。复制草稿后可自行发送。`,
       run: '运行测试',
       start: '测试访问…',
       title: '测试访问',
-      tool: '读取工具',
-      value: '项 ID'
+      tool: '读取工具'
     },
     failed: '无法加载工具',
     failedHint: '你的登录不受影响。请稍后重试。',
@@ -479,7 +499,8 @@ export const zh: ConnectionsCopy = {
     account: name => `${name} 账号`,
     chooseMainModel: '选择主模型',
     descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
-    disconnectBody: name => `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
+    disconnectBody: name =>
+      `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型选择器中。可为任意对话选择，或设为主模型。`
   },
@@ -520,8 +541,7 @@ export const zh: ConnectionsCopy = {
     finishSignIn: '完成登录',
     finishSignInBody: app => `在浏览器中的 ${app} 页面批准访问，然后回到这里。`,
     notConnected: '未连接',
-    permissionsTooltip: app =>
-      `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
+    permissionsTooltip: app => `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
     previewAll: count => `预览全部 ${count} 个`,
     removeAccountBody: app => `智能体将无法再使用此 ${app} 账户。其他账户仍保持连接。`,
     removeAccountTitle: alias => `移除“${alias}”？`,
@@ -601,8 +621,7 @@ export const zh: ConnectionsCopy = {
     noResultsTitle: '没有匹配的工具',
     off: '已关闭',
     on: '已开启',
-    pageSummary: (on, total, app) =>
-      `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
+    pageSummary: (on, total, app) => `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '权限',
     searchAppTools: app => `搜索 ${app} 工具`,
@@ -617,7 +636,6 @@ export const zh: ConnectionsCopy = {
   }
 }
 
-
 export const zhHant: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `未登入:${accounts}`,
@@ -625,32 +643,39 @@ export const zhHant: ConnectionsCopy = {
     check: {
       account: '帳號',
       cancel: '取消',
-      consent: account => `以 ${account} 的身分讀取這一項一次,以測試存取權限。Hermes 只顯示是否成功,不會顯示或儲存該項內容。`,
+      consent: account =>
+        `以 ${account} 的身分讀取這一項一次,以測試存取權限。Hermes 只顯示是否成功,不會顯示或儲存該項內容。`,
       current: when => `上次讀取成功 ${when}`,
       draft: account => `以 ${account} 草擬回覆`,
-      draftOnly: app => `Hermes 無法在此透過 ${app} 傳送,因此只草擬,不會傳送任何內容。`,
-      draftPrompt: (app, account, field, value) => `使用我的 ${app} 帳號「${account}」(connector_alias ${account}),讀取 ${field} 為 ${value} 的那一項並草擬回覆。只給我看草稿,不要傳送任何內容。`,
-      draftUnsent: '草稿會在新對話中開啟,不會傳送。',
+      copyDraft: '複製草稿',
+      draftFailed: '已讀取該項目，但 Hermes 無法寫出草稿。請再試一次。',
+      draftHint: 'Hermes 會以同一帳號再次讀取此項目，並請你的模型撰寫回覆。不會傳送或儲存任何內容。',
+      draftOnly: app => `${app} 未開啟傳送工具，因此這只是草稿。複製後可自行傳送。`,
+      draftTitle: '未傳送的草稿',
       expired: when => `上次讀取成功 ${when},已過期。請重新測試。`,
-      field: '項目欄位(例如 message_id)',
+      item: argument => `項目 ID（${argument}）`,
       lastFailed: '上次測試失敗',
       never: '尚未測試',
       noCheck: app => `Hermes 沒有適用於 ${app} 的唯讀測試,因此不會測試此應用程式。`,
       noSwitch: account => `Hermes 不會切換到其他帳號。請重新連結 ${account} 以修正。`,
+      provenance: (account, app, argument, item) => `以 ${account} 身分根據 ${app} ${argument} ${item} 撰寫。未傳送。`,
       pickAccount: '你選擇的帳號',
       result: {
+        empty: account => `讀取未傳回任何項目，因此 ${account} 未獲確認。`,
         failed: () => `讀取失敗;此帳號未獲確認。`,
         not_signed_in: account => `${account} 需要重新登入;未讀取任何內容。`,
         ok: account => `${account} 已讀取該項。`,
         refused: () => `Hermes 拒絕了此測試;未讀取任何內容。`,
+        unconfirmed: account => `應用程式未說明是哪個帳號回應，因此 ${account} 未獲確認。`,
         wrong_account: (account, answeredBy) => `由另一個帳號(${answeredBy})回應,因此 ${account} 未獲確認。`
       },
       reconnect: account => `重新連結 ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes 未確認 ${account} 能否在 ${app} 中傳送，因此不會傳送任何內容。複製草稿後可自行傳送。`,
       run: '執行測試',
       start: '測試存取…',
       title: '測試存取',
-      tool: '讀取工具',
-      value: '項目 ID'
+      tool: '讀取工具'
     },
     failed: '無法載入工具',
     failedHint: '你的登入不受影響。請稍後再試。',
@@ -787,7 +812,8 @@ export const zhHant: ConnectionsCopy = {
     account: name => `${name} 帳號`,
     chooseMainModel: '選擇主要模型',
     descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
-    disconnectBody: name => `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
+    disconnectBody: name =>
+      `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型選擇器中。可為任何對話選擇，或設為主要模型。`
   },
@@ -828,8 +854,7 @@ export const zhHant: ConnectionsCopy = {
     finishSignIn: '完成登入',
     finishSignInBody: app => `在瀏覽器中的 ${app} 頁面核准存取，然後回到這裡。`,
     notConnected: '未連線',
-    permissionsTooltip: app =>
-      `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
+    permissionsTooltip: app => `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
     previewAll: count => `預覽全部 ${count} 個`,
     removeAccountBody: app => `智慧代理將無法再使用此 ${app} 帳戶。其他帳戶仍保持連線。`,
     removeAccountTitle: alias => `移除「${alias}」？`,
@@ -909,8 +934,7 @@ export const zhHant: ConnectionsCopy = {
     noResultsTitle: '沒有符合的工具',
     off: '已關閉',
     on: '已開啟',
-    pageSummary: (on, total, app) =>
-      `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
+    pageSummary: (on, total, app) => `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '權限',
     searchAppTools: app => `搜尋 ${app} 工具`,
@@ -924,7 +948,6 @@ export const zhHant: ConnectionsCopy = {
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
   }
 }
-
 
 function ruPlural(count: number, one: string, few: string, many: string): string {
   const mod10 = count % 10
@@ -941,7 +964,6 @@ function ruPlural(count: number, one: string, few: string, many: string): string
   return many
 }
 
-
 export const ru: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `Не выполнен вход: ${accounts}`,
@@ -949,32 +971,43 @@ export const ru: ConnectionsCopy = {
     check: {
       account: 'Аккаунт',
       cancel: 'Отмена',
-      consent: account => `Один раз прочитать этот элемент от имени ${account}, чтобы проверить доступ. Hermes покажет только результат; содержимое не показывается и не сохраняется.`,
+      consent: account =>
+        `Один раз прочитать этот элемент от имени ${account}, чтобы проверить доступ. Hermes покажет только результат; содержимое не показывается и не сохраняется.`,
       current: when => `последнее успешное чтение ${when}`,
       draft: account => `Набросать ответ от имени ${account}`,
-      draftOnly: app => `Hermes не может отправлять из ${app} здесь, поэтому только набросает ответ; ничего не отправляется.`,
-      draftPrompt: (app, account, field, value) => `Используя мой аккаунт ${app} «${account}» (connector_alias ${account}), прочитай элемент, где ${field} равно ${value}, и набросай ответ. Покажи мне только черновик; ничего не отправляй.`,
-      draftUnsent: 'Черновик откроется в новом чате и не будет отправлен.',
+      copyDraft: 'Копировать черновик',
+      draftFailed: 'Элемент прочитан, но Hermes не смог написать черновик. Попробуйте ещё раз.',
+      draftHint:
+        'Hermes снова прочитает этот элемент от того же аккаунта и попросит вашу модель написать ответ. Ничего не отправляется и не сохраняется.',
+      draftOnly: app =>
+        `Для ${app} не включён инструмент отправки, поэтому это останется черновиком. Скопируйте его, чтобы отправить самостоятельно.`,
+      draftTitle: 'Неотправленный черновик',
       expired: when => `последнее успешное чтение ${when}, уже не актуально. Проверьте снова.`,
-      field: 'Поле элемента (например, message_id)',
+      item: argument => `ID элемента (${argument})`,
       lastFailed: 'последняя проверка не удалась',
       never: 'ещё не проверялся',
       noCheck: app => `У Hermes нет проверки только на чтение для ${app}, поэтому это приложение не проверяется.`,
       noSwitch: account => `Hermes не переключится на другой аккаунт. Переподключите ${account}, чтобы исправить.`,
+      provenance: (account, app, argument, item) =>
+        `Черновик от имени ${account} по ${app} ${argument} ${item}. Не отправлен.`,
       pickAccount: 'выбранного аккаунта',
       result: {
+        empty: account => `Чтение не вернуло элемент, поэтому ${account} не подтверждён.`,
         failed: () => `Чтение не удалось; аккаунт не подтверждён.`,
         not_signed_in: account => `${account} нужно войти снова; ничего не прочитано.`,
         ok: account => `${account} прочитал элемент.`,
         refused: () => `Hermes отклонил эту проверку; ничего не прочитано.`,
-        wrong_account: (account, answeredBy) => `Ответил другой аккаунт (${answeredBy}), поэтому ${account} не подтверждён.`
+        unconfirmed: account => `Приложение не сообщило, какой аккаунт ответил, поэтому ${account} не подтверждён.`,
+        wrong_account: (account, answeredBy) =>
+          `Ответил другой аккаунт (${answeredBy}), поэтому ${account} не подтверждён.`
       },
       reconnect: account => `Переподключить ${account}`,
+      sendUnverified: (account, app) =>
+        `Hermes не проверял, может ли ${account} отправлять в ${app}, поэтому ничего не отправляет. Скопируйте черновик, чтобы отправить его самостоятельно.`,
       run: 'Запустить проверку',
       start: 'Проверить доступ…',
       title: 'Проверить доступ',
-      tool: 'Читать с помощью',
-      value: 'ID элемента'
+      tool: 'Читать с помощью'
     },
     failed: 'Не удалось загрузить инструменты',
     failedHint: 'Ваш вход не затронут. Повторите попытку чуть позже.',
@@ -1008,8 +1041,7 @@ export const ru: ConnectionsCopy = {
     refreshTools: 'Обновить список инструментов',
     remove: 'Удалить',
     rename: 'Переименовать',
-    toolsOff: count =>
-      `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
+    toolsOff: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
     toolsOn: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} включено`,
     toolsSomeOn: (on, total) => `${on} из ${total} инструментов включено`,
     waiting: 'Ожидание входа'
@@ -1090,14 +1122,12 @@ export const ru: ConnectionsCopy = {
     close: 'Закрыть',
     findCategory: 'Найти категорию',
     noResultsBody: 'Ничего не соответствует этим фильтрам. Очистите их, чтобы увидеть все приложения.',
-    noResultsQuery: query =>
-      `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
+    noResultsQuery: query => `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
     noResultsTitle: 'Нет подходящих подключений',
     resultCount: count => `${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     searchCategory: name => `Поиск ${name}`,
     selectedCount: count => `Выбрано: ${count}`,
-    showConnections: count =>
-      `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
+    showConnections: count => `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     status: 'Статус',
     statusAny: 'Все',
     statusChipLabel: 'Статус',
@@ -1114,7 +1144,8 @@ export const ru: ConnectionsCopy = {
     account: name => `Аккаунт ${name}`,
     chooseMainModel: 'Выбрать основную модель',
     descriptions: { chatgpt: 'Модели из вашего плана ChatGPT Plus или Pro' },
-    disconnectBody: name => `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
+    disconnectBody: name =>
+      `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
     models: 'Модели',
     modelsBody: name => `Модели ${name} есть в выборе модели. Выберите одну для любого чата или сделайте основной.`
   },
@@ -1137,9 +1168,11 @@ export const ru: ConnectionsCopy = {
     accounts: 'Аккаунты',
     addAnAccount: '+ Добавить аккаунт',
     addAnotherAccount: '+ Добавить другой аккаунт',
-    availableLocalSubtitle: 'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
+    availableLocalSubtitle:
+      'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
     availableLocalTitle: 'Доступно этому агенту',
-    availableSubtitle: 'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
+    availableSubtitle:
+      'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
     availableToAgents: 'Доступно агентам',
     cancelConnection: 'Отменить подключение',
     changeAfterConnect: 'Их можно изменить после подключения.',
@@ -1208,8 +1241,10 @@ export const ru: ConnectionsCopy = {
     disconnected: name => `${name} отключено.`,
     removed: name => `${name} удалено.`,
     renamed: name => `Переименовано в ${name}.`,
-    toolsOff: count => `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
-    toolsOn: count => `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
+    toolsOff: count =>
+      `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
+    toolsOn: count =>
+      `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
   },
   toolFilters: {
     all: 'Все',
@@ -1243,8 +1278,7 @@ export const ru: ConnectionsCopy = {
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
     searchPlaceholder: 'Поиск инструментов',
-    showTools: count =>
-      `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
+    showTools: count => `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
     subtitle: name => `Выберите, что может делать ${name}.`,
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
@@ -1254,7 +1288,6 @@ export const ru: ConnectionsCopy = {
   }
 }
 
-
 export const ar: ConnectionsCopy = {
   access: {
     notSignedIn: accounts => `لم يتم تسجيل الدخول: ${accounts}`,
@@ -1262,32 +1295,39 @@ export const ar: ConnectionsCopy = {
     check: {
       account: 'الحساب',
       cancel: 'إلغاء',
-      consent: account => `قراءة هذا العنصر مرة واحدة باسم ${account} لاختبار الوصول. يعرض Hermes فقط ما إذا نجح ذلك؛ لا يُعرض العنصر ولا يُحفظ.`,
+      consent: account =>
+        `قراءة هذا العنصر مرة واحدة باسم ${account} لاختبار الوصول. يعرض Hermes فقط ما إذا نجح ذلك؛ لا يُعرض العنصر ولا يُحفظ.`,
       current: when => `آخر قراءة ناجحة ${when}`,
       draft: account => `صياغة رد باسم ${account}`,
-      draftOnly: app => `لا يستطيع Hermes الإرسال من ${app} هنا، لذا سيصوغ مسودة فقط؛ لن يُرسل شيء.`,
-      draftPrompt: (app, account, field, value) => `باستخدام حسابي في ${app} «${account}» (connector_alias ${account})، اقرأ العنصر الذي فيه ${field} يساوي ${value} واكتب مسودة رد عليه. اعرض لي المسودة فقط؛ لا ترسل أي شيء.`,
-      draftUnsent: 'تُفتح المسودة في محادثة جديدة دون إرسال.',
+      copyDraft: 'نسخ المسودة',
+      draftFailed: 'تمت قراءة العنصر، لكن Hermes لم يتمكن من كتابة مسودة. حاول مرة أخرى.',
+      draftHint: 'يقرأ Hermes هذا العنصر مرة أخرى بالحساب نفسه ويطلب من نموذجك كتابة رد. لا يُرسل أي شيء ولا يُحفظ.',
+      draftOnly: app => `لا توجد أداة إرسال مفعّلة لـ ${app}، لذا يبقى هذا مسودة. انسخها لترسلها بنفسك.`,
+      draftTitle: 'مسودة غير مرسلة',
       expired: when => `آخر قراءة ناجحة ${when}، ولم تعد سارية. اختبر مجددًا.`,
-      field: 'حقل العنصر (مثل message_id)',
+      item: argument => `معرّف العنصر (${argument})`,
       lastFailed: 'فشل آخر اختبار',
       never: 'لم يُختبر بعد',
       noCheck: app => `لا يملك Hermes اختبارًا للقراءة فقط لـ ${app}، لذا لن يختبر هذا التطبيق.`,
       noSwitch: account => `لن ينتقل Hermes إلى حساب آخر. أعد ربط ${account} لإصلاح ذلك.`,
+      provenance: (account, app, argument, item) => `صيغت باسم ${account} من ${app} ${argument} ${item}. لم تُرسل.`,
       pickAccount: 'الحساب الذي تختاره',
       result: {
+        empty: account => `لم تُرجع القراءة أي عنصر، لذا لم يتم تأكيد ${account}.`,
         failed: () => `فشلت القراءة؛ هذا الحساب غير مؤكد.`,
         not_signed_in: account => `يحتاج ${account} إلى تسجيل الدخول مجددًا؛ لم يُقرأ شيء.`,
         ok: account => `قرأ ${account} العنصر.`,
         refused: () => `رفض Hermes هذا الاختبار؛ لم يُقرأ شيء.`,
+        unconfirmed: account => `لم يذكر التطبيق أي حساب أجاب، لذا لم يتم تأكيد ${account}.`,
         wrong_account: (account, answeredBy) => `أجاب حساب آخر (${answeredBy})، لذا ${account} غير مؤكد.`
       },
       reconnect: account => `إعادة ربط ${account}`,
+      sendUnverified: (account, app) =>
+        `لم يتحقق Hermes من أن ${account} يمكنه الإرسال في ${app}، لذا لا يرسل شيئًا. انسخ المسودة لترسلها بنفسك.`,
       run: 'تشغيل الاختبار',
       start: 'اختبار الوصول…',
       title: 'اختبار الوصول',
-      tool: 'القراءة باستخدام',
-      value: 'معرّف العنصر'
+      tool: 'القراءة باستخدام'
     },
     failed: 'تعذّر تحميل الأدوات',
     failedHint: 'تسجيل دخولك لم يتأثر. حاول مرة أخرى بعد قليل.',
@@ -1424,7 +1464,8 @@ export const ar: ConnectionsCopy = {
     account: name => `حساب ${name}`,
     chooseMainModel: 'اختيار النموذج الرئيسي',
     descriptions: { chatgpt: 'استخدم النماذج المتاحة في خطة ChatGPT Plus أو Pro لديك' },
-    disconnectBody: name => `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
+    disconnectBody: name =>
+      `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
     models: 'النماذج',
     modelsBody: name => `نماذج ${name} متاحة في منتقي النماذج. اختر واحدًا لأي محادثة أو اجعله نموذجك الرئيسي.`
   },
@@ -1465,11 +1506,9 @@ export const ar: ConnectionsCopy = {
     finishSignIn: 'إكمال تسجيل الدخول',
     finishSignInBody: app => `وافق على الوصول في صفحة ${app} في متصفحك، ثم عد إلى هنا.`,
     notConnected: 'غير متصل',
-    permissionsTooltip: app =>
-      `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
+    permissionsTooltip: app => `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
     previewAll: count => `معاينة الكل (${count})`,
-    removeAccountBody: app =>
-      `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
+    removeAccountBody: app => `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
     removeAccountTitle: alias => `إزالة «${alias}»؟`,
     removeFailed: alias => `تعذّرت إزالة «${alias}». تحقق من اتصالك و`,
     removedSuccess: alias => `تمت إزالة «${alias}» بنجاح`,
@@ -1547,8 +1586,7 @@ export const ar: ConnectionsCopy = {
     noResultsTitle: 'لا أدوات مطابقة',
     off: 'متوقفة',
     on: 'مفعّلة',
-    pageSummary: (on, total, app) =>
-      `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
+    pageSummary: (on, total, app) => `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
     pageTitle: app => `أدوات ${app}`,
     permissionChipLabel: 'الإذن',
     searchAppTools: app => `ابحث في أدوات ${app}`,
@@ -1562,4 +1600,3 @@ export const ar: ConnectionsCopy = {
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }
 }
-

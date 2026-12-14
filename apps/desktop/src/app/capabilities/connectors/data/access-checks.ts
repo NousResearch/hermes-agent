@@ -1,4 +1,9 @@
-import type { ConnectorCheckRecord, ConnectorCheckResult } from '@hermes/shared'
+import type {
+  ConnectorCheckRecord,
+  ConnectorCheckResult,
+  ConnectorDraftResult,
+  ConnectorItemTool
+} from '@hermes/shared'
 import { useMutation, useQuery } from '@tanstack/react-query'
 
 import type { ProfileScope } from '@/hermes'
@@ -7,7 +12,7 @@ import { queryClient } from '@/lib/query-client'
 import type { AccountRow, ToolInput } from '../types'
 
 import { connectorChecksQueryKey } from './keys'
-import { connectorChecks, runConnectorCheck } from './rpc'
+import { connectorChecks, runConnectorCheck, runConnectorDraft } from './rpc'
 
 /** What the last access check proves about one account right now. */
 export type CheckFreshness =
@@ -31,11 +36,19 @@ export function checkFreshness(record: ConnectorCheckRecord | undefined, nowMs: 
   return record.last_status === 'ok' ? { at, kind: 'current' } : { kind: 'failed' }
 }
 
-/** The tools a check may run: on Hermes' read-only list AND marked read in this app's listing. */
-export function checkableTools(readTools: readonly string[], listing: readonly ToolInput[]): ToolInput[] {
-  const allowed = new Set(readTools)
+/** A tool a check may run, with the one id argument it reads its item by. */
+export interface CheckTool {
+  argument: string
+  tool: ToolInput
+}
 
-  return listing.filter(tool => !tool.deprecated && tool.facet === 'read' && allowed.has(tool.slug))
+/** The tools a check may run: Hermes' single-item reads that this app's listing still marks read. */
+export function checkableTools(itemTools: readonly ConnectorItemTool[], listing: readonly ToolInput[]): CheckTool[] {
+  const argument = new Map(itemTools.map(row => [row.tool, row.argument]))
+
+  return listing
+    .filter(tool => !tool.deprecated && tool.facet === 'read' && argument.has(tool.slug))
+    .map(tool => ({ argument: argument.get(tool.slug) as string, tool }))
 }
 
 /** The accounts a check may address: signed in, not retired. An app's only account may be unnamed. */
@@ -43,17 +56,17 @@ export function checkAccounts(accounts: readonly AccountRow[]): AccountRow[] {
   return accounts.filter(account => account.status === 'active' && !account.disabled)
 }
 
-/** The record key the backend uses for an account: its alias, or "" for an unnamed one. */
-export const checkKey = (account: Pick<AccountRow, 'alias'>) => account.alias ?? ''
+/** The record key the backend uses for an account: its connection id, never its reusable alias. */
+export const checkKey = (account: Pick<AccountRow, 'connection_id'>) => account.connection_id
 
 export interface AccessChecksView {
   failed: boolean
+  itemTools: readonly ConnectorItemTool[]
   loading: boolean
-  readTools: readonly string[]
   records: ReadonlyMap<string, ConnectorCheckRecord>
 }
 
-const NO_TOOLS: readonly string[] = []
+const NO_TOOLS: readonly ConnectorItemTool[] = []
 
 export function useAccessChecks(scope: ProfileScope, slug: null | string): AccessChecksView {
   const query = useQuery(
@@ -69,23 +82,37 @@ export function useAccessChecks(scope: ProfileScope, slug: null | string): Acces
 
   return {
     failed: query.isError,
+    itemTools: query.data?.item_tools ?? NO_TOOLS,
     loading: query.isPending && slug !== null,
-    readTools: query.data?.read_tools ?? NO_TOOLS,
-    records: new Map((query.data?.records ?? []).map(record => [record.account, record]))
+    records: new Map((query.data?.records ?? []).map(record => [record.connection_id, record]))
   }
 }
 
+/** One read of one item as one account: what a result or a draft is bound to. */
 export interface CheckRequest {
-  account: null | string
-  arguments: Record<string, string>
+  connection_id: string
+  item: string
   tool: string
 }
+
+/** A result belongs to the request that produced it; after any edit it no longer describes the form. */
+export const sameRequest = (a: CheckRequest | undefined, b: CheckRequest | null) =>
+  a !== undefined && b !== null && a.connection_id === b.connection_id && a.tool === b.tool && a.item === b.item
 
 export function useRunAccessCheck(scope: ProfileScope, slug: string) {
   return useMutation<ConnectorCheckResult, Error, CheckRequest>(
     {
-      mutationFn: request =>
-        runConnectorCheck(scope, { account: request.account, arguments: request.arguments, slug, tool: request.tool }),
+      mutationFn: request => runConnectorCheck(scope, { ...request, slug }),
+      onSettled: () => void queryClient.invalidateQueries({ queryKey: connectorChecksQueryKey(scope, slug) })
+    },
+    queryClient
+  )
+}
+
+export function useDraftReply(scope: ProfileScope, slug: string) {
+  return useMutation<ConnectorDraftResult, Error, CheckRequest>(
+    {
+      mutationFn: request => runConnectorDraft(scope, { ...request, slug }),
       onSettled: () => void queryClient.invalidateQueries({ queryKey: connectorChecksQueryKey(scope, slug) })
     },
     queryClient

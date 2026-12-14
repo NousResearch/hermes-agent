@@ -25,6 +25,7 @@ from terminal_backends.config import _is_container_backend, translate_mounted_ho
 from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path
 from tools.builtin.files.binary import has_binary_extension
+from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
@@ -33,6 +34,7 @@ from tools.builtin.files.models import (
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files import native as _native_io
+from tools.builtin.files import windows_edit
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,11 @@ _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
 _RAW_READ_MAX_BYTES = 50 * 1024 * 1024
 
 
+def _native_file_io_requested() -> bool:
+    flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
 class _TooLarge(ExecuteResult):
     """A byte-exact read refused for exceeding its cap (a read failure, never "not found")."""
 
@@ -265,10 +272,7 @@ class Shell:
         files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
         Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
-        flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-        if flag in ("0", "false", "no", "off"):
-            return False
-        return sys.platform != "win32" and self.host_fs
+        return _native_file_io_requested() and sys.platform != "win32" and self.host_fs
 
     def native_path(self, path: str) -> str:
         """``path`` resolved the way the shell resolves it: against the live backend cwd."""
@@ -560,6 +564,15 @@ class ShellFileOperations(FileOperations):
         too_large = None if max_bytes is None else _TooLarge(
             stdout=f"{path}: file is too large (over {max_bytes:,} bytes); read a range with offset/limit",
             exit_code=1)
+        # The bounded Windows raw read already tried its entire native route before reaching here.
+        if max_bytes is None and (native_path := self._windows_edit_path(path)):
+            try:
+                with open(native_path, "rb") as fh:
+                    data = fh.read()
+                    if len(data) == os.fstat(fh.fileno()).st_size:
+                        return data, None
+            except OSError:
+                pass  # Let the shell report the error as before.
         if self._native_read_enabled():
             import stat as _stat
             full = path if os.path.isabs(path) else os.path.join(
@@ -1399,6 +1412,9 @@ class ShellFileOperations(FileOperations):
     def read_file_raw(self, path: str) -> ReadResult:
         """Whole file as a plain string (no pagination/line numbers/clamping)."""
         path = self._expand_path(path)
+        if native_path := self._windows_edit_path(path):
+            if (result := self._read_windows_edit_raw(path, native_path)) is not None:
+                return result
         file_size, status = self._probe_regular_file(path)
         if status == "missing":
             return self._suggest_similar_files(path)
@@ -1412,15 +1428,47 @@ class ShellFileOperations(FileOperations):
         if is_binary:
             return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
         if file_size > _RAW_READ_MAX_BYTES:
-            return ReadResult(
-                file_size=file_size, _too_large=True,
-                error=(f"File is too large ({file_size:,} bytes, limit is "
-                       f"{_RAW_READ_MAX_BYTES:,}). Read a range with offset/limit instead."))
+            return self._raw_size_error(file_size)
         data, failed = self._read_exact_bytes(path, max_bytes=_RAW_READ_MAX_BYTES)
         if data is None:
             err_out = failed.stdout if failed is not None else "unknown error"
             return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
+        return self._raw_text(data, file_size)
+
+    def _read_windows_edit_raw(self, path: str, native_path: str) -> ReadResult | None:
+        """One open per V4A read; never reuse it between validation and apply."""
+        try:
+            with open(native_path, "rb") as fh:
+                file_size = os.fstat(fh.fileno()).st_size
+                if self._is_image(path):
+                    return ReadResult(is_image=True, is_binary=True, file_size=file_size)
+                sample = fh.read(1000)
+                if has_binary_extension(path) or self._is_likely_binary_bytes(sample):
+                    return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample, file_size))
+                if file_size > _RAW_READ_MAX_BYTES:
+                    return self._raw_size_error(file_size)
+                fh.seek(0)
+                data = fh.read(_RAW_READ_MAX_BYTES + 1)
+                if len(data) > _RAW_READ_MAX_BYTES:
+                    return ReadResult(_too_large=True, error=(
+                        f"Failed to read file: {path}: file is too large (over {_RAW_READ_MAX_BYTES:,} bytes); "
+                        "read a range with offset/limit"))
+                if len(data) == os.fstat(fh.fileno()).st_size:
+                    return self._raw_text(data, file_size)
+        except OSError:
+            return None
+        return None
+
+    @staticmethod
+    def _raw_size_error(file_size: int) -> ReadResult:
+        return ReadResult(
+            file_size=file_size, _too_large=True,
+            error=(f"File is too large ({file_size:,} bytes, limit is "
+                   f"{_RAW_READ_MAX_BYTES:,}). Read a range with offset/limit instead."))
+
+    @staticmethod
+    def _raw_text(data: bytes, file_size: int) -> ReadResult:
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
         # targets since d684d7ee7e; it can only eat the file's own escape bytes), and surrogateescape
         # so write_file's encode restores any byte past the sample that UTF-8 cannot decode (#79178).
@@ -1582,8 +1630,10 @@ class ShellFileOperations(FileOperations):
         else:
             body_mode = None
 
-        native = _native_io.probe(self._native_path(path), body_mode == "cat") if self._native_read_enabled() else None
-        if native is not None:
+        windows_path = self._windows_edit_path(path)
+        native_path = self._native_path(path) if self._native_read_enabled() else windows_path
+        native = _native_io.probe(native_path, body_mode == "cat") if native_path else None
+        if native is not None and (windows_path is None or native[1] is not None):
             has_bom, raw = native
             # Decoded as the shell transport decodes (errors="replace"): same pre_content either way.
             body = raw.decode("utf-8", "replace") if raw else ""
@@ -1655,7 +1705,8 @@ class ShellFileOperations(FileOperations):
         The explicit flag saves the model a confirming re-read; a mismatch is a hard
         error. ``verified`` is None when the hash could not be taken."""
         try:
-            disk_sha = _native_io.sha256_of(self._native_path(path)) if self._native_read_enabled() else None
+            native_path = self._native_path(path) if self._native_read_enabled() else self._windows_edit_path(path)
+            disk_sha = _native_io.sha256_of(native_path) if native_path else None
             hash_result = None if disk_sha else self._exec(f"sha256sum {self._escape_shell_arg(path)} 2>/dev/null")
             if hash_result is not None and hash_result.exit_code == 0 and hash_result.stdout.strip():
                 disk_sha = hash_result.stdout.strip().split()[0]
@@ -1789,6 +1840,13 @@ class ShellFileOperations(FileOperations):
         denied = get_write_denied_error(path)
         if denied:
             return PatchResult(error=denied)
+        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+            return self._patch_replace(path, old_string, new_string, replace_all)
+
+    def _windows_edit_path(self, path: str) -> str | None:
+        return windows_edit.regular_path(self.env, self.shell.cwd, path)
+
+    def _patch_replace(self, path: str, old_string: str, new_string: str, replace_all: bool) -> PatchResult:
         data, failed = self._read_exact_bytes(path)
         if data is None:
             return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
@@ -1799,7 +1857,6 @@ class ShellFileOperations(FileOperations):
         raw_content = data.decode("utf-8", "surrogateescape")
         content, _ = _strip_bom(raw_content)
 
-        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
             content, old_string, new_string, replace_all, correction_notes=correction_notes)
@@ -1832,7 +1889,8 @@ class ShellFileOperations(FileOperations):
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")
-        return apply_v4a_operations(operations, self)
+        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+            return apply_v4a_operations(operations, self)
 
     # --- SEARCH -------------------------------------------------------------
 

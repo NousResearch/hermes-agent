@@ -44,7 +44,8 @@ const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
   ['cramped sidebar', SETTING_IDS.appearance.sidebarStyle, 'Sidebar view'],
-  ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork']
+  ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork'],
+  ['film grain', SETTING_IDS.appearance.grain, 'Background grain']
 ]
 
 beforeEach(() => {
@@ -113,6 +114,7 @@ describe('the redesign’s settings in search', () => {
     expect(target(SETTING_IDS.appearance.embeds).label).toBe(advanced.linkPreviews[0])
     expect(target(SETTING_IDS.appearance.readingWidth).label).toBe(advanced.readingWidth[0])
     expect(target(SETTING_IDS.appearance.artwork).label).toBe(overview.artwork)
+    expect(target(SETTING_IDS.appearance.grain).label).toBe(overview.grain)
   })
 
   it('finds a row by either shell’s name in either shell', () => {
@@ -153,11 +155,13 @@ describe('the redesign’s settings in search', () => {
       SETTING_IDS.appearance.readingWidth
     )
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
+    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.grain)
   })
 
   it('gives the redesign-only rows ids that route to their pages', () => {
     expect(SETTING_IDS.appearance.readingWidth).toBe('appearance.reading-width')
     expect(SETTING_IDS.appearance.artwork).toBe('appearance.artwork')
+    expect(SETTING_IDS.appearance.grain).toBe('appearance.grain')
     expect(settingElementId(SETTING_IDS.appearance.readingWidth)).toBe('setting-field-appearance.reading-width')
   })
 })
@@ -197,6 +201,15 @@ describe('the redesign’s deep-link anchors', () => {
 
     expect(row).not.toBeNull()
     expect(row?.textContent).toContain(appearanceOverviewCopy('en').artwork)
+  })
+
+  it('anchors grain on the overview toggle', () => {
+    renderPage('general', '/settings?tab=config:appearance&page=general&setting=appearance.grain')
+
+    const row = byId(SETTING_IDS.appearance.grain)
+
+    expect(row).not.toBeNull()
+    expect(row?.textContent).toContain(appearanceOverviewCopy('en').grain)
   })
 
   it('lands a deep link on the reading-width row', async () => {

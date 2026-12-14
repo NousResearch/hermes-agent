@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $portalGrainShown, setPortalGrainShown } from '@/store/portal-grain'
 import { $portalSidebarStyle, setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
@@ -122,5 +123,26 @@ describe('Appearance overview sidebar view', () => {
 
     fireEvent.click(within(row).getByRole('radio', { name: 'Extra compact' }))
     expect($portalSidebarStyle.get()).toBe('rows')
+  })
+})
+
+describe('Appearance overview background grain', () => {
+  afterEach(() => setPortalGrainShown(true))
+
+  it('turns the grain off and back on from its switch, and remembers the choice', () => {
+    const view = renderOverview()
+    const row = view.container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.grain))!
+    const toggle = within(row).getByRole('switch', { name: 'Background grain' })
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(toggle)
+    expect($portalGrainShown.get()).toBe(false)
+    expect(localStorage.getItem('hermes.desktop.portalGrain.v1')).toBe('off')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(toggle)
+    expect($portalGrainShown.get()).toBe(true)
+    expect(localStorage.getItem('hermes.desktop.portalGrain.v1')).toBeNull()
   })
 })

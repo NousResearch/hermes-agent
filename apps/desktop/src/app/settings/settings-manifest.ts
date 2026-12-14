@@ -345,6 +345,16 @@ export const SETTINGS_MANIFEST = {
         return { label: overview.artwork, description: overview.artworkDescription }
       }
     },
+    grain: {
+      subpage: 'general',
+      keywords: ['grain', 'noise', 'texture', 'film grain', 'background', 'flat', 'plain', 'panels'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => {
+        const overview = appearanceOverviewCopy(locale)
+
+        return { label: overview.grain, description: overview.grainDescription }
+      }
+    },
     pet: {
       subpage: 'pet',
       keywords: ['pet', 'mascot', 'petdex', 'companion', 'buddy'],

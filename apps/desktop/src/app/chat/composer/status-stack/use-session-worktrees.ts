@@ -1,12 +1,14 @@
 import type { SessionWorktreesResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { refreshPullRequests } from '@/store/pull-requests'
 import { $gatewayState } from '@/store/session'
-import { requestForOwnedSession } from '@/store/session-states'
+import { $sessionStates, requestForOwnedSession } from '@/store/session-states'
 import { sessionBranchLookups, sessionGitOwner, setSessionWorktrees } from '@/store/session-worktrees'
+import { $subagentsBySession } from '@/store/subagents'
 
 const POLL_MS = 10_000
 
@@ -20,31 +22,35 @@ const rejectUnowned = async <T>(): Promise<T> => {
 }
 
 /** Keep `$sessionWorktreesBySession[sessionId]` and the PRs of its branches fresh while this pane
- *  shows it: on mount, every 10 s while the window is visible, and on focus. The PR store keeps its
- *  own per-branch TTL, so a lane's PR that opens or merges shows within it. A backend without
- *  `session.worktrees` fails three times and stops asking; the row then stays the folder's single
- *  branch. */
+ *  shows it: on mount, on focus, and every 10 s while the session has active work (turn busy or
+ *  live subagents). Idle panes stop periodic polling. The PR store keeps its own per-branch TTL,
+ *  so a lane's PR that opens or merges shows within it. A backend without `session.worktrees`
+ *  fails three times and stops asking; the row then stays the folder's single branch. */
 export function useSessionWorktrees(sessionId: null | string | undefined) {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
+  const busy = useStoreSelector($sessionStates, map => Boolean(sessionId && map[sessionId]?.busy))
+  const hasLiveSubagents = useStoreSelector($subagentsBySession, map =>
+    Boolean(sessionId && map[sessionId]?.some(item => item.status === 'running' || item.status === 'queued'))
+  )
+  const active = busy || hasLiveSubagents
+  const stateRef = useRef({ failures: 0, gen: 0, pending: false })
 
-  useEffect(() => {
-    if (!sessionId || !paneVisible) {
-      return
-    }
-
-    let cancelled = false
-    let pending = false
-    let failures = 0
-
-    const refresh = async (force = false) => {
-      const recent = Date.now() - (fetchedAt.get(sessionId) ?? 0) < POLL_MS / 2
-
-      if (cancelled || pending || failures >= 3 || inFlight.has(sessionId) || (recent && !force)) {
+  const refresh = useCallback(
+    async (force = false) => {
+      if (!sessionId) {
         return
       }
 
-      pending = true
+      const state = stateRef.current
+      const recent = Date.now() - (fetchedAt.get(sessionId) ?? 0) < POLL_MS / 2
+
+      if (state.pending || state.failures >= 3 || inFlight.has(sessionId) || (recent && !force)) {
+        return
+      }
+
+      const gen = state.gen
+      state.pending = true
       inFlight.add(sessionId)
 
       try {
@@ -57,23 +63,61 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
           }
         )
 
-        if (!cancelled && Array.isArray(result.worktrees)) {
+        if (state.gen === gen && Array.isArray(result.worktrees)) {
           setSessionWorktrees(sessionId, result.worktrees)
           // Their PRs are asked on the machine that answered, not the window's.
           void refreshPullRequests(sessionBranchLookups(result.worktrees), false, sessionGitOwner(sessionId))
         }
 
         fetchedAt.set(sessionId, Date.now())
-        failures = 0
+        state.failures = 0
       } catch {
-        failures++
+        if (state.gen === gen) {
+          state.failures++
+        }
       } finally {
-        pending = false
+        state.pending = false
         inFlight.delete(sessionId)
       }
+    },
+    [sessionId]
+  )
+
+  useEffect(() => {
+    const state = stateRef.current
+    state.gen += 1
+    state.failures = 0
+    state.pending = false
+
+    if (!sessionId || !paneVisible) {
+      return
     }
 
     void refresh(true)
+
+    const retry = () => {
+      state.failures = 0
+      void refresh(true)
+    }
+
+    window.addEventListener('focus', retry)
+
+    return () => {
+      state.gen += 1
+      window.removeEventListener('focus', retry)
+    }
+  }, [sessionId, gatewayState, paneVisible, refresh])
+
+  useEffect(() => {
+    if (!sessionId || !paneVisible) {
+      return
+    }
+
+    if (!active) {
+      void refresh()
+
+      return
+    }
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -81,17 +125,8 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       }
     }, POLL_MS)
 
-    const retry = () => {
-      failures = 0
-      void refresh(true)
-    }
-
-    window.addEventListener('focus', retry)
-
     return () => {
-      cancelled = true
       window.clearInterval(timer)
-      window.removeEventListener('focus', retry)
     }
-  }, [sessionId, gatewayState, paneVisible])
+  }, [active, paneVisible, refresh, sessionId])
 }

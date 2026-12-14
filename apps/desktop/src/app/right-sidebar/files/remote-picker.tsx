@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -62,6 +62,8 @@ export function RemoteFolderPicker() {
   const [newFolderName, setNewFolderName] = useState<string | null>(null)
   const [newFolderError, setNewFolderError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  // Bumped whenever a pick ends: a New folder reply from an earlier pick is dropped.
+  const pickGeneration = useRef(0)
 
   useEffect(() => {
     setDesktopFsRemotePicker({
@@ -71,6 +73,7 @@ export function RemoteFolderPicker() {
           setCurrentPath(defaultPath)
           setNewFolderName(null)
           setNewFolderError(null)
+          setCreating(false)
           setPending({ defaultPath, resolve, scope, title: options?.title || r.remotePickerTitle })
         })
     })
@@ -145,6 +148,7 @@ export function RemoteFolderPicker() {
   }
 
   const close = (paths: string[] = []) => {
+    pickGeneration.current += 1
     pending?.resolve(paths)
     setPending(null)
     setEntries([])
@@ -167,15 +171,20 @@ export function RemoteFolderPicker() {
 
     setCreating(true)
     setNewFolderError(null)
+    const generation = pickGeneration.current
+    const current = () => pickGeneration.current === generation
+    const target = childPath(currentPath, name)
 
     try {
-      const target = childPath(currentPath, name)
       const created = await (pending?.scope ? createRemoteDir(target, pending.scope) : createRemoteDir(target))
-      navigate(clean(created))
+
+      if (current()) {navigate(clean(created))}
     } catch (err) {
-      setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
+      if (current()) {
+        setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
+      }
     } finally {
-      setCreating(false)
+      if (current()) {setCreating(false)}
     }
   }
 

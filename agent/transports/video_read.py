@@ -8,14 +8,21 @@ fps, frame size, optional crop, modalities). Those items become Hermes tool call
 reserved name :data:`VIDEO_READ_TOOL`, served here from the local file with ffmpeg; the converter
 turns each call + result back into the original item + ``*_call_output`` on every replay.
 
-Every other route (and any failure to resolve the file) keeps the pre-sampled frames group.
+Every other route (and any failure to resolve the file) keeps the pre-sampled frames group, and so
+does every request built inside :func:`frames_only` (tool-free calls such as the iteration summary).
 The tool is never offered to a model as a function; a call that cannot be served is answered
 with a short output string, as the vendor contract asks.
+
+Ownership: there is no process-wide id registry. A ``video_id`` resolves only against the calling
+conversation's own messages, and only a real group (label followed by the frames the core sampled)
+counts, so a label typed by a user or echoed by a model never makes a file readable.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -23,7 +30,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +45,29 @@ _RESULT_MARKER = "video_read result "
 _MAX_FRAMES = 240
 _MAX_SIDE = 2048
 _MAX_RESULT_B64 = 40 * 1024 * 1024
+# A read's soundtrack is 16 kHz mono 16-bit WAV: 32 000 bytes/s, base64 inflates by 4/3.
+_AUDIO_B64_PER_SECOND = 32000 * 4 / 3
+_MAX_AUDIO_SECONDS = 600.0
+_TOO_LARGE = "That read is too large; use a shorter range, a lower fps or a smaller frame size."
 _FFMPEG_TIMEOUT = 120.0
 _UNAVAILABLE = "The video is no longer available to read."
 
-# video_id -> local path, filled by the converter for every reference it sends (ids are content-free hashes).
-_PATHS: dict[str, str] = {}
+_IMAGE_PART_TYPES = ("image_url", "input_image")
+_FRAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("video_read_frames_only", default=False)
+
+
+@contextlib.contextmanager
+def frames_only() -> Iterator[None]:
+    """Requests converted inside this block declare no ``video_read`` tool, so video groups stay frames."""
+    token = _FRAMES_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _FRAMES_ONLY.reset(token)
+
+
+def references_allowed() -> bool:
+    return not _FRAMES_ONLY.get()
 
 
 def model_reads_video(model: Any) -> bool:
@@ -62,6 +87,21 @@ def _group_path(text: str) -> Optional[str]:
     return text[len(VIDEO_GROUP_LABEL_PREFIX):text.rindex(" | ")] or None
 
 
+def _part_text(part: Any) -> Optional[str]:
+    text = part.get("text") if isinstance(part, dict) and part.get("type") in ("text", "input_text") else None
+    return text if isinstance(text, str) else None
+
+
+def _real_group_path(content: list, index: int) -> Optional[str]:
+    """Path of the video group whose label is ``content[index]``: the label must be followed by the
+    sampled frames (``agent.media_input.prepare_video``); a lone label is just text."""
+    path = _group_path(_part_text(content[index]) or "")
+    nxt = content[index + 1] if index + 1 < len(content) else None
+    if not path or not (isinstance(nxt, dict) and nxt.get("type") in _IMAGE_PART_TYPES):
+        return None
+    return path
+
+
 def replace_video_groups(content: Any) -> tuple[Any, int]:
     """Chat parts with each labelled video group (label, frames, soundtrack) of a still-present file
     replaced by a relabelled text part + one ``input_video_reference``; ``(content, groups_replaced)``."""
@@ -70,14 +110,12 @@ def replace_video_groups(content: Any) -> tuple[Any, int]:
     out: list[Any] = []
     replaced = 0
     skipping = False
-    for part in content:
-        text = part.get("text") if isinstance(part, dict) and part.get("type") in ("text", "input_text") else None
-        if isinstance(text, str):
+    for index, part in enumerate(content):
+        if _part_text(part) is not None:
             skipping = False
-            path = _group_path(text)
+            path = _real_group_path(content, index)
             if path and Path(path).is_file():
                 vid = video_id_for(path)
-                _PATHS[vid] = path
                 out += [{"type": "text", "text": f"[Video {vid} from {path} | read it with video_read]"},
                         {"type": "input_video_reference", "execution": "client", "video_id": vid}]
                 replaced += 1
@@ -86,6 +124,21 @@ def replace_video_groups(content: Any) -> tuple[Any, int]:
         if not skipping:
             out.append(part)
     return out, replaced
+
+
+def conversation_videos(messages: Any) -> dict[str, str]:
+    """``video_id -> path`` for every real video group in *messages*' user turns: exactly the
+    references the converter sends for this conversation, and nothing else."""
+    found: dict[str, str] = {}
+    for msg in messages if isinstance(messages, list) else ():
+        content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        if not isinstance(content, list):
+            continue
+        for index in range(len(content)):
+            path = _real_group_path(content, index)
+            if path:
+                found[video_id_for(path)] = path
+    return found
 
 
 # ── Wire items <-> Hermes tool calls ───────────────────────────────────────
@@ -198,12 +251,30 @@ def _metadata(path: str) -> dict[str, Any]:
     }
 
 
-def _frames(ffmpeg: str, path: str, start: float, end: float, spec: dict, td: Path) -> tuple[list[float], list[str], str]:
+def _frame_rate(spec: dict) -> float:
     fps = float(spec.get("fps") or 1)
     if not 0 < fps <= 60:
         raise LookupError("Frame rate must be between 0 and 60 fps.")
-    if (end - start) * fps > _MAX_FRAMES:
+    return fps
+
+
+def _preflight(start: float, end: float, modalities: Any, spec: dict, has_audio: bool) -> int:
+    """Refuse a read the caps would reject BEFORE decoding anything; returns the audio byte reserve."""
+    if "frames" in modalities and (end - start) * _frame_rate(spec) > _MAX_FRAMES:
         raise LookupError(f"That read asks for more than {_MAX_FRAMES} frames; use a shorter range or a lower fps.")
+    if not ("audio" in modalities and has_audio):
+        return 0
+    if end - start > _MAX_AUDIO_SECONDS:
+        raise LookupError(f"That read asks for more than {_MAX_AUDIO_SECONDS:g}s of audio; use a shorter range.")
+    reserve = int(max(end - start, 0.0125) * _AUDIO_B64_PER_SECOND) + 1024
+    if reserve > _MAX_RESULT_B64:
+        raise LookupError(_TOO_LARGE)
+    return reserve
+
+
+def _frames(ffmpeg: str, path: str, start: float, end: float, spec: dict, td: Path,
+            budget: int) -> tuple[list[float], list[str], str]:
+    fps = _frame_rate(spec)
     size = spec.get("size")
     w, h = (int(size.get("width") or 0), int(size.get("height") or 0)) if isinstance(size, dict) else (0, 0)
     filters = [f"fps={fps:.6g}"]
@@ -223,10 +294,19 @@ def _frames(ffmpeg: str, path: str, start: float, end: float, spec: dict, td: Pa
     if proc.returncode != 0 and not files:
         raise LookupError("The frames for that range could not be decoded.")
     stamps = [round(start + i / fps, 3) for i in range(len(files))]
-    keep = [(t, f) for t, f in zip(stamps, files) if t < end]
-    return ([t for t, _ in keep],
-            ["data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode("ascii") for _, f in keep],
-            f"{len(keep)} frames at {fps:g} fps" + (f" ({w}x{h})" if w and h else ""))
+    kept: list[float] = []
+    urls: list[str] = []
+    used = 0
+    for stamp, frame in zip(stamps, files):
+        if stamp >= end:
+            continue
+        # Running budget from the file size: a read over the cap stops before encoding the rest.
+        used += (frame.stat().st_size + 2) // 3 * 4 + 64
+        if used > budget:
+            raise LookupError(_TOO_LARGE)
+        kept.append(stamp)
+        urls.append("data:image/jpeg;base64," + base64.b64encode(frame.read_bytes()).decode("ascii"))
+    return kept, urls, f"{len(kept)} frames at {fps:g} fps" + (f" ({w}x{h})" if w and h else "")
 
 
 def _audio(ffmpeg: str, path: str, start: float, end: float, td: Path) -> Optional[str]:
@@ -240,8 +320,8 @@ def _audio(ffmpeg: str, path: str, start: float, end: float, td: Path) -> Option
     return base64.b64encode(out.read_bytes()).decode("ascii")
 
 
-def _resolve(args: dict) -> str:
-    path = _PATHS.get(str(args.get("video_id") or ""))
+def _resolve(args: dict, messages: Any) -> str:
+    path = conversation_videos(messages).get(str(args.get("video_id") or ""))
     if not path or not Path(path).is_file():
         raise LookupError(_UNAVAILABLE if path else "Unknown video_id.")
     from agent.file_safety import raise_if_read_blocked
@@ -253,13 +333,13 @@ def _resolve(args: dict) -> str:
     return path
 
 
-def serve(args: Any) -> Any:
-    """Answer one stored video call: metadata JSON (string), a multimodal envelope for a read, or a
-    short reason string. Never raises."""
+def serve(args: Any, messages: Any = None) -> Any:
+    """Answer one stored video call against the calling conversation's *messages*: metadata JSON
+    (string), a multimodal envelope for a read, or a short reason string. Never raises."""
     try:
         if not isinstance(args, dict):
             args = json.loads(args) if isinstance(args, str) else {}
-        path = _resolve(args)
+        path = _resolve(args, messages)
         if args.get("type") == "video_metadata_call":
             return json.dumps(_metadata(path))
         if args.get("type") != "video_read_call":
@@ -284,13 +364,15 @@ def _serve_read(path: str, args: dict) -> Any:
     if end <= start:
         return "The requested range is empty or past the end of the video."
     modalities = args.get("modalities") or ["frames", "audio"]
+    audio_reserve = _preflight(start, end, modalities, args.get("frames") or {}, bool(meta["has_audio"]))
     parts: list[dict[str, Any]] = []
     record: dict[str, Any] = {"video_id": args.get("video_id"), "start": start, "end": end}
     notes: list[str] = []
     with tempfile.TemporaryDirectory(prefix="hermes_video_read_") as tmp:
         td = Path(tmp)
         if "frames" in modalities:
-            stamps, urls, note = _frames(ffmpeg, path, start, end, args.get("frames") or {}, td)
+            stamps, urls, note = _frames(
+                ffmpeg, path, start, end, args.get("frames") or {}, td, _MAX_RESULT_B64 - audio_reserve)
             record["timestamps"] = stamps
             parts += [{"type": "image_url", "image_url": {"url": u}} for u in urls]
             notes.append(note)
@@ -303,13 +385,14 @@ def _serve_read(path: str, args: dict) -> Any:
     if not parts:
         return "Nothing could be read from that range."
     if sum(len(json.dumps(p)) for p in parts) > _MAX_RESULT_B64:
-        return "That read is too large; use a shorter range, a lower fps or a smaller frame size."
+        return _TOO_LARGE
     summary = f"[video_read {args.get('video_id')} {start:g}-{end:g}s: {', '.join(notes)}]"
     head = {"type": "text", "text": f"{summary}\n{_RESULT_MARKER}{json.dumps(record, separators=(',', ':'))}"}
     return {"_multimodal": True, "content": [head, *parts], "text_summary": summary}
 
 
 __all__ = [
-    "CALL_TYPES", "VIDEO_READ_MODELS", "VIDEO_READ_TOOL", "WIRE_TOOL", "call_item", "model_reads_video",
-    "output_item", "replace_video_groups", "serve", "tool_call_from_item", "video_id_for",
+    "CALL_TYPES", "VIDEO_READ_MODELS", "VIDEO_READ_TOOL", "WIRE_TOOL", "call_item", "conversation_videos",
+    "frames_only", "model_reads_video", "output_item", "references_allowed", "replace_video_groups", "serve",
+    "tool_call_from_item", "video_id_for",
 ]

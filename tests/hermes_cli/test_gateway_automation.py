@@ -120,13 +120,15 @@ def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
     assert mgr.state.goal == 'ship the API'
 
 
-@pytest.mark.parametrize('command, budget', [('resume', 20), ('continue', 20), ('continue 30', 30)])
+@pytest.mark.parametrize('command, budget', [('resume', None), ('continue', None), ('continue 30', 30)])
 def test_resume_and_continue_run_on_the_gateway(cli, command, budget):
-    """The classic CLI's /goal resume|continue [N] reach the gateway's manager through the proxy."""
+    """The classic CLI's /goal resume|continue [N] reach the gateway's manager through the proxy; a bare
+    form keeps the goal's own budget."""
     from hermes_cli.gateway_automation import dispatch_goal_command
     mgr = cli.cli._get_goal_manager()
+    budget = budget or mgr.set('ship it').max_turns
     mgr.set('ship it')
-    mgr.pause(reason='turn budget exhausted (20/20)')
+    mgr.pause(reason='turn budget exhausted')
     result = dispatch_goal_command(mgr, command, authorize_gate=lambda: None)
     assert not result.error and result.prompt
     stored = json.loads(cli.db.state_meta.get('goal:sid-1'))

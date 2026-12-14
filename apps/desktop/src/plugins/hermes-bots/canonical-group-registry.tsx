@@ -207,10 +207,13 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
 /** The host's rooms, or the active profile's list on an older gateway. */
 async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
   let rooms: CanonicalRoom[]
+  // Which keys this read answers for: every profile on the connection, or (older gateway) one.
+  let prefix = canonicalGroupKey(route, '').replace(/[^:]*:$/, '')
 
   try {
     rooms = await listAllCanonicalRooms(route).catch(error => {
       if (!rpcMethodMissing(error)) {throw error}
+      prefix = canonicalGroupKey(route, '')
 
       return listCanonicalRooms(route)
     })
@@ -233,7 +236,6 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
   })
 
   // A disbanded room this read no longer lists is gone at the gateway: stop hiding it.
-  const prefix = canonicalGroupKey(route, '')
   const keys = new Set(listed.map(room => room.key))
   const hidden = $disbandedGatewayRooms.get()
   const kept = [...hidden].filter(key => !key.startsWith(prefix) || keys.has(key))

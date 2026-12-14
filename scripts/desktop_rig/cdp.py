@@ -164,8 +164,11 @@ class Leg:
     def stop_video(self) -> Path:
         """Stop recording; write ``frames.ffconcat`` (each frame held until the next one) and
         return it. ``ffmpeg -f concat -safe 0 -i frames.ffconcat -vsync vfr`` turns it into a video."""
+        frame_dir = self._frame_dir
+        if frame_dir is None:
+            raise RuntimeError("stop_video() called without start_video()")
         self.cdp("Page.stopScreencast")
-        frames, frame_dir = self._frames or [], self._frame_dir
+        frames = self._frames or []
         self._frames = None
         lines = ["ffconcat version 1.0"]
         for (stamp, path), nxt in zip(frames, [*frames[1:], None]):

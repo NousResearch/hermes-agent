@@ -16,6 +16,7 @@ files); ``REPORT_EXPORT_VIDEO=<dir>`` also records the page into ``<dir>/<leg>/`
 
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -55,7 +56,9 @@ def open_in_preview(leg, path: Path) -> None:
 def run(leg):
     take = os.environ.get("REPORT_EXPORT_TAKE", "take")
     folder = leg.out_dir.parent / "report-export" / leg.name / take
-    folder.mkdir(parents=True, exist_ok=True)
+    if folder.exists():  # a re-shoot never reads files an earlier attempt wrote
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
     report = folder / "q3-support-review.md"
     report.write_text(REPORT, encoding="utf-8")
     video = os.environ.get("REPORT_EXPORT_VIDEO")
@@ -68,8 +71,22 @@ def run(leg):
             leg.record("video_frames", str(leg.stop_video()))
 
 
+def clear_notifications(leg) -> None:
+    """Drop toasts an earlier shoot left in this app, so every shot shows only this take's."""
+    leg.eval("""(async () => {
+        const n = await import('/src/store/notifications.ts');
+        n.clearNotifications(); return true })()""")
+
+
+def toast_text(leg) -> str:
+    return leg.eval("""(async () => {
+        const n = await import('/src/store/notifications.ts');
+        return n.$notifications.get().map(x => [x.title, x.message].join(': ')).join(' | ') })()""")
+
+
 def _drive(leg, report: Path) -> None:
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    clear_notifications(leg)
     open_in_preview(leg, report)
     leg.wait_for("""[...document.querySelectorAll('[data-preview-markdown]')]
         .some(m => m.innerText.includes('Q3 support automation review'))""", 60, "the rendered report")
@@ -94,6 +111,7 @@ def _drive(leg, report: Path) -> None:
     leg.wait_text("Report exported", 180)
     leg.hold(2.5)
     leg.shot("exported")
+    leg.record("toast", toast_text(leg))
     out = report.parent / f"{report.stem}-export"
     leg.record("written", ",".join(sorted(p.suffix.lstrip(".") for p in out.glob(f"{report.stem}.*"))))
 

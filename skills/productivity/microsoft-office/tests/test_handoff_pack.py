@@ -189,15 +189,16 @@ def test_chart_series_selection_and_failed_writer_are_caught(pack_dir):
 
 def test_slide_wide_production_title_and_chart_labels_are_checked(tmp_path):
     from pptx import Presentation
-    deck: dict[str, Any] = {"slides": [{"layout": "title_content", "title": "Now rolled out in production",
-                        "bullets": ["Handling time {{fact:handling_time}}", "Uptime {{fact:uptime}}"]}]}
+    slides: list[dict[str, Any]] = [{"layout": "title_content", "title": "Now rolled out in production",
+                                      "bullets": ["Handling time {{fact:handling_time}}", "Uptime {{fact:uptime}}"]}]
+    deck = {"slides": slides}
     write_pack(tmp_path, deck=deck)
     code, result = build(tmp_path)
     assert code == 1 and any("presents pilot fact handling_time" in p for p in result["problems"]), result
     assert not any("uptime" in p for p in result["problems"]), result
 
-    deck["slides"][0]["title"] = "Pilot versus production"
-    deck["slides"].append({"layout": "title_only", "title": "Fleet uptime {{fact:uptime}}", "charts": [
+    slides[0]["title"] = "Pilot versus production"
+    slides.append({"layout": "title_only", "title": "Fleet uptime {{fact:uptime}}", "charts": [
         {"title": "Fleet", "categories": ["Nov"], "series": {"Uptime {{fact:uptime}}": [99.2]}}]})
     write_pack(tmp_path, deck=deck)
     code, result = build(tmp_path)

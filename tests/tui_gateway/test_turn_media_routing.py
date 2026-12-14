@@ -28,7 +28,9 @@ def test_text_mode_audio_is_a_path_note(monkeypatch, tmp_path):
     assert message == f"[The user attached an audio file at: {clip}]\n\nhow many beeps?"
 
 
-def test_transcript_shows_media_labels_not_hints_or_group_labels():
+def test_transcript_keeps_clip_paths_not_group_labels_or_notes():
+    """The projection keeps one path-bearing hint per clip (Desktop plays it after a reload; the TUI
+    labels it ``[audio: name]`` with ui-tui/src/lib/imageNotes.ts), never the group label or payload."""
     content = [
         {"type": "text", "text": "what happens?\n\n[Audio attached at: /m/beeps.wav | 1.5s]\n[Video attached at: /m/clip.mp4 | 4.0s]"},
         {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
@@ -36,5 +38,19 @@ def test_transcript_shows_media_labels_not_hints_or_group_labels():
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
     ]
 
-    assert server._user_media_display_text(content) == "what happens?\n\n[audio: beeps.wav]\n[video: clip.mp4]"
-    assert server._user_media_display_text("[The user attached a video at: /m/clip.mp4]\n\nWhat's in this attachment?") == "[video: clip.mp4]"
+    assert server._user_media_display_text(content) == (
+        "what happens?\n\n[Audio attached at: /m/beeps.wav | 1.5s]\n[Video attached at: /m/clip.mp4 | 4.0s]")
+    assert server._user_media_display_text(
+        "[The user attached a video at: /m/clip.mp4]\n\nWhat's in this attachment?") == "[Video attached at: /m/clip.mp4]"
+
+
+def test_gateway_text_mode_note_projects_as_the_clip_hint():
+    """A text-mode turn on the session owner carries the inbound path note; the transcript shows the
+    clip, not the note prose."""
+    note = ("[The user sent a video attachment: 'clip.mp4'. It is saved at: /h/native-inputs/ab/clip.mp4. "
+            "Its content is not inlined here. If the user's request involves what the video contains, inspect "
+            "or process it yourself — for example by passing the path to a video analysis or media tool — "
+            "instead of asking the user to describe it. Only ask what to do with it if their intent is genuinely unclear.]")
+
+    assert server._user_media_display_text(f"{note}\n\nwhich words?") == (
+        "which words?\n\n[Video attached at: /h/native-inputs/ab/clip.mp4]")

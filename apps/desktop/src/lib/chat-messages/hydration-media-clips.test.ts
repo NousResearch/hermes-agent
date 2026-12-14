@@ -53,4 +53,23 @@ describe('toChatMessages with audio and video clips', () => {
     expect(text).toBe('Compare these.')
     expect(message.attachmentRefs).toEqual(['@image:/home/me/shot.png', `@file:${AUDIO}`])
   })
+
+  it('shows a text-mode turn as its clip, never the gateway path note prose', () => {
+    const note =
+      "[The user sent a video attachment: 'clip.mp4'. It is saved at: /h/native-inputs/ab/clip.mp4. Its content is not inlined here. " +
+      "If the user's request involves what the video contains, inspect or process it yourself — for example by passing the path to a " +
+      'video analysis or media tool — instead of asking the user to describe it. Only ask what to do with it if their intent is genuinely unclear.]'
+
+    const { message, text } = bubbleText(`${note}\n\nWhich words appear?`)
+
+    expect(text).toBe('Which words appear?')
+    expect(message.attachmentRefs).toEqual(['@file:/h/native-inputs/ab/clip.mp4'])
+  })
+
+  it('plays the clips the history projection names after a reload', () => {
+    const { message, text } = bubbleText(`Listen.\n\n[Audio attached at: ${AUDIO}]\n[Video attached at: ${VIDEO} | 4.0s]`)
+
+    expect(text).toBe('Listen.')
+    expect(message.attachmentRefs).toEqual([`@file:${AUDIO}`, `@file:${VIDEO}`])
+  })
 })

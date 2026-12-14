@@ -38,15 +38,15 @@ small-window 75% threshold floor yields a 375,000-token trigger at this window.
 
 ## Gemini context window cache
 
-For Gemini models on the native Google endpoint, on a route explicitly configured
-with provider `gemini`, or on Gemini served by Vertex (`provider: vertex` /
-`*-aiplatform.googleapis.com`), persistent cache values below the known Gemini
-default are discarded. Low limits learned from provider errors can still guide
-recovery for the rest of the session, but do not poison later sessions or replace
-a valid larger cached window. This also applies when the native provider is behind
-a proxy that still identifies as Gemini. Explicit context-length overrides still
-win; routes without native Gemini identity — including Claude on a Vertex host —
-retain their own limits.
+For Gemini models on the native Google endpoint, on a route whose provider resolves
+to Gemini (including aliases such as `google`/`google-ai-studio`), or on Gemini
+served by Vertex (`provider: vertex` / `*-aiplatform.googleapis.com`), persistent
+cache values below the known Gemini default are discarded. Low limits learned from
+provider errors can still guide recovery for the rest of the session, but do not
+poison later sessions or replace a valid larger cached window. This also applies
+when the native provider is behind a proxy that still identifies as Gemini.
+Explicit context-length overrides still win; routes without native Gemini identity
+— including Claude on a Vertex host — retain their own limits.
 
 ## Pluggable Context Engine
 

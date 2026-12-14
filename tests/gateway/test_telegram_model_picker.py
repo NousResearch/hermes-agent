@@ -627,6 +627,17 @@ class TestTelegramModelPicker:
         expired.edit_message_text.assert_not_awaited()
         assert "expired" in expired.answer.call_args.kwargs["text"].lower()
 
+    def test_non_scalar_message_ids_never_resolve_a_picker(self):
+        """A callback whose message id is not a scalar (mock objects, floats, bools) cannot name a
+        picker: the lookup answers with no state instead of stringifying junk into a key."""
+        adapter = _make_adapter()
+        adapter._model_picker_state["12345:42"] = {"msg_id": 42, "thread_id": None}
+        for bad in (True, 1.5, object()):
+            message = SimpleNamespace(chat_id=12345, message_id=bad, message_thread_id=None)
+            assert adapter._lookup_model_picker_state(
+                "12345", SimpleNamespace(message=message)
+            ) == ("", None)
+
 
 def _picker_providers(*slugs):
     return [{"slug": s, "name": s, "models": ["m"], "total_models": 1} for s in slugs]

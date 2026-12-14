@@ -2070,9 +2070,15 @@ def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     ("provider", "base_url", "protected"),
     [
         ("", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+        ("google", "https://generativelanguage.googleapis.com/v1beta/openai", True),
         ("gemini", "https://gemini-proxy.example/v1", True),
         (
             "vertex",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1",
+            True,
+        ),
+        (
+            "google-vertex",
             "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1",
             True,
         ),
@@ -2152,6 +2158,25 @@ def test_gemini_floor_covers_the_local_probe_persistence_path(tmp_path, monkeypa
         resolved = metadata.get_model_context_length(model, base_url=base_url, provider="gemini")
     assert resolved == 65_536
     assert get_cached_context_length(model, base_url) is None
+
+
+def test_provider_identity_reaches_both_local_save_paths():
+    """Both local writers must hand the provider to the cache, or the floor is bypassed on a
+    provider-gemini route behind a proxy (the call shapes are what the floor reads)."""
+    from agent import model_metadata as metadata
+
+    with patch.object(metadata, "save_context_length") as mock_save:
+        metadata._save_unless_skipped("gemini-3.5-flash", "http://localhost:4000/v1", 65_536, "gemini")
+        metadata._maybe_cache_local_context_length(
+            "gemini-3.5-flash", "http://localhost:4000/v1", 65_536, provider="gemini")
+        with (
+            patch.object(metadata, "_query_local_context_length", return_value=65_536),
+            patch.object(metadata, "_invalidate_cached_context_length"),
+        ):
+            metadata._reconcile_local_cached_context_length(
+                "gemini-3.5-flash", "http://localhost:4000/v1", 131_072, provider="gemini")
+
+    assert [c.kwargs.get("provider") for c in mock_save.call_args_list] == ["gemini"] * 3
 
 
 def test_gemini_proxy_write_through_the_provider_persistence_seam_keeps_the_floor(tmp_path, monkeypatch):

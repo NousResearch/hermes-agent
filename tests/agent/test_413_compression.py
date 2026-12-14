@@ -404,15 +404,20 @@ class TestHTTP413Compression:
         assert get_cached_context_length(model, base_url) == persisted
         assert agent.context_compressor._context_probe_persistable is False
 
-    def test_provider_context_limit_is_cached_before_retry_without_usage(self, agent):
+    @pytest.mark.parametrize(
+        ("provider", "model", "base_url"),
+        [
+            ("nvidia", "deepseek-ai/deepseek-v4-pro", "https://integrate.api.nvidia.com/v1"),
+            ("gemini", "gemini-3.5-flash", "https://gemini-proxy.example/v1"),
+        ],
+    )
+    def test_provider_context_limit_is_cached_before_retry_without_usage(
+        self, agent, provider, model, base_url
+    ):
         """The pre-retry save is what preserves a confirmed limit when the recovery response omits
         usage: ``record_response_usage`` returns before touching the cache in that case, so this
-        asserts exactly one write, from the error path."""
-        agent.model, agent.provider, agent.base_url = (
-            "deepseek-ai/deepseek-v4-pro",
-            "nvidia",
-            "https://integrate.api.nvidia.com/v1",
-        )
+        asserts exactly one write, from the error path, carrying the provider identity."""
+        agent.model, agent.provider, agent.base_url = model, provider, base_url
         agent.context_compressor.context_length = 1_000_000
         error = Exception(
             "Error code: 400 - This endpoint's maximum context length is 262144 tokens. "
@@ -446,7 +451,7 @@ class TestHTTP413Compression:
             )
 
         assert result["completed"] is True
-        mock_save.assert_called_once_with(agent.model, agent.base_url, 262_144, "nvidia")
+        mock_save.assert_called_once_with(agent.model, agent.base_url, 262_144, provider)
 
     def test_context_length_retry_rebuilds_request_after_compression(self, agent):
         """Retry must send the compressed transcript, not the stale oversized payload."""

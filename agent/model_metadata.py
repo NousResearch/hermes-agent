@@ -1110,11 +1110,14 @@ def _context_cache_known_floor(
     """Reject transient low Gemini limits, including explicitly identified proxy routes.
 
     Vertex serves Gemini behind ``*-aiplatform.googleapis.com`` (provider ``vertex``); the model-name
-    check keeps the same host's Claude routes out, since they have their own catalog windows."""
+    check keeps the same host's Claude routes out, since they have their own catalog windows. Provider
+    aliases (``google``, ``google-gemini``, ``google-vertex``, ``vertex-ai``) and a native Gemini host
+    behind a non-Gemini provider slug both still identify the route, so both names are consulted."""
     if "gemini" not in (model or "").lower():
         return None
-    route = (provider or "").strip().lower() or _infer_provider_from_url(base_url or "")
-    if route in {"gemini", "vertex"}:
+    identity = " ".join(filter(None, (
+        (provider or "").strip().lower(), _infer_provider_from_url(base_url or ""))))
+    if "gemini" in identity or "vertex" in identity:
         return DEFAULT_CONTEXT_LENGTHS["gemini"]
     return None
 

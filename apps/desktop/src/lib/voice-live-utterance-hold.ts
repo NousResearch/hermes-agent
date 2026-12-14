@@ -37,6 +37,7 @@ function requestContext(fragments: LiveTranscriptFragment[], utterance: number):
 export interface UtteranceHoldHost {
   /** The delegation Hermes is answering now; an aside goes to it. */
   activeDelegationId(): null | string
+  dropQueuedSpeech(): void
   /** A hand-off GPT-Live promised and never opened now runs as `id` (see `heardVoice`). */
   delegationRecovered(id: string): void
   /** The session closed: nothing more is handed to the hook. */
@@ -59,7 +60,7 @@ export class LiveUtteranceHold {
   private utterance = ''
   private utteranceId = 0
   private utteranceTimer: null | number = null
-  private pendingAsides = 0
+  private asideTimer: null | number = null
   private lastUserAt = 0
   /** The newest utterance that settled with no delegation and no task to be an aside to, and what
    *  the voice has said since the user last spoke: a promise there, with no delegation after it,
@@ -89,7 +90,14 @@ export class LiveUtteranceHold {
   /** A pause in voice output is not permission to resume a reading until the hook has had
    *  the chance to discard it. A new utterance can start while an earlier decision is pending. */
   get pending(): boolean {
-    return this.utteranceTimer !== null || this.pendingAsides > 0
+    return this.utteranceTimer !== null || this.asideTimer !== null
+  }
+
+  private releaseAside(): void {
+    if (this.asideTimer !== null) {
+      window.clearTimeout(this.asideTimer)
+      this.asideTimer = null
+    }
   }
 
   /** The number of the utterance a user fragment belongs to: the open one, else a new one. */
@@ -107,6 +115,7 @@ export class LiveUtteranceHold {
    *  application"). An utterance that settles with no delegation after a task was delegated in this
    *  call goes to the hook as an `aside`, which decides whether it concerns that task. */
   heardUser(text: string): void {
+    this.releaseAside()
     this.lastUserAt = Date.now()
 
     // A late fragment of the same request keeps the voice's reply to it; a new utterance ends it.
@@ -136,12 +145,20 @@ export class LiveUtteranceHold {
       const active = this.host.activeDelegationId()
 
       if (request && active && !this.host.finalized()) {
-        this.pendingAsides += 1
+        // A stalled decision must not silence the call. Discard the uncertain reading rather
+        // than resuming it after the same maximum wait as a held delegation.
+        const timer = window.setTimeout(() => {
+          this.asideTimer = null
+          this.host.dropQueuedSpeech()
+        }, DELEGATION_HOLD_MAX_MS)
+        this.asideTimer = timer
 
         try {
           await this.host.onDelegation(active, this.host.contextWindow(), { action: 'aside', request, utterance })
         } finally {
-          this.pendingAsides -= 1
+          if (this.asideTimer === timer) {
+            this.releaseAside()
+          }
         }
       } else if (request) {
         this.unclaimed = utterance
@@ -225,6 +242,7 @@ export class LiveUtteranceHold {
   /** Hand a delegation to the hook now, or hold it while the user may still be finishing their
    *  request (a second one GPT-Live opens for the rest of it replaces the first). */
   delegationCreated(id: string): void {
+    this.releaseAside()
     const now = Date.now()
     this.unclaimed = null
     this.clearRecovery()
@@ -245,6 +263,7 @@ export class LiveUtteranceHold {
 
   /** The session closed: drop the open utterance's settle and any held delegation. */
   dispose(): void {
+    this.releaseAside()
     this.clearRecovery()
 
     if (this.utteranceTimer !== null) {

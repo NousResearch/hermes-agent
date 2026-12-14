@@ -593,6 +593,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       activeDelegationId: () => this.activeDelegationId,
       contextWindow: () => this.contextWindow(),
       delegationRecovered: id => this.delegationOpened(id),
+      dropQueuedSpeech: () => this.dropQueuedSpeech(),
       finalized: () => this.finalized,
       onDelegation: (id, context, options) => handlers.onDelegation(id, context, options)
     })

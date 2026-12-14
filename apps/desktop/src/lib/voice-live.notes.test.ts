@@ -503,6 +503,38 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toEqual(['Starting with Paris.', 'Rome reaches 15 degrees.'])
   })
 
+  it.each(['timeout', 'delegation', 'utterance'])('retires a stuck aside on %s', async reason => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, userSays, voiceSays } = await connected({
+      onDelegation: (_id, _context, options) => {
+        if (options?.request === 'Actually, swap Paris for Rome.') {
+          return new Promise<void>(() => {})
+        }
+      }
+    })
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    delegates('d1')
+    session.speak('d1', 'First.')
+    voiceSays('First.')
+    session.speak('d1', 'Old.')
+    userSays('Actually, swap Paris for Rome.')
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(said()).toEqual(['First.'])
+
+    if (reason === 'utterance') {
+      session.dropQueuedSpeech()
+      userSays("How's it going?")
+    } else if (reason === 'timeout') {
+      await vi.advanceTimersByTimeAsync(8_000)
+    } else {
+      delegates('d2')
+    }
+    session.speak(reason === 'delegation' ? 'd2' : 'd1', 'Fresh.')
+    await vi.advanceTimersByTimeAsync(reason === 'utterance' ? 1_700 : 200)
+    expect(said()).toEqual(['First.', 'Fresh.'])
+  })
+
   it('a newer request drops text queued for an older one, even with no words over the reading', async () => {
     vi.useFakeTimers()
     const { delegates, sent, session, voiceSays } = await connected()

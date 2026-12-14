@@ -19,6 +19,7 @@ import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { isGatewayStagedKind } from '@/lib/media-attachments'
 import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
@@ -259,7 +260,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           continue
         }
 
-        if (attachment.kind === 'image' || attachment.kind === 'file') {
+        if (isGatewayStagedKind(attachment.kind)) {
           const next = await uploadComposerAttachment(attachment, {
             backendCwd: readState()?.cwd,
             remote,

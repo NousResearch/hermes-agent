@@ -94,3 +94,50 @@ def test_the_adoption_is_logged_once_per_reference(tmp_path, monkeypatch, caplog
     policy.config(owner())
     adopted = [r for r in caplog.records if 'rotated in config.yaml' in r.getMessage()]
     assert len(adopted) == 1, [r.getMessage() for r in adopted]
+
+
+def test_a_different_provider_at_the_same_url_is_not_adopted(tmp_path, monkeypatch):
+    """The entry at the frozen index was replaced by another provider serving the same URL: the URL
+    alone must not let the personal chat (and its bill) inherit the work account's key."""
+    from persistence.core.errors import AuthorityRefusal
+    url = 'http://127.0.0.1:1234/v1'
+    cfg = {'model': {'provider': 'custom:personal', 'default': 'm'},
+           'custom_providers': [{'name': 'Personal', 'base_url': url, 'api_key': 'personal-token'}]}
+    policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
+    cfg['custom_providers'][0] = {'name': 'Work', 'base_url': url, 'api_key': 'work-token'}
+    config_path.write_text(json.dumps(cfg))
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        policy.config(owner())
+    assert refused.value.field == 'custom_providers.0.api_key'
+
+
+def test_a_reordered_provider_entry_is_still_adopted(tmp_path, monkeypatch):
+    """The identity check keeps reorders working: the same entry at a new index is the same account."""
+    cfg = {'model': {'provider': 'custom:first', 'default': 'm'},
+           'custom_providers': [{'name': 'First', 'base_url': 'http://127.0.0.1:1111/v1', 'api_key': 'first-token'},
+                                {'name': 'Second', 'base_url': 'http://127.0.0.1:2222/v1', 'api_key': 'second-token'}]}
+    policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
+    cfg['custom_providers'].reverse()
+    cfg['custom_providers'][1]['api_key'] = 'rotated-first-token'
+    config_path.write_text(json.dumps(cfg))
+    config = policy.config(owner())
+    # Recovered values land on the FROZEN paths: index 0 is First (the route), index 1 is Second.
+    assert config['custom_providers'][0]['api_key'] == 'rotated-first-token'
+    assert config['custom_providers'][1]['api_key'] == 'second-token'
+
+
+@pytest.mark.parametrize('replacement', [None, '', '   ', '${HERMES_TEST_UNSET_KEY}'])
+def test_a_cleared_or_unexpanded_route_key_is_not_adopted(tmp_path, monkeypatch, replacement):
+    """A present-but-unusable replacement is treated like a removed key: a null or blank value would
+    let the runtime resolve another credential (a configured key_env's backup account), and an
+    unexpanded reference would be sent verbatim as the bearer."""
+    from persistence.core.errors import AuthorityRefusal
+    monkeypatch.delenv('HERMES_TEST_UNSET_KEY', raising=False)
+    cfg = {'model': {'provider': 'custom', 'api_key': 'launch-token', 'key_env': 'HERMES_TEST_BACKUP_KEY',
+                     'base_url': 'http://127.0.0.1:1234/v1'}}
+    policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
+    cfg['model']['api_key'] = replacement
+    config_path.write_text(json.dumps(cfg))
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        policy.config(owner())
+    assert refused.value.field == 'model.api_key'

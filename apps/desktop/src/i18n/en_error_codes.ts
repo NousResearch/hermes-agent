@@ -124,7 +124,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   launch_credentials_unavailable: {
     title: "This chat's API key changed",
-    body: 'This chat started with an API key that has since changed or been removed, so your message was not sent. An open chat never switches to a different key on its own. Start a new session to use your current key.'
+    body: 'This chat started with an API key that has since changed or been removed, and it could not switch to the current one (a removed key or a changed endpoint needs a new chat), so your message was not sent. Start a new session to use your current key.'
   },
   local_runtime_unavailable: {
     title: "Can't reach the local model server",

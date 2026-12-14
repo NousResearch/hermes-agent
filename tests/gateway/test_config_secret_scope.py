@@ -85,10 +85,14 @@ async def test_a_reference_stamped_by_an_older_gateway_still_runs_its_session(tm
         config = _stored_policy(store, sid).config(cold)
         assert config['model']['api_key'] == 'route-token'
         assert config['mcp_servers']['docs']['env'] == {'DOCS_TOKEN': 'mcp-token'}
-        # Its values are still gated by their fingerprints: the route key rotated is refused by name.
+        # Its values are still gated by their fingerprints: a rotated route key is adopted ...
         (home / 'config.yaml').write_text(CONFIG.replace('route-token', 'rotated-token'))
         fresh = SimpleNamespace(profile_id=cold.profile_id, persistence=store.persistence)
+        assert _stored_policy(store, sid).config(fresh)['model']['api_key'] == 'rotated-token'
+        # ... but a replacement that is not usable is refused by name, like a removed key.
         from persistence.core.errors import AuthorityRefusal
+        monkeypatch.delenv('HERMES_TEST_UNSET_KEY', raising=False)
+        (home / 'config.yaml').write_text(CONFIG.replace('route-token', '${HERMES_TEST_UNSET_KEY}'))
         with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
             _stored_policy(store, sid).config(fresh)
         assert refused.value.field == 'model.api_key'

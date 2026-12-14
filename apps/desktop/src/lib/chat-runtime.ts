@@ -174,7 +174,7 @@ function normalizeAttachmentValue(kind: ComposerAttachment['kind'], value: strin
     }
   }
 
-  if (kind === 'file' || kind === 'folder' || kind === 'image') {
+  if (kind === 'file' || kind === 'folder' || kind === 'image' || kind === 'audio' || kind === 'video') {
     const posix = trimmed.replace(/\\/g, '/')
 
     // Don't collapse a bare root ('/' or 'C:/') down to an empty string.
@@ -212,6 +212,15 @@ export function attachmentDisplayText(attachment: ComposerAttachment): string | 
     const id = attachment.detail || attachment.path || attachment.label
 
     return id ? `@image:${formatRefValue(id)}` : null
+  }
+
+  // A clip shows as an `@file:` ref in the sent bubble, which plays audio/video
+  // inline (DirectiveContent's playback kind). It is never prompt text: the
+  // gateway queues the clip itself via media.attach.
+  if (attachment.kind === 'audio' || attachment.kind === 'video') {
+    const id = attachment.path || attachment.detail
+
+    return id ? `@file:${formatRefValue(id)}` : null
   }
 
   return null

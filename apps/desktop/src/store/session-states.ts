@@ -146,12 +146,8 @@ export const $sessionStates = atom<Record<string, ClientSessionState>>({})
 export { forgetProfileOnlyRuntimeOwners, runtimeSessionOwner, sessionEventScopeFor }
 
 export function recordSessionEventScope(event: { connectionId?: string; profile?: string; session_id?: string }): void {
-  if (!event.session_id) {
-    return
-  }
-
-  if (recordRuntimeSessionEventScope(event)) {
-    // An owner resolved after the focus moved must still re-home the rail.
+  // An owner resolved after the focus moved must still re-home the rail.
+  if (event.session_id && recordRuntimeSessionEventScope(event)) {
     syncPreviewScope()
   }
 }

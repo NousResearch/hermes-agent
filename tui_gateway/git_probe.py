@@ -7,13 +7,13 @@ would otherwise re-spawn ``git`` on every sidebar open, while the TTL keeps ``gi
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 
 from hermes_cli._subprocess_compat import bounded_git_probe
+from hermes_platform.host import facts
 
 _GIT_TIMEOUT = 1.5
 _WARM_WORKERS = 8
@@ -25,7 +25,7 @@ def lower_thread_priority() -> None:
     """Thread-pool initializer for dedicated background scan workers: on Linux, nice the calling
     thread (per-thread there) to ``BACKGROUND_NICE`` so a saturated host schedules message handling
     first. Only ever lowers priority; a no-op on other OSes or any error. Not GIL isolation."""
-    if not sys.platform.startswith("linux"):
+    if not facts.os_family().startswith("linux"):
         return
     try:
         tid = threading.get_native_id()

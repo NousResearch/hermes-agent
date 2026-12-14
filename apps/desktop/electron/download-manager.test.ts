@@ -28,6 +28,8 @@ let server: http.Server
 let baseUrl = ''
 let ignoreRanges = false
 let rangeRequests = 0
+// Requests that carried the test header minted by a headersProvider.
+let grantedRequests = 0
 // Sending an 8 MiB body in one `res.end()` finishes before the first progress
 // poll, so tests that watch intermediate states (rate/ETA, pause) saw a task
 // that was already `completed`. Chunking with a small delay keeps the transfer
@@ -69,6 +71,10 @@ async function sendBody(res: http.ServerResponse, buffer: Uint8Array) {
 
 beforeAll(async () => {
   server = http.createServer(async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    if (req.headers['x-test-grant']) {
+      grantedRequests += 1
+    }
+
     if (req.url === '/redirect.bin') {
       res.writeHead(302, { location: redirectBaseUrl })
       res.end()
@@ -630,6 +636,31 @@ describe('DownloadManager', () => {
     await expect(manager.pause(tracked.id)).resolves.toBeUndefined()
     await expect(manager.cancel(tracked.id)).resolves.toBeUndefined()
     expect(manager.get(tracked.id)?.status).toBe('completed')
+  })
+
+  test('headersProvider mints headers for every probe and segment request', async () => {
+    ignoreRanges = false
+    grantedRequests = 0
+    const directory = await tmpDir()
+    const manager = new DownloadManager({ defaultDir: () => directory })
+    let minted = 0
+
+    const started = await manager.start(baseUrl, {
+      connections: 4,
+      headersProvider: async method => {
+        minted += 1
+
+        return { 'x-test-grant': `${method}-${minted}` }
+      }
+    })
+
+    // waitFor() covers the terminal state the gateway path awaits.
+    const done = await manager.waitFor(started.id)
+
+    expect(done?.status).toBe('completed')
+    expect(done?.ranged).toBe(true)
+    expect(minted).toBeGreaterThan(1)
+    expect(grantedRequests).toBe(minted)
   })
 
   test('track marks a failed save as failed with its message', async () => {

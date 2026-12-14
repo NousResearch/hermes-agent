@@ -76,6 +76,9 @@ interface Task {
   savePath: string
   /** Request headers for every probe/segment request (Electron session cookies). */
   headers: Record<string, string>
+  /** When set, called before every request to mint headers (the local gateway
+   *  issues one-use grants per HTTP request, so a static header cannot be reused). */
+  headersProvider?: (method: string) => Promise<Record<string, string>>
   totalBytes: number
   segments: Segment[]
   status: DownloadStatus
@@ -114,6 +117,9 @@ export interface DownloadOptions {
   /** Extra request headers — the caller forwards the Electron session's
    *  cookies here, because a re-fetched URL does not inherit Chromium's jar. */
   headers?: Record<string, string>
+  /** Per-request header minting for one-use grants (the local gateway). Takes
+   *  precedence over `headers` when both are given. */
+  headersProvider?: (method: string) => Promise<Record<string, string>>
 }
 
 const MAX_CONNECTIONS = 8
@@ -305,6 +311,29 @@ export class DownloadManager extends EventEmitter {
     return task ? this.snapshot(task) : undefined
   }
 
+  /** Resolve once the task stops running (completed / failed / canceled / paused). */
+  async waitFor(id: string): Promise<DownloadProgress | null> {
+    const task = this.tasks.get(id)
+
+    if (!task) {
+      return null
+    }
+
+    while (
+      task.status === 'queued' ||
+      task.status === 'probing' ||
+      task.status === 'downloading' ||
+      task.status === 'pausing'
+    ) {
+      await task.finished
+      // The status flip that ends a pause lands just after `finished` settles;
+      // a short hop keeps this from spinning and catches it.
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+
+    return this.snapshot(task)
+  }
+
   /**
    * Register a file this manager never fetched — the gateway save-dialog path
    * writes the bytes itself, so without this the tray stays empty and a saved
@@ -467,6 +496,7 @@ export class DownloadManager extends EventEmitter {
       samples: [],
       savePath,
       headers: { ...(options.headers || {}) },
+      headersProvider: options.headersProvider,
       segments: [],
       speedBps: 0,
       status: 'queued',
@@ -775,12 +805,18 @@ export class DownloadManager extends EventEmitter {
     this.emitProgress(task)
   }
 
-  private async probe(task: Task): Promise<{ total: number; ranged: boolean }> {
-    const baseHeaders = { accept: '*/*', ...task.headers }
+  /** Headers for one request: minted by the provider when present (one-use
+   *  gateway grants), otherwise the fixed set the caller passed. */
+  private async requestHeaders(task: Task, method: string, extra: Record<string, string> = {}) {
+    const base = task.headersProvider ? await task.headersProvider(method) : task.headers
 
-    const head = await request(task.url, { headers: baseHeaders, method: 'HEAD' }).catch(
-      () => null
-    )
+    return { accept: '*/*', ...base, ...extra }
+  }
+
+  private async probe(task: Task): Promise<{ total: number; ranged: boolean }> {
+    const head = await this.requestHeaders(task, 'HEAD')
+      .then(headers => request(task.url, { headers, method: 'HEAD' }))
+      .catch(() => null)
 
     if (head) {
       head.resume()
@@ -801,7 +837,7 @@ export class DownloadManager extends EventEmitter {
     }
 
     // No HEAD (or no length): a one-byte ranged GET tells us both.
-    const probe = await request(task.url, { headers: { ...baseHeaders, range: 'bytes=0-0' } })
+    const probe = await request(task.url, { headers: await this.requestHeaders(task, 'GET', { range: 'bytes=0-0' }) })
 
     if (!task.validator) {
       task.validator = String(probe.headers.etag || probe.headers['last-modified'] || '') || undefined
@@ -898,7 +934,7 @@ export class DownloadManager extends EventEmitter {
       return
     }
 
-    const headers: Record<string, string> = { accept: '*/*', ...task.headers }
+    const headers: Record<string, string> = await this.requestHeaders(task, 'GET')
 
     if (task.ranged) {
       headers.range = `bytes=${start}-${end >= 0 ? end : ''}`

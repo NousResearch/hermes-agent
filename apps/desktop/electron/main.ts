@@ -284,7 +284,14 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import { finalizeGatewayDownload, gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
+import {
+  finalizeGatewayDownload,
+  gatewayFilePath,
+  gatewayFileRequestPaths,
+  resolveGatewayFileBackend,
+  saveDialogFilters,
+  saveGatewayDownload
+} from './gateway-file-download'
 import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway-file-download-transport'
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
@@ -7553,6 +7560,73 @@ function gatewayFileRequestPath(
     : pathWithGlobalRemoteProfile(requestPath, profile, profileRouteOptions(profile))
 }
 
+// Multi-connection transfer for the token / native-gateway file downloads: hand
+// the URL and its auth headers to the shared download manager, so the tray runs
+// a segmented (Range) transfer instead of one stream. Returns null when this
+// connection has no plain-header credentials (OAuth keeps its cookie transport).
+async function downloadViaDownloadManager(
+  url: string,
+  context: GatewayFileSaveContext,
+  connection: GatewayFileConnection,
+  showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
+): Promise<GatewayFileSaveResult | null> {
+  if (connection.authMode === 'oauth') {
+    return null
+  }
+
+  const descriptor = connection.gatewayEndpoint
+    ? { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint }
+    : null
+  const token = connection.token ?? ''
+
+  if (!descriptor && !token) {
+    return null
+  }
+
+  const defaultName = context.suggested || context.fallbackName
+  const result = await showSaveDialog({
+    defaultPath: defaultName,
+    filters: saveDialogFilters(defaultName),
+    title: 'Save File'
+  })
+
+  if (result.canceled || !result.filePath) {
+    return { canceled: true, saved: false }
+  }
+
+  // A native gateway grant authorizes exactly one HTTP request, so the manager
+  // must mint headers per probe / segment instead of reusing one set.
+  const started = await downloadManager.start(url, {
+    connections: 4,
+    // resolveSavePath rejects a savePath outside `directory`; the dialog can
+    // point anywhere, so pin the directory to the chosen folder.
+    directory: path.dirname(result.filePath),
+    filename: defaultName,
+    headers: token ? { 'X-Hermes-Session-Token': token } : {},
+    headersProvider: descriptor
+      ? (method: string) => nativeGatewayHttpHeaders(descriptor, url, undefined, method)
+      : undefined,
+    savePath: result.filePath
+  })
+
+  const outcome = await downloadManager.waitFor(started.id)
+
+  if (outcome?.status === 'completed') {
+    return { path: result.filePath, saved: true }
+  }
+
+  // Keep the 404 signal: saveGatewayDownload keys its data-URL fallback on it.
+  const message = outcome?.error || 'Download failed'
+  const error = new Error(message) as Error & { statusCode?: number }
+  const code = /HTTP (\d{3})/.exec(message)
+
+  if (code) {
+    error.statusCode = Number(code[1])
+  }
+
+  throw error
+}
+
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
 
@@ -7621,6 +7695,15 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         })
       }
 
+      // Local token / native-gateway connections go through the shared download
+      // manager (segmented Range transfer, 4 connections). OAuth keeps its own
+      // cookie transport; when no plain-header credentials exist, fall through.
+      const managed = await downloadViaDownloadManager(url, context, connection, deps.showSaveDialog)
+
+      if (managed) {
+        return managed
+      }
+
       // A canonical local gateway authenticates with its native descriptor
       // headers; that transport also retries the connection phase and refuses
       // redirects so a one-use grant never reaches a new target.
@@ -7645,8 +7728,12 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
   })
 
   // The data-URL fallback (no streaming endpoint) writes without a tracker;
-  // give that save its finished row too.
-  if (result.saved && result.path && !tracked) {
+  // give that save its finished row too. A managed (segmented) transfer already
+  // has its own row, so don't add a second one for the same path.
+  const alreadyListed =
+    result.saved && result.path ? downloadManager.list().some(row => row.savePath === result.path) : false
+
+  if (result.saved && result.path && !tracked && !alreadyListed) {
     downloadManager.adoptCompleted({ filename: fallbackName, savePath: result.path, url: filePath })
   }
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -171,6 +171,7 @@ def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_
     server = tmp_path / "single_instance.py"
     server.write_text("import pathlib, sys\npathlib.Path(sys.argv[1]).touch()\nsys.exit(1)\n", encoding="utf-8")
     hermes_home.write_config({"mcp_servers": {"pick": {
+        "connect_timeout": 60,
         "command": sys.executable, "args": [str(server), str(marker)], "tools": {"include": ["read_*"]},
     }}})
     connection = Mock(final=False)
@@ -189,7 +190,8 @@ def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_
     chat._cmd_mcp()
 
     assert not marker.exists()
-    connection.call.assert_called_once_with("mcp.servers.test", name="pick", refresh=False)
+    connection.call.assert_called_once_with("mcp.servers.test", name="pick", refresh=False, timeout=ANY)
+    assert connection.call.call_args.kwargs["timeout"] > 60 + 10  # outlast the gateway's cold probe
     checklist.assert_called_once()
     _, labels, selected = checklist.call_args.args
     assert [label.split()[0] for label in labels] == ["read_item", "write_item"]

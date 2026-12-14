@@ -1157,8 +1157,9 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         load_tools = load_server_tools
         if (connection := connection_for(self)) is not None:
             # Only the gateway can see this chat's live MCP connections.
-            def read_tools(name: str) -> dict:
-                return connection.call("mcp.servers.test", name=name, refresh=False)
+            def read_tools(name: str, probe_timeout: float) -> dict:
+                # Allow the gateway to return the result even after a full cold probe.
+                return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
 
             load_tools = functools.partial(load_server_tools, read_tools=read_tools)
         run_mcp_picker(on_reload=self._reload_mcp, load_tools_fn=load_tools)

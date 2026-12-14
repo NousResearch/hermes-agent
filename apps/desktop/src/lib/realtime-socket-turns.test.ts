@@ -104,4 +104,25 @@ describe('ResponseTurns', () => {
       expect(log).toEqual([`note:${first}`, 'create', `note:${second}`, 'create'])
     }
   )
+
+  it('repeated "respond now" presses while the slot is busy start one reply, keeping its place before a close', () => {
+    const log: string[] = []
+    const io = { create: () => log.push('create'), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('Last sentence of the answer.', true)
+    turns.responseCreated('say')
+    turns.requestResponse('nudge', () => log.push('note:nudge'))
+    turns.requestResponse('close', () => log.push('note:close'))
+    turns.requestResponse('nudge', () => log.push('note:nudge'))
+    turns.requestResponse('nudge', () => log.push('note:nudge'))
+
+    turns.responseDone('say')
+    turns.responseCreated('r1')
+    turns.responseDone('r1')
+    turns.responseCreated('r2')
+    turns.responseDone('r2')
+
+    expect(log).toEqual(['note:nudge', 'create', 'note:close', 'create'])
+  })
 })

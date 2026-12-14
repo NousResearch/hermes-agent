@@ -192,6 +192,11 @@ export class ResponseTurns {
       return
     }
 
+    // A second "respond now" while one already waits answers the same utterance: one reply, not two.
+    if (kind === 'nudge' && this.deferred.some(turn => turn.kind === 'nudge')) {
+      return
+    }
+
     // Only the newest progress line waits; a turn that answers the user or closes an answer makes it stale.
     this.dropDeferred('progress')
     this.deferred.push({ kind, run })

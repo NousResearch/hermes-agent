@@ -16,11 +16,13 @@ v1 fire sites (see hooks.md for the per-kind coverage table):
 mid-turn compression rotation) so an observer can correlate the two without a session-store lookup;
 ``None`` where the lane does not carry it (cron, the queued lane).
 
-Observer-only: return values are ignored and callbacks are isolated. Dispatch happens AFTER the send
-succeeded and never on the delivery path: loop-side sites start a background task, the cron thread
-schedules onto the gateway loop, and the hook is in the plugin dispatcher's timeout-bounded set. A
-failing or slow callback therefore can neither fail nor delay a delivery. Payload fields are plain strings/lists (no SDK objects, no
-adapter handles). To act on a delivered message use the capability-gated
+Observer-only: return values are ignored and dispatch happens AFTER a successful send. Loop-side
+sites start a background task and the cron thread schedules onto the gateway loop. Awaitable
+callbacks on that loop are timeout-bounded; synchronous callbacks run inline and must stay brief
+(the timeout cannot preempt them). Without a running gateway loop, standalone cron dispatches
+synchronously and waits for dispatch to finish. Callback failures do not undo a successful send.
+Payload fields are plain strings/lists (no SDK objects, no adapter handles).
+To act on a delivered message use the capability-gated
 ``ctx.platform_actions`` facade.
 """
 

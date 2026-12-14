@@ -165,7 +165,7 @@ from gateway.platforms.base import (
 # callback_data prefixes that ``_handle_callback_query`` routes to core flows, matched with ``str.startswith``
 # exactly as the dispatcher does. ``ctx.platform_actions.set_message_buttons`` refuses them so a plugin cannot
 # mint buttons that drive exec approvals, clarify answers or the model picker (#64176). Keep in sync with the
-# dispatcher (tests/hermes_cli/test_platform_actions.py asserts it covers every dispatched prefix).
+# dispatcher (tests/hermes_cli/test_platform_actions.py exercises routing and facade refusal).
 CORE_CALLBACK_PREFIXES = (
     "mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:", "cp:",
     "gt:", "ea:", "sc:", "cl:", "update_prompt:",
@@ -6687,7 +6687,7 @@ def register(ctx) -> None:
         display_tier="high",
         # Mobile inbox: quiet tool_progress / busy-ack, but keep interim commentary and heartbeats.
         display_overrides={"tool_progress": "off", "busy_ack_detail": False},
-        target_ref_syntax_fn=parse_send_target,
+        target_ref_syntax_fn=parse_send_target, reserved_callback_prefixes=CORE_CALLBACK_PREFIXES,
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )

@@ -198,6 +198,11 @@ class PlatformEntry:
     # profile (``profile_channels.non_exclusive_platforms``). True (default) = one owner.
     credential_exclusive: bool = True
 
+    # Callback payloads plugins must not mint through platform_actions. None = policy unavailable
+    # (fail closed); () = the platform reserves no prefixes. Declared via register_platform(),
+    # like target validation and send policy, so core never imports a platform implementation.
+    reserved_callback_prefixes: Optional[tuple[str, ...]] = None
+
     # --- transport traits core keyed by platform name before the adapter left core ---
     # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
     # ``listen_port`` declaration above decides.

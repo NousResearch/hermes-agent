@@ -1563,7 +1563,7 @@ This hook is observer-only: it does **not** add raw-event access or adapter acce
 
 ### `gateway_message_delivered` {#gateway_message_delivered}
 
-Fires once after an outbound delivery the **gateway** confirmed, never from inside a platform adapter, so every adapter shares one contract. Dispatch never sits on the delivery path: on the gateway loop it runs as a background task, the cron thread schedules it onto the gateway loop (so `async` callbacks share the loop that owns the adapters' clients), and callbacks are bounded by the plugin dispatcher's timeout. A slow or failing callback can neither delay nor fail a delivery.
+Fires once after an outbound delivery the **gateway** confirmed, never from inside a platform adapter, so every adapter shares one contract. In the gateway process, delivery schedules observer dispatch after the send and continues: loop-side sites start a background task and the cron thread schedules onto the gateway loop, so `async` callbacks share the loop that owns the adapters' clients. Awaitable callbacks on that loop are subject to the plugin dispatcher's timeout. Synchronous callbacks run inline on the loop, so keep them brief: the timeout cannot preempt them. Without a running gateway loop, standalone cron dispatches synchronously after the send and waits for dispatch before returning. Callback failures do not undo a successful send.
 
 Each notice reaches the plugins of the profile that delivered it. Non-streamed finals are dispatched from that profile's home scope **without its secrets bound** (the handler's turn scope has already ended); streamed finals and cron run in the full turn/job scope. Read credentials through your plugin config rather than assuming a secret scope.
 

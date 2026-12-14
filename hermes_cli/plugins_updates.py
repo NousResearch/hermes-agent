@@ -34,6 +34,9 @@ from hermes_cli.plugins_provenance import (
 _FETCH_TIMEOUT = 10.0
 _MAX_FEED_BYTES = 1 * 1024 * 1024
 _FULL_GIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+_SEMVER_TAG_RE = re.compile(
+    r"^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$"
+)
 
 
 def _version_is_newer(latest: str, current: str) -> Optional[bool]:
@@ -50,13 +53,14 @@ class CheckResult:
     klass: str                      # provenance class value ('git', ...)
     current: Optional[str] = None
     latest: Optional[str] = None
+    latest_version: Optional[str] = None      # SemVer tag on latest HEAD, when available
     update_available: Optional[bool] = None   # None = unknown/uncheckable
     needs_fixing: Optional[str] = None        # mismatch reason when set
     min_hermes: Optional[str] = None          # feed floor / catalog requires_hermes, if any
     reason: str = ""
 
     def to_json(self) -> dict:
-        return {
+        out = {
             "name": self.name,
             "class": self.klass,
             "current": self.current,
@@ -66,6 +70,9 @@ class CheckResult:
             "min_hermes": self.min_hermes,
             "reason": self.reason,
         }
+        if self.latest_version is not None:
+            out["latest_version"] = self.latest_version
+        return out
 
 
 def _read_manifest_field(plugin_dir: Path, key: str) -> Optional[str]:
@@ -253,11 +260,19 @@ def check_provenanced(
         result.reason = "no recorded source"
         return result
     try:
-        head = ls_remote(source)
+        if ls_remote is default_ls_remote:
+            head, latest_version = default_ls_remote_head(source)
+        else:
+            probed = ls_remote(source)
+            if isinstance(probed, tuple):
+                head, latest_version = probed
+            else:
+                head, latest_version = probed, None
     except Exception as exc:
         result.reason = f"ls-remote failed: {exc}"
         return result
     result.latest = head
+    result.latest_version = latest_version
     result.update_available = bool(head) and head != result.current
     return result
 
@@ -409,12 +424,61 @@ def default_fetch(url: str) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def default_ls_remote(source: str) -> str:
-    """The real git probe: source -> HEAD sha (raises on failure).
+def _parse_ls_remote_refs(output: str) -> tuple[str, Optional[str]]:
+    """Parse ``git ls-remote <source> HEAD refs/tags/*`` output into ``(head_sha, latest_version)``.
 
-    Uses the same resolved git executable the CLI path resolves. Lazily
-    imports plugins_cmd (which lazily imports this module) — no import
-    cycle at module load.
+    Resolves both lightweight and peeled annotated tags (``refs/tags/<name>^{}``) pointing at
+    ``HEAD``. Returns the highest SemVer tag (stripped of any leading ``v``) matching ``HEAD``,
+    or ``None`` when ``HEAD`` carries no SemVer tag.
+    """
+    head_sha = ""
+    lightweight: dict[str, str] = {}
+    peeled: dict[str, str] = {}
+
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line or "\t" not in line:
+            continue
+        sha, ref = line.split("\t", 1)
+        sha = sha.strip().lower()
+        ref = ref.strip()
+        if ref == "HEAD":
+            head_sha = sha
+        elif ref.startswith("refs/tags/"):
+            tag = ref[len("refs/tags/"):]
+            if tag.endswith("^{}"):
+                peeled[tag[:-3]] = sha
+            else:
+                lightweight[tag] = sha
+
+    if not head_sha:
+        return "", None
+
+    candidates: list[tuple[Version, str]] = []
+    for tag in lightweight.keys() | peeled.keys():
+        target_sha = peeled.get(tag) or lightweight.get(tag)
+        if target_sha != head_sha:
+            continue
+        match = _SEMVER_TAG_RE.fullmatch(tag)
+        if not match:
+            continue
+        normalized = match.group(1)
+        try:
+            parsed = Version(normalized)
+        except InvalidVersion:
+            continue
+        candidates.append((parsed, normalized))
+
+    best_version = max(candidates, key=lambda item: item[0])[1] if candidates else None
+    return head_sha, best_version
+
+
+def default_ls_remote_head(source: str) -> tuple[str, Optional[str]]:
+    """The real git probe: source -> ``(head_sha, latest_semver_tag)`` (raises on failure).
+
+    Fetches ``HEAD`` and ``refs/tags/*`` in one read-only ``git ls-remote`` round-trip.
+    Uses the same resolved git executable the CLI path resolves. Lazily imports
+    plugins_cmd (which lazily imports this module) — no import cycle at module load.
     """
     from hermes_cli.plugins_cmd import _resolve_git_executable, _run_plugin_git
 
@@ -429,13 +493,25 @@ def default_ls_remote(source: str) -> str:
     # url.<base>.insteadOf. An empty directory as cwd and a git dir that does not exist load no
     # repository config at all.
     with tempfile.TemporaryDirectory(prefix="hermes-ls-remote-") as empty:
-        proc = _run_plugin_git(git, Path(empty), f"--git-dir={Path(empty) / 'none'}", "ls-remote", source, "HEAD",
-                               timeout=30, auth_url=source)
+        proc = _run_plugin_git(
+            git,
+            Path(empty),
+            f"--git-dir={Path(empty) / 'none'}",
+            "ls-remote",
+            source,
+            "HEAD",
+            "refs/tags/*",
+            timeout=30,
+            auth_url=source,
+        )
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or "ls-remote failed").strip()[:200])
-    # 'sha\trefs/heads/...' or empty
-    out = (proc.stdout or "").strip()
-    return out.split("\t")[0] if out else ""
+    return _parse_ls_remote_refs(proc.stdout or "")
+
+
+def default_ls_remote(source: str) -> str:
+    """The real git probe: source -> HEAD sha (raises on failure)."""
+    return default_ls_remote_head(source)[0]
 
 
 def run_checks(

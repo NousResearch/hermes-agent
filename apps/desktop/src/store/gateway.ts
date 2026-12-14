@@ -75,7 +75,12 @@ import {
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
-import { cancelTurnLeaseRelease, releaseTurnLeasesForScope, turnLeaseKey } from '@/store/gateway-turn-leases'
+import {
+  cancelTurnLeaseRelease,
+  releaseTurnLeasesForScope,
+  retainGatewayForSessionTurnNow,
+  turnLeaseKey
+} from '@/store/gateway-turn-leases'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -865,11 +870,8 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 type ProfileRoute = { gateway: HermesGateway | null; key: string; release: () => void; scopeProfile: boolean }
 
 // The primary profile's route needs no lookup: answered without an await (see retainGatewayForSessionTurnNow).
-function primaryProfileRoute(profile: string): null | ProfileRoute {
-  const key = normKey(profile)
-
-  return key === g.primaryProfile ? { gateway: g.primaryGateway, key, release: () => undefined, scopeProfile: false } : null
-}
+const primaryProfileRoute = (key: string): null | ProfileRoute =>
+  key === g.primaryProfile ? { gateway: g.primaryGateway, key, release: () => undefined, scopeProfile: false } : null
 
 async function gatewayForProfile(
   profile: string,
@@ -878,10 +880,9 @@ async function gatewayForProfile(
 ): Promise<ProfileRoute> {
   const key = normKey(profile)
   const noRelease = () => undefined
-  const primary = primaryProfileRoute(key)
 
-  if (primary) {
-    return primary
+  if (key === g.primaryProfile) {
+    return { gateway: g.primaryGateway, key, release: noRelease, scopeProfile: false }
   }
 
   // sharedPrimaryRoute is itself a dial into main (it joins the primary's boot), so a
@@ -971,7 +972,7 @@ export async function requestGatewayForProfile<T>(
   signal?: AbortSignal,
   { spawnPriority = 'background' }: { spawnPriority?: SpawnPriority } = {}
 ): Promise<T> {
-  const route = primaryProfileRoute(profile) ?? (await gatewayForProfile(profile, true, spawnPriority))
+  const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
 
   try {
     if (!route.gateway) {
@@ -1366,32 +1367,6 @@ const turnExecutionAuthorities = new Map()
  * 20-second orphan guard then interrupts it as `client_gone`. Hold one lease per
  * (route, runtime session) until message.complete/session.info settles the turn.
  */
-/** The turn's lease when nothing has to be dialed or retained for it (the primary route, or a
- *  lease another submit already holds), else null. Synchronous so a prompt can go on the wire in
- *  the Enter task: an await here yields to the optimistic render scheduled just before it. */
-export function retainGatewayForSessionTurnNow(
-  connectionId: null | string,
-  profile: string,
-  sessionId: string
-): (() => void) | null {
-  // Primary events do not flow through a Secondary's terminal-event listener.
-  // Registering a no-op lease here would leave a phantom key that can suppress
-  // the real hold if this route is later re-homed as a secondary.
-  if (isPrimaryRegistryRoute(connectionId, normKey(profile))) {
-    return () => undefined
-  }
-
-  const key = turnLeaseKey(registryBackendScopeKey(connectionId, normKey(profile)), sessionId)
-
-  cancelTurnLeaseRelease(key)
-
-  // A busy-session redirect/queue can submit again while the original turn is
-  // still retained. The existing lease owns that turn; the extra submit must
-  // not replace or release it. The no-op means "another caller owns the
-  // shared lease", not "this caller acquired a separately releasable lease".
-  return g.turnLeases.has(key) ? () => undefined : null
-}
-
 export async function retainGatewayForSessionTurn(
   connectionId: null | string,
   profile: string,

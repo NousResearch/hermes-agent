@@ -368,17 +368,7 @@ const ThinkingDisclosure: FC<{
         }
       >
         <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
-        {snippet && !open && (
-          // Live, the snippet is the newest words: clip the row's START, not its end, so a narrow
-          // pane still shows the tokens that just arrived (rtl box, ltr-isolated text).
-          <span
-            className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}
-            data-slot="aui_thinking-snippet"
-            dir={pending ? 'rtl' : undefined}
-          >
-            {pending ? <bdi dir="ltr">{snippet}</bdi> : snippet}
-          </span>
-        )}
+        {snippet && !open && <ThinkingSnippet live={pending} snippet={snippet} />}
       </ScaffoldRow>
       {open && (
         <div
@@ -400,6 +390,18 @@ const ThinkingDisclosure: FC<{
     </div>
   )
 }
+
+// Live, the snippet is the newest words: clip the row's START, not its end, so a narrow pane still
+// shows the tokens that just arrived (rtl box, ltr-isolated text).
+const ThinkingSnippet: FC<{ live: boolean; snippet: string }> = ({ live, snippet }) => (
+  <span
+    className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}
+    data-slot="aui_thinking-snippet"
+    dir={live ? 'rtl' : undefined}
+  >
+    {live ? <bdi dir="ltr">{snippet}</bdi> : snippet}
+  </span>
+)
 
 // Self-gate "Thinking…" on this message's own reasoning parts. Reading
 // `thread.isRunning` directly would flicker shimmer/timer on every old

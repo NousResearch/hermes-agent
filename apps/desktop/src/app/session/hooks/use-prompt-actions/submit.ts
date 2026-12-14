@@ -281,6 +281,85 @@ function handleSubmitCatch(params: {
   return false
 }
 
+// Entry-time consistency check (#64789/#65328): activeSessionId is a
+// render-closure value that can already be stale relative to the
+// currently selected stored session by the time submit fires (e.g. a
+// fast reselect, or a new-chat draft's active ref not yet re-homed).
+// The #54527 drift guard only catches divergence that happens AFTER
+// this point, so an already-diverged runtime/stored pair sails
+// through it. Prove membership from BOTH directions against the same
+// cache rather than trusting an absent forward entry as "no
+// conflict" — a bare forward miss can't rule out the runtime being
+// known to belong to a DIFFERENT stored session (the failure mode a
+// one-directional check misses): if either direction disagrees,
+// activeSessionId is not trustworthy and the resume-by-stored-id path
+// below re-establishes the correct runtime id instead of silently
+// sending to the wrong one. No stored target (an explicit runtime id) needs no proof.
+function runtimeProvenForTarget(
+  sessionId: string,
+  ownershipStoredSessionId: null | string,
+  runtimeIdByStoredSessionId: Map<string, string>
+): boolean {
+  if (!ownershipStoredSessionId) {
+    return true
+  }
+
+  // A selected stored session requires positive ownership proof. A cache
+  // miss is therefore unsafe too: the active runtime may belong to an
+  // entirely different stored session, so resume the selected id instead
+  // of sending to an unverified runtime.
+  const knownMismatch = runtimeIdByStoredSessionId.get(ownershipStoredSessionId) !== sessionId
+
+  const runtimeOwnedByOtherStored = Array.from(runtimeIdByStoredSessionId.entries()).some(
+    ([storedId, runtimeId]) => runtimeId === sessionId && storedId !== ownershipStoredSessionId
+  )
+
+  return !knownMismatch && !runtimeOwnedByOtherStored
+}
+
+// The optimistic turn on a runtime's state, its clock armed at Enter. Idempotent: the bubble is
+// appended once. `bubble` null = an off-screen send (no bubble, leftovers still settled).
+function seedSubmitTurn(
+  state: ClientSessionState,
+  enteredAt: number,
+  optimisticId: string,
+  bubble: (() => ChatMessage) | null
+): ClientSessionState {
+  return {
+    ...state,
+    // A fresh user message may never land after a still-pending
+    // assistant bubble — settle any leftover (drop it when empty)
+    // before appending, or a stale spinner gets stranded
+    // mid-transcript above this message forever.
+    //
+    // Off-screen sends (displayKind 'hidden', widget intents) settle
+    // leftovers but append NO bubble: an absent row can't become a
+    // dead branch sibling in the runtime repository. The durable row
+    // is typed hidden by the gateway, so resume stays bubble-free.
+    messages: state.messages.some(m => m.id === optimisticId)
+      ? state.messages
+      : bubble
+        ? [...finalizeInterruptedMessages(state.messages, state.streamId), bubble()]
+        : finalizeInterruptedMessages(state.messages, state.streamId),
+    busy: true,
+    awaitingResponse: true,
+    pendingBranchGroup: null,
+    sawAssistantPayload: false,
+    streamId: null,
+    // Fresh submit = new turn — clear any leftover interrupt flag, else
+    // mutateStream/completeAssistantMessage drop every delta of this turn
+    // (what made drained-after-interrupt sends go silent).
+    interrupted: false,
+    // Arm the turn clock at Enter, not at the backend's message.start —
+    // the round trip (submit RPC → gateway accept → WS event) can take
+    // seconds under load. message.start keeps this seed (?? Date.now()),
+    // and the settle paths clear it as before. `??` on our side too:
+    // a queued send that loses the settle race against a still-live
+    // turn must not restart that turn's clock.
+    turnStartedAt: state.turnStartedAt ?? enteredAt
+  }
+}
+
 export function rebindPaneToResumedRuntime({
   activeSessionIdRef,
   paneState,
@@ -387,8 +466,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
   return useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
-      // The turn clock starts when the user hit Enter, on this client's clock: not when a new
-      // chat's session.create returned, nor at the backend's message.start.
+      // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
       const enteredAt = Date.now()
       const usingComposerAttachments = !options?.attachments
 
@@ -763,40 +841,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
       }
 
-      // The optimistic turn on a runtime's state. Idempotent: the bubble is appended once.
-      const seedTurn = (state: ClientSessionState): ClientSessionState => ({
-        ...state,
-        // A fresh user message may never land after a still-pending
-        // assistant bubble — settle any leftover (drop it when empty)
-        // before appending, or a stale spinner gets stranded
-        // mid-transcript above this message forever.
-        //
-        // Off-screen sends (displayKind 'hidden', widget intents) settle
-        // leftovers but append NO bubble: an absent row can't become a
-        // dead branch sibling in the runtime repository. The durable row
-        // is typed hidden by the gateway, so resume stays bubble-free.
-        messages: state.messages.some(m => m.id === optimisticId)
-          ? state.messages
-          : options?.displayKind === 'hidden'
-            ? finalizeInterruptedMessages(state.messages, state.streamId)
-            : [...finalizeInterruptedMessages(state.messages, state.streamId), buildUserMessage()],
-        busy: true,
-        awaitingResponse: true,
-        pendingBranchGroup: null,
-        sawAssistantPayload: false,
-        streamId: null,
-        // Fresh submit = new turn — clear any leftover interrupt flag, else
-        // mutateStream/completeAssistantMessage drop every delta of this turn
-        // (what made drained-after-interrupt sends go silent).
-        interrupted: false,
-        // Arm the turn clock at Enter, not at the backend's message.start —
-        // the round trip (submit RPC → gateway accept → WS event) can take
-        // seconds under load. message.start keeps this seed (?? Date.now()),
-        // and the settle paths clear it as before. `??` on our side too:
-        // a queued send that loses the settle race against a still-live
-        // turn must not restart that turn's clock.
-        turnStartedAt: state.turnStartedAt ?? enteredAt
-      })
+      const seedTurn = (state: ClientSessionState) =>
+        seedSubmitTurn(state, enteredAt, optimisticId, options?.displayKind === 'hidden' ? null : buildUserMessage)
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
@@ -872,8 +918,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
       }
 
-      // A new chat's view publication (route, selection, sidebar row, the seeded turn), held by
-      // its create until prompt.submit is on the wire, then run once. Every exit runs it too.
+      // A new chat's view publication, held by its create until prompt.submit is on the wire; every exit runs it.
       let heldCreatedView: (() => void) | null = null
 
       const publishCreatedView = () => {
@@ -907,37 +952,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      // Entry-time consistency check (#64789/#65328): activeSessionId is a
-      // render-closure value that can already be stale relative to the
-      // currently selected stored session by the time submit fires (e.g. a
-      // fast reselect, or a new-chat draft's active ref not yet re-homed).
-      // The #54527 drift guard only catches divergence that happens AFTER
-      // this point, so an already-diverged runtime/stored pair sails
-      // through it. Prove membership from BOTH directions against the same
-      // cache rather than trusting an absent forward entry as "no
-      // conflict" — a bare forward miss can't rule out the runtime being
-      // known to belong to a DIFFERENT stored session (the failure mode a
-      // one-directional check misses): if either direction disagrees,
-      // activeSessionId is not trustworthy and the resume-by-stored-id path
-      // below re-establishes the correct runtime id instead of silently
-      // sending to the wrong one.
       const ownershipStoredSessionId = options?.sessionId ? null : targetStoredSessionId
 
-      if (sessionId && ownershipStoredSessionId) {
-        const provenRuntimeId = runtimeIdByStoredSessionIdRef.current.get(ownershipStoredSessionId)
-        // A selected stored session requires positive ownership proof. A cache
-        // miss is therefore unsafe too: the active runtime may belong to an
-        // entirely different stored session, so resume the selected id instead
-        // of sending to an unverified runtime.
-        const knownMismatch = provenRuntimeId !== sessionId
-
-        const runtimeOwnedByOtherStored = Array.from(runtimeIdByStoredSessionIdRef.current.entries()).some(
-          ([storedId, runtimeId]) => runtimeId === sessionId && storedId !== ownershipStoredSessionId
-        )
-
-        if (knownMismatch || runtimeOwnedByOtherStored) {
-          sessionId = null
-        }
+      if (sessionId && !runtimeProvenForTarget(sessionId, ownershipStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
+        sessionId = null
       }
 
       if (sessionId) {
@@ -1227,11 +1245,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Attach runs BEFORE prompt.submit, so a stale runtime id fails there
         // first and submit's own recovery never runs — that asymmetry is why
         // plain text survived sleep/wake but images reported "session not
-        // found". The attach path recovers and reports the live id back here.
-        //
-        // Nothing to stage answers synchronously: no await, so a text-only send reaches the socket
-        // in the Enter task, ahead of the optimistic render it queued (an await hands React the
-        // floor first). Staging awaits uploads; a held new-chat view publishes before that wait.
+        // found". The attach path recovers and reports the live id back here. Nothing to stage
+        // answers synchronously, so a text-only send leaves in the Enter task ahead of the render it
+        // queued (an await hands React the floor first); a held new-chat view publishes before uploads.
         const staged = retained
           ? { sessionId, attachments: retained.attachments }
           : syncAttachmentsForSubmit(sessionId, attachments, {
@@ -1240,11 +1256,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               requestGateway
             })
 
+        let attachResult: StagedAttachments
+
         if (staged instanceof Promise) {
           publishCreatedView()
+          attachResult = await staged
+        } else {
+          attachResult = staged
         }
-
-        const attachResult = staged instanceof Promise ? await staged : staged
 
         const syncedAttachments = attachResult.attachments
         // Always a live string; pin it so TS narrows past the outer
@@ -1429,8 +1448,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             { alsoTimeout: true }
           )
 
-          // The prompt frame left synchronously above; only now may a new chat's view publish.
-          publishCreatedView()
+          publishCreatedView() // The prompt frame left synchronously above.
           const { result, sessionId: receiptSessionId } = await submitted
 
           // Validate the admission receipt and bind it to the optimistic bubble.

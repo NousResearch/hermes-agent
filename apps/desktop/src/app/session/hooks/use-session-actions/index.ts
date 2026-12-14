@@ -151,7 +151,6 @@ import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
-import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
@@ -165,6 +164,7 @@ import {
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { publishCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -673,40 +673,18 @@ export function useSessionActions({
 
         const runtimeStartedAt = Date.now()
 
-        // What the view renders from. A submit holds it until its prompt is on the wire
-        // (holdViewPublish): published first, the new chat's render and mount-effect RPCs ran
-        // ahead of prompt.submit.
-        const publishView = () => {
-          createOverrides?.onRuntimeCreated?.(created.session_id, stored)
-
-          if (stored) {
-            adoptNewSessionDraft(stored)
-            createOverrides?.onComposerScopeAssigned?.(stored)
-
-            try {
-              void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
-            } catch {
-              releaseCreatingSessionGuard()
-            }
-
-            // Other windows (e.g. a pop-out's main window) re-pull the shared list to see it.
-            broadcastSessionsChanged()
-          }
-
-          setFreshDraftReady(false)
-          setNewChatWorkspaceTarget(undefined)
-          setActiveSessionId(created.session_id)
-          setSelectedStoredSessionId(stored)
-          setSessionStartedAt(runtimeStartedAt)
-          const createdOwner = runtimeOwner(capturedRoute, capturedProfile)
-          const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })
-
-          updateSessionState(
-            created.session_id,
-            state => ({ ...state, ...(runtimeInfo ?? {}), owner: createdOwner ?? state.owner, runtimeStartedAt }),
-            stored
-          )
-        }
+        const publishView = () =>
+          publishCreatedSessionView({
+            created,
+            stored,
+            capturedRoute,
+            capturedProfile,
+            runtimeStartedAt,
+            createOverrides,
+            navigate,
+            releaseCreatingSessionGuard,
+            updateSessionState
+          })
 
         if (yoloArmed || !createOverrides?.holdViewPublish) {
           publishView()

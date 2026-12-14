@@ -685,7 +685,9 @@ def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path
     draft.write_text(
         "Revenue grew per the board deck.[1] The public report agrees on it.[3]\n"
         "Notes came from /workspace/client/test.md and D:\\clients\\acme\\notes.txt today.[1]\n"
-        "See https://api.example/r?id=7&token=s3cret for the raw export.[3]\n",
+        "See https://api.example/r?id=7&token=s3cret for the raw export.[3]\n"
+        "The [deck](/home/alice/private.md) and ![chart](~/charts/q3.png) and file:///home/alice/private.md agree.[1]\n"
+        "Mirror HTTPS://api.example/?token=TEST and https://api.example/?token=s3cret[3] too.[3]\n",
         encoding="utf-8",
     )
     out = tmp_path / "shared.md"
@@ -701,12 +703,17 @@ def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path
     assert code == 0 and "- [1] Board deck [local path]: read (cited)" in shared
     assert "Listed but not read: 1 private input(s)." in shared
     for leak in (str(tmp_path), "secret-dir", "s3cret", "Unrelated", "/home/alice", "/workspace/client",
-                 "clients\\acme", "C:/Users/bob"):
+                 "clients\\acme", "C:/Users/bob", "file:", "private.md", "~/charts", "TEST"):
         assert leak not in shared, leak
     assert "and [local path] today.[1]" in shared
+    assert "The deck and chart and [local path] agree.[1]" in shared
+    assert "https://api.example/?token=REDACTED[3] too.[3]" in shared
 
 
-_PATHS = st.sampled_from(["/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b"])
+_PATHS = st.sampled_from([
+    "/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b",
+    "file:///home/a/b.md", "FILE:/srv/x", "https://h.example/?token=sec", "HTTP://h.example/p?key=k",
+])
 _GLUE = st.sampled_from(["", ".", ",", " ", ") ", "/"])
 
 

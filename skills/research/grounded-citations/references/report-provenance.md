@@ -109,7 +109,9 @@ python "$S" --report "$R" publish draft.md --out report.md --limitations --recei
   stays exactly as it was. Otherwise the reader-safe copy replaces `--out` in
   one atomic step. One text policy covers every section (prose, titles,
   aliases, quotes, notes, claims and URLs): any absolute local path (`~/x`,
-  `/any/root/x`, `C:\x`, `C:/x`, `\\server\share`) becomes `[local path]`, URL
-  credentials are dropped, and query values whose key looks secret (`token`,
-  `key`, `sig`, `auth`, `session`, `code`, ...) become `REDACTED`. The ledger
-  and manifest stay in `.citations/`.
+  `/any/root/x`, `C:\x`, `C:/x`, `\\server\share`) or `file:` URI becomes
+  `[local path]`, a markdown link or image with a local target keeps only its
+  label, URL credentials are dropped, and query values whose key looks secret
+  (`token`, `key`, `sig`, `auth`, `session`, `code`, ...) become `REDACTED` in
+  any scheme case. A citation marker glued to a URL (`?token=x[2]`) stays a
+  citation. The ledger and manifest stay in `.citations/`.

@@ -77,13 +77,17 @@ export async function stageMediaPath(
   const reply = { attached: true, kind, name, remainder: source.remainder }
 
   if (remote) {
-    const result = await gw.request<{ mime?: string; path?: string }>('media.attach_bytes', {
+    const result = await gw.request<{ kind?: MediaKind | null; mime?: string; path?: string }>('media.attach_bytes', {
       session_id: destination.sid, filename: `${randomUUID()}.${ext}`, content_base64: bytes.toString('base64')
     })
 
     if (!result?.path) { throw new Error(t('canonical.images.noOwnerPath')) }
 
-    return { ...reply, path: result.path, mime: result.mime || mime }
+    // The owner settles an ambiguous container (.mp4/.webm…) by its streams: an audio-only one is audio.
+    const owned = result.kind === 'audio' || result.kind === 'video' ? result.kind : kind
+    const ownedMime = result.mime || (owned === kind ? mime : mime.replace(/^\w+\//, `${owned}/`))
+
+    return { ...reply, kind: owned, path: result.path, mime: ownedMime }
   }
 
   const directory = join(destination.profileHome, 'cache', 'images')

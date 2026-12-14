@@ -159,6 +159,19 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
 
 An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
+## When a connector call fails
+
+A failed connector call says where it stopped, in the `outcome` field of its error, so the agent can tell you whether anything changed:
+
+| `outcome` | What happened | What changed in the app | Desktop row |
+|---|---|---|---|
+| `not_sent` | Hermes or the gateway refused the call before the app was asked: the tool is turned off, the account is not connected, the sign-in was rejected, or a file input was not allowed. | Nothing. | Red, "Not sent" |
+| `failed` | The app answered with an error. | Nothing it reported. | Red |
+| `unknown` | No answer came back (a dropped connection, a timeout, a gateway failure). | Maybe. The call may have run. | Amber, "Outcome unknown" |
+| `confirmed` | The app ran the call; only saving its output on this computer failed. | Yes. | Amber, "Ran, output not saved" |
+
+For `unknown` the error also carries a `next_step` telling the agent not to repeat a call that changes data and to read the target back first, instead of sending a second email or making the same edit twice. Hermes itself retries a lost reply only once, under the same request key, which the gateway answers with the first attempt's result instead of running the call again.
+
 ---
 
 ## Configuration reference

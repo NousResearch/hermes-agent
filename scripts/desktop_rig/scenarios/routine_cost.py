@@ -1,9 +1,11 @@
-"""What a routine costs, driven through the app's own controls: the routine list, a run's View, the
-edit sheet (a schedule change and a run-limit change before saving, an unpriced route, a script-gated
-monitor), "Set up a script gate in chat", and Settings ▸ Usage ▸ Routines with a confirmed Pause.
+"""What a routine costs, driven through the app's own controls: three run histories (the default
+agent's "Inbox check" with its retry, the research agent's same-named unpriced one, the script-gated
+watcher's quiet checks) each opened through a row's View, the edit sheet (a schedule change and a
+run-limit change before saving, an unpriced route, a script-gated monitor), "Set up a script gate in
+chat", a new routine's "Create in chat", and Settings ▸ Usage ▸ Routines with a confirmed Pause.
 
 Needs routines with history in each leg's home, seeded after ``up`` (synthetic data only, through the
-real cron producer; the job directory's ``harness/seed_routines2.py``). Each leg's job ids and home go
+real cron producer; the job directory's ``harness/seed_routines3.py``). Each leg's job ids and home go
 in through the environment, keyed by leg name:
 
     ROUTINE_COST_JOBS='{"head": {"inbox_big": "...", "inbox_small": "...", "watcher": "...", "digest": "...",
@@ -159,29 +161,102 @@ def _close_sheet(leg) -> None:
     time.sleep(1)
 
 
-def _runs(leg) -> None:
-    _row(leg, "inbox_big")
-    leg.wait_for("!!document.querySelector('.routines-runs-table')", 60, "the run history")
+ROWS = "[...document.querySelectorAll('.routines-runs-row')].map(tr => tr.innerText)"
+
+
+def _view(leg, row_js: str, tag: str) -> str | None:
+    """Open a run row's chat by its own View button; the route it lands on."""
+    if not _tag(leg, f"({row_js})?.querySelector('.routines-runs-action button')", tag):
+        return None
+    leg.eval(f"document.querySelector('[data-rig=\"{tag}\"]').style.opacity = '1'")
+    _tap(leg, tag)
+    leg.wait_for("location.hash.length > 3 && !location.hash.startsWith('#/cron')", 30, f"the run {tag} opened")
     time.sleep(3)
+    return leg.eval("location.hash")
+
+
+def _history(leg, job: str, prefix: str) -> None:
+    _row(leg, job)
+    leg.wait_for("!!document.querySelector('.routines-runs-table')", 60, f"the {job} run history")
+    time.sleep(3)
+    leg.record(f"{prefix}_rows", leg.eval(ROWS))
+    leg.record(f"{prefix}_spend", leg.eval("document.querySelector('[data-routine-spend]')?.innerText ?? null"))
+    _shot(leg, f"routine-runs{'' if prefix == 'runs' else '-' + prefix.removeprefix('runs_')}")
+
+
+def _back_to_routines(leg) -> None:
+    leg.goto("/cron")
+    leg.dismiss_first_run()
+    leg.wait_text("Inbox check", 60)
+
+
+def _runs(leg) -> None:
+    _history(leg, "inbox_big", "runs")
     leg.record("runs_header", leg.eval("[...document.querySelectorAll('.routines-runs-table th')].map(th => th.innerText)"))
-    leg.record("runs_rows", leg.eval("[...document.querySelectorAll('.routines-runs-row')].map(tr => tr.innerText)"))
     leg.record("routine_spend", leg.eval("document.querySelector('[data-routine-spend]')?.innerText ?? null"))
-    leg.record("list_rows", leg.eval("[...document.querySelectorAll('.routines-row')].map(b => b.innerText)"))
-    _shot(leg, "routine-runs")
     retry_row = "[...document.querySelectorAll('.routines-runs-row')].find(tr => /Retry 1/.test(tr.innerText))"
     target = retry_row if leg.eval(f"!!({retry_row})") else "document.querySelectorAll('.routines-runs-row')[1]"
     leg.record("runs_retry_labelled", leg.eval(f"!!({retry_row})"))
-    if not _tag(leg, f"({target})?.querySelector('.routines-runs-action button')", "view"):
-        leg.record("run_opened", None)
-        return
-    leg.eval("document.querySelector('[data-rig=\"view\"]').style.opacity = '1'")
-    _tap(leg, "view")
-    leg.wait_for("location.hash.length > 3 && !location.hash.startsWith('#/cron')", 30, "the opened run")
-    time.sleep(3)
-    opened = leg.eval("location.hash")
+    opened = _view(leg, target, "view")
     leg.record("run_opened", opened)
     leg.record("run_opened_is_retry", JOBS.get("retry_session", "~") in (opened or ""))
+    # A run's chat names no repository: the seeded jobs run in a plain folder.
+    leg.record("run_opened_composer_meta", leg.eval(
+        "document.querySelector('[data-slot=\"composer-rich-input\"]')?.closest('form, [data-composer-target]')?.innerText ?? null"))
     _shot(leg, "run-opened")
+
+    # The same-named routine on the research agent: its own runs, its unpriced spend, its own chats.
+    _back_to_routines(leg)
+    _history(leg, "inbox_small", "runs_research")
+    opened = _view(leg, "document.querySelectorAll('.routines-runs-row')[0]", "view-research")
+    leg.record("run_opened_research", opened)
+    leg.record("run_opened_research_ok", bool(opened) and "profile=research" in opened
+               and any(session in opened for session in JOBS.get("small_sessions", [])))
+    _shot(leg, "run-opened-research")
+
+    # The script-gated watcher: quiet checks carry no usage and no charge; its one model run opens its chat.
+    _back_to_routines(leg)
+    _history(leg, "watcher", "runs_watcher")
+    rows = leg.eval(ROWS) or []
+    leg.record("runs_watcher_quiet_uncharged", sum(1 for row in rows if "$" not in row and "token" not in row))
+    model_row = "[...document.querySelectorAll('.routines-runs-row')].find(tr => /tokens/.test(tr.innerText))"
+    opened = _view(leg, model_row, "view-watcher") if leg.eval(f"!!({model_row})") else None
+    leg.record("run_opened_watcher", opened)
+    leg.record("run_opened_watcher_ok", JOBS.get("watcher_session", "~") in (opened or ""))
+
+
+def _create_in_chat(leg) -> None:
+    """A new routine's "Create in chat" (on main too): the new chat's composer should hold the starter."""
+    _back_to_routines(leg)
+    _tag(leg, "[...document.querySelectorAll('button')].find(b => b.querySelector('.codicon-add') && /routine/i.test(b.innerText))", "new")
+    _tap(leg, "new")
+    leg.wait_for(SHEET, 30, "the new routine sheet")
+    time.sleep(1)
+    _tag(leg, "[...document.querySelectorAll('.routines-sheet-footer button')].find(b => b.innerText.trim() === 'Create in chat')", "create-chat")
+    _tap(leg, "create-chat", 0.6)
+    leg.wait_for("!!document.querySelector('[data-slot=\"composer-rich-input\"]')", 30, "the chat composer")
+    text = _composer_text(leg, "routine")
+    leg.record("create_chat_composer", text)
+    leg.record("create_chat_has_starter", text.strip().startswith("Set up a routine"))
+    _shot(leg, "create-chat")
+
+
+def _composer_text(leg, want: str) -> str:
+    deadline = time.monotonic() + 10
+    text = ""
+    while time.monotonic() < deadline and want not in text:
+        text = leg.eval("document.querySelector('[data-slot=\"composer-rich-input\"]')?.innerText ?? ''") or ""
+        time.sleep(0.4)
+    time.sleep(1)
+    return text
+
+
+def _job_clock(leg) -> dict:
+    home = Path(JOBS["home"])
+    stores = {"default": home / "cron" / "jobs.json", "research": home / "profiles" / "research" / "cron" / "jobs.json"}
+    return {f"{profile}:{job['name']}:{job['id']}": [job.get("last_run_at"), job.get("next_run_at")]
+            for profile, path in stores.items()
+            for job in json.loads(path.read_text(encoding="utf-8")).get("jobs", [])}
 
 
 def _sheets(leg) -> None:
@@ -250,15 +325,11 @@ def _draft_and_gate(leg) -> None:
         _close_sheet(leg)
         return
     _tap(leg, "gate", 0.8)
-    leg.wait_for("!!document.querySelector('[data-slot=\"composer-rich-input\"], [contenteditable=\"true\"]')", 30, "the chat composer")
-    deadline = time.monotonic() + 10
-    text = ""
-    while time.monotonic() < deadline and "script" not in text:
-        text = leg.eval("(document.querySelector('[data-slot=\"composer-rich-input\"]') || document.querySelector('[contenteditable=\"true\"]'))?.innerText ?? ''") or ""
-        time.sleep(0.4)
-    time.sleep(1)
+    leg.wait_for("!!document.querySelector('[data-slot=\"composer-rich-input\"]')", 30, "the chat composer")
+    text = _composer_text(leg, "script")
     leg.record("gate_composer", text)
-    leg.record("gate_composer_names_routine", JOBS["digest"] in text)
+    leg.record("gate_composer_names_routine", JOBS["digest"] in text and "Weekly digest" in text)
+    leg.record("gate_composer_sent", leg.eval("document.querySelectorAll('[data-message-id]').length") or 0)
     _shot(leg, "gate-chat")
 
 
@@ -310,6 +381,8 @@ def run(leg):
     leg.dismiss_first_run()
     leg.assert_redesign_shell()
     leg.wait_text("Inbox check", 60)
+    clock = _job_clock(leg)
+    leg.record("jobs_clock_at_start", clock)
     recorder = Recorder(leg) if leg.name in VIDEO_LEGS else None
     try:
         leg.eval(CURSOR)
@@ -317,6 +390,9 @@ def run(leg):
         _runs(leg)
         _sheets(leg)
         _draft_and_gate(leg)
+        _create_in_chat(leg)
+        # No routine fired mid-shoot (each next run is its schedule's real one), so every figure is the seed's.
+        leg.record("no_fire_during_shoot", all(_job_clock(leg)[key][0] == value[0] for key, value in clock.items()))
         _usage(leg)
         time.sleep(1.5)
     finally:

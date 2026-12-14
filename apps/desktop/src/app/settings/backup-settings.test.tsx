@@ -7,7 +7,14 @@ import type { DesktopCloudAgent, DesktopCloudDiscoverResult } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import type { TransferOptions } from '@/lib/agent-transfer'
 import { discoverCloudAgents } from '@/lib/hermes-cloud-agents'
-import { $agentTransfers } from '@/store/agent-transfer'
+import {
+  $agentTransfers,
+  dismissTransfer,
+  retryTransfer,
+  startTransfer as runTransfer,
+  transferKey,
+  undoAgentTransfer
+} from '@/store/agent-transfer'
 import type * as Connections from '@/store/connections'
 import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
@@ -105,6 +112,92 @@ const team: DesktopCloudDiscoverResult = {
 }
 
 describe('Transfer to Hermes Cloud', () => {
+  const source = { connectionId: null, profile: 'default' }
+  const other = { connectionId: null, profile: 'work' }
+
+  it('reserves the same target across sources during connection but lets another target run', async () => {
+    const connecting = Promise.withResolvers<string>()
+    mocks.connectCloudAgent.mockReturnValueOnce(connecting.promise).mockResolvedValueOnce('other-conn')
+    mocks.transferAgent.mockReturnValue(new Promise(() => undefined))
+    runTransfer(source, AGENT)
+    runTransfer(other, AGENT)
+    expect(mocks.connectCloudAgent).toHaveBeenCalledOnce()
+    runTransfer(other, { ...AGENT, id: 'two', dashboardUrl: 'https://two.cloud.example' })
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    connecting.resolve('cloud-conn')
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    expect(mocks.transferAgent.mock.calls.map(call => call[2].connectionId)).toEqual(['other-conn', 'cloud-conn'])
+  })
+
+  it('does not release a newer target reservation when a canceled attempt settles', async () => {
+    const old = Promise.withResolvers<AgentTransfer.TransferResult>()
+    mocks.transferAgent.mockReturnValueOnce(old.promise).mockReturnValue(new Promise(() => undefined))
+    runTransfer(source, AGENT)
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    dismissTransfer($agentTransfers.get()[transferKey(source)])
+    runTransfer(source, AGENT)
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    old.reject(new Error('late cancellation'))
+    await old.promise.catch(() => undefined)
+    runTransfer(other, AGENT)
+    expect(mocks.connectCloudAgent).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks Retry and Undo while another source owns the target and reattaches to the first archive', async () => {
+    const active = Promise.withResolvers<AgentTransfer.TransferResult>()
+    mocks.transferAgent
+      .mockImplementationOnce(async (...args: unknown[]) => {
+        ;(args[4] as TransferOptions).onUndoArchive?.('/first.zip')
+        throw new Error('restore failed')
+      })
+      .mockReturnValueOnce(active.promise)
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    page.unmount()
+    const recovery = $agentTransfers.get()[transferKey(source)]
+    runTransfer(other, AGENT)
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    retryTransfer(recovery)
+    await undoAgentTransfer(recovery)
+    expect(mocks.transferAgent).toHaveBeenCalledTimes(2)
+    expect(mocks.undoTransfer).not.toHaveBeenCalled()
+    renderPage()
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: 'Undo' })).toHaveProperty('disabled', true)
+    await act(async () => {
+      active.resolve({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/other.zip' })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('Undone')
+    expect(mocks.undoTransfer.mock.calls[0]).toContain('/first.zip')
+  })
+
+  it('shows a busy target during Undo, then allows replacement when Undo finishes', async () => {
+    const undo = Promise.withResolvers<undefined>()
+    mocks.undoTransfer.mockReturnValueOnce(undo.promise)
+    mocks.transferAgent.mockResolvedValueOnce({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/first.zip'
+    })
+    runTransfer(other, AGENT)
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    const finished = undoAgentTransfer($agentTransfers.get()[transferKey(other)])
+    runTransfer(source, AGENT)
+    expect(mocks.connectCloudAgent).toHaveBeenCalledOnce()
+    renderPage()
+    await startTransfer()
+    expect(screen.getByText('Undoing…')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Replace Agent One' })).toHaveProperty('disabled', true)
+    await act(async () => {
+      undo.resolve(undefined)
+      await finished
+    })
+    expect(screen.getByRole('button', { name: 'Replace Agent One' })).toHaveProperty('disabled', false)
+  })
+
   it('does not start discovery if Settings closes during the sign-in check', async () => {
     const page = renderPage()
     expect(mocks.cloudStatus).toHaveBeenCalledOnce()
@@ -226,6 +319,23 @@ describe('Transfer to Hermes Cloud', () => {
     })
     expect(screen.getByRole('button', { name: /Newest/ })).toBeTruthy()
     expect(discoverCloudAgents).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the first Undo point when a retry is canceled', async () => {
+    mocks.transferAgent
+      .mockImplementationOnce(async (...args: unknown[]) => {
+        ;(args[4] as TransferOptions).onUndoArchive?.('/first.zip')
+        throw new Error('restore failed')
+      })
+      .mockReturnValueOnce(new Promise(() => undefined))
+    renderPage()
+    await startTransfer()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('Undone')
+    expect(mocks.undoTransfer.mock.calls[0]).toContain('/first.zip')
   })
 
   it('returns to the list when canceling a retry without a recovery point', async () => {

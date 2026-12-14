@@ -1,4 +1,4 @@
-import { map } from 'nanostores'
+import { computed, map } from 'nanostores'
 
 import type { DesktopCloudAgent } from '@/global'
 import {
@@ -38,6 +38,20 @@ interface Operation extends Flow {
 
 export const $agentTransfers = map<Record<string, Operation>>()
 
+// The target has one shared import action. Derive reservations from the current attempts
+// so connection setup counts, and a stale completion has no separate lock to release.
+export const $busyTransferTargets = computed($agentTransfers, transfers => {
+  const busy = new Map<string, TransferProgress['phase'] | 'undoing'>()
+  for (const { agent, status } of Object.values(transfers)) {
+    if (status.kind === 'working') {
+      busy.set(agent.id, status.progress.phase)
+    } else if (status.kind === 'undoing') {
+      busy.set(agent.id, 'undoing')
+    }
+  }
+  return busy
+})
+
 // Each attempt's controller doubles as its generation token, including after cancellation.
 function publish(operation: Operation, status: TransferStatus) {
   const key = transferKey(operation.source)
@@ -48,6 +62,9 @@ function publish(operation: Operation, status: TransferStatus) {
 }
 
 async function run(flow: Flow, previous?: TransferStatus) {
+  if ($busyTransferTargets.get().has(flow.agent.id)) {
+    return
+  }
   const controller = new AbortController()
   let operation: Operation = {
     ...flow,
@@ -116,7 +133,7 @@ export async function undoAgentTransfer(operation: Operation) {
   const { agent, points, source } = operation
   const point = points.get(agent.id)
   const key = transferKey(source)
-  if (!point || $agentTransfers.get()[key] !== operation) {
+  if (!point || $agentTransfers.get()[key] !== operation || $busyTransferTargets.get().has(agent.id)) {
     return
   }
 

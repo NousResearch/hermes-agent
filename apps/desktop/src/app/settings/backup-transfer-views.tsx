@@ -228,12 +228,13 @@ function PlainList({ items, title }: { items: string[]; title: string }) {
 
 export interface ConfirmPanelProps {
   agent: string
+  busy?: string
   copy: Copy
   onCancel: () => void
   onReplace: () => void
 }
 
-export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelProps) {
+export function ConfirmPanel({ agent, busy, copy, onCancel, onReplace }: ConfirmPanelProps) {
   const redesign = usePortalShell()
   const [understood, setUnderstood] = useState(false)
 
@@ -255,11 +256,16 @@ export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelP
         <Checkbox checked={understood} onCheckedChange={value => setUnderstood(value === true)} />
         {copy.acknowledge(agent)}
       </label>
+      {busy && (
+        <p className="text-sm" role="status">
+          {busy}
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} variant="text">
           {copy.cancel}
         </Button>
-        <Button disabled={!understood} onClick={onReplace} variant="destructive">
+        <Button disabled={!understood || Boolean(busy)} onClick={onReplace} variant="destructive">
           {copy.replace(agent)}
         </Button>
       </div>
@@ -326,14 +332,15 @@ export function ProgressSteps({ agent, copy, fraction, line, onCancel, phase }: 
 }
 
 export interface OutcomeProps {
-  actions: { label: string; onClick: () => void; primary?: boolean }[]
+  actions: { disabled?: boolean; label: string; onClick: () => void; primary?: boolean }[]
   body: string
+  busy?: string
   title: string
   tone?: 'error'
 }
 
 /** Done, Undone and error screens: a title, one line and their buttons. */
-export function Outcome({ actions, body, title, tone }: OutcomeProps) {
+export function Outcome({ actions, body, busy, title, tone }: OutcomeProps) {
   const redesign = usePortalShell()
 
   return (
@@ -347,9 +354,19 @@ export function Outcome({ actions, body, title, tone }: OutcomeProps) {
       <p className={cn('text-sm whitespace-pre-wrap', tone === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
         {body}
       </p>
+      {busy && (
+        <p className="text-sm" role="status">
+          {busy}
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         {actions.map(action => (
-          <Button key={action.label} onClick={action.onClick} variant={action.primary ? 'default' : 'secondary'}>
+          <Button
+            disabled={action.disabled}
+            key={action.label}
+            onClick={action.onClick}
+            variant={action.primary ? 'default' : 'secondary'}
+          >
             {action.label}
           </Button>
         ))}

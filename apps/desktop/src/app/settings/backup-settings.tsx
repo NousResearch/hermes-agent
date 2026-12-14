@@ -20,6 +20,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { Archive, CloudUpload } from '@/lib/icons'
 import {
   $agentTransfers,
+  $busyTransferTargets,
   dismissTransfer,
   retryTransfer,
   startTransfer,
@@ -296,6 +297,15 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   }
 
   const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
+  const targets = useStore($busyTransferTargets)
+  const target = 'agent' in phase ? phase.agent : undefined
+  const activity = target && targets.get(target.id)
+  const busy = activity && target && {
+    backup: copy.backupRunning,
+    restore: copy.stepRestore(target.name),
+    undoing: copy.undoing,
+    upload: copy.stepUpload
+  }[activity]
 
   const signIn = () =>
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
@@ -333,6 +343,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       phase.kind === 'confirm' && (
         <ConfirmPanel
           agent={phase.agent.name}
+          busy={busy}
           copy={copy}
           onCancel={() => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
@@ -358,6 +369,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
               onClick: backToAgents
             },
             {
+              disabled: Boolean(busy),
               label: copy.undo,
               onClick: revert
             },
@@ -376,6 +388,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
             phase.result.gatewayDown,
             locale
           )}
+          busy={busy}
           title={copy.doneTitle}
         />
       ),
@@ -399,14 +412,16 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <Outcome
           actions={[
             { label: copy.cancel, onClick: backToAgents },
-            ...(partial ? [{ label: copy.undo, onClick: revert }] : []),
+            ...(partial ? [{ disabled: Boolean(busy), label: copy.undo, onClick: revert }] : []),
             {
+              disabled: Boolean(busy),
               label: copy.retry,
               onClick: phase.action === 'undo' ? revert : () => retryTransfer(operation),
               primary: true
             }
           ]}
           body={partial ? `${message}\n\n${copy.partialHelp(phase.agent.name)}` : message}
+          busy={busy}
           title={copy.errorTitle}
           tone="error"
         />

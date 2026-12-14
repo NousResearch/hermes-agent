@@ -619,7 +619,8 @@ class ToolCallGuardrailController:
             if count >= self.config.no_progress_block_after:
                 steer = self._steer(
                     "identical_call_streak_steer", tool_name, count, signature,
-                    results=((_step_label(tool_name, args), _result_preview(result)),), ordinal=_ordinal(count),
+                    # A streak only forms over plain-string results; ``or ""`` just narrows the type.
+                    results=((_step_label(tool_name, args), _result_preview(result or "")),), ordinal=_ordinal(count),
                 )
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the

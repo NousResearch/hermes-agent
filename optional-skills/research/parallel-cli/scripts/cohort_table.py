@@ -14,7 +14,8 @@ before anything is counted:
   field, a maturity level from the rubric and at least ``evidence_floor``
   distinct source URLs; anything else is unresolved, with the reason;
 * totals are computed after that reconciliation, and unresolved rows are
-  written to a retry cohort that can be fed back to the same workers.
+  written to a retry cohort that can be fed back to the same workers (the
+  file is rewritten on every run, so it is empty once nothing is left).
 
 Cohort file (JSON)::
 
@@ -43,6 +44,7 @@ import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 COMPLETE = "complete"
 UNRESOLVED_REASONS = ("not-run", "failed", "missing-data", "below-evidence-floor", "unrated")
@@ -53,8 +55,18 @@ class CohortError(ValueError):
 
 
 def normalize(name: str) -> str:
-    """Case-, punctuation- and whitespace-insensitive matching key."""
-    return re.sub(r"[^a-z0-9]+", " ", str(name).casefold()).strip()
+    """Case-, punctuation- and whitespace-insensitive matching key (Unicode letters and digits kept)."""
+    return re.sub(r"[\W_]+", " ", str(name).casefold()).strip()
+
+
+def same_value(a: str, b: str) -> bool:
+    """Field values differ unless equal up to case and spacing: signs and symbols are facts."""
+    return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
+
+
+def cell(value: object) -> str:
+    """One Markdown table cell: pipes escaped, line breaks folded to spaces."""
+    return " ".join(str(value).split()).replace("|", "\\|")
 
 
 @dataclass(frozen=True)
@@ -91,9 +103,13 @@ class Row:
 def load_cohort(path: Path) -> Cohort:
     raw = json.loads(path.read_text(encoding="utf-8"))
     entities = []
+    seen: set[str] = set()
     for item in raw.get("entities") or []:
         if not item.get("id") or not item.get("name"):
             raise CohortError(f"cohort entity needs a stable id and a name: {item!r}")
+        if str(item["id"]) in seen:
+            raise CohortError(f"duplicate entity id {item['id']!r}: every entity needs its own stable id")
+        seen.add(str(item["id"]))
         entities.append(Entity(str(item["id"]), str(item["name"]), tuple(map(str, item.get("aliases") or ()))))
     if not entities:
         raise CohortError("cohort has no entities")
@@ -115,6 +131,8 @@ def build_index(cohort: Cohort) -> dict[str, str]:
     for entity in cohort.entities:
         for label in (entity.id, entity.name, *entity.aliases):
             key = normalize(label)
+            if not key:
+                raise CohortError(f"label {label!r} of {entity.id!r} has no letters or digits to match on")
             owner = index.setdefault(key, entity.id)
             if owner != entity.id:
                 raise CohortError(f"label {label!r} names both {owner!r} and {entity.id!r}")
@@ -134,20 +152,38 @@ def load_results(paths: list[Path]) -> list[dict]:
     return records
 
 
-def _merge_ok(row: Row, record: dict) -> None:
+def _sources(record: dict) -> list[str]:
+    """The record's source URLs; anything but a list of http(s) URLs is refused, not counted."""
+    sources = record.get("sources") or []
+    if not isinstance(sources, list):
+        raise CohortError(f"sources for {record.get('entity')!r} must be a list of URLs, got {type(sources).__name__}")
+    for url in sources:
+        parts = urlsplit(url) if isinstance(url, str) else None
+        if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
+            raise CohortError(f"source {url!r} for {record.get('entity')!r} is not an http(s) URL")
+    return sources
+
+
+def _merge_ok(row: Row, record: dict, cohort: Cohort) -> None:
     row.ok += 1
     for name, value in (record.get("fields") or {}).items():
         if value in (None, ""):
             continue
         value = str(value)
         previous = row.fields.setdefault(name, value)
-        if normalize(previous) != normalize(value):
+        if not same_value(previous, value):
             row.conflicts.append(f"{name}: {previous!r} vs {value!r}")
-    for url in record.get("sources") or []:
-        if url and url not in row.sources:
-            row.sources.append(str(url))
-    if record.get("maturity") and not row.maturity:
-        row.maturity = str(record["maturity"])
+    for url in _sources(record):
+        if url not in row.sources:
+            row.sources.append(url)
+    maturity = str(record.get("maturity") or "")
+    # A rubric level from a later result (a retry) replaces a missing or off-rubric one.
+    if maturity and (not row.maturity or (_rated(maturity, cohort) and not _rated(row.maturity, cohort))):
+        row.maturity = maturity
+
+
+def _rated(maturity: str, cohort: Cohort) -> bool:
+    return not cohort.maturity_levels or normalize(maturity) in cohort.maturity_levels
 
 
 def _classify(row: Row, cohort: Cohort) -> None:
@@ -158,7 +194,7 @@ def _classify(row: Row, cohort: Cohort) -> None:
         row.status = "missing-data"
     elif len(row.sources) < cohort.evidence_floor:
         row.status = "below-evidence-floor"
-    elif cohort.maturity_levels and normalize(row.maturity) not in cohort.maturity_levels:
+    elif not _rated(row.maturity, cohort):
         row.status = "unrated"
     else:
         row.status = COMPLETE
@@ -178,7 +214,7 @@ def reconcile(cohort: Cohort, records: list[dict]) -> tuple[list[Row], list[dict
         row = rows[entity_id]
         row.matched_as.add(label)
         if str(record.get("status", "ok")).lower() in ("ok", "success", "completed", "complete"):
-            _merge_ok(row, record)
+            _merge_ok(row, record, cohort)
         else:
             row.failed += 1
             row.errors.append(str(record.get("error") or record.get("status") or "failed"))
@@ -228,21 +264,21 @@ def render_markdown(rows: list[Row], summary: dict, cohort: Cohort, unmatched: l
     ]
     for row in rows:
         status = "✅ complete" if row.status == COMPLETE else f"⚠️ {row.status}"
-        lines.append(
-            f"| {row.entity.id} | {row.entity.name} | {status} | {row.maturity or '—'} | "
-            f"{len(row.sources)} | {', '.join(row.missing) or '—'} | {_note(row, cohort) or '—'} |"
-        )
+        cells = (row.entity.id, row.entity.name, status, row.maturity or "—", len(row.sources),
+                 ", ".join(row.missing) or "—", _note(row, cohort) or "—")
+        lines.append("| " + " | ".join(cell(value) for value in cells) + " |")
     if unmatched:
-        labels = ", ".join(sorted({str(r.get('entity') or r.get('id') or '?') for r in unmatched}))
-        lines += ["", f"Off-cohort results (not counted): {labels}"]
+        lines += ["", f"Off-cohort results (not counted): {', '.join(_unmatched_labels(unmatched))}"]
     return "\n".join(lines)
 
 
-def retry_cohort(rows: list[Row], source: dict) -> dict | None:
-    """The original cohort narrowed to unresolved entities, each tagged with why."""
+def _unmatched_labels(unmatched: list[dict]) -> list[str]:
+    return sorted({str(r.get("entity") or r.get("id") or "?") for r in unmatched})
+
+
+def retry_cohort(rows: list[Row], source: dict) -> dict:
+    """The original cohort narrowed to unresolved entities, each tagged with why (empty when all complete)."""
     pending = {row.entity.id: row for row in rows if row.status != COMPLETE}
-    if not pending:
-        return None
     entities = []
     for item in source["entities"]:
         row = pending.get(str(item["id"]))
@@ -253,6 +289,8 @@ def retry_cohort(rows: list[Row], source: dict) -> dict | None:
 
 def retry_hint(retry: dict, retry_path: Path, cohort: Cohort) -> str:
     names = [item["name"] for item in retry["entities"]]
+    if not names:
+        return f"\nTargeted retry: none, every entity is complete ({retry_path} cleared)"
     lines = ["", f"Targeted retry: {len(names)} entit{'y' if len(names) == 1 else 'ies'} → {retry_path}"]
     if cohort.intent:
         data = json.dumps([{"entity": name} for name in names])
@@ -274,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         cohort = load_cohort(args.cohort)
         records = load_results(args.results)
         rows, unmatched = reconcile(cohort, records)
-    except (CohortError, OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # CohortError and JSONDecodeError are ValueErrors
         print(f"cohort_table: {exc}", file=sys.stderr)
         return 2
     summary = totals(rows, records, unmatched)
@@ -283,11 +321,11 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"totals": summary, "rows": [
             {"id": r.entity.id, "name": r.entity.name, "status": r.status, "maturity": r.maturity,
              "sources": r.sources, "missing": r.missing, "fields": r.fields, "note": _note(r, cohort)}
-            for r in rows]}
+            for r in rows], "off_cohort": _unmatched_labels(unmatched)}
         print(json.dumps(payload, indent=2))
     else:
         print(render_markdown(rows, summary, cohort, unmatched))
-    if retry and args.retry_out:
+    if args.retry_out:
         args.retry_out.write_text(json.dumps(retry, indent=2) + "\n", encoding="utf-8")
         if not args.json:
             print(retry_hint(retry, args.retry_out, cohort))

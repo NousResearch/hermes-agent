@@ -149,6 +149,11 @@ def sniff_image_mime(data):
     return None
 
 
+def _admissible_mime(mime):
+    """An admission image type, or an audio file / video a client staged for native input."""
+    return mime in _ATTACHMENT_MIMES or (isinstance(mime, str) and mime.startswith(('audio/', 'video/')))
+
+
 def admit_attachments(attachments, *, admitted=None):
     """Wire ``attachments: [{path, mime}]`` -> committed payload fields (``{}`` when absent).
 
@@ -158,7 +163,7 @@ def admit_attachments(attachments, *, admitted=None):
         return {}
     if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
-                   or not isinstance(item['path'], str) or item['mime'] not in _ATTACHMENT_MIMES
+                   or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
         raise AuthorityRefusal('invalid_params')
     from gateway.platforms.base import get_image_cache_dir
@@ -308,7 +313,14 @@ def restore_attachments(payload):
     data = payload.get('attachments_v1')
     if not data:
         return {}
-    return {'media_urls': restore_native_media(data['media']), 'media_types': list(data['media_types'])}
+    types = list(data['media_types'])
+    restored = {'media_urls': restore_native_media(data['media']), 'media_types': types}
+    if any(t.startswith('audio/') for t in types):
+        # An attached audio FILE (never a voice note: those keep STT); the inbound
+        # classifier reads AUDIO as a file attachment, per-item MIME still sorts images/videos.
+        from gateway.platforms.base import MessageType
+        restored['message_type'] = MessageType.AUDIO
+    return restored
 
 
 def _open_regular(path):

@@ -76,6 +76,7 @@ afterEach(() => {
   closeGateways()
   $connection.set(null)
   FakeWebSocket.openDelayMs = 0
+  FakeWebSocket.readyPayload = {}
   vi.useRealTimers()
   ;(globalThis as { WebSocket: unknown }).WebSocket = originalWebSocket
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
@@ -124,4 +125,36 @@ it('boot starts the config and session-list reads during the WebSocket handshake
   expect($desktopBoot.get().running).toBe(false)
   // Still exactly one read each: nothing is refetched after the dial lands.
   expect(calls).toEqual({ config: [false], sessions: [false] })
+})
+
+async function bootThenBlip(nextEpoch: string) {
+  FakeWebSocket.openDelayMs = 0
+  FakeWebSocket.readyPayload = { replay_epoch: 'proc-1' }
+  const calls = bootHarness()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect($desktopBoot.get().running).toBe(false)
+  expect([calls.config.length, calls.sessions.length]).toEqual([1, 1])
+
+  // A sub-second blip: the socket drops and the backoff redials.
+  FakeWebSocket.readyPayload = { replay_epoch: nextEpoch }
+  await act(async () => {
+    FakeWebSocket.instances.at(-1)?.drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+  })
+  expect($gatewayState.get()).toBe('open')
+  expect(FakeWebSocket.instances).toHaveLength(2)
+
+  return { config: calls.config.length - 1, sessions: calls.sessions.length - 1 }
+}
+
+it('a reconnect to the same server process keeps its config and still refreshes the session list', async () => {
+  // Session-list changes broadcast during the gap are not replayed, so that read stays.
+  expect(await bootThenBlip('proc-1')).toEqual({ config: 0, sessions: 1 })
+})
+
+it('a reconnect to a restarted server process re-reads its config', async () => {
+  expect(await bootThenBlip('proc-2')).toEqual({ config: 1, sessions: 1 })
 })

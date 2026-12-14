@@ -355,13 +355,18 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
   it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
     mergeBackendPortalProjects(remoteOwner, [
-      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' }
+      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
+      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
+      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
     ])
 
     renderProjectList({})
 
-    const glyph = screen.getByRole('button', { name: /^Target/ }).querySelector('.portal-project-icon')
-    expect(glyph?.classList.contains('codicon-folder')).toBe(true)
+    const glyph = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.portal-project-icon')
+    expect(glyph(/^Target/)?.classList.contains('codicon-folder')).toBe(true)
+    expect(glyph(/^Unknown/)?.classList.contains('codicon-folder')).toBe(true)
+    // A real codicon outside the picker's grid (set from the CLI) still draws as itself.
+    expect(glyph(/^Squirrel/)?.classList.contains('codicon-squirrel')).toBe(true)
   })
 
   it('does not issue RPCs for local-only projects when expanded', () => {

@@ -315,7 +315,7 @@ def test_scrape_concurrent_with_first_observations_never_raises(telemetry_on):
         while not stop.is_set():
             try:
                 sqlite_telemetry.render_prometheus()
-            except BaseException as exc:  # noqa: BLE001 - the failure under test is any exception
+            except BaseException as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
                 stop.set()
                 return

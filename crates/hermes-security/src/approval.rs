@@ -590,8 +590,1198 @@ impl ApprovalEngine {
         if contains_sudo_execution(command) && best.is_none_or(|(risk, _)| risk < RiskLevel::High) {
             best = Some((RiskLevel::High, "privilege escalation (sudo)"));
         }
+        if contains_ssh_remote_power(command)
+            && best.is_none_or(|(risk, _)| risk <= RiskLevel::High)
+        {
+            best = Some((RiskLevel::High, SSH_REMOTE_POWER_DESCRIPTION));
+        }
         best.map(|(risk, description)| (risk, format!("built-in threat matched: {description}")))
     }
+}
+
+const SSH_REMOTE_POWER_DESCRIPTION: &str = "shut down or reboot a remote host (ssh)";
+const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+const SSH_NO_COMMAND_OPTIONS: &str = "GVNOQ";
+const MAX_REMOTE_CHECKS: usize = 64;
+const MAX_REMOTE_CHARS: usize = 16_384;
+const MAX_REMOTE_SSH_DEPTH: usize = 3;
+const MAX_COMMAND_CARRIER_DEPTH: usize = 8;
+const SYSTEM_BIN_DIRS: &[&str] = &[
+    "",
+    "/bin",
+    "/usr/bin",
+    "/usr/local/bin",
+    "/sbin",
+    "/usr/sbin",
+];
+const DATA_COMMANDS: &[&str] = &[
+    "echo",
+    "printf",
+    "last",
+    "lastb",
+    "grep",
+    "egrep",
+    "fgrep",
+    "zgrep",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "journalctl",
+    "uptime",
+    "who",
+    "w",
+    "ls",
+    "date",
+    "hostname",
+    "uname",
+    "true",
+    "false",
+    "test",
+    "[",
+];
+
+static SSH_POWER_WORD_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[^\w.-])(?:reboot|poweroff|shutdown|halt|kexec)(?:$|[^\w-])|(?:^|[^\w.-])(?:telinit|init)\b[^;|&]*\s[06]\b",
+    )
+    .ok()
+});
+
+#[derive(Debug, Default)]
+struct RemotePowerBudget {
+    checks: usize,
+    chars: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ShellQuote {
+    #[default]
+    None,
+    Single,
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellNest {
+    Subshell,
+    Substitution,
+    Backtick,
+    EscapedBacktick,
+}
+
+#[derive(Debug)]
+struct ShellWordBuilder {
+    raw: String,
+    value: String,
+    start: usize,
+    end: usize,
+}
+
+impl ShellWordBuilder {
+    fn new(start: usize) -> Self {
+        Self {
+            raw: String::new(),
+            value: String::new(),
+            start,
+            end: start,
+        }
+    }
+
+    fn push(&mut self, raw: char, value: Option<char>, end: usize) {
+        self.raw.push(raw);
+        if let Some(value) = value {
+            self.value.push(value);
+        }
+        self.end = end;
+    }
+}
+
+#[derive(Debug)]
+struct ShellWord {
+    raw: String,
+    value: String,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Debug)]
+struct ShellCommand {
+    words: Vec<ShellWord>,
+    raw: String,
+    scope: usize,
+    pipe_before: bool,
+}
+
+#[derive(Debug)]
+struct ShellLevel {
+    scope: usize,
+    nest: Option<ShellNest>,
+    quote: ShellQuote,
+    words: Vec<ShellWord>,
+    current: Option<ShellWordBuilder>,
+    pipe_before_next: bool,
+    case_depth: usize,
+}
+
+impl ShellLevel {
+    fn new(scope: usize, nest: Option<ShellNest>) -> Self {
+        Self {
+            scope,
+            nest,
+            quote: ShellQuote::None,
+            words: Vec::new(),
+            current: None,
+            pipe_before_next: false,
+            case_depth: 0,
+        }
+    }
+}
+
+fn start_shell_word(level: &mut ShellLevel, start: usize) {
+    if level.current.is_none() {
+        level.current = Some(ShellWordBuilder::new(start));
+    }
+}
+
+fn push_shell_char(level: &mut ShellLevel, raw: char, value: Option<char>, end: usize) {
+    start_shell_word(level, end - raw.len_utf8());
+    if let Some(word) = &mut level.current {
+        word.push(raw, value, end);
+    }
+}
+
+fn is_command_prefix_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!"
+    )
+}
+
+fn finish_shell_word(level: &mut ShellLevel) {
+    if let Some(word) = level.current.take() {
+        let at_command_start = level
+            .words
+            .iter()
+            .all(|previous| is_command_prefix_keyword(&previous.raw));
+        if at_command_start && word.raw == "case" {
+            level.case_depth = level.case_depth.saturating_add(1);
+        } else if at_command_start && word.raw == "esac" {
+            level.case_depth = level.case_depth.saturating_sub(1);
+        }
+        level.words.push(ShellWord {
+            raw: word.raw,
+            value: word.value,
+            start: word.start,
+            end: word.end,
+        });
+    }
+}
+
+fn finish_shell_command(level: &mut ShellLevel, script: &str, commands: &mut Vec<ShellCommand>) {
+    finish_shell_word(level);
+    let (Some(first), Some(last)) = (level.words.first(), level.words.last()) else {
+        level.pipe_before_next = false;
+        return;
+    };
+    let raw = script
+        .get(first.start..last.end)
+        .unwrap_or_default()
+        .to_owned();
+    commands.push(ShellCommand {
+        words: std::mem::take(&mut level.words),
+        raw,
+        scope: level.scope,
+        pipe_before: std::mem::take(&mut level.pipe_before_next),
+    });
+}
+
+fn shell_separator(
+    level: &mut ShellLevel,
+    pipe: bool,
+    script: &str,
+    commands: &mut Vec<ShellCommand>,
+) {
+    finish_shell_command(level, script, commands);
+    level.pipe_before_next = pipe;
+}
+
+fn enter_shell_nest(
+    levels: &mut Vec<ShellLevel>,
+    nest: ShellNest,
+    scope: usize,
+    start: usize,
+    opener: &str,
+) {
+    if nest != ShellNest::Subshell
+        && let Some(level) = levels.last_mut()
+    {
+        start_shell_word(level, start);
+        if let Some(word) = &mut level.current {
+            for ch in opener.chars() {
+                word.push(ch, None, start + opener.len());
+            }
+        }
+    }
+    levels.push(ShellLevel::new(scope, Some(nest)));
+}
+
+fn leave_shell_nest(
+    levels: &mut Vec<ShellLevel>,
+    script: &str,
+    commands: &mut Vec<ShellCommand>,
+    closer: char,
+    end: usize,
+) {
+    let Some(mut level) = levels.pop() else {
+        return;
+    };
+    let nest = level.nest;
+    finish_shell_command(&mut level, script, commands);
+    if nest == Some(ShellNest::Substitution)
+        && let Some(parent) = levels.last_mut()
+    {
+        push_shell_char(parent, closer, None, end);
+    }
+}
+
+fn push_current_shell_char(levels: &mut [ShellLevel], ch: char, value: Option<char>, end: usize) {
+    if let Some(level) = levels.last_mut() {
+        push_shell_char(level, ch, value, end);
+    }
+}
+
+fn separate_current_shell_command(
+    levels: &mut [ShellLevel],
+    pipe: bool,
+    script: &str,
+    commands: &mut Vec<ShellCommand>,
+) {
+    if let Some(level) = levels.last_mut() {
+        shell_separator(level, pipe, script, commands);
+    }
+}
+
+fn parse_shell_escape(
+    levels: &mut [ShellLevel],
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    quote: ShellQuote,
+    end: usize,
+) {
+    push_current_shell_char(levels, '\\', None, end);
+    let Some((escaped_index, escaped)) = chars.next() else {
+        return;
+    };
+    let escaped_end = escaped_index + escaped.len_utf8();
+    let strip = quote != ShellQuote::Double || matches!(escaped, '$' | '`' | '"' | '\\');
+    let value = if escaped == '\n' {
+        None
+    } else {
+        if !strip && let Some(word) = levels.last_mut().and_then(|level| level.current.as_mut()) {
+            word.value.push('\\');
+        }
+        Some(escaped)
+    };
+    push_current_shell_char(levels, escaped, value, escaped_end);
+}
+
+fn parse_shell_redirect(
+    levels: &mut [ShellLevel],
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    ch: char,
+    end: usize,
+) {
+    let current = levels.last_mut().and_then(|level| {
+        let fd_prefix = ch != '&'
+            && level.current.as_ref().is_some_and(|word| {
+                !word.raw.is_empty() && word.raw.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        if fd_prefix {
+            level.current.take()
+        } else {
+            finish_shell_word(level);
+            None
+        }
+    });
+    let start = current
+        .as_ref()
+        .map_or(end - ch.len_utf8(), |word| word.start);
+    let mut redirect = current.unwrap_or_else(|| ShellWordBuilder::new(start));
+    redirect.push(ch, Some(ch), end);
+    let mut operator_len = ch.len_utf8();
+    while let Some(&(_, next)) = chars.peek() {
+        let accept = match next {
+            '<' => ch == '<' && operator_len < 3,
+            '>' => {
+                (matches!(ch, '<' | '>') && operator_len == 1) || (ch == '&' && operator_len <= 2)
+            }
+            '&' => matches!(ch, '<' | '>') && operator_len == 1,
+            '|' => ch == '>' && operator_len == 1,
+            _ => false,
+        };
+        if !accept {
+            break;
+        }
+        let Some((next_index, next)) = chars.next() else {
+            break;
+        };
+        let next_end = next_index + next.len_utf8();
+        redirect.push(next, Some(next), next_end);
+        operator_len += next.len_utf8();
+    }
+    if let Some(level) = levels.last_mut() {
+        level.current = Some(redirect);
+    }
+}
+
+fn parse_unquoted_shell_char(
+    levels: &mut Vec<ShellLevel>,
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    commands: &mut Vec<ShellCommand>,
+    next_scope: &mut usize,
+    script: &str,
+    ch: char,
+    end: usize,
+) {
+    match ch {
+        '\'' | '"' => {
+            push_current_shell_char(levels, ch, None, end);
+            if let Some(level) = levels.last_mut() {
+                level.quote = if ch == '\'' {
+                    ShellQuote::Single
+                } else {
+                    ShellQuote::Double
+                };
+            }
+        }
+        '(' => {
+            separate_current_shell_command(levels, false, script, commands);
+            levels.push(ShellLevel::new(*next_scope, Some(ShellNest::Subshell)));
+            *next_scope += 1;
+        }
+        '{' | '}' | ';' | '\n' | ')' => {
+            separate_current_shell_command(levels, false, script, commands);
+        }
+        '<' | '>' => parse_shell_redirect(levels, chars, ch, end),
+        '&' if chars.peek().is_some_and(|(_, next)| *next == '>') => {
+            parse_shell_redirect(levels, chars, ch, end);
+        }
+        '|' if chars.peek().is_some_and(|(_, next)| *next == '|') => {
+            chars.next();
+            separate_current_shell_command(levels, false, script, commands);
+        }
+        '|' => {
+            if chars.peek().is_some_and(|(_, next)| *next == '&') {
+                chars.next();
+            }
+            separate_current_shell_command(levels, true, script, commands);
+        }
+        '&' => {
+            if chars.peek().is_some_and(|(_, next)| *next == '&') {
+                chars.next();
+            }
+            separate_current_shell_command(levels, false, script, commands);
+        }
+        '#' if levels.last().is_some_and(|level| level.current.is_none()) => {
+            for (_, comment_ch) in chars.by_ref() {
+                if comment_ch == '\n' {
+                    break;
+                }
+            }
+            separate_current_shell_command(levels, false, script, commands);
+        }
+        ch if ch.is_whitespace() => {
+            if let Some(level) = levels.last_mut() {
+                finish_shell_word(level);
+            }
+        }
+        _ => push_current_shell_char(levels, ch, Some(ch), end),
+    }
+}
+
+/// Lex executable commands while respecting quotes, substitutions, nested shells, and pipelines.
+fn parse_shell_commands(script: &str) -> Vec<ShellCommand> {
+    let mut commands = Vec::new();
+    let mut levels = vec![ShellLevel::new(0, None)];
+    let mut chars = script.char_indices().peekable();
+    let mut next_scope = 1_usize;
+    while let Some((index, ch)) = chars.next() {
+        let end = index + ch.len_utf8();
+        let quote = levels.last().map_or(ShellQuote::None, |level| level.quote);
+        let nest = levels.last().and_then(|level| level.nest);
+        if ch == '\\'
+            && quote != ShellQuote::Single
+            && chars.peek().is_some_and(|(_, next)| *next == '`')
+            && matches!(nest, Some(ShellNest::Backtick | ShellNest::EscapedBacktick))
+        {
+            chars.next();
+            match nest {
+                Some(ShellNest::Backtick) => {
+                    enter_shell_nest(
+                        &mut levels,
+                        ShellNest::EscapedBacktick,
+                        next_scope,
+                        index,
+                        "\\`",
+                    );
+                    next_scope += 1;
+                }
+                Some(ShellNest::EscapedBacktick) => {
+                    leave_shell_nest(&mut levels, script, &mut commands, '`', end + 1);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if matches!(nest, Some(ShellNest::Backtick | ShellNest::EscapedBacktick))
+            && ch == '`'
+            && quote != ShellQuote::Single
+        {
+            leave_shell_nest(&mut levels, script, &mut commands, ch, end);
+            continue;
+        }
+        if ch == ')' && quote == ShellQuote::None && levels.len() > 1 {
+            let closes_nest = levels.last().is_some_and(|level| {
+                let closing_esac = level
+                    .words
+                    .iter()
+                    .all(|previous| is_command_prefix_keyword(&previous.raw))
+                    && level
+                        .current
+                        .as_ref()
+                        .is_some_and(|word| word.raw == "esac");
+                level.case_depth == 0 || (level.case_depth == 1 && closing_esac)
+            });
+            if closes_nest {
+                leave_shell_nest(&mut levels, script, &mut commands, ch, end);
+                continue;
+            }
+        }
+        match quote {
+            ShellQuote::Single => {
+                push_current_shell_char(&mut levels, ch, (ch != '\'').then_some(ch), end);
+                if ch == '\''
+                    && let Some(level) = levels.last_mut()
+                {
+                    level.quote = ShellQuote::None;
+                }
+                continue;
+            }
+            ShellQuote::Double if ch == '"' => {
+                push_current_shell_char(&mut levels, ch, None, end);
+                if let Some(level) = levels.last_mut() {
+                    level.quote = ShellQuote::None;
+                }
+                continue;
+            }
+            ShellQuote::None | ShellQuote::Double => {}
+        }
+        if ch == '\\' {
+            parse_shell_escape(&mut levels, &mut chars, quote, end);
+            continue;
+        }
+        if matches!(ch, '$' | '<' | '>')
+            && quote != ShellQuote::Single
+            && chars.peek().is_some_and(|(_, next)| *next == '(')
+            && (ch == '$' || quote == ShellQuote::None)
+        {
+            chars.next();
+            enter_shell_nest(
+                &mut levels,
+                ShellNest::Substitution,
+                next_scope,
+                index,
+                script.get(index..=end).unwrap_or_default(),
+            );
+            next_scope += 1;
+            continue;
+        }
+        if ch == '`' && quote != ShellQuote::Single {
+            enter_shell_nest(&mut levels, ShellNest::Backtick, next_scope, index, "`");
+            next_scope += 1;
+            continue;
+        }
+        if quote == ShellQuote::Double {
+            push_current_shell_char(&mut levels, ch, Some(ch), end);
+            continue;
+        }
+        parse_unquoted_shell_char(
+            &mut levels,
+            &mut chars,
+            &mut commands,
+            &mut next_scope,
+            script,
+            ch,
+            end,
+        );
+    }
+    while !levels.is_empty() {
+        leave_shell_nest(&mut levels, script, &mut commands, ')', script.len());
+    }
+    commands
+}
+
+fn without_quote_syntax(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !matches!(ch, '\'' | '"' | '\\'))
+        .collect()
+}
+
+fn names_power_word(text: &str) -> bool {
+    let normalized = without_quote_syntax(text);
+    SSH_POWER_WORD_PATTERN
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(&normalized))
+}
+
+fn starts_shell_redirect(raw: &str) -> bool {
+    raw.starts_with("&>")
+        || raw
+            .trim_start_matches(|ch: char| ch.is_ascii_digit())
+            .starts_with(['<', '>'])
+}
+
+fn shell_redirect_consumes_next(raw: &str) -> bool {
+    raw.chars()
+        .last()
+        .is_some_and(|ch| matches!(ch, '<' | '>' | '|' | '&'))
+}
+
+fn skip_shell_redirect(words: &[ShellWord], index: usize) -> Option<usize> {
+    let raw = &words.get(index)?.raw;
+    if !starts_shell_redirect(raw) {
+        return None;
+    }
+    Some(index + 1 + usize::from(shell_redirect_consumes_next(raw)))
+}
+
+fn case_command_body(words: &[ShellWord]) -> Option<usize> {
+    if words.first().is_none_or(|word| word.value != "case") {
+        return None;
+    }
+    let in_index = words.iter().position(|word| word.value == "in")?;
+    words[in_index + 1..]
+        .iter()
+        .position(|word| word.value.ends_with(')'))
+        .map(|pattern| in_index + pattern + 2)
+}
+
+fn skip_command_prefixes(words: &[ShellWord], mut index: usize, skip_env: bool) -> usize {
+    loop {
+        if let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+            continue;
+        }
+        let Some(word) = words.get(index) else {
+            return index;
+        };
+        if matches!(
+            word.value.as_str(),
+            "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!"
+        ) {
+            index += 1;
+            continue;
+        }
+        if let Some(body) = case_command_body(&words[index..]) {
+            index += body;
+            continue;
+        }
+        if skip_env && env_assignment_key(&word.value).is_some() {
+            index += 1;
+            continue;
+        }
+        return index;
+    }
+}
+
+fn leading_command_words(command: &ShellCommand) -> &[ShellWord] {
+    let index = skip_command_prefixes(&command.words, 0, false);
+    command.words.get(index..).unwrap_or_default()
+}
+
+fn shell_wrapper_command_index(wrapper: &str, words: &[ShellWord]) -> usize {
+    let mut index = 0_usize;
+    while index < words.len() {
+        if let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+            continue;
+        }
+        let token = words[index].value.as_str();
+        if token == "--" {
+            index += 1;
+            break;
+        }
+        if wrapper == "env" && env_assignment_key(token).is_some() {
+            index += 1;
+            continue;
+        }
+        if !token.starts_with('-') || token == "-" {
+            break;
+        }
+        index = index.saturating_add(if wrapper_option_takes_value(wrapper, token) {
+            2
+        } else {
+            1
+        });
+    }
+    if wrapper == "timeout" {
+        while let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+        }
+        if index < words.len() {
+            index += 1;
+        }
+    }
+    index.min(words.len())
+}
+
+fn shell_sudo_command_index(words: &[ShellWord]) -> usize {
+    let mut index = 0_usize;
+    while index < words.len() {
+        if let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+            continue;
+        }
+        let token = words[index].value.as_str();
+        if token == "--" {
+            return (index + 1).min(words.len());
+        }
+        if !token.starts_with('-') || token == "-" {
+            break;
+        }
+        index = index.saturating_add(if sudo_option_takes_value(token) { 2 } else { 1 });
+    }
+    index.min(words.len())
+}
+
+fn command_body(words: &[ShellWord]) -> &[ShellWord] {
+    let mut index = 0_usize;
+    loop {
+        index = skip_command_prefixes(words, index, true);
+        let Some(binary) = words.get(index).map(|word| executable_name(&word.value)) else {
+            return words.get(words.len()..).unwrap_or_default();
+        };
+        let wrapped = if binary == "sudo" {
+            Some(shell_sudo_command_index(&words[index + 1..]))
+        } else if binary == "env" && env_split_payload(&words[index..]).is_some() {
+            None
+        } else if COMMAND_WRAPPERS.contains(&binary) {
+            Some(shell_wrapper_command_index(binary, &words[index + 1..]))
+        } else {
+            None
+        };
+        let Some(wrapped) = wrapped else {
+            return words.get(index..).unwrap_or_default();
+        };
+        index = index.saturating_add(1 + wrapped).min(words.len());
+    }
+}
+
+fn executable_is(word: &ShellWord, expected: &str) -> bool {
+    let name = executable_name(&word.value);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    name.eq_ignore_ascii_case(expected)
+}
+
+fn data_command_name(word: &ShellWord) -> bool {
+    let (directory, name) = word
+        .value
+        .rsplit_once('/')
+        .map_or(("", word.value.as_str()), |(directory, name)| {
+            (directory, name)
+        });
+    SYSTEM_BIN_DIRS.contains(&directory) && DATA_COMMANDS.contains(&name)
+}
+
+fn only_data_commands(commands: &[ShellCommand]) -> bool {
+    let mut found = false;
+    for command in commands {
+        let body = command_body(leading_command_words(command));
+        let Some(first) = body.first() else {
+            continue;
+        };
+        found = true;
+        if !data_command_name(first) {
+            return false;
+        }
+    }
+    found
+}
+
+const COMMAND_SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "ash", "fish"];
+
+fn shell_pipeline_executes_power(
+    commands: &[ShellCommand],
+    index: usize,
+    body: &[ShellWord],
+) -> bool {
+    let Some(command) = commands.get(index) else {
+        return false;
+    };
+    if !command.pipe_before
+        || !body.first().is_some_and(|word| {
+            COMMAND_SHELLS
+                .iter()
+                .any(|shell| executable_is(word, shell))
+        })
+    {
+        return false;
+    }
+    let mut found_scope = false;
+    for previous in commands[..index].iter().rev() {
+        if previous.scope != command.scope {
+            continue;
+        }
+        found_scope = true;
+        if names_power_word(&previous.raw) {
+            return true;
+        }
+        if !previous.pipe_before {
+            return false;
+        }
+    }
+    !found_scope
+        && commands[..index]
+            .last()
+            .is_some_and(|previous| names_power_word(&previous.raw))
+}
+
+fn literal_shell_payload(body: &[ShellWord]) -> Option<String> {
+    let first = body.first()?;
+    if COMMAND_SHELLS
+        .iter()
+        .any(|shell| executable_is(first, shell))
+    {
+        let mut index = 1_usize;
+        let mut seen_command_flag = false;
+        while index < body.len() {
+            let option = body[index].value.as_str();
+            if option == "--" {
+                index += 1;
+                break;
+            }
+            if let Some(payload) = option.strip_prefix("--command=") {
+                return Some(payload.to_owned());
+            }
+            if option == "-c"
+                || option == "--command"
+                || (option.starts_with('-')
+                    && !option.starts_with("--")
+                    && option[1..].contains('c'))
+            {
+                seen_command_flag = true;
+                index += 1;
+                continue;
+            }
+            match option {
+                "-o" | "+o" => index += 2,
+                option if option.starts_with(['-', '+']) => index += 1,
+                _ => break,
+            }
+        }
+        if seen_command_flag {
+            return body.get(index).map(|word| word.value.clone());
+        }
+    }
+    if executable_is(first, "eval") {
+        return Some(
+            body[1..]
+                .iter()
+                .map(|word| word.value.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    None
+}
+
+fn append_env_split_trailing(mut payload: String, trailing: &[ShellWord]) -> String {
+    for word in trailing {
+        if !payload.is_empty() {
+            payload.push(' ');
+        }
+        payload.push_str(&word.raw);
+    }
+    payload
+}
+
+fn env_split_payload(words: &[ShellWord]) -> Option<String> {
+    let start = skip_command_prefixes(words, 0, true);
+    if !words
+        .get(start)
+        .is_some_and(|word| executable_is(word, "env"))
+    {
+        return None;
+    }
+    let mut index = start + 1;
+    while index < words.len() {
+        if let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+            continue;
+        }
+        let value = words[index].value.as_str();
+        if value == "-S" || value == "--split-string" {
+            let payload = words.get(index + 1)?.value.clone();
+            let trailing = words.get(index + 2..).unwrap_or_default();
+            return Some(append_env_split_trailing(payload, trailing));
+        }
+        if let Some(payload) = value.strip_prefix("--split-string=") {
+            let trailing = words.get(index + 1..).unwrap_or_default();
+            return Some(append_env_split_trailing(payload.to_owned(), trailing));
+        }
+        if let Some(flags) = value
+            .strip_prefix('-')
+            .filter(|flags| !flags.starts_with('-'))
+            && let Some(split) = flags.find('S')
+        {
+            let attached = &flags[split + 1..];
+            return if attached.is_empty() {
+                let payload = words.get(index + 1)?.value.clone();
+                let trailing = words.get(index + 2..).unwrap_or_default();
+                Some(append_env_split_trailing(payload, trailing))
+            } else {
+                let trailing = words.get(index + 1..).unwrap_or_default();
+                Some(append_env_split_trailing(attached.to_owned(), trailing))
+            };
+        }
+        if env_assignment_key(value).is_some() {
+            index += 1;
+            continue;
+        }
+        if !value.starts_with('-') || value == "-" || value == "--" {
+            break;
+        }
+        index = index.saturating_add(if wrapper_option_takes_value("env", value) {
+            2
+        } else {
+            1
+        });
+    }
+    None
+}
+
+fn here_string_payload(body: &[ShellWord]) -> Option<String> {
+    if !body.first().is_some_and(|word| {
+        COMMAND_SHELLS
+            .iter()
+            .any(|shell| executable_is(word, shell))
+    }) {
+        return None;
+    }
+    for (index, word) in body.iter().enumerate().skip(1) {
+        let Some(operator) = word.value.find("<<<") else {
+            continue;
+        };
+        if !word.value[..operator]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        let attached = &word.value[operator + 3..];
+        return if attached.is_empty() {
+            body.get(index + 1).map(|word| word.value.clone())
+        } else {
+            Some(attached.to_owned())
+        };
+    }
+    None
+}
+
+fn rg_execution_payload(body: &[ShellWord]) -> Option<String> {
+    if !body.first().is_some_and(|word| executable_is(word, "rg")) {
+        return None;
+    }
+    let mut index = 1_usize;
+    while index < body.len() {
+        let value = &body[index].value;
+        for option in ["--pre", "--hostname-bin"] {
+            if value == option {
+                return body.get(index + 1).map(|word| word.value.clone());
+            }
+            if let Some(payload) = value
+                .strip_prefix(option)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                return Some(payload.to_owned());
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+enum SshRemoteCommand {
+    None,
+    Unreadable,
+    Command(String),
+}
+
+fn ssh_remote_command_option(option: &str) -> Option<&str> {
+    let option = option.trim();
+    let (key, command) = option.split_once('=').or_else(|| {
+        let separator = option.find(char::is_whitespace)?;
+        Some((&option[..separator], &option[separator..]))
+    })?;
+    if key.eq_ignore_ascii_case("remotecommand") {
+        let command = command.trim();
+        let command = command
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(command)
+            .trim();
+        if !command.is_empty() {
+            return Some(command);
+        }
+    }
+    None
+}
+
+fn ssh_remote_command(words: &[ShellWord]) -> SshRemoteCommand {
+    let mut value_next = None;
+    let mut options = true;
+    let mut host_seen = false;
+    let mut option_commands = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        if starts_shell_redirect(&word.raw) {
+            return SshRemoteCommand::Unreadable;
+        }
+        let value = word.value.as_str();
+        if let Some(option) = value_next.take() {
+            if option == 'o'
+                && let Some(command) = ssh_remote_command_option(value)
+            {
+                option_commands.push(command.to_owned());
+            }
+        } else if options && value == "--" {
+            options = false;
+        } else if options && value.starts_with('-') && value.len() > 1 {
+            let letters = &value[1..];
+            for (letter_index, letter) in letters.char_indices() {
+                if SSH_NO_COMMAND_OPTIONS.contains(letter) {
+                    return SshRemoteCommand::None;
+                }
+                if SSH_VALUE_OPTIONS.contains(letter) {
+                    let attached = letter_index + letter.len_utf8();
+                    if attached == letters.len() {
+                        value_next = Some(letter);
+                    } else if letter == 'o'
+                        && let Some(command) = ssh_remote_command_option(&letters[attached..])
+                    {
+                        option_commands.push(command.to_owned());
+                    }
+                    break;
+                }
+            }
+        } else if !host_seen {
+            host_seen = true;
+        } else {
+            let remote = words[index..]
+                .iter()
+                .map(|word| word.value.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !remote.is_empty() {
+                option_commands.push(remote);
+            }
+            return if option_commands.is_empty() {
+                SshRemoteCommand::None
+            } else {
+                SshRemoteCommand::Command(option_commands.join("; "))
+            };
+        }
+    }
+    if option_commands.is_empty() {
+        SshRemoteCommand::None
+    } else {
+        SshRemoteCommand::Command(option_commands.join("; "))
+    }
+}
+
+fn scan_power_script(
+    script: &str,
+    direct_power: bool,
+    ssh_depth: usize,
+    carrier_depth: usize,
+    budget: &mut RemotePowerBudget,
+) -> bool {
+    scan_power_commands(
+        &parse_shell_commands(script),
+        direct_power,
+        ssh_depth,
+        carrier_depth,
+        budget,
+    )
+}
+
+fn scan_ssh_candidate(
+    command: &ShellCommand,
+    body: &[ShellWord],
+    ssh_depth: usize,
+    budget: &mut RemotePowerBudget,
+) -> bool {
+    if ssh_depth > MAX_REMOTE_SSH_DEPTH {
+        return names_power_word(&command.raw);
+    }
+    match ssh_remote_command(&body[1..]) {
+        SshRemoteCommand::None => false,
+        SshRemoteCommand::Unreadable => names_power_word(&command.raw),
+        SshRemoteCommand::Command(remote) => {
+            if !names_power_word(&remote) {
+                return false;
+            }
+            budget.chars = budget.chars.saturating_add(command.raw.len());
+            if budget.chars > MAX_REMOTE_CHARS {
+                return true;
+            }
+            let commands = parse_shell_commands(&remote);
+            if only_data_commands(&commands) {
+                return false;
+            }
+            budget.checks = budget.checks.saturating_add(1);
+            if budget.checks > MAX_REMOTE_CHECKS {
+                return true;
+            }
+            scan_power_commands(&commands, true, ssh_depth + 1, 0, budget)
+        }
+    }
+}
+
+fn scan_carrier_payload(
+    payload: &str,
+    direct_power: bool,
+    ssh_depth: usize,
+    carrier_depth: usize,
+    budget: &mut RemotePowerBudget,
+) -> bool {
+    if !names_power_word(payload) {
+        return false;
+    }
+    if carrier_depth >= MAX_COMMAND_CARRIER_DEPTH {
+        return true;
+    }
+    budget.checks = budget.checks.saturating_add(1);
+    budget.chars = budget.chars.saturating_add(payload.len());
+    if budget.checks > MAX_REMOTE_CHECKS || budget.chars > MAX_REMOTE_CHARS {
+        return true;
+    }
+    scan_power_script(payload, direct_power, ssh_depth, carrier_depth + 1, budget)
+}
+
+fn sudo_requests_remote_permission_listing(tokens: &[&str]) -> bool {
+    let mut tokens = tokens;
+    loop {
+        while let Some(key) = tokens.first().and_then(|token| env_assignment_key(token)) {
+            if is_dangerous_env_key(key) {
+                return false;
+            }
+            tokens = &tokens[1..];
+        }
+        let Some(binary) = tokens.first().map(|token| executable_name(token)) else {
+            return false;
+        };
+        if binary == "sudo" {
+            return sudo_options_request_listing(&tokens[1..])
+                && is_sudo_permission_listing_tokens(tokens);
+        }
+        if COMMAND_WRAPPERS.contains(&binary) {
+            tokens = wrapper_command(binary, &tokens[1..]);
+            continue;
+        }
+        return false;
+    }
+}
+
+fn sudo_options_request_listing(tokens: &[&str]) -> bool {
+    let mut index = 0_usize;
+    while let Some(token) = tokens.get(index) {
+        if *token == "--" {
+            return false;
+        }
+        if *token == "--list" {
+            return true;
+        }
+        if token.starts_with("--") {
+            index += if sudo_option_takes_value(token) { 2 } else { 1 };
+            continue;
+        }
+        let Some(flags) = token.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+            return false;
+        };
+        for (flag_index, flag) in flags.char_indices() {
+            if flag == 'l' {
+                return true;
+            }
+            if SUDO_SHORT_VALUE_OPTIONS.contains(flag) {
+                if flag_index + flag.len_utf8() == flags.len() {
+                    index += 1;
+                }
+                break;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn scan_power_commands(
+    commands: &[ShellCommand],
+    direct_power: bool,
+    ssh_depth: usize,
+    carrier_depth: usize,
+    budget: &mut RemotePowerBudget,
+) -> bool {
+    for (index, command) in commands.iter().enumerate() {
+        let leading = leading_command_words(command);
+        let values: Vec<&str> = leading.iter().map(|word| word.value.as_str()).collect();
+        let body = command_body(leading);
+        let body_values: Vec<&str> = body.iter().map(|word| word.value.as_str()).collect();
+        let env_split = env_split_payload(body);
+        if direct_power
+            && !body.is_empty()
+            && ((env_split.is_none()
+                && !sudo_requests_remote_permission_listing(&values)
+                && chunk_has_power_command_tokens(&body_values))
+                || shell_pipeline_executes_power(commands, index, body))
+        {
+            return true;
+        }
+        if direct_power
+            && let Some(payload) = rg_execution_payload(body)
+            && scan_carrier_payload(&payload, true, ssh_depth, carrier_depth, budget)
+        {
+            return true;
+        }
+        if let Some(payload) = literal_shell_payload(body)
+            && scan_carrier_payload(&payload, direct_power, ssh_depth, carrier_depth, budget)
+        {
+            return true;
+        }
+        if let Some(payload) = env_split
+            && scan_carrier_payload(&payload, direct_power, ssh_depth, carrier_depth, budget)
+        {
+            return true;
+        }
+        if let Some(payload) = here_string_payload(body)
+            && scan_carrier_payload(&payload, direct_power, ssh_depth, carrier_depth, budget)
+        {
+            return true;
+        }
+        if body.first().is_some_and(|word| executable_is(word, "ssh"))
+            && scan_ssh_candidate(command, body, ssh_depth, budget)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_ssh_remote_power(command: &str) -> bool {
+    let normalized = without_quote_syntax(command);
+    if !normalized.contains("ssh") || !names_power_word(command) {
+        return false;
+    }
+    scan_power_script(command, false, 0, 0, &mut RemotePowerBudget::default())
 }
 
 /// Compile an approval pattern, failing closed on invalid regex syntax.
@@ -617,11 +1807,16 @@ fn risk_label(risk: RiskLevel) -> &'static str {
 /// classified from every command position it contains, including command
 /// substitutions introduced by `$(` or a backtick. The overall risk is the maximum.
 fn classify_risk(command: &str) -> RiskLevel {
-    command
+    let risk = command
         .split(['&', ';', '|', '\n'])
         .map(classify_segment)
         .max()
-        .unwrap_or(RiskLevel::Medium)
+        .unwrap_or(RiskLevel::Medium);
+    if scan_power_script(command, true, 0, 0, &mut RemotePowerBudget::default()) {
+        risk.max(RiskLevel::High)
+    } else {
+        risk
+    }
 }
 
 /// Classify one `&`/`;`/`|`-separated segment of a command line.
@@ -714,14 +1909,35 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
 }
 
 fn chunk_tokens(chunk: &str) -> Vec<&str> {
-    chunk
-        .split_whitespace()
-        .map(|token| {
-            token
-                .trim_start_matches(['(', '{'])
-                .trim_end_matches([')', '}'])
+    let mut tokens = Vec::new();
+    for token in chunk.split_whitespace() {
+        let token = token
+            .trim_start_matches(['(', '{'])
+            .trim_end_matches([')', '}']);
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(redirect) = token.find(['<', '>']) {
+            let prefix = &token[..redirect];
+            if !prefix.is_empty() && !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+                tokens.push(prefix);
+            }
+            tokens.push(&token[redirect..]);
+        } else {
+            tokens.push(token);
+        }
+    }
+    let control = tokens
+        .iter()
+        .take_while(|token| {
+            matches!(
+                **token,
+                "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!"
+            )
         })
-        .collect()
+        .count();
+    tokens.drain(..control);
+    tokens
 }
 
 fn chunk_mentions_sudo(chunk: &str) -> bool {
@@ -816,11 +2032,29 @@ fn chunk_has_power_command_tokens(tokens: &[&str]) -> bool {
 
 fn unwrapped_command<'a>(mut tokens: &'a [&'a str]) -> &'a [&'a str] {
     loop {
-        while tokens
+        if tokens
+            .first()
+            .is_some_and(|token| starts_shell_redirect(token))
+        {
+            let consumes_next = shell_redirect_consumes_next(tokens[0]);
+            tokens = &tokens[(1 + usize::from(consumes_next)).min(tokens.len())..];
+            continue;
+        }
+        if tokens
             .first()
             .is_some_and(|token| env_assignment_key(token).is_some())
         {
             tokens = &tokens[1..];
+            continue;
+        }
+        if tokens.first().is_some_and(|token| {
+            matches!(
+                *token,
+                "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!"
+            )
+        }) {
+            tokens = &tokens[1..];
+            continue;
         }
         let Some(binary) = tokens.first().map(|token| executable_name(token)) else {
             return tokens;
@@ -837,10 +2071,45 @@ fn unwrapped_command<'a>(mut tokens: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
+fn option_takes_value(token: &str, long_options: &[&str], short_options: &str) -> bool {
+    if token.starts_with("--") {
+        return !token.contains('=') && long_options.contains(&token);
+    }
+    let Some(flags) = token
+        .strip_prefix('-')
+        .filter(|flags| !flags.is_empty() && !flags.starts_with('-'))
+    else {
+        return false;
+    };
+    for (index, flag) in flags.char_indices() {
+        if short_options.contains(flag) {
+            return index + flag.len_utf8() == flags.len();
+        }
+    }
+    false
+}
+
+fn wrapper_option_takes_value(wrapper: &str, token: &str) -> bool {
+    let (long_options, short_options): (&[&str], &str) = match wrapper {
+        "env" => (&["--unset", "--chdir", "--split-string"], "uCS"),
+        "exec" => (&["--argv0"], "a"),
+        "time" => (&["--format", "--output"], "fo"),
+        "nice" => (&["--adjustment"], "n"),
+        "timeout" => (&["--kill-after", "--signal"], "ks"),
+        "stdbuf" => (&["--input", "--output", "--error"], "ioe"),
+        _ => (&[], ""),
+    };
+    option_takes_value(token, long_options, short_options)
+}
+
 fn wrapper_command<'a>(wrapper: &str, tokens: &'a [&'a str]) -> &'a [&'a str] {
     let mut index = 0_usize;
     while index < tokens.len() {
         let token = tokens[index];
+        if starts_shell_redirect(token) {
+            index += 1 + usize::from(shell_redirect_consumes_next(token));
+            continue;
+        }
         if token == "--" {
             index += 1;
             break;
@@ -852,27 +2121,37 @@ fn wrapper_command<'a>(wrapper: &str, tokens: &'a [&'a str]) -> &'a [&'a str] {
         if !token.starts_with('-') || token == "-" {
             break;
         }
-        let takes_value = match wrapper {
-            "env" => matches!(
-                token,
-                "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
-            ),
-            "exec" => matches!(token, "-a" | "--argv0"),
-            "time" => matches!(token, "-f" | "--format" | "-o" | "--output"),
-            "nice" => matches!(token, "-n" | "--adjustment"),
-            "timeout" => matches!(token, "-k" | "--kill-after" | "-s" | "--signal"),
-            "stdbuf" => matches!(
-                token,
-                "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
-            ),
-            _ => false,
-        };
-        index = index.saturating_add(if takes_value { 2 } else { 1 });
+        index = index.saturating_add(if wrapper_option_takes_value(wrapper, token) {
+            2
+        } else {
+            1
+        });
     }
     if wrapper == "timeout" && index < tokens.len() {
         index += 1;
     }
     &tokens[index.min(tokens.len())..]
+}
+
+const SUDO_SHORT_VALUE_OPTIONS: &str = "ughpCcDRTUart";
+const SUDO_LONG_VALUE_OPTIONS: &[&str] = &[
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--chdir",
+    "--role",
+    "--type",
+    "--close-from",
+    "--command-timeout",
+    "--other-user",
+    "--chroot",
+    "--login-class",
+    "--auth-type",
+];
+
+fn sudo_option_takes_value(token: &str) -> bool {
+    option_takes_value(token, SUDO_LONG_VALUE_OPTIONS, SUDO_SHORT_VALUE_OPTIONS)
 }
 
 /// Return the executable operand of sudo after consuming options and their
@@ -881,55 +2160,81 @@ fn sudo_wrapped_command<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
     let mut index = 0_usize;
     while index < tokens.len() {
         let token = tokens[index];
+        if starts_shell_redirect(token) {
+            index += 1 + usize::from(shell_redirect_consumes_next(token));
+            continue;
+        }
         if token == "--" {
             return &tokens[index + 1..];
         }
         if !token.starts_with('-') || token == "-" {
             break;
         }
-        if matches!(
-            token,
-            "-u" | "-g"
-                | "-h"
-                | "-p"
-                | "-C"
-                | "-c"
-                | "-D"
-                | "-R"
-                | "-T"
-                | "--user"
-                | "--group"
-                | "--host"
-                | "--prompt"
-                | "--chdir"
-                | "--role"
-                | "--type"
-                | "--close-from"
-                | "--command-timeout"
-        ) {
-            index = index.saturating_add(2);
-        } else {
-            index = index.saturating_add(1);
-        }
+        index = index.saturating_add(if sudo_option_takes_value(token) { 2 } else { 1 });
     }
     &tokens[index.min(tokens.len())..]
+}
+
+fn subcommand_after_options<'a>(
+    tokens: &[&'a str],
+    long_options: &[&str],
+    short_options: &str,
+) -> Option<&'a str> {
+    let mut index = 1_usize;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if starts_shell_redirect(token) {
+            index += 1 + usize::from(shell_redirect_consumes_next(token));
+            continue;
+        }
+        if token == "--" {
+            index += 1;
+            break;
+        }
+        if !token.starts_with('-') || token == "-" {
+            break;
+        }
+        index = index.saturating_add(if option_takes_value(token, long_options, short_options) {
+            2
+        } else {
+            1
+        });
+    }
+    tokens.get(index).copied()
 }
 
 fn has_power_operation(tokens: &[&str]) -> bool {
     let Some(binary) = tokens.first().map(|binary| executable_name(binary)) else {
         return false;
     };
-    if matches!(binary, "shutdown" | "reboot" | "halt" | "poweroff") {
+    if matches!(
+        binary,
+        "shutdown" | "reboot" | "halt" | "poweroff" | "kexec"
+    ) {
         return true;
     }
     if matches!(binary, "init" | "telinit") {
-        return matches!(tokens.get(1), Some(&"0" | &"6"));
+        return subcommand_after_options(tokens, &[], "t")
+            .is_some_and(|runlevel| matches!(runlevel, "0" | "6"));
     }
     binary == "systemctl"
-        && matches!(
-            tokens.get(1),
-            Some(&"poweroff" | &"reboot" | &"halt" | &"kexec")
+        && subcommand_after_options(
+            tokens,
+            &[
+                "--host",
+                "--machine",
+                "--root",
+                "--type",
+                "--state",
+                "--property",
+                "--kill-who",
+                "--signal",
+                "--job-mode",
+                "--preset-mode",
+            ],
+            "HMtnp",
         )
+        .is_some_and(|verb| matches!(verb, "poweroff" | "reboot" | "halt" | "kexec"))
 }
 
 /// The `KEY` of a leading `FOO=bar`-style environment variable assignment, if `token`
@@ -1206,6 +2511,509 @@ mod tests {
         ));
         assert_eq!(
             engine.evaluate_command("sudo -nl halt"),
+            ApprovalDecision::Allow
+        );
+    }
+
+    fn remote_power_reason() -> String {
+        format!("built-in threat matched: {SSH_REMOTE_POWER_DESCRIPTION}")
+    }
+
+    fn assert_remote_power(command: &str) {
+        assert!(
+            contains_ssh_remote_power(command),
+            "remote power operation was not detected: {command}"
+        );
+        for mode in [ApprovalMode::Ask, ApprovalMode::Smart] {
+            let engine = ApprovalEngine::new(ApprovalConfig {
+                mode,
+                ..ApprovalConfig::default()
+            })
+            .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+            assert_eq!(
+                engine.evaluate_command(command),
+                ApprovalDecision::RequireApproval {
+                    reason: remote_power_reason(),
+                    risk: RiskLevel::High,
+                },
+                "remote power operation was not prompted in {mode:?} mode: {command}"
+            );
+        }
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert_eq!(
+            safe.evaluate_command(command),
+            ApprovalDecision::Deny {
+                reason: remote_power_reason(),
+                risk: RiskLevel::High,
+            },
+            "remote power operation was not denied in safe mode: {command}"
+        );
+    }
+
+    fn assert_not_remote_power(command: &str) {
+        assert!(
+            !contains_ssh_remote_power(command),
+            "non-executing or data-only command matched remote power: {command}"
+        );
+        let decision = engine().evaluate_command(command);
+        let reason = match decision {
+            ApprovalDecision::RequireApproval { reason, .. }
+            | ApprovalDecision::Deny { reason, .. } => reason,
+            ApprovalDecision::Allow => String::new(),
+        };
+        assert_ne!(
+            reason,
+            remote_power_reason(),
+            "command used the remote power reason: {command}"
+        );
+    }
+
+    #[test]
+    fn upstream_remote_power_examples_prompt_in_ask_and_smart_and_deny_in_safe() {
+        for command in [
+            "ssh pc 'sudo systemctl poweroff'",
+            "ssh -p 2222 -i ~/.ssh/id pc sudo reboot",
+            "ssh -L 8080:localhost:80 pc sudo reboot",
+            "timeout 10 /usr/bin/ssh root@pc 'echo bye; sudo -n /sbin/poweroff'",
+            "ssh -J bastion pc telinit 6",
+            "ssh bastion \"ssh pc 'sudo reboot'\"",
+            "ssh db -tt -- sudo reboot",
+            "ssh db 'rg --hostname-bin=reboot --pretty root /etc/passwd'",
+            "ssh 2>/dev/null db 'sudo systemctl poweroff'",
+            "ssh db <<< y sudo reboot",
+            "ssh pc 're\"b\"oot'",
+            "ssh db 'kill -0 -1; sudo reboot'",
+        ] {
+            assert_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn upstream_remote_checks_and_mentions_do_not_match_the_power_gate() {
+        for command in [
+            // Stricter-than-upstream fail-closed policy: multi-word `sudo -l` command specs
+            // must use `--` so unescaped extra tokens cannot smuggle flags past option parsing.
+            "ssh pc 'sudo -n -l -- /usr/bin/systemctl poweroff'",
+            "ssh pc 'journalctl -b -1 | grep -i reboot'",
+            "ssh pc 'systemctl status reboot.target'",
+            "echo ssh pc reboot",
+            "ssh reboot-box uptime",
+            "ssh -N -L 8080:localhost:80 pc",
+            "ssh -G db sudo reboot",
+            "ssh -O check db sudo reboot",
+        ] {
+            assert_not_remote_power(command);
+        }
+        let checks = (0..70)
+            .map(|number| format!("ssh node{number} last reboot"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert_not_remote_power(&checks);
+    }
+
+    #[test]
+    fn ssh_value_options_are_parsed_before_and_after_the_destination() {
+        for option in SSH_VALUE_OPTIONS
+            .chars()
+            .filter(|option| !SSH_NO_COMMAND_OPTIONS.contains(*option) && *option != 'Q')
+        {
+            assert_remote_power(&format!("ssh -{option} value prod reboot"));
+            assert_remote_power(&format!("ssh prod -{option} value sudo reboot"));
+        }
+        for command in [
+            "ssh -p2222 -oStrictHostKeyChecking=no prod reboot",
+            "ssh prod -p 2222 -o StrictHostKeyChecking=no poweroff",
+            "ssh prod -tt sudo reboot",
+            "ssh -- prod init 0",
+            "ssh prod -- sudo init 6",
+            "ssh -qv prod systemctl halt",
+            "ssh prod systemctl kexec",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "ssh -V prod reboot",
+            "ssh -N prod reboot",
+            "ssh -Ocheck prod reboot",
+            "ssh -Q cipher prod reboot",
+            "ssh -G prod reboot; uptime",
+        ] {
+            assert_not_remote_power(command);
+        }
+        assert_remote_power("ssh -G prod reboot; ssh other poweroff");
+    }
+
+    #[test]
+    fn non_executing_ssh_does_not_hide_an_executing_compound_chunk() {
+        let command = "ssh -N prod reboot; sudo reboot";
+        assert_not_remote_power(command);
+        assert_eq!(
+            engine().evaluate_command(command),
+            ApprovalDecision::RequireApproval {
+                reason: "built-in threat matched: privilege escalation (sudo)".to_owned(),
+                risk: RiskLevel::High,
+            }
+        );
+    }
+
+    #[test]
+    fn remote_sudo_listing_exemption_preserves_option_operand_boundaries() {
+        for command in [
+            "ssh prod 'sudo -p -l reboot'",
+            "ssh prod 'sudo -ul /usr/bin/systemctl reboot'",
+            "ssh prod 'env FOO=1 sudo -k /sbin/poweroff'",
+            "ssh prod 'sudo -n -- /usr/bin/systemctl reboot'",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "ssh prod 'env FOO=1 sudo -n -l -- /usr/bin/systemctl poweroff'",
+            "ssh prod 'sudo --list -- /usr/bin/systemctl poweroff'",
+        ] {
+            assert_not_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn quoted_remote_argv_is_joined_before_power_and_listing_checks() {
+        for command in [
+            "ssh prod 'sudo ' 'reboot'",
+            "ssh prod \"systemctl poweroff\"",
+            "ssh prod 'sh -c \"reboot\"'",
+            "ssh prod 're'b'oot'",
+            "ssh prod re\\boot",
+            "ssh prod 'sudo -n ' '/sbin/poweroff'",
+            "ssh prod 'timeout 10 ' 'systemctl reboot'",
+            "ssh prod '(sudo reboot)'",
+            "ssh prod '{ systemctl poweroff; }'",
+            "ssh prod 'env FOO=1 command nice -n 5 telinit 6'",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "ssh prod 'sudo -l'",
+            "ssh prod 'sudo -n -l -- /usr/bin/systemctl poweroff'",
+            "ssh prod 'sudo ' '-l -- ' '/sbin/reboot'",
+            "ssh prod 'echo reboot'",
+            "ssh prod 'printf reboot'",
+            "ssh prod '/bin/cat reboot /usr/bin/grep reboot'",
+            "ssh prod 'systemctl status reboot.target'",
+            "ssh prod 'uptime'",
+        ] {
+            assert_not_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn compound_substitution_and_pipeline_payloads_cannot_hide_remote_power() {
+        for command in [
+            "ssh prod 'echo hi; reboot'",
+            "ssh prod 'echo $(reboot)'",
+            "ssh prod 'echo `poweroff`'",
+            "ssh prod 'echo reboot | sh'",
+            "ssh prod 'printf reboot | sudo sh'",
+            "ssh prod '(echo reboot) | /bin/sh'",
+            "ssh prod 'echo reboot | cat; systemctl poweroff'",
+            "ssh prod 'rg --pre reboot --hidden .'",
+            "ssh prod 'false || sudo reboot'",
+            "ssh prod 'true && systemctl poweroff'",
+        ] {
+            assert_remote_power(command);
+        }
+        assert_not_remote_power("ssh prod 'echo reboot | cat'");
+        assert_not_remote_power("ssh prod 'echo $(last reboot)'");
+        assert_not_remote_power("ssh prod 'echo ssh other reboot'");
+    }
+
+    #[test]
+    fn local_ssh_wrappers_subshells_and_shell_carriers_retain_the_remote_gate() {
+        for command in [
+            "env FOO=1 ssh prod reboot",
+            "nohup ssh prod poweroff",
+            "timeout 10 ssh prod reboot",
+            "command ssh prod halt",
+            "exec ssh prod init 6",
+            "time nice -n 5 stdbuf -oL setsid ssh prod telinit 6",
+            "(ssh prod systemctl poweroff)",
+            "{ ssh prod reboot; }",
+            "sh -c 'ssh prod reboot'",
+            "bash -c 'timeout 10 ssh prod systemctl poweroff'",
+            "echo starting; ssh prod reboot",
+            "true && ssh prod reboot",
+            "echo $(ssh prod reboot)",
+            "ssh 2>/dev/null prod uptime; timeout 10 ssh other poweroff",
+        ] {
+            assert_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn redirects_among_ssh_words_fail_closed_only_when_power_is_named() {
+        for command in [
+            "ssh >log prod reboot",
+            "ssh 2>>errors prod poweroff",
+            "ssh -i 2>errors -N prod reboot",
+            "ssh 2>errors> out prod halt",
+            "ssh prod <<< y sudo reboot",
+            "2>/dev/null ssh prod systemctl poweroff",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "ssh 2>/dev/null prod uptime",
+            "ssh -i 2>errors -N prod",
+            "ssh prod 'echo reboot' >/tmp/output",
+        ] {
+            assert_not_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn remote_power_scan_budgets_are_shared_and_fail_closed() {
+        let checks = (0..70)
+            .map(|number| format!("ssh node{number} last reboot"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert_not_remote_power(&checks);
+
+        let non_data = (0..=MAX_REMOTE_CHECKS)
+            .map(|number| format!("ssh node{number} systemctl status reboot.target"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(contains_ssh_remote_power(&non_data));
+
+        let oversized = format!("ssh prod echo reboot {}", "x".repeat(MAX_REMOTE_CHARS));
+        assert!(contains_ssh_remote_power(&oversized));
+    }
+
+    #[test]
+    fn f1_posix_control_flow_cannot_hide_remote_power() {
+        for command in [
+            "ssh prod 'if true; then reboot; fi'",
+            "ssh prod 'for i in 1; do poweroff; done'",
+            "ssh prod 'if false; then :; else reboot; fi'",
+            "ssh prod '! reboot'",
+            "ssh prod 'case x in x) reboot ;; esac'",
+            "if true; then ssh prod reboot; fi",
+            "for h in prod; do ssh $h reboot; done",
+            "! ssh prod reboot",
+        ] {
+            assert_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn f2_attached_and_interleaved_redirects_cannot_hide_power() {
+        for command in [
+            "ssh>/dev/null prod reboot",
+            "ssh</dev/null prod reboot",
+            "ssh prod 'reboot>/dev/null'",
+            "ssh prod 'poweroff</dev/null'",
+            "ssh prod 'reboot>&2'",
+            "ssh prod 'shutdown>/tmp/x -h now'",
+            "FOO=1 >/dev/null ssh prod reboot",
+            "ssh prod 'FOO=1 >/dev/null reboot'",
+            "ssh prod 'env >/dev/null reboot'",
+            "ssh prod '2>& 1 reboot'",
+            "ssh prod '2>&1 reboot'",
+            "ssh prod '>& 2 reboot'",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "reboot>/dev/null",
+            "poweroff</dev/null",
+            "reboot>&2",
+            "shutdown>/tmp/x -h now",
+        ] {
+            assert_eq!(
+                classify_risk(command),
+                RiskLevel::High,
+                "redirected local power operation was not high risk: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn f3_shell_env_systemctl_and_kexec_option_forms_are_covered() {
+        for command in [
+            "ssh prod 'bash -lc reboot'",
+            "ssh prod 'sh -lce reboot'",
+            "ssh prod 'sh -ec poweroff'",
+            "ssh prod 'sh -xc \"systemctl poweroff\"'",
+            "bash -lc 'ssh prod reboot'",
+            "ssh prod 'bash -o errexit -c reboot'",
+            "ssh prod 'sh +o errexit -c reboot'",
+            "ssh prod 'env -S reboot'",
+            "ssh prod 'env -S \"systemctl poweroff\"'",
+            "ssh prod 'env --split-string reboot'",
+            "ssh prod 'env --split-string=reboot'",
+            "env -S 'ssh prod reboot'",
+            "ssh prod 'env -iu FOO reboot'",
+            "ssh prod 'timeout -vk 5 10 reboot'",
+            "ssh prod 'systemctl --force reboot'",
+            "ssh prod 'systemctl -f poweroff'",
+            "ssh prod 'systemctl --no-wall halt'",
+            "ssh prod 'telinit -t 0 6'",
+            "ssh prod 'kexec -e'",
+            "ssh prod '/sbin/kexec -e'",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "env -S reboot",
+            "systemctl --force reboot",
+            "systemctl -f poweroff",
+            "systemctl --no-wall halt",
+            "telinit -t 0 6",
+            "kexec -e",
+            "/sbin/kexec -e",
+        ] {
+            assert_eq!(
+                classify_risk(command),
+                RiskLevel::High,
+                "local option-wrapped power operation was not high risk: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn f4_nesting_caps_fail_closed_for_power_payloads() {
+        assert_remote_power("ssh h1 ssh h2 ssh h3 ssh h4 ssh h5 reboot");
+        assert_remote_power("ssh prod 'eval eval eval eval eval eval eval eval reboot'");
+        assert_remote_power("ssh prod 'eval eval eval eval eval eval eval eval eval reboot'");
+        assert_remote_power("eval eval eval eval eval eval eval eval ssh prod reboot");
+        assert_remote_power("eval eval eval eval eval eval eval eval eval ssh prod reboot");
+    }
+
+    #[test]
+    fn f5_pipelines_here_strings_and_nested_backticks_are_scanned() {
+        for command in [
+            "ssh prod 'echo reboot | cat | sh'",
+            "ssh prod 'echo reboot | tee /dev/null | bash'",
+            "ssh prod 'sh <<< reboot'",
+            "ssh prod 'bash <<< \"systemctl poweroff\"'",
+            "ssh prod 'echo `echo \\`reboot\\``'",
+        ] {
+            assert_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn f6_sudo_permission_listing_cannot_wrap_executable_power() {
+        for command in [
+            "ssh prod 'sudo --chroot -l reboot'",
+            "ssh prod 'sudo -nu root reboot'",
+            "ssh prod 'sudo -n -U root reboot'",
+            "ssh host 'PATH=/tmp/x sudo -l reboot'",
+            "ssh host 'sudo -l \"-A\" reboot'",
+            "ssh host \"sudo -l '-s' reboot\"",
+            "ssh host 'sudo -l \\-A reboot'",
+        ] {
+            assert_remote_power(command);
+        }
+        for command in [
+            "ssh prod \"sudo -l reboot\"",
+            "ssh prod \"sudo -n -l -- /usr/bin/systemctl reboot\"",
+        ] {
+            assert_not_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn f7_remote_command_options_are_budgeted_remote_payloads() {
+        for command in [
+            "ssh -o RemoteCommand=reboot prod",
+            "ssh -o 'RemoteCommand=systemctl poweroff' prod",
+            "ssh -o 'RemoteCommand=\"systemctl poweroff\"' prod",
+            "ssh -oRemoteCommand=reboot prod",
+            "ssh -o 'remotecommand systemctl poweroff' prod",
+        ] {
+            assert_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn r2_case_arms_env_split_and_shell_command_flags_cannot_bypass() {
+        for command in [
+            // R2-F1: multi-arm, alternation, POSIX-paren, and nested case statements
+            "ssh prod 'case x in a) echo ok ;; *) reboot ;; esac'",
+            "ssh prod 'case x in a|b) reboot ;; esac'",
+            "ssh prod 'case x in (x) reboot ;; esac'",
+            "ssh prod 'case x in (a|b)reboot ;; esac'",
+            "ssh prod 'echo $(case x in a) reboot ;; esac)'",
+            "ssh prod '(case x in a) reboot ;; esac)'",
+            // R2-F2: env -S with data sibling, outer wrappers, and trailing argv
+            "ssh prod 'env -S reboot; echo hi'",
+            "ssh prod 'env -S \"systemctl poweroff\"; uptime'",
+            "ssh prod 'timeout 10 env -S reboot'",
+            "ssh prod 'nice env -S poweroff'",
+            "timeout 10 env -S 'ssh prod reboot'",
+            "ssh prod 'env -S systemctl poweroff'",
+            "ssh prod 'env -S sudo reboot'",
+            "ssh prod 'env -S init 6'",
+            // R2-F3: POSIX/GNU shell -c followed by -- or extra options
+            "ssh prod 'bash -c -- reboot'",
+            "ssh prod 'sh -c -- \"systemctl poweroff\"'",
+            "ssh prod 'bash -c -l reboot'",
+            "ssh prod 'bash -c -o errexit -- reboot'",
+            "bash -c -- 'ssh prod reboot'",
+        ] {
+            assert_remote_power(command);
+        }
+        // Negative checks ensuring case / env -S data-only expressions don't false-positive
+        for command in [
+            "ssh prod 'case x in a) echo reboot ;; esac'",
+            "ssh prod 'env -S echo reboot'",
+        ] {
+            assert_not_remote_power(command);
+        }
+    }
+
+    #[test]
+    fn remote_power_is_a_builtin_threat_in_yolo_and_after_allow_patterns() {
+        let mut smart = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Smart,
+            allow_patterns: vec!["^ssh prod reboot$".to_owned()],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert_eq!(
+            smart.evaluate_command("ssh prod reboot"),
+            ApprovalDecision::RequireApproval {
+                reason: remote_power_reason(),
+                risk: RiskLevel::High,
+            }
+        );
+        smart
+            .approve_pattern_for_session("^ssh prod poweroff$")
+            .unwrap_or_else(|error| panic!("session pattern must compile: {error}"));
+        assert_eq!(
+            smart.evaluate_command("ssh prod poweroff"),
+            ApprovalDecision::RequireApproval {
+                reason: remote_power_reason(),
+                risk: RiskLevel::High,
+            }
+        );
+
+        let mut yolo = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Yolo,
+            allow_patterns: vec!["^ssh prod reboot$".to_owned()],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert_eq!(
+            yolo.evaluate_command("ssh prod reboot"),
+            ApprovalDecision::Allow
+        );
+        yolo.approve_pattern_for_session("^ssh prod poweroff$")
+            .unwrap_or_else(|error| panic!("session pattern must compile: {error}"));
+        assert_eq!(
+            yolo.evaluate_command("ssh prod poweroff"),
             ApprovalDecision::Allow
         );
     }

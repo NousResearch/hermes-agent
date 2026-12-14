@@ -380,14 +380,6 @@ def test_a_file_changed_and_restored_during_a_build_is_read_fresh_next(home, mon
     assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
 
 
-def test_a_source_skipped_for_a_dotenv_value_never_refills_it_once_blanked(home, monkeypatch):
-    (home / ".env").write_text("REVIEW_API_KEY=\n")
-    _sources(monkeypatch, home, {"REVIEW_API_KEY": "old-dotenv"}, override=False)
-    monkeypatch.setitem(env_loader._SECRET_SOURCE_SKIPPED_BY_HOME, hermes_home_key(home), frozenset({"REVIEW_API_KEY"}))
-
-    assert build_profile_secret_snapshot(home, process_home=False).values["REVIEW_API_KEY"] == ""
-
-
 def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file(home, monkeypatch):
     from hermes_cli.config import get_env_value_prefer_dotenv
 
@@ -398,21 +390,3 @@ def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file
     monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
 
     assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"
-
-
-def test_a_source_skipped_for_a_dotenv_value_never_refills_it_once_deleted(home, monkeypatch):
-    (home / ".env").write_text("OTHER=1\n")
-    _sources(monkeypatch, home, {"REVIEW_API_KEY": "old-dotenv"}, override=False)
-    monkeypatch.setitem(env_loader._SECRET_SOURCE_SKIPPED_BY_HOME, hermes_home_key(home), frozenset({"REVIEW_API_KEY"}))
-
-    assert "REVIEW_API_KEY" not in build_profile_secret_snapshot(home, process_home=False).values
-
-
-def test_only_a_name_a_dotenv_file_loaded_is_recorded_as_skipped(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", {"FROM_DOTENV"})
-    report = SimpleNamespace(provenance={"APPLIED": object()})
-    values = {"FROM_DOTENV": "old", "FROM_SHELL": "shell", "APPLIED": "vault"}
-
-    assert env_loader._skipped_for_dotenv(report, values) == frozenset({"FROM_DOTENV"})

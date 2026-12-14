@@ -253,3 +253,63 @@ def test_update_bytecode_sweep_best_effort_when_precompile_fails(monkeypatch, tm
     assert "Precompiled" not in capsys.readouterr().out
     recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
     assert recorded.strip().endswith("d" * 40)
+
+
+@pytest.mark.platforms("posix")
+def test_update_keeps_unchanged_bytecode_and_invalidates_both_sides_of_move(tmp_path, monkeypatch):
+    import subprocess
+    from hermes_cli import update_cmd_maint as maint
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    git("init", "-q")
+    for name in ("keep", "move"):
+        (tmp_path / f"{name}.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    maint._refresh_checkout_bytecode(tmp_path)
+    cache = tmp_path / "__pycache__"
+    keep = next(cache.glob("keep.*.pyc"))
+    original = keep.stat().st_mtime_ns
+    git("mv", "move.py", "new.py")
+    git("commit", "-qm", "rename")
+    maint._refresh_checkout_bytecode(tmp_path)
+    assert not list(cache.glob("move.*.pyc"))
+    assert list(cache.glob("new.*.pyc"))
+    assert keep.stat().st_mtime_ns == original
+    monkeypatch.setattr(maint, "_changed_python_files", lambda *_: pytest.fail("unchanged revision"))
+    maint._refresh_checkout_bytecode(tmp_path)
+
+
+@pytest.mark.platforms("posix")
+def test_update_falls_back_to_full_sweep_when_python_working_tree_is_dirty(tmp_path, monkeypatch):
+    """Unstaged or autostash-restored ``.py`` edits are absent from ``git diff <since> HEAD``."""
+    import subprocess
+    from hermes_cli import update_cmd_maint as maint
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    git("init", "-q")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    maint._refresh_checkout_bytecode(tmp_path)
+
+    stale = pkg / "__pycache__" / "ghost.cpython-311.pyc"
+    stale.write_bytes(b"stale")
+    (pkg / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+    monkeypatch.setattr(maint, "_changed_python_files", lambda *_: pytest.fail("dirty tree must full-sweep"))
+
+    maint._refresh_checkout_bytecode(tmp_path)
+
+    assert not stale.exists(), "dirty .py tree must clear stale __pycache__ even when HEAD did not move"
+    assert list((pkg / "__pycache__").glob("mod.*.pyc"))

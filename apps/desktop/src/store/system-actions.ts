@@ -130,6 +130,33 @@ async function awaitAction(name: string, target: RestartTarget): Promise<boolean
     return answered
   }
 
+  // [custom patch, ported] The restart may have taken longer than the poll
+  // window (a slow drain with in-flight turns), or every poll may have hit a
+  // transitional ensure failure (service identity unverified while the systemd
+  // unit is mid-restart). Before declaring failure, keep probing until the
+  // replacement backend answers again: a successful answer proves the gateway
+  // came back, so a slow-but-successful restart is not misreported as a
+  // failure. Only an entirely unanswered window is a real failure.
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, POLL_INTERVAL_MS))
+    if (!stillTargeted(target)) {
+      return false
+    }
+    let status: Awaited<ReturnType<typeof getActionStatus>>
+    try {
+      status = await getActionStatus(name, 200, target.scope)
+    } catch (err) {
+      lastPollError = err
+
+      continue
+    }
+    lastPollError = null
+    if (!status.running && status.exit_code != null && status.exit_code !== 0) {
+      throw new Error(translateNow('commandCenter.gatewayRestartFailed'))
+    }
+    return true
+  }
+
   throw lastPollError ?? new Error(translateNow('commandCenter.gatewayRestartFailed'))
 }
 

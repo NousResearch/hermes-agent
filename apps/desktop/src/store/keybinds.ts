@@ -156,23 +156,35 @@ export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.ge
   return taken ? current : [chord]
 }
 
+// A plugin offer is a live default, never a saved override. Keep the source
+// alongside the combos: an explicit clear and an unbound default both look like [].
+export const $resolvedBindings = computed([$bindings, $registryVersion], bindings => {
+  const resolved = new Map<string, { combos: string[]; overridden: boolean }>()
+
+  for (const { id } of keybindActionCatalog()) {
+    resolved.set(id, { combos: bindingsFor(id, bindings), overridden: explicitIds.has(id) })
+  }
+
+  return resolved
+})
+
 // Reverse lookup combo → action ids for dispatch, in KEYBIND_ACTIONS order.
 // The first action runs; a `passthrough` action that declines hands the chord
 // to the next one. Keys go through `canonicalizeCombo` so a `ctrl+…` binding
 // resolves everywhere. Recomputes on registry mutations so contributed
 // actions dispatch live.
-export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
+export const $comboIndex = computed($resolvedBindings, bindings => {
   const index = new Map<string, string[]>()
 
-  for (const action of keybindActionCatalog()) {
-    for (const combo of bindingsFor(action.id, bindings)) {
+  for (const [id, { combos }] of bindings) {
+    for (const combo of combos) {
       const key = canonicalizeCombo(combo)
       const ids = index.get(key)
 
       if (ids) {
-        ids.push(action.id)
+        ids.push(id)
       } else {
-        index.set(key, [action.id])
+        index.set(key, [id])
       }
     }
   }

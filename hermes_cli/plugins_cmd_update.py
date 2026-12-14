@@ -93,10 +93,11 @@ def update_one(name: str, target: Path, console, *, interactive: bool = True, fo
     """:func:`_update_one_locked` under the plugin's one-updater lock (a terminal update, the gateway's
     auto-apply and a Desktop click never pull the same plugin at once; the loser changes nothing).
     *unattended* (the auto-apply tick) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate`
-    inside the lock: a hold recorded during the check, or a Git update that widens the plugin, refuses."""
+    inside the lock: a hold recorded during the check, a source policy that keeps the plugin manual, or
+    a Git update that widens the plugin, refuses."""
     from hermes_cli.plugins_auto_update import plugin_update_lock, unattended_gate
     with plugin_update_lock(target):
-        gate = unattended_gate(name, target) if unattended else None
+        gate = unattended_gate(name, target, scheduled=True) if unattended else None
         return _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate)
 
 

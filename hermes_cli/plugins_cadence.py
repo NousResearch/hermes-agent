@@ -206,13 +206,16 @@ def run_scheduled_check(
 
 
 def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callable[[str], Optional[bool]], log,
-                plugins_dir: Optional[Path] = None) -> list[dict]:
+                plugins_dir: Optional[Path] = None, config_get: Callable | None = None) -> list[dict]:
     """Apply each update row the tick may move; one ``{name, status, detail, current, latest}`` per row.
     ``status`` is ``updated`` / ``current`` / ``held`` (left where the user or the running Hermes keeps it)
-    / ``needs_review`` (a widened plugin, new dependencies or a caution scan: never decided on the
-    user's behalf) / ``failed``. A pending review is one line naming the command that walks it, no
-    traceback every tick; other refusals are one line too."""
-    from hermes_cli.plugins_auto_update import HELD_WITH_REF, HeldWithRef, held_with_ref
+    / ``manual`` (a ``plugins.auto_apply_sources`` rule keeps its source manual) / ``needs_review`` (a
+    widened plugin, new dependencies or a caution scan: never decided on the user's behalf) / ``failed``.
+    A row the profile-wide ``plugins.auto_apply: false`` keeps manual is left out, as before source rules.
+    The deciding setting is logged for every row it lets through. A pending review is one line naming
+    the command that walks it, no traceback every tick; other refusals are one line too."""
+    from hermes_cli.plugins_auto_update import (HELD_WITH_REF, HeldWithRef, ManualBySource, held_with_ref,
+                                                manual_by_source, source_policy)
     from hermes_cli.plugins_cmd import PluginOperationError
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     from hermes_cli.plugins_updates import held_for_newer_hermes
@@ -222,14 +225,22 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
         if getattr(r, "klass", "") not in ("git", "catalog"):
             continue
         row = {"name": r.name, "detail": "", "current": str(r.current or ""), "latest": str(r.latest or "")}
-        held = (HELD_WITH_REF.format(name=r.name) if held_with_ref(checked_installs.get(r.name))
-                else held_for_newer_hermes(r))
+        record = checked_installs.get(r.name)
+        policy = source_policy(record, config_get)
+        if not policy.auto_apply and not policy.by_source:  # auto-update is off for this profile
+            continue
+        held = HELD_WITH_REF.format(name=r.name) if held_with_ref(record) else held_for_newer_hermes(r)
         if held:
             log.info("plugin %s not auto-updated: %s", r.name, held)
             # a --ref hold is the user's own choice; a too-new requires_hermes is news they can act on
-            outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
-                             else "needs_hermes", "detail": held})
+            outcomes.append({**row, "status": "held" if held_with_ref(record) else "needs_hermes", "detail": held})
             continue
+        if not policy.auto_apply:
+            detail = manual_by_source(r.name, record, policy)
+            log.info("plugin %s not auto-updated: %s", r.name, detail)
+            outcomes.append({**row, "status": "manual", "detail": detail})
+            continue
+        log.info("plugin %s auto-update allowed by %s", r.name, policy.rule)
         try:
             changed = apply_updates_fn(r.name)
             if changed is False:
@@ -238,6 +249,9 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
                 installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
                 outcomes.append({**row, "status": "updated",
                                  "latest": str(installed.get("revision") or row["latest"])})
+        except ManualBySource as exc:  # its source policy changed while the check ran
+            log.info("plugin %s not auto-updated: %s", r.name, exc)
+            outcomes.append({**row, "status": "manual", "detail": str(exc)})
         except HeldWithRef as exc:  # held with --ref while the check ran
             log.info("plugin %s not auto-updated: %s", r.name, exc)
             outcomes.append({**row, "status": "held", "detail": str(exc)})
@@ -290,6 +304,7 @@ _TOLD_ONCE = {
                      "Run `hermes plugins update {name}` in a terminal. ({detail})"),
     "needs_hermes": ("Plugin update for {name} needs a newer Hermes; nothing was changed. "
                      "Run `hermes update`, and it applies on the next check. ({detail})"),
+    "manual": ("Plugin update for {name} waits for you; nothing was changed. ({detail})"),
     "failed": ("Plugin update for {name} could not be applied automatically. "
                "Run `hermes plugins update {name}` in a terminal to see why. ({detail})"),
 }
@@ -386,8 +401,10 @@ def _run_check_locked(
     # the reviewed sha, tracked git pulls), scan-gated by the update path itself, which also refuses a
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
-    if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
+    # Each row's source policy decides (``plugins.auto_apply_sources``, else ``plugins.auto_apply``).
+    if apply_updates_fn and updates:
+        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir, config_get),
+                           log)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)

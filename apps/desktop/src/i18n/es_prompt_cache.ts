@@ -10,7 +10,7 @@ export const esPromptCache: PromptCacheCopy = {
   missHeading: 'Último fallo de caché',
   missNone: 'Aún no hay fallos de caché en este chat.',
   missUnreported: 'Este proveedor no informa lecturas de caché, así que un fallo no se puede ver.',
-  missCounts: (expected, surprises) => `${expected} reconstrucciones esperadas · ${surprises} fallos inesperados`,
+  missCounts: (expected, surprises) => `Reconstrucciones esperadas: ${expected} · fallos inesperados: ${surprises}`,
   missRecached: tokens => `~${tokens} tokens recacheados por fallos inesperados`,
   missScope: 'Solo este chat: no se cuentan subagentes ni keep-alives.',
   missCause: {

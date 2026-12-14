@@ -10,7 +10,7 @@ export const enPromptCache: PromptCacheCopy = {
   missHeading: 'Last cache miss',
   missNone: 'No cache miss in this chat yet.',
   missUnreported: "This provider doesn't report cache reads, so a miss can't be seen.",
-  missCounts: (expected, surprises) => `${expected} expected rebuilds · ${surprises} unexpected misses`,
+  missCounts: (expected, surprises) => `Expected rebuilds: ${expected} · unexpected misses: ${surprises}`,
   missRecached: tokens => `~${tokens} tokens re-cached by unexpected misses`,
   missScope: 'This chat only: subagents and keep-alives are not counted.',
   missCause: {

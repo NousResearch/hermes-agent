@@ -10,7 +10,7 @@ export const frPromptCache: PromptCacheCopy = {
   missHeading: 'Dernier échec de cache',
   missNone: "Aucun échec de cache dans ce chat pour l'instant.",
   missUnreported: 'Ce fournisseur ne signale pas les lectures de cache : un échec ne peut pas être vu.',
-  missCounts: (expected, surprises) => `${expected} reconstructions attendues · ${surprises} échecs inattendus`,
+  missCounts: (expected, surprises) => `Reconstructions attendues : ${expected} · échecs inattendus : ${surprises}`,
   missRecached: tokens => `~${tokens} jetons remis en cache par des échecs inattendus`,
   missScope: 'Ce chat seulement : les sous-agents et les keep-alives ne sont pas comptés.',
   missCause: {

@@ -40,7 +40,9 @@ export function usePromptCacheStatusbarItem(warmUntil: number | undefined, miss?
   }, [copy, live, miss, timeLeft, warmUntil])
 }
 
-const MUTED = 'whitespace-normal font-normal text-[0.6875rem] leading-snug text-(--ui-text-tertiary)'
+// Headings use the menu's label style; the explanation lines are plain sentences, so they keep their case.
+const LINE = 'px-2 py-1 text-xs leading-snug whitespace-normal'
+const MUTED = `${LINE} text-(--ui-text-tertiary)`
 
 interface PanelProps {
   copy: PromptCacheCopy
@@ -60,29 +62,25 @@ function PromptCacheMissPanel({ copy, miss, state }: PanelProps) {
 
   return (
     <>
-      <DropdownMenuLabel className="whitespace-normal">{copy.toggle}</DropdownMenuLabel>
-      <DropdownMenuLabel className={MUTED}>{state}</DropdownMenuLabel>
+      <DropdownMenuLabel>{copy.toggle}</DropdownMenuLabel>
+      <div className={MUTED}>{state}</div>
       <DropdownMenuSeparator />
-      <DropdownMenuLabel className="text-xs">{copy.missHeading}</DropdownMenuLabel>
+      <DropdownMenuLabel>{copy.missHeading}</DropdownMenuLabel>
       {unreported ? (
-        <DropdownMenuLabel className={MUTED}>{copy.missUnreported}</DropdownMenuLabel>
+        <div className={MUTED}>{copy.missUnreported}</div>
       ) : last ? (
-        <DropdownMenuLabel className="whitespace-normal text-xs font-normal" data-testid="prompt-cache-miss-last">
+        <div className={`${LINE} text-foreground first-letter:uppercase`} data-testid="prompt-cache-miss-last">
           {cause} · {confidence} · {promptCacheUntilLabel(last.at)}
-        </DropdownMenuLabel>
+        </div>
       ) : (
-        <DropdownMenuLabel className={MUTED}>{copy.missNone}</DropdownMenuLabel>
+        <div className={MUTED}>{copy.missNone}</div>
       )}
-      {!unreported && (
-        <DropdownMenuLabel className={MUTED}>{copy.missCounts(miss.expected, miss.surprises)}</DropdownMenuLabel>
-      )}
+      {!unreported && <div className={MUTED}>{copy.missCounts(miss.expected, miss.surprises)}</div>}
       {!unreported && miss.recached_tokens > 0 && (
-        <DropdownMenuLabel className={MUTED}>
-          {copy.missRecached(miss.recached_tokens.toLocaleString())}
-        </DropdownMenuLabel>
+        <div className={MUTED}>{copy.missRecached(miss.recached_tokens.toLocaleString())}</div>
       )}
       <DropdownMenuSeparator />
-      <DropdownMenuLabel className={MUTED}>{copy.missScope}</DropdownMenuLabel>
+      <div className={MUTED}>{copy.missScope}</div>
     </>
   )
 }

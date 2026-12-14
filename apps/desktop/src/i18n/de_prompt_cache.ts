@@ -10,7 +10,7 @@ export const dePromptCache: PromptCacheCopy = {
   missHeading: 'Letzter Cache-Fehltreffer',
   missNone: 'In diesem Chat noch kein Cache-Fehltreffer.',
   missUnreported: 'Dieser Anbieter meldet keine Cache-Lesevorgänge, daher ist ein Fehltreffer nicht erkennbar.',
-  missCounts: (expected, surprises) => `${expected} erwartete Neuaufbauten · ${surprises} unerwartete Fehltreffer`,
+  missCounts: (expected, surprises) => `Erwartete Neuaufbauten: ${expected} · unerwartete Fehltreffer: ${surprises}`,
   missRecached: tokens => `~${tokens} Tokens durch unerwartete Fehltreffer neu gecacht`,
   missScope: 'Nur dieser Chat: Subagenten und Keep-alives werden nicht gezählt.',
   missCause: {

@@ -7,15 +7,15 @@ clock), so the leg homes point the fake model at ``127.0.0.1.nip.io``. Records t
 whether it opens a menu, and the drilldown's text:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/prompt_cache_miss.py \\
-        --expect "head.menu=True" --expect "head.last_miss=provider dropped it · cause unknown"
+        --expect "head.menu=True" --expect "head.last_miss=Provider dropped it · cause unknown"
 """
 
 import time
 
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
-PILL = """[...document.querySelectorAll('[data-slot="statusbar"] button, [data-slot="statusbar"] span')]
-    .find(e => /^Cache (live|cold)/.test((e.innerText || '').trim()) && e.getBoundingClientRect().width > 0)"""
+PILL = """[...document.querySelectorAll('span')].find(e => e.children.length === 0
+    && /^Cache (live|cold)/.test((e.textContent || '').trim()) && e.getBoundingClientRect().width > 0)"""
 
 
 def _key(leg, key, code, vk, text=None):

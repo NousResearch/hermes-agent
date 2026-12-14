@@ -7,6 +7,7 @@ import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
+import { rememberSentImageSource } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -173,7 +174,7 @@ function normalizeAttachmentValue(kind: ComposerAttachment['kind'], value: strin
     }
   }
 
-  if (kind === 'file' || kind === 'folder' || kind === 'image') {
+  if (kind === 'file' || kind === 'folder' || kind === 'image' || kind === 'audio' || kind === 'video') {
     const posix = trimmed.replace(/\\/g, '/')
 
     // Don't collapse a bare root ('/' or 'C:/') down to an empty string.
@@ -211,6 +212,15 @@ export function attachmentDisplayText(attachment: ComposerAttachment): string | 
     const id = attachment.detail || attachment.path || attachment.label
 
     return id ? `@image:${formatRefValue(id)}` : null
+  }
+
+  // A clip shows as an `@file:` ref in the sent bubble, which plays audio/video
+  // inline (DirectiveContent's playback kind). It is never prompt text: the
+  // gateway queues the clip itself via media.attach.
+  if (attachment.kind === 'audio' || attachment.kind === 'video') {
+    const id = attachment.path || attachment.detail
+
+    return id ? `@file:${formatRefValue(id)}` : null
   }
 
   return null
@@ -280,6 +290,20 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   }
 
   return attachmentDisplayText(attachment)
+}
+
+/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend
+ *  (`staged`: the attachments the upload already put on the gateway). */
+export function sentAttachmentRefs(
+  attachments: readonly (ComposerAttachment | null | undefined)[],
+  staged = false
+): string[] {
+  return attachments.flatMap(attachment => {
+    rememberSentImageSource(attachment, staged)
+    const ref = attachment ? optimisticAttachmentRef(attachment) : null
+
+    return ref ? [ref] : []
+  })
 }
 
 export function personalityNamesFromConfig(config: unknown): string[] {

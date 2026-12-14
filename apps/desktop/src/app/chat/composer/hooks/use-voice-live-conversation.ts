@@ -25,6 +25,7 @@ import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
+import { createLiveMicFeed, type LiveMicFeed } from './live-mic-feed'
 import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
@@ -164,6 +165,10 @@ export function useVoiceLiveConversation({
   levelStoreRef.current ??= atom(0)
 
   const levelStore = levelStoreRef.current
+  // The call's live mic words + loudness, display only (the call strip's live line and waveform).
+  const micFeedRef = useRef<LiveMicFeed | null>(null)
+  micFeedRef.current ??= createLiveMicFeed()
+  const micFeed = micFeedRef.current
   // Mirrors delegationRef for the reply-drive effect: a new delegation must
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
@@ -264,7 +269,8 @@ export function useVoiceLiveConversation({
             delegatedThroughRef.current = filed
           }
         },
-        isSpeaking: () => speakingRef.current
+        isSpeaking: () => speakingRef.current,
+        onInterim: text => micFeed.words.set(text)
       })
   )
 
@@ -378,10 +384,11 @@ export function useVoiceLiveConversation({
     ledger.clear()
     speakingRef.current = false
     session?.close()
+    micFeed.reset()
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [finishedNote, ledger, levelStore, setDelegation, spokenLines])
+  }, [finishedNote, ledger, levelStore, micFeed, setDelegation, spokenLines])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -586,6 +593,16 @@ export function useVoiceLiveConversation({
         }, UTTERANCE_SETTLE_MS)
       },
       onTranscriptCut: (item, heard) => spokenLines.voiceCut(item, heard),
+      onUserHearing: text => {
+        if (sessionRef.current === session) {
+          spokenLines.userHearing(text)
+        }
+      },
+      onMicStream: stream => {
+        if (sessionRef.current === session) {
+          micFeed.attach(stream)
+        }
+      },
       onClosed: (reason, usageSeconds) => {
         if (sessionRef.current !== session) {
           return
@@ -593,6 +610,7 @@ export function useVoiceLiveConversation({
 
         sessionRef.current = null
         spokenLines.flush()
+        micFeed.reset()
         setDelegation(null)
         setStatus('idle')
 
@@ -782,6 +800,7 @@ export function useVoiceLiveConversation({
     } catch (error) {
       if (sessionRef.current === session) {
         sessionRef.current = null
+        micFeed.reset()
       }
 
       session.close()
@@ -810,6 +829,7 @@ export function useVoiceLiveConversation({
     finishedNote,
     forgetUnsaid,
     levelStore,
+    micFeed,
     refreshStatus,
     setDelegation,
     spokenLines,
@@ -1033,7 +1053,23 @@ export function useVoiceLiveConversation({
   }, [enabled, end, start])
 
   useEffect(() => () => void end(), [end])
-  useEffect(() => () => spokenLines.dispose(), [spokenLines])
+  useEffect(
+    () => () => {
+      spokenLines.dispose()
+      micFeed.reset()
+    },
+    [micFeed, spokenLines]
+  )
 
-  return { end, levelStore, muted, start, status, stopTurn, toggleMute }
+  return {
+    end,
+    levelStore,
+    micLevelStore: micFeed.level,
+    muted,
+    start,
+    status,
+    stopTurn,
+    toggleMute,
+    wordsStore: micFeed.words
+  }
 }

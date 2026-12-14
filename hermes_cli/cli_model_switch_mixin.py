@@ -429,10 +429,15 @@ def _show_model_picker(cli, ctx, force_refresh: bool) -> None:
     """``/model`` with no args: open the picker, or print usage when nothing is authed."""
     from cli import _cprint
     from hermes_cli.inventory import build_models_payload
+    from hermes_cli.model_catalog import revalidate_if_stale
     from hermes_cli.providers import get_label
     try:
         if ctx is None:
             raise RuntimeError("inventory context unavailable")
+        # This picker never redraws a replaced list, so a stale manifest gets one short conditional
+        # request before it opens (--refresh has already revalidated it).
+        if not force_refresh:
+            revalidate_if_stale(wait=1.5)
         providers = build_models_payload(
             ctx, probe_custom_providers=force_refresh,
             probe_current_custom_provider=not force_refresh,
@@ -1055,11 +1060,11 @@ class CLIModelSwitchMixin:
             request.is_global, request.is_session, is_once=one_turn,
             explicit_provider=request.explicit_provider)
 
-        # --refresh: wipe the picker cache so every authed provider's /v1/models is re-fetched.
+        # --refresh: wipe the picker cache so every authed provider's /v1/models and the manifest are re-fetched.
         if request.force_refresh:
             try:
-                from hermes_cli.models import clear_provider_models_cache
-                clear_provider_models_cache()
+                from hermes_cli.model_catalog import refresh_catalogs
+                refresh_catalogs()
                 _cprint(f"  {t('cli.model.cleared_picker_cache')}")
             except Exception:
                 pass

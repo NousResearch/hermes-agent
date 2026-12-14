@@ -445,7 +445,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   boot: BootTranslations
 
   notifications: {
-    sharedProfileWarning: string
     region: string
     hide: string
     show: string
@@ -548,6 +547,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string
+      speechUnavailable: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -3007,6 +3007,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noMatch: (query: string) => string
     results: string
     pinned: string
+    resizePinned: string
+    hidePinnedDetails: string
+    showPinnedDetails: string
     sessions: string
     terminal: string
     files: string
@@ -3310,6 +3313,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       criterionLabel: string
       pauseGoal: string
       resumeGoal: string
+      continueGoal: (turns: number) => string
       resumeNow: string
       clearGoal: string
       clearGoalConfirmTitle: string
@@ -3357,6 +3361,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopLoopConfirmTitle: string
       stopLoopConfirmBody: string
       dismissLoop: string
+      dismissGoal: string
+      goalIdleHours: (hours: number) => string
+      goalIdleDays: (days: number) => string
       loopPromptLabel: string
       loopCadenceLabel: string
       loopUntilLabel: string

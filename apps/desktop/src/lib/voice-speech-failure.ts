@@ -54,6 +54,12 @@ export function reportVoiceSpeechFailure(error: unknown): void {
   }
 }
 
+/** The call's agent cannot speak at all (its TTS check failed): said once, at call start. */
+export function reportVoiceSpeechUnavailable(): void {
+  $voiceSpeechFailure.set({ detail: 'text_to_speech unavailable', provider: null, reason: 'unavailable' })
+  console.warn('[voice-tts] this call cannot speak replies: the agent has no usable voice (TTS)')
+}
+
 export function clearVoiceSpeechFailure(): void {
   if ($voiceSpeechFailure.get()) {
     $voiceSpeechFailure.set(null)

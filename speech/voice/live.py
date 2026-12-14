@@ -73,6 +73,10 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
 CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
+# The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
+# (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live
+# API's ``session.*`` events, which it rejects. Desktop translates at the wire (voice-live-wire.ts).
+CHATGPT_WIRE_PROTOCOL = "frameless_bidi"
 _SDP_ANSWER_LIMIT = 256 * 1024
 
 SOURCE_CONFIG = "voice.gpt_live.api_key"
@@ -188,7 +192,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list])
     if not answer.startswith("v=0") or len(answer) > _SDP_ANSWER_LIMIT:
         raise RuntimeError("GPT-Live session creation failed: the ChatGPT call returned no SDP answer")
     return {"session": {"id": location.rstrip("/").rsplit("/", 1)[-1] or call_id},
-            "transport": {"type": "webrtc", "sdp": answer}}
+            "transport": {"type": "webrtc", "sdp": answer}, "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
 def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:

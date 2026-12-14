@@ -11,7 +11,8 @@ Every other RPC reaches the leg's real backend. Records, per stage, the Access c
     just desktop-rig shoot scripts/desktop_rig/scenarios/connections_access_check.py --run <id> \\
         --expect "<head>.form_run_disabled=True" --expect "<head>.ok_status=ok" --expect "<head>.draft_state=unsent" \\
         --expect "<head>.wrong_item_status=wrong_item" --expect "<head>.blocked_stale_success=False" \\
-        --expect "<head>.ambiguous_status=ambiguous_account" --expect "<head>.linear_signed_in_empty=True"
+        --expect "<head>.ambiguous_status=ambiguous_account" --expect "<head>.linear_signed_in_empty=True" \\
+        --expect "<head>.history_failed_untested=False"
 
 With ``RIG_VIDEO=1`` in the environment the head leg's flow is also screencast to
 ``<run>/shots/<leg>-check-flow/`` (JPEG frames + timestamps) for an MP4.
@@ -122,8 +123,10 @@ STAGE = """(async () => {
         'connectors.tools': () => ({ connector: params.slug, etag: 'rig', fetched_at: now, source: 'network', stale: false,
           toolkit_version: 'rig', tools: rig.tools[params.slug] ?? [] }),
         // Like the real store: per app and connection id, the last check and the last success, never content.
-        'connectors.checks': () => ({ item_tools: rig.itemTools[params.slug] ?? [],
-          records: Object.values(window.__rigRecords[params.slug] ?? {}) }),
+        'connectors.checks': () => {
+          if (rig.checksFail) throw new Error('rig: test history unavailable')
+          return { item_tools: rig.itemTools[params.slug] ?? [], records: Object.values(window.__rigRecords[params.slug] ?? {}) }
+        },
         'connectors.check': () => check(rig.answer),
         'connectors.draft': () => {
           const result = check(rig.draftAnswer ?? rig.answer)
@@ -152,9 +155,10 @@ STATUS = f"({CARD})?.querySelector('[data-check-status]')?.dataset.checkStatus ?
 ITEM = "Item ID (message_id)"
 
 
-def _state(answer, draft_answer=None):
-    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": list(NAMES), "draft": DRAFT,
-                       "draftAnswer": draft_answer, "itemTools": ITEM_TOOLS, "names": NAMES, "tools": TOOLS})
+def _state(answer, draft_answer=None, checks_fail=False):
+    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": list(NAMES), "checksFail": checks_fail,
+                       "draft": DRAFT, "draftAnswer": draft_answer, "itemTools": ITEM_TOOLS, "names": NAMES,
+                       "tools": TOOLS})
 
 
 def _card_button(leg, label: str, timeout: float = 20) -> None:
@@ -178,10 +182,10 @@ def _consent(leg) -> None:
     time.sleep(0.4)
 
 
-def _open_app(leg, slug: str, answer, draft_answer=None) -> None:
+def _open_app(leg, slug: str, answer, draft_answer=None, checks_fail=False) -> None:
     leg.eval(CLOSE)
     time.sleep(0.8)
-    leg.record(f"{slug}_stage", leg.eval(STAGE % {"state": _state(answer, draft_answer)}))
+    leg.record(f"{slug}_stage", leg.eval(STAGE % {"state": _state(answer, draft_answer, checks_fail)}))
     name = NAMES[slug]
     mark = (f"[...document.querySelectorAll('.conn-app-trigger')].find(e => e.innerText.includes({json.dumps(name)}))"
             f"?.setAttribute('data-rig-app', {json.dumps(slug)})")
@@ -362,6 +366,15 @@ def run(leg):
     leg.record("ambiguous_status", leg.eval(STATUS))
     leg.record("ambiguous_access", leg.eval(ACCESS))
     leg.shot("notion-check-ambiguous")
+
+    # The test history failed to load: no account is shown as untested, and a retry is offered.
+    _open_app(leg, "gmail", {"status": "ok", "answered_by": "home"}, checks_fail=True)
+    leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-check-history=\"failed\"]'))()", 30, "history failed")
+    time.sleep(0.8)
+    history = leg.eval(ACCESS) or ""
+    leg.record("history_failed_access", history)
+    leg.record("history_failed_untested", "not tested yet" in history)
+    leg.shot("gmail-history-failed")
 
     # And the signed-in, empty-listing state on this head, in the recording.
     _signed_in_empty(leg, "linear-signed-in-no-tools-flow")

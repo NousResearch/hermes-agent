@@ -410,6 +410,9 @@ def _serve():
             continue
 
         method = req.get("method") if isinstance(req, dict) else None
+        _recv_token = perf_telemetry.bind_receive(_t_perf)  # the stamp is at receive: bind it so
+        # the pool worker that writes a long handler's reply copies it (contextvars ride the
+        # pool's copy_context) and closes finish_pool from arrival, not from submit (t_9d1433b7)
         try:
             resp = dispatch(req)
         except Exception as exc:
@@ -423,6 +426,8 @@ def _serve():
                 f"inline dispatch crash · {time.strftime('%Y-%m-%d %H:%M:%S')} · method={method!r}",
                 lambda f: f.write(traceback.format_exc()))
             resp = _err(rid, -32000, f"handler error: {exc}")
+        finally:
+            perf_telemetry.reset_receive(_recv_token)
         if resp is not None:
             _write_or_exit(
                 resp, f"response write failed for method={method!r} (broken stdout pipe)")

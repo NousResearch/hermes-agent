@@ -18,6 +18,8 @@ import time
 import uuid
 from typing import Any
 
+import perf_telemetry
+
 
 def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
@@ -36,7 +38,12 @@ class TurnSegments:
         self.turn_id = uuid.uuid4().hex
         self.segment = 0
         self.offset = 0
-        self.t0_s = time.monotonic()
+        # ADR-293 honest clock (card t_9d1433b7): when the dispatch context carries the
+        # frame-receive stamp, the stream's clock starts THERE, so the turn's aggregate ttfb
+        # includes the serial-lane/pool queue wait that hid the 55 s resume behind 48 ms.
+        # Unbound contexts (runner threads, harnesses) keep construction time.
+        recv = perf_telemetry.receive_t0()
+        self.t0_s = time.monotonic() if recv is None else recv
         self.first_delta_s: float | None = None
         self.deltas = 0
 

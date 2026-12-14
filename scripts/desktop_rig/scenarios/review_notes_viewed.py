@@ -49,7 +49,7 @@ EDITS = {
 
 def git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=rig", "-c", "user.email=rig@example.invalid", *args],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=60)
 
 
 def make_repo(leg) -> Path:
@@ -57,19 +57,19 @@ def make_repo(leg) -> Path:
     shutil.rmtree(root, ignore_errors=True)
     origin, repo = root / "origin.git", root / "work"
     root.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True, timeout=60)
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     for rel, text in FILES.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text)
+        (repo / rel).write_text(text, encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "initial")
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "origin", "main")
     git(repo, "checkout", "-q", "-b", "feat/review-a")
     for rel, text in EDITS.items():
-        (repo / rel).write_text(text)
+        (repo / rel).write_text(text, encoding="utf-8")
     return repo
 
 
@@ -117,11 +117,11 @@ class Recorder:
             nxt = self.frames[i + 1][0] if i + 1 < len(self.frames) else stamp + 1.5
             lines += [f"file {name}", f"duration {max(0.04, min(nxt - stamp, 4.0)):.3f}"]
         lines.append(f"file f{len(self.frames) - 1:05d}.jpg")
-        (work / "list.ffconcat").write_text("\n".join(lines) + "\n")
+        (work / "list.ffconcat").write_text("\n".join(lines) + "\n", encoding="utf-8")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.ffconcat",
                         "-vf", "fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264",
                         "-preset", "slow", "-crf", "18", "-movflags", "+faststart", str(out)],
-                       check=True, cwd=work)
+                       check=True, cwd=work, timeout=300)
         shutil.rmtree(work, ignore_errors=True)
         return str(out)
 
@@ -233,8 +233,8 @@ def viewed_flow(leg, rec, repo: Path) -> None:
     other = repo.parent / "other"
     shutil.rmtree(other, ignore_errors=True)
     subprocess.run(["git", "clone", "-q", "-b", "feat/review-a", str(repo.parent / "origin.git"), str(other)],
-                   check=True, capture_output=True)
-    (other / "src/format.ts").write_text(EDITS["src/format.ts"] + "export const SEP = ', '\n")
+                   check=True, capture_output=True, timeout=60)
+    (other / "src/format.ts").write_text(EDITS["src/format.ts"] + "export const SEP = ', '\n", encoding="utf-8")
     git(other, "commit", "-qam", "review edits (amended)", "--amend")
     git(other, "push", "-q", "--force", "origin", "feat/review-a")
     git(repo, "fetch", "-q", "origin")
@@ -308,7 +308,8 @@ def run(leg):
     leg.shot("notes")
 
     # The agent rewrites the commented line while the notes are pending.
-    (repo / "src/math.ts").write_text(EDITS["src/math.ts"].replace("  return a + b", "  return Number(a) + Number(b)"))
+    (repo / "src/math.ts").write_text(EDITS["src/math.ts"].replace("  return a + b", "  return Number(a) + Number(b)"),
+                                    encoding="utf-8")
     refresh(leg)
     rec.hold(1.5)
     notes = note_rows(leg)

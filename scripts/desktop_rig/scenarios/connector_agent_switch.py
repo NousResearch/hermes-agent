@@ -44,6 +44,9 @@ def run(leg):
     leg.shot("app-sheet")
     if leg.name not in TOGGLE_LEGS:
         return
+    if leg.eval(SWITCH_STATE) != "true":
+        # Off-then-on below would leave an app that started off turned on for this agent.
+        raise RuntimeError(f"[{leg.name}] {APP} starts off for this agent; turn it on before toggling")
     leg.eval("""[...document.querySelectorAll('.conn-card-availability [role="switch"]')]
       .find(e => e.getBoundingClientRect().width > 0).click()""")
     leg.wait_for(f"{SWITCH_STATE} === 'false'", 60, "switch off")

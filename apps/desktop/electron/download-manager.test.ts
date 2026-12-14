@@ -30,6 +30,12 @@ let ignoreRanges = false
 let rangeRequests = 0
 // Requests that carried the test header minted by a headersProvider.
 let grantedRequests = 0
+// HEAD answers 200 with a length but without Accept-Ranges, while ranges work.
+let omitAcceptRangesOnHead = false
+// HEAD is rejected the way a FastAPI @router.get file route does (405).
+let headNotAllowed = false
+// The next ranged request is answered with this status once, when set.
+let probeStatusOnce = 0
 // Sending an 8 MiB body in one `res.end()` finishes before the first progress
 // poll, so tests that watch intermediate states (rate/ETA, pause) saw a task
 // that was already `completed`. Chunking with a small delay keeps the transfer
@@ -82,6 +88,22 @@ beforeAll(async () => {
       return
     }
 
+    if (req.method === 'HEAD' && headNotAllowed) {
+      res.writeHead(405)
+      res.end()
+
+      return
+    }
+
+    if (req.headers.range && probeStatusOnce) {
+      const status = probeStatusOnce
+      probeStatusOnce = 0
+      res.writeHead(status, { 'content-length': 0 })
+      res.end()
+
+      return
+    }
+
     if (simulateChunkedTruncation) {
       if (req.method === 'HEAD') {
         res.writeHead(200, { 'accept-ranges': 'none' })
@@ -113,6 +135,10 @@ beforeAll(async () => {
       'content-disposition': 'attachment; filename="fixture.bin"',
       'content-length': BODY.length,
       etag: '"fixture-etag"'
+    }
+
+    if (req.method === 'HEAD' && omitAcceptRangesOnHead) {
+      delete headers['accept-ranges']
     }
 
     const range = ignoreRanges ? undefined : (req.headers.range as string | undefined)
@@ -661,6 +687,56 @@ describe('DownloadManager', () => {
     expect(done?.ranged).toBe(true)
     expect(minted).toBeGreaterThan(1)
     expect(grantedRequests).toBe(minted)
+  })
+
+  test('HEAD without Accept-Ranges still probes with a ranged GET and runs four connections', async () => {
+    omitAcceptRangesOnHead = true
+
+    try {
+      const directory = await tmpDir()
+      const manager = new DownloadManager({ defaultDir: () => directory })
+      const started = await manager.start(baseUrl, { connections: 4 })
+      const done = await manager.waitFor(started.id)
+
+      expect(done?.status).toBe('completed')
+      expect(done?.ranged).toBe(true)
+    } finally {
+      omitAcceptRangesOnHead = false
+    }
+  })
+
+  test('a HEAD answered with 405 falls through to the ranged GET probe', async () => {
+    headNotAllowed = true
+
+    try {
+      const directory = await tmpDir()
+      const manager = new DownloadManager({ defaultDir: () => directory })
+      const started = await manager.start(baseUrl, { connections: 4 })
+      const done = await manager.waitFor(started.id)
+
+      expect(done?.status).toBe('completed')
+      expect(done?.ranged).toBe(true)
+    } finally {
+      headNotAllowed = false
+    }
+  })
+
+  test('a probe answered with HTTP 404 fails the task instead of streaming single', async () => {
+    headNotAllowed = true
+    probeStatusOnce = 404
+
+    try {
+      const directory = await tmpDir()
+      const manager = new DownloadManager({ defaultDir: () => directory })
+      const started = await manager.start(baseUrl, { connections: 4 })
+      const done = await manager.waitFor(started.id)
+
+      expect(done?.status).toBe('failed')
+      expect(done?.error).toContain('HTTP 404')
+    } finally {
+      headNotAllowed = false
+      probeStatusOnce = 0
+    }
   })
 
   test('track marks a failed save as failed with its message', async () => {

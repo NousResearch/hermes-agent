@@ -814,6 +814,13 @@ export class DownloadManager extends EventEmitter {
   }
 
   private async probe(task: Task): Promise<{ total: number; ranged: boolean }> {
+    const validatorFor = (headers: http.IncomingHttpHeaders): string | undefined => {
+      const etag = String(headers.etag || '').trim()
+
+      return etag && !/^W\//i.test(etag) ? etag : String(headers['last-modified'] || '') || undefined
+    }
+
+    task.validator = undefined
     const head = await this.requestHeaders(task, 'HEAD')
       .then(headers => request(task.url, { headers, method: 'HEAD' }))
       .catch(() => null)
@@ -821,38 +828,48 @@ export class DownloadManager extends EventEmitter {
     if (head) {
       head.resume()
       const length = Number(head.headers['content-length'] || 0)
-      const ranges = String(head.headers['accept-ranges'] || '').toLowerCase().includes('bytes')
+      const ranges = String(head.headers['accept-ranges'] || '').trim().toLowerCase() === 'bytes'
 
       if (head.statusCode && head.statusCode < 400) {
         if (!task.filename || task.filename === 'download') {
           task.filename = filenameFromHeaders(task.url, head.headers)
         }
 
-        task.validator = String(head.headers.etag || head.headers['last-modified'] || '') || undefined
+        task.validator = validatorFor(head.headers)
 
-        if (length > 0) {
-          return { ranged: ranges, total: length }
+        if (ranges && length > 0) {
+          return { ranged: true, total: length }
         }
       }
     }
 
-    // No HEAD (or no length): a one-byte ranged GET tells us both.
+    // Inconclusive HEAD: probe directly so redirects remain visible.
     const probe = await request(task.url, { headers: await this.requestHeaders(task, 'GET', { range: 'bytes=0-0' }) })
+    const status = probe.statusCode ?? 0
+    const contentRange = String(probe.headers['content-range'] || '')
 
-    if (!task.validator) {
-      task.validator = String(probe.headers.etag || probe.headers['last-modified'] || '') || undefined
+    probe.once('error', () => undefined)
+    probe.destroy()
+
+    if (status >= 300 && status < 400) {
+      throw new Error(`Unexpected download redirect (${status})`)
     }
 
-    if (probe.statusCode === 206) {
-      const contentRange = String(probe.headers['content-range'] || '')
-      const total = Number(/\/(\d+)\s*$/.exec(contentRange)?.[1] || 0)
-
-      probe.resume()
-
-      return { ranged: true, total }
+    if (status === 416 && Number(/^bytes\s+\*\/(\d+)\s*$/i.exec(contentRange)?.[1]) === 0) {
+      return { ranged: false, total: 0 }
     }
 
-    probe.resume()
+    if (status >= 400) {
+      throw new Error(`HTTP ${status}`)
+    }
+
+    task.validator = validatorFor(probe.headers) ?? task.validator
+
+    if (status === 206) {
+      const total = Number(/^bytes\s+0-0\/(\d+)\s*$/i.exec(contentRange)?.[1] || 0)
+
+      return total > 0 ? { ranged: true, total } : { ranged: false, total: 0 }
+    }
 
     return { ranged: false, total: Number(probe.headers['content-length'] || 0) }
   }

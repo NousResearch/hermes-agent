@@ -7568,13 +7568,15 @@ async function downloadViaDownloadManager(
   url: string,
   context: GatewayFileSaveContext,
   connection: GatewayFileConnection,
+  connectionId: null | string,
+  remoteHeaders: Record<string, string>,
   showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
 ): Promise<GatewayFileSaveResult | null> {
-  const descriptor = connection.gatewayEndpoint
+  const descriptor = connection.authMode !== 'oauth' && connection.gatewayEndpoint
     ? { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint }
     : null
   const token = connection.token ?? ''
-  let headers: Record<string, string> = token ? { 'X-Hermes-Session-Token': token } : {}
+  let authHeaders: Record<string, string> = token ? { 'X-Hermes-Session-Token': token } : {}
   let cookieProvider: (() => Promise<Record<string, string>>) | undefined
 
   if (connection.authMode === 'oauth') {
@@ -7584,20 +7586,22 @@ async function downloadViaDownloadManager(
     const bearer = await ensureNativeAccessToken(connection.baseUrl).catch(() => null)
 
     if (bearer) {
-      headers = { Authorization: `Bearer ${bearer}` }
+      authHeaders = { Authorization: `Bearer ${bearer}` }
     } else {
-      const oauthSession = getOauthSessionForUrl(url)
+      const oauthSession = getOauthSessionForUrl(url, { connectionId: connectionId ?? '' })
 
       if (!oauthSession?.cookies) {
         return null
       }
 
       cookieProvider = async (): Promise<Record<string, string>> => {
+        await warmOauthCookieStore(url).catch(() => undefined)
+
         const cookies: Array<{ name: string; value: string }> = await oauthSession.cookies.get({ url })
 
         return cookies.length
-          ? { cookie: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ') }
-          : {}
+          ? { ...remoteHeaders, cookie: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ') }
+          : { ...remoteHeaders }
       }
     }
   } else if (!descriptor && !token) {
@@ -7617,16 +7621,20 @@ async function downloadViaDownloadManager(
 
   // A native gateway grant authorizes exactly one HTTP request, so the manager
   // must mint headers per probe / segment instead of reusing one set.
+  const nativeProvider = descriptor
+    ? async (method: string): Promise<Record<string, string>> => ({
+        ...remoteHeaders,
+        ...(await nativeGatewayHttpHeaders(descriptor, url, undefined, method))
+      })
+    : undefined
   const started = await downloadManager.start(url, {
     connections: 4,
     // resolveSavePath rejects a savePath outside `directory`; the dialog can
     // point anywhere, so pin the directory to the chosen folder.
     directory: path.dirname(result.filePath),
     filename: defaultName,
-    headers,
-    headersProvider: descriptor
-      ? (method: string) => nativeGatewayHttpHeaders(descriptor, url, undefined, method)
-      : cookieProvider,
+    headers: { ...remoteHeaders, ...authHeaders },
+    headersProvider: cookieProvider ?? nativeProvider,
     savePath: result.filePath
   })
 
@@ -7701,11 +7709,12 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     ...deps,
     download: async (requestPath: string, context: GatewayFileSaveContext): Promise<GatewayFileSaveResult> => {
       const url: string = joinBackendApiUrl(connection.baseUrl, requestPath)
+      const remoteHeaders = headersForRemoteRequest(url)
 
       // Local token / native-gateway connections, and OAuth connections that
       // can hand over a bearer token or session cookies, go through the shared
       // download manager: a segmented (Range) transfer with 4 connections.
-      const managed = await downloadViaDownloadManager(url, context, connection, deps.showSaveDialog)
+      const managed = await downloadViaDownloadManager(url, context, connection, connectionId, remoteHeaders, deps.showSaveDialog)
 
       if (managed) {
         return managed
@@ -7715,7 +7724,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         return requestWithOauthFallback(connection.baseUrl, {
           ensureNativeAccessToken,
           requestWithBearer: (bearer: string): Promise<GatewayFileSaveResult> =>
-            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders: headersForRemoteRequest(url) }),
+            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders }),
           requestWithCookie: (): Promise<GatewayFileSaveResult> =>
             downloadViaOauthSessionToFile<Session>(url, context, {
               ...deps,
@@ -7743,7 +7752,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         )
       }
 
-      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders: headersForRemoteRequest(url) })
+      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders })
     },
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })

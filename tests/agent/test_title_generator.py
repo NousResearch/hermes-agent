@@ -84,33 +84,32 @@ class TestGenerateTitle:
         # The background model-title path refuses the same opener.
         assert generate_title(msg) is None
 
-    def test_attachment_preview_is_titleable_without_making_manual_attachments_titleable(self):
-        from agent.title_generator import _is_real_user_turn
-
-        opener = "@file:/tmp/composer-pastes/pasted-text.txt"
-        preview = "Quarterly incident analysis for the database migration"
-        assert not is_titleable_user_message(opener)
-        assert is_titleable_user_message(opener, preview)
-        assert (derive_title(opener, preview) or "").startswith("Quarterly incident analysis")
-        assert _is_real_user_turn({"role": "user", "content": opener,
-                                   "display_metadata": {"title_preview": preview}})
-        assert not _is_real_user_turn({"role": "user", "content": "@file:report.pdf"})
-
-    def test_preview_attachment_reaches_instant_and_model_title_paths(self, tmp_path):
-        from agent import title_generator as tg
-
+    @pytest.mark.parametrize("ref", [
+        "@file:.hermes/composer-pastes/pasted_content_2026-12-14_12-17-09-272_a6ce08.txt",
+        "@file:`.hermes/attachments/Pasted content (4.3 KB)`",
+    ])
+    def test_paste_only_opener_is_titled_from_its_preview(self, tmp_path, ref):
+        """A Desktop large paste with nothing typed arrives as an attachment-only opener (expanded,
+        footer and all) carrying a ``title_preview``: the session is named after the pasted text, not
+        left untitled or named after the file path (bare and backtick-quoted spaced paths alike)."""
         db = storage_handle(tmp_path)
-        seed_session(db, "preview-session", "cli")
-        opener = "@file:/tmp/composer-pastes/pasted-text.txt"
-        preview = "Quarterly incident analysis for the database migration"
-        with patch.object(tg, "_auto_title_enabled", return_value=True), \
-             patch.object(tg, "_model_title_upgrade_enabled", return_value=True), \
-             patch.object(tg, "title_upgrade_must_wait_for_turn", return_value=False), \
-             patch("agent.memory_provider.spawn_context_thread", return_value=MagicMock()) as spawn, \
-             patch.object(tg, "start_title_upgrade"):
-            maybe_auto_title(db, "preview-session", opener, [], title_preview=preview, persistence=db)
-        assert db.sessions.get_title("preview-session").startswith("Quarterly incident analysis")
-        assert spawn.call_args.kwargs["kwargs"]["title_preview"] == preview
+        seed_session(db, "sess-1", "desktop")
+        opener = f"{ref}\n\n--- Attached Context ---\n\n\U0001f4c4 {ref} (1091 tokens)\n```\nGateway crash report\n```"
+        with patch("agent.title_generator.auto_title_session"):
+            maybe_auto_title(db, "sess-1", opener, [], title_preview="Gateway crash report\nlog line",
+                             persistence=db)
+        assert db.sessions.get_title("sess-1") == "Gateway crash report"
+        assert build_title_input(opener, "Gateway crash report").startswith("Gateway crash report")
+
+    @pytest.mark.parametrize("preview", [None, "   ", "@file:/tmp/report.pdf", '@folder:"my files":3'])
+    def test_attachment_opener_without_a_real_preview_stays_untitled(self, tmp_path, preview):
+        """A manual attach (no preview), or a preview that is itself only a reference, has no topic (#92068)."""
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "desktop")
+        with patch("agent.title_generator.auto_title_session") as upgrade:
+            maybe_auto_title(db, "sess-1", "@file:`my pasted text.txt`", [], title_preview=preview, persistence=db)
+        assert not db.sessions.get_title("sess-1")
+        upgrade.assert_not_called()
 
     def test_attachment_plus_instruction_titles_from_the_instruction(self):
         """Prose around a manual attachment keeps driving the title — an

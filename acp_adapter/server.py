@@ -591,7 +591,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             agent_info=Implementation(name="hermes-agent", version=get_version_info().base_version),
             agent_capabilities=AgentCapabilities(
                 load_session=True,
-                prompt_capabilities=PromptCapabilities(image=True),
+                prompt_capabilities=PromptCapabilities(image=True, embedded_context=True),
                 session_capabilities=SessionCapabilities(
                     fork=SessionForkCapabilities(), list=SessionListCapabilities(), resume=SessionResumeCapabilities(),
                 ),
@@ -866,7 +866,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             try:
                 return agent.run_conversation(
                     user_message=user_content, conversation_history=state.history, task_id=session_id,
-                    persist_user_message=user_text or "[Image attachment]",
+                    persist_user_message=user_text or (user_content if isinstance(user_content, str) else "[Image attachment]"),
                 )
             except Exception as e:
                 logger.exception("Agent error in session %s", session_id)
@@ -887,7 +887,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         user_text = _extract_text(prompt).strip()
         user_content = _content_blocks_to_openai_user_content(prompt)
         text_only_prompt = all(isinstance(block, TextContentBlock) for block in prompt)
-        if not user_text and not (isinstance(user_content, list) and user_content):
+        if not user_text and not user_content:
             return PromptResponse(stop_reason="end_turn")
 
         if not literal:

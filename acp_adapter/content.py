@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -116,6 +117,55 @@ def _decode_text_bytes(data: bytes, mime_type: str | None) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
+_LINE_FRAGMENT = re.compile(r"L?(\d+)(?:[:-]L?(\d+))?")
+
+
+def _line_range(uri: str) -> tuple[int, int] | None:
+    """1-based inclusive line range an editor puts in a mention's fragment, or None.
+
+    Editors spell a selection ``#L15:21`` (Zed), ``#L15-L21``/``#L15-21`` (web hosts) or ``#L15``."""
+    match = _LINE_FRAGMENT.fullmatch(urlparse(uri).fragment)
+    if not match:
+        return None
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
+    return (start, end) if 1 <= start <= end else None
+
+
+def _range_label(start: int, end: int) -> str:
+    return f"line {start}" if start == end else f"lines {start}-{end}"
+
+
+def _clip_to_range(text: str, line_range: tuple[int, int]) -> tuple[str, str]:
+    """``(body, note)`` for the selected lines of a saved file; the whole file when out of range."""
+    start, end = line_range
+    lines = text.splitlines(keepends=True)
+    if start > len(lines):
+        return text, f"{_range_label(start, end)} requested; the file has {len(lines)} lines"
+    return "".join(lines[start - 1:end]), f"{_range_label(start, end)} of {len(lines)}"
+
+
+def _selection_note(uri: str, selection: str, line_range: tuple[int, int]) -> str:
+    """Provenance for selected text the editor sent: its range, and whether it still matches disk.
+
+    The editor sends its buffer, which can hold edits not yet saved; the model is told so it does
+    not assume a ``read_file`` of the same lines returns this text."""
+    start, end = line_range
+    path = _path_from_file_uri(uri)
+    if path is None or not path.is_file():
+        return f"{_range_label(start, end)}; not saved on disk"
+    try:
+        if path.stat().st_size > _MAX_ACP_RESOURCE_BYTES:
+            return _range_label(start, end)
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return _range_label(start, end)
+    note = f"{_range_label(start, end)} of {len(lines)}"
+    if lines[start - 1:end] != selection.splitlines():
+        note += "; differs from the saved file (unsaved edits)"
+    return note
+
+
 def _format_resource_text(
     *, uri: str, body: str, name: str | None = None, title: str | None = None, note: str | None = None
 ) -> str:
@@ -182,6 +232,10 @@ def _resource_link_to_parts(block: ResourceContentBlock) -> list[dict[str, Any]]
         text = _decode_text_bytes(data, mime_type)
         if text is None:
             return _text_parts(**ident, body=f"[Binary file omitted: {size} bytes, mime={mime_type or 'unknown'}]")
+        line_range = _line_range(uri)
+        if line_range is not None and size <= _MAX_ACP_RESOURCE_BYTES:
+            body, note = _clip_to_range(text, line_range)
+            return _text_parts(**ident, body=body, note=note)
         note = f"truncated to {_MAX_ACP_RESOURCE_BYTES} of {size} bytes" if size > _MAX_ACP_RESOURCE_BYTES else None
         return _text_parts(**ident, body=text, note=note)
     except OSError as exc:
@@ -198,7 +252,9 @@ def _embedded_resource_to_parts(block: EmbeddedResourceContentBlock) -> list[dic
     mime_type = _attr(resource, "mime_type")
 
     if isinstance(resource, TextResourceContents):
-        return _text_parts(uri=uri, body=resource.text)
+        line_range = _line_range(uri)
+        note = _selection_note(uri, resource.text, line_range) if line_range else None
+        return _text_parts(uri=uri, body=resource.text, note=note)
 
     if isinstance(resource, BlobResourceContents):
         blob = resource.blob or ""

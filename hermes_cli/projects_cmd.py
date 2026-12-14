@@ -289,8 +289,8 @@ def _cmd_merge(args, conn) -> int:
         _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names)
         missing = [c.field for c in plan.conflicts if c.field not in keep]
         hint = "".join(f" --keep {name}=source|target" for name in missing)
-        print(f"\nPreview only, nothing changed. Apply: hermes project merge {plan.source.slug} "
-              f"{plan.target.slug}{hint} --apply")
+        print(f"\nPreview only, nothing changed. To apply:\n"
+              f"  hermes project merge {plan.source.slug} {plan.target.slug}{hint} --apply")
         return 0
     plan = pdb.merge_projects(conn, args.source, args.target, keep=keep)
     print(f"Merged {plan.source.slug} into {plan.target.slug}; {plan.source.slug} is archived, not deleted.")

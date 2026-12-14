@@ -10,6 +10,7 @@ import { broadcastSessionsChanged } from '@/store/session-sync'
 import type { SessionCreateResponse } from '@/types/hermes'
 
 import { sessionRoute } from '../../../routes'
+import { routeTargetFromToken } from '../session-context-drift'
 
 import type { SessionCreateOverrides } from './create-overrides'
 import { adoptNewSessionDraft } from './draft-adoption'
@@ -26,8 +27,8 @@ export interface HeldCreatedViewGuard {
 
 /** Hand a submit the created chat's view publication to run once its prompt is on the wire. The
  *  user may pick another chat before then (a `/new <name>` title RPC, a slow attachment stage):
- *  that choice wins, so a route or selection that moved since the hold abandons the view instead
- *  of navigating back onto the chat the user just left. Abandoning only drops the create guard;
+ *  that choice wins, so a route or selection that moved to a different chat since the hold abandons
+ *  the view instead of navigating back onto the chat the user just left. Abandoning only drops the create guard;
  *  the chat stays in the sidebar like any chat the user switched away from. */
 export function holdCreatedSessionView(
   view: CreatedSessionView,
@@ -42,8 +43,16 @@ export function holdCreatedSessionView(
     }
   }
 
+  // The create guard's own retry navigates onto the created chat when the hold outlasts it (a slow
+  // `/new <name>` title RPC): that route is where this publication goes anyway, not a user switch.
+  const routeStillOurs = () => {
+    const token = guard.getRouteToken()
+
+    return token === heldRouteToken || (view.stored !== null && routeTargetFromToken(token) === view.stored)
+  }
+
   hold(() => {
-    if (guard.getRouteToken() !== heldRouteToken || guard.selectedStoredSessionIdRef.current !== view.stored) {
+    if (!routeStillOurs() || guard.selectedStoredSessionIdRef.current !== view.stored) {
       abandon()
 
       return false

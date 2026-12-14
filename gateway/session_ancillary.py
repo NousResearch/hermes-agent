@@ -463,7 +463,7 @@ async def reload_mcp(connection, ref, params):
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
         raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
-                               detail=f'did not connect: {", ".join(failed)}{_OPT_OUT_DETAIL.get((consent, opted_out), "")}')
+                               detail=f'{_OPT_OUT_DETAIL.get((consent, opted_out), "")}did not connect: {", ".join(failed)}')
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
@@ -495,8 +495,10 @@ def _mcp_revision(policy):
     return mcp_revision(policy, load_config())
 
 
-# A refusal has no ``opted_out`` for the client to render, and its detail is one short wire line.
-_OPT_OUT_DETAIL = {('always', True): '; confirm prompt now off', ('always', False): '; confirm prompt still on (opt-out not saved)'}
+# A refusal has no ``opted_out`` for the client to render, and its detail is one wire line cut at 160 characters:
+# the opt-out state leads so a long server list cannot cut it off.
+_OPT_OUT_DETAIL = {('always', True): 'confirm prompt now off; ',
+                   ('always', False): 'confirm prompt still on (opt-out not saved); '}
 
 
 def _in_profile_scope(home, fn, *args):

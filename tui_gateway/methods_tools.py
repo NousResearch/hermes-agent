@@ -350,7 +350,7 @@ def _(rid, params: dict) -> dict:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
     slash_confirm = _tools_mod("approval.slash_confirm")
-    with _session_profile_runtime_scope({"profile_home": target_home}):
+    with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):
         consent = slash_confirm.mcp_reload_choice(params)
         refusal = slash_confirm.mcp_reload_refusal(consent)
     if refusal is not None:
@@ -370,7 +370,7 @@ def _(rid, params: dict) -> dict:
             detail = host["error"].get("message") or "unknown error"
             return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
         result = host.get("result") or {}
-        with _session_profile_runtime_scope({"profile_home": target_home}):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
             opted_out, line = slash_confirm.mcp_reload_opt_out(consent)  # saved: the client's opted_out line
         message = "\n".join(filter(None, (result.get("message"), "" if opted_out else line)))
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,

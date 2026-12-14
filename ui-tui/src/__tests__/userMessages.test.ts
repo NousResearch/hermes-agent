@@ -148,10 +148,10 @@ describe('describeRpcError', () => {
   it("shows a canonical refusal's detail under its bare reason", () => {
     const err = new JsonRpcGatewayError('mcp_servers_unavailable', {
       code: 4001,
-      data: { detail: 'did not connect: s1\nprompt now off', reason: 'mcp_servers_unavailable' }
+      data: { detail: 'confirm prompt now off; did not connect: s1', reason: 'mcp_servers_unavailable' }
     })
 
-    expect(describeRpcError(err)).toBe('mcp_servers_unavailable\ndid not connect: s1\nprompt now off')
+    expect(describeRpcError(err)).toBe('mcp_servers_unavailable\nconfirm prompt now off; did not connect: s1')
   })
 
   it('passes ordinary domain errors through unchanged', () => {

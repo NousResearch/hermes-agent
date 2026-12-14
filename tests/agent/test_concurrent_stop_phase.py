@@ -80,3 +80,53 @@ def test_stop_mid_batch_separates_never_started_from_in_flight(agent, monkeypatc
     assert post["c1"]["cancellation"] == {"issuer": hook_issuer, "phase": "in_flight"}
     assert post["c2"]["cancellation"] == {"issuer": hook_issuer, "phase": "not_started"}
     assert {post["c1"]["error_type"], post["c2"]["error_type"]} == {error_type}
+
+
+def _capture_hooks(monkeypatch) -> list:
+    hooks: list = []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: hooks.append((name, kw)) or [])
+    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: True)
+    return hooks
+
+
+@pytest.mark.parametrize("started", [True, False], ids=["in-flight", "not-started"])
+def test_a_batch_deadline_is_named_as_the_issuer_and_keeps_tool_timeout(agent, monkeypatch, started):
+    from agent.tool_executor import _ToolCallRef, _unfinished_tool_result
+    hooks = _capture_hooks(monkeypatch)
+    _text, _duration, disposition = _unfinished_tool_result(
+        agent, _ToolCallRef("web_search", {}, "task-1", "c1", []), timed_out=True, timeout_s=2.0, started=started)
+    (post,) = [kw for name, kw in hooks if name == "post_tool_call"]
+    assert (post["status"], post["error_type"]) == ("timeout", "tool_timeout")
+    assert post["cancellation"] == {"issuer": "timeout", "phase": "in_flight" if started else "not_started"}
+    assert disposition == ("unknown" if started else "none")
+
+
+def test_a_sequential_call_abandoned_mid_run_names_the_system_issuer(agent, monkeypatch):
+    hooks = _capture_hooks(monkeypatch)
+    running, release = threading.Event(), threading.Event()
+
+    def tool(name, args, *a, **kw):  # ignores the interrupt, so the runner abandons it after its grace
+        running.set()
+        release.wait(30)
+        return '{"ok": true}'
+
+    def stop_once_running():
+        wait_until(running.is_set, timeout=10)
+        request_hard_interrupt(agent, tool_reason="gateway shutdown")
+
+    messages = []
+    stopper = threading.Thread(target=stop_once_running, daemon=True)
+    try:
+        with patch("tools.calls.handle_function_call", side_effect=tool):
+            stopper.start()
+            calls = [_mock_tool_call(name="web_search", arguments='{"q":"x"}', call_id="s1")]
+            agent._execute_tool_calls_sequential(_mock_assistant_msg(content="", tool_calls=calls), messages, "task-1")
+    finally:
+        release.set()
+        stopper.join(10)
+        set_interrupt(False)
+    post = {kw["tool_call_id"]: kw for name, kw in hooks if name == "post_tool_call"}
+    assert post["s1"]["error_type"] == "tool_interrupted"
+    assert post["s1"]["cancellation"] == {"issuer": "gateway_shutdown", "phase": "in_flight"}
+    (row,) = [m for m in messages if m.get("role") == "tool"]
+    assert row.get("effect_disposition") == "unknown" and "User" not in row["content"]

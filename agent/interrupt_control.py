@@ -84,12 +84,18 @@ def interrupt_skip_wording(agent) -> str:
     return f"Turn aborted — {str(reason).replace('_', ' ')}"
 
 
+def cancellation_cause(agent, *, started: bool, issuer: Optional[str] = None) -> dict[str, str]:
+    """``{issuer, phase}`` for a call cut short. ``issuer`` is the given cause (``timeout`` for a deadline), else the
+    pending interrupt's system producer slug, else ``user``; ``phase`` is ``not_started`` (the call never reached
+    its executor) or ``in_flight`` (it may have acted)."""
+    return {"issuer": issuer or interrupt_issuer(agent) or "user", "phase": "in_flight" if started else "not_started"}
+
+
 def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
     """Who cut a tool call short and when, for its terminal ``post_tool_call``: ``{error_type, error_message,
-    cancellation: {issuer, phase}}``. ``issuer`` is the system producer's slug or ``user``; ``phase`` is
-    ``not_started`` (the call never reached its executor) or ``in_flight`` (it may have acted). Only the plain
-    user interrupt (Ctrl+C, a bare ``interrupt()``) keeps the legacy ``keyboard_interrupt`` code; another human
-    stop is ``user_interrupt`` and a system producer is never booked as a user action (``tool_interrupted``)."""
+    cancellation}`` (``cancellation_cause``). Only the plain user interrupt (Ctrl+C, a bare ``interrupt()``) keeps
+    the legacy ``keyboard_interrupt`` code; another human stop is ``user_interrupt`` and a system producer is never
+    booked as a user action (``tool_interrupted``)."""
     issuer = interrupt_issuer(agent)
     if issuer is not None:
         error_type = "tool_interrupted"
@@ -101,7 +107,7 @@ def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
     return {
         "error_type": error_type,
         "error_message": f"Tool execution {what}. {interrupt_skip_wording(agent)}",
-        "cancellation": {"issuer": issuer or "user", "phase": "in_flight" if started else "not_started"},
+        "cancellation": cancellation_cause(agent, started=started),
     }
 
 

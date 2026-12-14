@@ -31,7 +31,7 @@ from agent.display import (
     redact_tool_args_for_display as _redact_tool_args_for_display,
     _detect_tool_failure,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_metadata, interrupt_skip_wording
+from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -315,7 +315,7 @@ class _ToolCallRef:
         result = json.dumps({"error": message, "status": "cancelled"}, ensure_ascii=False)
         self.emit_post(
             agent, result, duration_ms=int((time.time() - start_time) * 1000),
-            status="cancelled", error_type="keyboard_interrupt", error_message=message,
+            status="cancelled", error_type="keyboard_interrupt", error_message=message, cancellation=cancellation_cause(agent, started=True),
         )
         return result
 
@@ -960,14 +960,14 @@ def _run_sequential_tool_execution_middleware(
             )
             result_cls, outcome = _ToolCancelledResult, dict(
                 duration_ms=int((time.monotonic() - started) * 1000), status="cancelled",
-                error_type="tool_interrupted", error_message=f"Tool execution cancelled: {interrupt_reason}",
+                error_type="tool_interrupted", error_message=f"Tool execution cancelled: {interrupt_reason}", cancellation=cancellation_cause(agent, started=True),
             )
         else:
             assert timeout_s is not None  # only reachable when a deadline exists
             message = f"Error executing tool '{function_name}': timed out after {timeout_s:.1f}s"
             logger.warning("sequential tool %s timed out after %.1fs", function_name, timeout_s)
             result_cls, outcome = _ToolTimeoutResult, dict(
-                duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message,
+                duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message, cancellation=cancellation_cause(agent, started=True, issuer="timeout"),
             )
         abandoned = True
         post_claim.abandoned.set()
@@ -1562,8 +1562,8 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
-        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result)
-        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
+        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result, cancellation=cancellation_cause(agent, started=started, issuer="timeout"))
+        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown" if started else "none"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
         function_result = (f"[Tool execution interrupted — {ref.name} was already running, so its effects are unknown. "

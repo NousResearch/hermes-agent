@@ -82,6 +82,8 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
             return real_flush(messages, *a, **k)
 
         nudge = "[verify your edits before finishing]"
+        completed: list[str] = []
+        agent.tool_progress_callback = lambda event, *a, **k: completed.append(event) if event == "tool.completed" else None
         with patch("tools.calls.handle_function_call", side_effect=tool), \
                 patch.object(agent, "_flush_messages_to_session_db", side_effect=flush), \
                 patch("agent.turn_stop_gates._verify_on_stop_nudge", return_value=nudge):
@@ -97,18 +99,24 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
         messages = result["messages"]
         assert not any(m.get("role") == "user" and nudge in str(m.get("content")) for m in messages)
         call_ids = [tc["id"] for m in messages if m.get("role") == "assistant" for tc in m.get("tool_calls") or ()]
-        result_ids = [m["tool_call_id"] for m in messages if m.get("role") == "tool"]
-        assert sorted(call_ids) == ["late-fail", "ok"]
-        if not flush_fails:
-            assert sorted(result_ids) == sorted(call_ids), "every tool-call id has exactly one result"
-            failing = next(m for m in messages if m.get("tool_call_id") == "late-fail")
-            assert "disk quota exceeded" in failing["content"], "the prior failure stays in evidence"
+        results = {m["tool_call_id"]: str(m["content"]) for m in messages if m.get("role") == "tool"}
+        assert call_ids == ["ok", "late-fail"]
+        assert [m["tool_call_id"] for m in messages if m.get("role") == "tool"] == call_ids, "one result per id, in order"
+        # A failed flush of the first result must not drop the completed sibling's real failure.
+        assert '"ok": true' in results["ok"] and "disk quota exceeded" in results["late-fail"]
+        # Nothing the store refused is announced as a finished tool.
+        assert completed == ([] if flush_fails else ["tool.completed", "tool.completed"])
 
-        # Replay: the next turn sends the recorded round back and never runs the committed calls again.
-        agent._interruptible_api_call = lambda kw: requests.append(kw["messages"]) or _mock_response(content="done")
+        # Fresh replay from what the store holds: a new agent resumes the session and never re-runs a call.
+        stored = db.get_messages_as_conversation(SESSION)
+        stored_results = {m["tool_call_id"]: str(m.get("content")) for m in stored if m.get("role") == "tool"}
+        if not flush_fails:
+            assert "disk quota exceeded" in stored_results["late-fail"]
+        resumed = _agent(db)
+        resumed._interruptible_api_call = lambda kw: requests.append(kw["messages"]) or _mock_response(content="done")
         set_interrupt(False)
         with patch("tools.calls.handle_function_call", side_effect=tool):
-            agent.run_conversation("what happened?", conversation_history=messages)
+            resumed.run_conversation("what happened?", conversation_history=stored)
         assert sorted(ran) == ["late-fail", "ok"]
         replayed = requests[-1]
         sent_calls = [tc["id"] for m in replayed if m.get("role") == "assistant" for tc in m.get("tool_calls") or ()]

@@ -547,6 +547,42 @@ prove completion. Restoring the ledger itself to an older backup also removes
 that evidence. External fire callbacks identify the currently accepted store
 claim, not an upstream scheduled slot absent from the callback.
 
+### What a routine costs
+
+A schedule is a count of checks, and each check can call the model. The Desktop
+shows both sides of that:
+
+- **Before you save.** The routine sheet reads the schedule back the way the
+  scheduler will run it: `every 5m` is "288 checks in the next 24 hours", capped
+  by the runs a run limit leaves ("Capped by the 6 left in its run limit"). It
+  says what each check does: a plain routine runs the agent every time, a
+  routine with a script runs the script first and the agent only when the
+  script wakes it (shown as a range, 0 to N agent runs), and a script-only
+  routine makes no model calls. Once the routine has run, it adds the recent
+  model calls and spend per run and the day's spend at that pace. A route that
+  reports no price says "Cost unknown"; nothing is priced on your machine and
+  the model is never changed for you.
+- **After it runs.** Each routine's run history has a Usage column (tokens,
+  model calls and spend per run, "No model call" for a script fire, retries
+  marked) and a line with its last 30 days and its share of its agent's tokens.
+  **Settings ▸ Usage ▸ Routines** ranks every routine of the picked agents for
+  the period: checks (with how many made no model call, retried or failed),
+  tokens, per-run figures, spend and last run, with a Pause button that asks
+  first. Two routines with the same name stay two rows. The chat totals at the
+  top of the page are unchanged.
+
+Spend is the USD figure Hermes already records per model call (the provider's
+reported cost, or its estimate). A run's usage includes its compression
+continuations, delegated subagents and auxiliary calls; a branch you start from
+a run's chat is your own conversation and is not counted. Check counts come
+from the execution ledger above, so they are only as complete as its retained
+history (the Routines card says when older attempts were pruned).
+
+The Desktop reads them from its backend's REST routes: `GET
+/api/cron/forecast?schedule=every%205m&repeat=10&completed=4` and `GET
+/api/cron/usage?days=30` (7, 30 or 90; `job_id=` for one routine), each with
+`profile=` for another agent.
+
 ### Repeated-failure review nudge
 
 Each job tracks a `failure_streak` — consecutive failed runs (delivery

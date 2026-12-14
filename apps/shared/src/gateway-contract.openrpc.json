@@ -620,7 +620,7 @@
     },
     {
       "name": "connectors.check",
-      "summary": "Run one consented read-only call as one account and report only whether it worked.",
+      "summary": "Run one consented read of one item as one account and report only whether it worked.",
       "params": [
         {
           "name": "params",
@@ -669,6 +669,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ConnectorsConnectResult"
+        }
+      }
+    },
+    {
+      "name": "connectors.draft",
+      "summary": "Read one item as one account (consented) and return an unsent reply draft; nothing is sent or stored.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectorDraftParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectorDraftResult"
         }
       }
     },
@@ -15857,26 +15875,17 @@
             "title": "Tool",
             "type": "string"
           },
-          "account": {
-            "anyOf": [
-              {
-                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Account"
+          "connection_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Connection Id",
+            "type": "string"
           },
-          "arguments": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "maxProperties": 8,
-            "title": "Arguments",
-            "type": "object"
+          "item": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item",
+            "type": "string"
           },
           "consent": {
             "const": true,
@@ -15887,6 +15896,8 @@
         "required": [
           "slug",
           "tool",
+          "connection_id",
+          "item",
           "consent"
         ],
         "title": "ConnectorCheckParams",
@@ -15895,9 +15906,21 @@
       "ConnectorCheckRecord": {
         "additionalProperties": false,
         "properties": {
-          "account": {
-            "title": "Account",
+          "connection_id": {
+            "title": "Connection Id",
             "type": "string"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
           },
           "last_checked_at": {
             "title": "Last Checked At",
@@ -15932,7 +15955,7 @@
           }
         },
         "required": [
-          "account",
+          "connection_id",
           "last_checked_at",
           "last_status"
         ],
@@ -15948,6 +15971,18 @@
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
           },
           "answered_by": {
             "anyOf": [
@@ -15979,7 +16014,9 @@
           "not_signed_in",
           "refused",
           "failed",
-          "wrong_account"
+          "wrong_account",
+          "unconfirmed",
+          "empty"
         ],
         "title": "ConnectorCheckStatus",
         "type": "string"
@@ -16014,11 +16051,11 @@
       "ConnectorChecksResult": {
         "additionalProperties": false,
         "properties": {
-          "read_tools": {
+          "item_tools": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/ConnectorItemTool"
             },
-            "title": "Read Tools",
+            "title": "Item Tools",
             "type": "array"
           },
           "records": {
@@ -16030,10 +16067,113 @@
           }
         },
         "required": [
-          "read_tools",
+          "item_tools",
           "records"
         ],
         "title": "ConnectorChecksResult",
+        "type": "object"
+      },
+      "ConnectorDraftParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "slug": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "tool": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tool",
+            "type": "string"
+          },
+          "connection_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "item": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item",
+            "type": "string"
+          },
+          "consent": {
+            "const": true,
+            "title": "Consent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "tool",
+          "connection_id",
+          "item",
+          "consent"
+        ],
+        "title": "ConnectorDraftParams",
+        "type": "object"
+      },
+      "ConnectorDraftResult": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "$ref": "#/components/schemas/ConnectorCheckResult"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Draft"
+          },
+          "draft_failed": {
+            "default": false,
+            "title": "Draft Failed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "check"
+        ],
+        "title": "ConnectorDraftResult",
+        "type": "object"
+      },
+      "ConnectorItemTool": {
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "argument": {
+            "title": "Argument",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "argument"
+        ],
+        "title": "ConnectorItemTool",
         "type": "object"
       },
       "ConnectorPolicyAllowBody": {

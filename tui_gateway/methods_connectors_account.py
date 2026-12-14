@@ -4,6 +4,7 @@ from tui_gateway.contracts.connectors import (
     ConnectorAccountsRenameParams,
     ConnectorCheckParams,
     ConnectorChecksParams,
+    ConnectorDraftParams,
     ConnectorErrorReason,
     ConnectorPolicySetParams,
     ConnectorToolsParams,
@@ -112,11 +113,11 @@ def _(rid, request):
     return _ok(rid, result.model_dump(mode="json"))
 
 
-def _check_records(slug):
-    from tools.connectors.access_check import check_records
-    from tui_gateway.contracts.connectors import ConnectorCheckRecord
+def _check_result(outcome):
+    from tui_gateway.contracts.connectors import ConnectorCheckRecord, ConnectorCheckResult
 
-    return {account: ConnectorCheckRecord(account=account, **row) for account, row in check_records(slug).items()}
+    return ConnectorCheckResult(status=outcome.status.value, message=outcome.message, account=outcome.account,
+                                answered_by=outcome.answered_by, record=ConnectorCheckRecord(**outcome.record))
 
 
 @method("connectors.checks")
@@ -129,11 +130,13 @@ def _check_records(slug):
     unavailable_message="Access checks are unavailable.",
 )
 def _(rid, request):
-    from tools.connectors.access_check import read_tool_slugs
-    from tui_gateway.contracts.connectors import ConnectorChecksResult
+    from tools.connectors.access_check import check_records, item_tools
+    from tui_gateway.contracts.connectors import ConnectorCheckRecord, ConnectorChecksResult, ConnectorItemTool
 
-    checks = ConnectorChecksResult(read_tools=sorted(read_tool_slugs(request.slug)),
-                                   records=list(_check_records(request.slug).values()))
+    checks = ConnectorChecksResult(
+        item_tools=[ConnectorItemTool(tool=tool, argument=argument)
+                    for tool, argument in sorted(item_tools(request.slug).items())],
+        records=[ConnectorCheckRecord(**row) for row in check_records(request.slug).values()])
     return _ok(rid, checks.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
 
 
@@ -142,19 +145,34 @@ def _(rid, request):
 @_account_method(
     ConnectorCheckParams,
     creates_guest=False,
-    invalid="slug, tool and consent are required parameters",
+    invalid="slug, tool, connection_id, item and consent are required parameters",
     unavailable=ConnectorErrorReason.connector_request_failed,
     unavailable_message="The access check could not run.",
 )
 def _(rid, request):
     from tools.connectors.access_check import run_check
-    from tui_gateway.contracts.connectors import ConnectorCheckResult
 
-    outcome = run_check(request.slug, request.tool, account=request.account, arguments=request.arguments)
-    record = _check_records(request.slug)[request.account or ""]
-    check = ConnectorCheckResult(status=outcome.status.value, message=outcome.message,
-                                 answered_by=outcome.answered_by, record=record)
-    return _ok(rid, check.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
+    outcome = run_check(request.slug, request.tool, connection_id=request.connection_id, item=request.item)
+    return _ok(rid, _check_result(outcome).model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
+
+
+@method("connectors.draft")
+@_profile_scoped
+@_account_method(
+    ConnectorDraftParams,
+    creates_guest=False,
+    invalid="slug, tool, connection_id, item and consent are required parameters",
+    unavailable=ConnectorErrorReason.connector_request_failed,
+    unavailable_message="The draft could not be written.",
+)
+def _(rid, request):
+    from tools.connectors.access_check import draft_reply
+    from tui_gateway.contracts.connectors import ConnectorDraftResult
+
+    outcome = draft_reply(request.slug, request.tool, connection_id=request.connection_id, item=request.item)
+    result = ConnectorDraftResult(check=_check_result(outcome.check), draft=outcome.draft,
+                                  draft_failed=outcome.draft_failed)
+    return _ok(rid, result.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
 
 
 def _account_row(account):

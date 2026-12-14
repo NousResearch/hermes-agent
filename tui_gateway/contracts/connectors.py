@@ -383,16 +383,28 @@ class ConnectorCheckStatus(WireEnum):
     refused = "refused"
     failed = "failed"
     wrong_account = "wrong_account"
+    # A named account was read, but the gateway did not say which account answered.
+    unconfirmed = "unconfirmed"
+    # The read returned no item.
+    empty = "empty"
 
 
 class ConnectorCheckRecord(Result):
-    # The account's alias, or "" for an app's only, unnamed account.
-    account: str
+    # The account's stable id: a replacement account never inherits another one's result.
+    connection_id: str
+    # Its alias when the check ran, or None for an app's only, unnamed account.
+    account: str | None = None
     last_checked_at: float
     last_status: ConnectorCheckStatus
     last_success_at: float | None = None
     # When the last success stops counting as proof that the account can read.
     expires_at: float | None = None
+
+
+class ConnectorItemTool(Result):
+    # A tool that reads exactly one item, and the id argument it reads it by.
+    tool: str
+    argument: str
 
 
 class ConnectorChecksParams(ProfileParams):
@@ -401,7 +413,7 @@ class ConnectorChecksParams(ProfileParams):
 
 class ConnectorChecksResult(Result):
     # The tools Hermes will run an access check with; empty means this app cannot be checked.
-    read_tools: list[str]
+    item_tools: list[ConnectorItemTool]
     records: list[ConnectorCheckRecord]
 
 
@@ -416,9 +428,10 @@ method(
 class ConnectorCheckParams(ProfileParams):
     slug: ConnectorSlug
     tool: str = Field(min_length=1, max_length=128)
-    account: ConnectorAlias | None = None
-    # Names the one item the user chose to read (for example a message id); strings only.
-    arguments: dict[str, str] = Field(default_factory=dict, max_length=8)
+    # The one account to read as; never inferred, never swapped for another.
+    connection_id: str = Field(min_length=1, max_length=128)
+    # The id of the one item the user chose to read (for example a message id).
+    item: str = Field(min_length=1, max_length=512)
     # The user agreed to this one read; the check never runs without it.
     consent: Literal[True]
 
@@ -426,6 +439,8 @@ class ConnectorCheckParams(ProfileParams):
 class ConnectorCheckResult(Result):
     status: ConnectorCheckStatus
     message: str
+    # The alias the read addressed, or None for an unnamed only account.
+    account: str | None = None
     # The account the gateway says answered the read, when it said.
     answered_by: str | None = None
     record: ConnectorCheckRecord
@@ -435,5 +450,26 @@ method(
     "connectors.check",
     params=ConnectorCheckParams,
     result=ConnectorCheckResult,
-    doc="Run one consented read-only call as one account and report only whether it worked.",
+    doc="Run one consented read of one item as one account and report only whether it worked.",
+)
+
+
+class ConnectorDraftParams(ConnectorCheckParams):
+    pass
+
+
+class ConnectorDraftResult(Result):
+    # The read the draft was built from, recorded like any check.
+    check: ConnectorCheckResult
+    # The unsent reply, returned once and never stored; None when the read was not ok.
+    draft: str | None = None
+    # The read was ok but no draft could be written.
+    draft_failed: bool = False
+
+
+method(
+    "connectors.draft",
+    params=ConnectorDraftParams,
+    result=ConnectorDraftResult,
+    doc="Read one item as one account (consented) and return an unsent reply draft; nothing is sent or stored.",
 )

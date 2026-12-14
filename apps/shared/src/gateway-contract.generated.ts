@@ -1463,30 +1463,49 @@ export interface ConnectorChecksParams {
   slug: string
 }
 export interface ConnectorChecksResult {
-  read_tools: string[]
+  item_tools: ConnectorItemTool[]
   records: ConnectorCheckRecord[]
 }
+export interface ConnectorItemTool {
+  tool: string
+  argument: string
+}
 export interface ConnectorCheckRecord {
-  account: string
+  connection_id: string
+  account?: string | null
   last_checked_at: number
   last_status: ConnectorCheckStatus
   last_success_at?: number | null
   expires_at?: number | null
 }
-export type ConnectorCheckStatus = 'ok' | 'not_signed_in' | 'refused' | 'failed' | 'wrong_account'
+export type ConnectorCheckStatus = 'ok' | 'not_signed_in' | 'refused' | 'failed' | 'wrong_account' | 'unconfirmed' | 'empty'
 export interface ConnectorCheckParams {
   profile?: string | null
   slug: string
   tool: string
-  account?: string | null
-  arguments?: Record<string, string>
+  connection_id: string
+  item: string
   consent: true
 }
 export interface ConnectorCheckResult {
   status: ConnectorCheckStatus
   message: string
+  account?: string | null
   answered_by?: string | null
   record: ConnectorCheckRecord
+}
+export interface ConnectorDraftParams {
+  profile?: string | null
+  slug: string
+  tool: string
+  connection_id: string
+  item: string
+  consent: true
+}
+export interface ConnectorDraftResult {
+  check: ConnectorCheckResult
+  draft?: string | null
+  draft_failed?: boolean
 }
 /** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
 export interface DisplayStatus {
@@ -6947,12 +6966,14 @@ export interface RpcMethods {
   'connectors.accounts.rename': { params: ConnectorAccountsRenameParams; result: ConnectorAccountRow }
   /** The hosted connector catalog available to the scoped member. */
   'connectors.catalog': { params: ProfileParams; result: ConnectorsCatalogResult }
-  /** Run one consented read-only call as one account and report only whether it worked. */
+  /** Run one consented read of one item as one account and report only whether it worked. */
   'connectors.check': { params: ConnectorCheckParams; result: ConnectorCheckResult }
   /** The scoped profile's last access check per account of one connector, and the tools a check may use. */
   'connectors.checks': { params: ConnectorChecksParams; result: ConnectorChecksResult }
   /** Start or re-initiate authorization for named connectors on a session or account operation. */
   'connectors.connect': { params: ConnectorsConnectParams; result: ConnectorsConnectResult }
+  /** Read one item as one account (consented) and return an unsent reply draft; nothing is sent or stored. */
+  'connectors.draft': { params: ConnectorDraftParams; result: ConnectorDraftResult }
   /** Connector catalog + connection state for one session or profile account owner. */
   'connectors.list': { params: ConnectorsListParams; result: ConnectorsListResult }
   /** The current snapshot of one open session or account operation. */
@@ -7461,6 +7482,7 @@ export const RPC_METHODS = [
   'connectors.check',
   'connectors.checks',
   'connectors.connect',
+  'connectors.draft',
   'connectors.list',
   'connectors.operation.status',
   'connectors.operation.wake',

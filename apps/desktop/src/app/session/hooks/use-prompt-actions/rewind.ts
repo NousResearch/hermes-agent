@@ -25,7 +25,8 @@ import {
   hasUnresolvedToolCall,
   textPart
 } from '@/lib/chat-messages'
-import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
+import { isLocalSentImage } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
@@ -334,8 +335,11 @@ async function uploadRetryImages(
     const label = path.split(/[\\/]/).pop() || path
     // A remote canonical owner stages bytes over HTTP: read through the session's
     // own FS route (local bridge or `/api/fs/read-data-url`) instead of assuming
-    // this client can see the path.
-    const previewUrl = await readDesktopFileDataUrl(path, { owner, sessionId })
+    // this client can see the path. A dropped file whose upload never staged it is
+    // on this machine: read it here first.
+    const previewUrl = isLocalSentImage(path)
+      ? await readDesktopFileDataUrlLocalFirst(path)
+      : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
     const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
 

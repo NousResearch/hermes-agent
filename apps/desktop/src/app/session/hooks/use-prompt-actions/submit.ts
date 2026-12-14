@@ -1215,7 +1215,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         // Rewrite the optimistic message + prompt text with the synced refs (@file: paths that resolve
         // in the gateway's workspace; an image's resend source becomes its staged copy).
-        attachmentRefs = sentAttachmentRefs(syncedAttachments)
+        attachmentRefs = sentAttachmentRefs(syncedAttachments, true)
         rewriteOptimistic(liveSessionId, syncedAttachments)
         const text = retained?.text ?? buildContextText(syncedAttachments)
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { hermesApi } from '@/api/client'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
-import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
 import { type ComposerAttachment, revokeAttachmentPreviewUrl } from '@/store/composer'
 import { $connection } from '@/store/session'
 
@@ -19,7 +19,8 @@ vi.mock('@/api/client', async importOriginal => ({
 
 vi.mock('@/lib/desktop-fs', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  readDesktopFileDataUrl: vi.fn()
+  readDesktopFileDataUrl: vi.fn(),
+  readDesktopFileDataUrlLocalFirst: vi.fn()
 }))
 
 vi.mock('../use-session-actions/utils', async importOriginal => ({
@@ -79,7 +80,7 @@ describe('resending a turn with a dropped image', () => {
 
     // The submit records the bubble's refs, then rewrites them once the upload staged the image.
     sentAttachmentRefs([dropped('/home/u/Desktop/image_452606.png')])
-    const refs = sentAttachmentRefs([dropped('/profile/images/dashboard_1_image_452606.png')])
+    const refs = sentAttachmentRefs([dropped('/profile/images/dashboard_1_image_452606.png')], true)
     expect(refs).toEqual([`![image_452606.png](${BLOB})`])
 
     const params = await resend(refs)
@@ -89,6 +90,20 @@ describe('resending a turn with a dropped image', () => {
       expect.objectContaining({ sessionId: 'session' })
     )
     expect(params.text).toBe('what is this?')
+    expect(params.attachments).toEqual([{ mime: 'image/png', path: '/profile/images/again.png' }])
+  })
+
+  it('reads a dropped file on this machine when its upload never staged it (remote retry)', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.mocked(readDesktopFileDataUrlLocalFirst).mockResolvedValue('data:image/png;base64,AAAA')
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/images/again.png', mime_type: 'image/png' })
+
+    // The upload failed: only the dropped file was recorded, never a staged copy.
+    const refs = sentAttachmentRefs([dropped('/Users/me/Desktop/image_452606.png')])
+    const params = await resend(refs)
+
+    expect(readDesktopFileDataUrlLocalFirst).toHaveBeenCalledWith('/Users/me/Desktop/image_452606.png')
+    expect(readDesktopFileDataUrl).not.toHaveBeenCalled()
     expect(params.attachments).toEqual([{ mime: 'image/png', path: '/profile/images/again.png' }])
   })
 

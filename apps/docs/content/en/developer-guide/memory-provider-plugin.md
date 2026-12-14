@@ -248,6 +248,25 @@ Hermes to apply changes to existing sessions. Built-in memory and normal
 plugin-hook spilling are unaffected. See
 [Plugins — oversized-context spill](./plugins/index.md#oversized-context-spill).
 
+### Recall the model can already see
+
+A prefetched block rides the user turn it was injected into and is replayed with that turn on every
+later request, until compression drops or summarizes it. So before injecting, Hermes leaves out any
+self-contained bullet (`- text`, no indented continuation lines) that a recall block still in the
+conversation already shows, and injects nothing when every line of the new block is already visible.
+Return the same text for the same fact and a corrected fact as changed text: a changed line always
+passes, and an unchanged one comes back once the turn that showed it is compressed away.
+
+### Recall outcomes
+
+Each `prefetch_all()` records one content-free reason per provider, readable as
+`MemoryManager.recall_outcomes()` and logged once per turn as an INFO line in `agent.log`
+(`Memory recall outcome: <provider>=<code>`): `recalled`, `no_match` (your `prefetch()` returned
+nothing), `truncated` (cut by the spill cap), `timed_out`, `skipped_stuck` (an earlier call is
+still running), `failed` (your `prefetch()` raised) or `refused` (the caller is not the agent your
+instance is bound to). A turn whose recall was entirely already visible logs `already_visible`.
+The line never carries the query, the recalled text or a count of what was left out.
+
 ## Pre-Compress Checkpoints (fail-closed)
 
 `on_pre_compress()` is best-effort by default: if your provider raises, the

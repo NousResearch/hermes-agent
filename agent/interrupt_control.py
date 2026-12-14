@@ -84,6 +84,27 @@ def interrupt_skip_wording(agent) -> str:
     return f"Turn aborted — {str(reason).replace('_', ' ')}"
 
 
+def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
+    """Who cut a tool call short and when, for its terminal ``post_tool_call``: ``{error_type, error_message,
+    cancellation: {issuer, phase}}``. ``issuer`` is the system producer's slug or ``user``; ``phase`` is
+    ``not_started`` (the call never reached its executor) or ``in_flight`` (it may have acted). Only the plain
+    user interrupt (Ctrl+C, a bare ``interrupt()``) keeps the legacy ``keyboard_interrupt`` code; another human
+    stop is ``user_interrupt`` and a system producer is never booked as a user action (``tool_interrupted``)."""
+    issuer = interrupt_issuer(agent)
+    if issuer is not None:
+        error_type = "tool_interrupted"
+    elif getattr(agent, "_tool_interrupt_reason", None) == _REASON_USER_INTERRUPT:
+        error_type = "keyboard_interrupt"
+    else:
+        error_type = "user_interrupt"
+    what = "interrupted while running; its effects are unknown" if started else "cancelled"
+    return {
+        "error_type": error_type,
+        "error_message": f"Tool execution {what}. {interrupt_skip_wording(agent)}",
+        "cancellation": {"issuer": issuer or "user", "phase": "in_flight" if started else "not_started"},
+    }
+
+
 def interrupted_during_api_call_reason(agent) -> str:
     """Turn exit reason for an API call cut short by an interrupt (``turn_explainers`` matches the prefix)."""
     issuer = interrupt_issuer(agent)

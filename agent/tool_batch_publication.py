@@ -134,6 +134,7 @@ class ConcurrentBatchLanding:
             ref, is_error, blocked = pc.ref(self.effective_task_id), True, False
             function_result, tool_duration, effect_disposition = te._unfinished_tool_result(
                 agent, ref, timed_out=index in self.batch.timed_out_indices, timeout_s=self.batch.timeout_s,
+                started=index in self.batch.started_indices,
             )
         else:
             ref, function_result, tool_duration = outcome.ref, outcome.result, outcome.duration

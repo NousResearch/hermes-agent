@@ -81,7 +81,8 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
       fileURLToPath(bridge), '--session', path.join(dir, 'session'), '--port', String(port)], {
       windowsHide: true,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, HERMES_HOME: dir,
-        HERMES_WHATSAPP_BRIDGE_TOKEN: token },
+        // A pinned build: version lookup never leaves the box (a real fetcher would hold the connect).
+        HERMES_WHATSAPP_BRIDGE_TOKEN: token, WHATSAPP_WEB_VERSION: '2.3000.1' },
     });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });

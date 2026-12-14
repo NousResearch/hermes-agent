@@ -3131,6 +3131,7 @@ export interface AttachedMediaResult {
   attached: boolean
   kind?: 'audio' | 'video' | null
   path?: string | null
+  mime?: string | null
   name?: string | null
   count?: number | null
   bytes?: number | null

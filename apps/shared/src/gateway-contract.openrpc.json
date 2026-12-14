@@ -6110,6 +6110,18 @@
             "default": null,
             "title": "Path"
           },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
           "name": {
             "anyOf": [
               {

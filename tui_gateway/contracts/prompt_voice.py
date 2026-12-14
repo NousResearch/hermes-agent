@@ -148,6 +148,7 @@ class AttachedMediaResult(Result):
     attached: bool
     kind: Literal["audio", "video"] | None = None
     path: str | None = None
+    mime: str | None = None  # session authority: the staged clip's type, for prompt.submit ``attachments``
     name: str | None = None
     count: int | None = None
     bytes: int | None = None

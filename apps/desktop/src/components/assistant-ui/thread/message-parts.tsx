@@ -498,23 +498,37 @@ const SNIPPET_MAX_CHARS = 160
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 // At most `max` UTF-16 units from one end, cut between graphemes: a plain slice can split a
-// surrogate pair (an emoji, a rare CJK character) and leave a lone half in the snippet.
-function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string {
-  const parts = Array.from(graphemes.segment(text), part => part.segment)
-  let length = 0
-  let count = 0
+// surrogate pair (an emoji, a rare CJK character) and leave a lone half in the snippet. Only a
+// window a little wider than the cut is segmented, never the whole line: this runs per streamed
+// token. The window's far edge may split a cluster, but that piece always lies past the cut.
+const CLIP_WINDOW_SLACK = 32
 
-  for (const part of end === 'head' ? parts : parts.toReversed()) {
-    if (length + part.length > max) {
-      break
+function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string {
+  if (end === 'head') {
+    let cut = 0
+
+    for (const { index, segment } of graphemes.segment(text.slice(0, max + CLIP_WINDOW_SLACK))) {
+      if (index + segment.length > max) {
+        break
+      }
+
+      cut = index + segment.length
     }
 
-    length += part.length
-    count += 1
+    return text.slice(0, cut)
   }
 
-  return end === 'head' ? parts.slice(0, count).join('') : parts.slice(parts.length - count).join('')
+  const window = text.slice(Math.max(0, text.length - max - CLIP_WINDOW_SLACK))
+
+  for (const { index } of graphemes.segment(window)) {
+    if (window.length - index <= max) {
+      return window.slice(index)
+    }
+  }
+
+  return ''
 }
+
 
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly

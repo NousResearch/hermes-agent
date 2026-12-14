@@ -152,13 +152,18 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
 
 
 def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, str]], Optional[tuple]]:
-    """*home*'s layers (a *routed* home's ``.env`` without process-global names), and when one holds a template,
+    """*home*'s layers (a *routed* home's ``.env`` without process-global names; otherwise the managed ``.env``'s
+    process-global names too, which the load applies over the user's), and when one holds a template,
     everything the walk reads: the layers, both whole files (the layers drop some names) and the env the
     templates resolve against. ``None`` without a template."""
     layers = _layers(home, process_home=None, launch_env=None)
     if routed:
         layers[Layer.PROFILE_DOTENV] = {k: v for k, v in layers[Layer.PROFILE_DOTENV].items()
                                         if not profile_env.is_global_env(k)}
+    else:
+        from hermes_cli.managed_scope import load_managed_env
+
+        layers[Layer.MANAGED_DOTENV] = load_managed_env()
     if not any("${" in value for layer in layers.values() for value in layer.values()):
         return layers, None
     from hermes_cli.env_loader import dotenv_template_lookup

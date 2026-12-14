@@ -322,3 +322,13 @@ def test_a_source_fills_a_credential_the_load_cleans_to_empty(home, monkeypatch)
     _sources(monkeypatch, home, {"X_API_KEY": "vault"}, override=False)
 
     assert build_profile_secret_snapshot(home, process_home=False).values["X_API_KEY"] == "vault"
+
+
+def test_the_managed_env_wins_a_process_global_name_for_the_process_own_home(home, monkeypatch):
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("TERMINAL_VERCEL_RUNTIME=user\n")
+    (home.parent / "managed" / ".env").write_text("TERMINAL_VERCEL_RUNTIME=managed\n")
+
+    assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "managed"

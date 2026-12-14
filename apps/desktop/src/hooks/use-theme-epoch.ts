@@ -9,6 +9,26 @@ import { useEffect, useState } from 'react'
 const ATTRS = ['class', 'style', 'data-hermes-mode', 'data-hermes-theme']
 const listeners = new Set<() => void>()
 let observer: MutationObserver | null = null
+let framed = false
+
+const publish = () => listeners.forEach(l => l())
+
+// A rail drag writes :root twice per move, a layout effect before rAF and the workspace
+// ResizeObserver after it. A skin that reads geometry repaints once per frame, in the task after
+// it, when both have landed. Palette changes never wait: they publish on their own batch.
+function publishAfterFrame() {
+  if (framed) {
+    return
+  }
+
+  framed = true
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      framed = false
+      publish()
+    })
+  )
+}
 
 // These root vars position chrome, not palette/font tokens. Keep every other
 // inline declaration (including arbitrary skin vars and !important) observable.
@@ -81,19 +101,17 @@ export function onThemeRepaint(fn: () => void): () => void {
     let previousStyle = themeStyle(root.style)
     observer = new MutationObserver(records => {
       const nextStyle = themeStyle(root.style)
+
       // applyTheme also writes these attributes when only customCSS changes.
       // Even same-value attribute writes must still publish that repaint.
-      const customCSS = document.getElementById('hermes-desktop-custom-css')?.textContent
-
-      const repaint =
-        derivesFromGeometry(customCSS) ||
-        nextStyle !== previousStyle ||
-        records.some(record => record.attributeName !== 'style')
+      const themed = nextStyle !== previousStyle || records.some(record => record.attributeName !== 'style')
 
       previousStyle = nextStyle
 
-      if (repaint) {
-        listeners.forEach(l => l())
+      if (themed) {
+        publish()
+      } else if (derivesFromGeometry(document.getElementById('hermes-desktop-custom-css')?.textContent)) {
+        publishAfterFrame()
       }
     })
     observer.observe(root, { attributeFilter: ATTRS, attributes: true })

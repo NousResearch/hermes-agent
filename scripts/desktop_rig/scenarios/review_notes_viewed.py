@@ -216,6 +216,7 @@ def send_batch(leg, rec) -> None:
 def stored_user_prompts(leg) -> list[str]:
     """User messages the leg's gateway stored, oldest first (the complete text the agent got)."""
     db = Path(leg.out_dir).parent / "legs" / leg.name / "home" / ".hermes" / "state.db"
+    # health: allow HX015 -- the rig leg's own scratch home, read-only, never the user's state.db
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
     try:
         rows = con.execute("SELECT content FROM messages WHERE role = 'user' ORDER BY id").fetchall()

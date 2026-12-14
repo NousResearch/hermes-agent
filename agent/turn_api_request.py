@@ -13,12 +13,31 @@ import logging
 import time
 from typing import Any
 
-from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
+from agent.message_sanitization import (
+    reasoning_replay_route, rejected_reasoning_carriers, reapply_reasoning_echo,
+    sanitize_outbound_kwargs, strip_images_for_rejecting_model,
+)
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
 logger = logging.getLogger("agent.conversation_loop")
+
+
+def reconcile_reasoning_after_middleware(agent: Any, request: Any) -> None:
+    """Restore route-specific reasoning fields on rewritten chat messages, not stored history."""
+    messages = request.get("messages") if isinstance(request, dict) else None
+    if (agent.api_mode == "chat_completions" and isinstance(messages, list)
+            and all(isinstance(message, dict) for message in messages)):
+        model = request.get("model")
+        if isinstance(model, str) and model and model != agent.model:
+            route = reasoning_replay_route(
+                agent.api_mode, agent.provider, model, agent.base_url,
+                echo_opt_in=agent._reasoning_echo_opt_in(), rejected=rejected_reasoning_carriers(agent),
+            )
+            reapply_reasoning_echo(messages, *route)
+        else:
+            agent._reapply_reasoning_echo_for_provider(messages)
 
 
 @dataclass
@@ -171,6 +190,9 @@ def build_request_payload(
         api_kwargs = _llm_request_mw.payload
         _original_api_kwargs = _llm_request_mw.original_payload
         _llm_middleware_trace = _llm_request_mw.trace
+        # A middleware can replace assistant rows after the initial reasoning pass.
+        if _llm_request_mw.changed:
+            reconcile_reasoning_after_middleware(agent, api_kwargs)
     except Exception:
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)

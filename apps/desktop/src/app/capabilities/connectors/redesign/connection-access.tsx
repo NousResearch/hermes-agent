@@ -28,8 +28,23 @@ export function toolsAccess(view: Pick<ConnectorToolsView, 'status' | 'tools'>):
   return view.tools.some(tool => !tool.deprecated) ? 'found' : 'none'
 }
 
-export function AccessCard({ accounts, tools }: { accounts: readonly AccountRow[]; tools: ConnectorToolsView }) {
+/** A signed-in hosted app whose tools are not confirmed: its header says "Signed in", not "Connected". */
+export const toolsUnconfirmed = (hostedConnected: boolean, view: Pick<ConnectorToolsView, 'status' | 'tools'>) =>
+  hostedConnected && toolsAccess(view) !== 'found'
+
+interface AccessCardProps {
+  accounts: readonly AccountRow[]
+  hostedConnected: boolean
+  tools: ConnectorToolsView
+}
+
+export function AccessCard({ accounts, hostedConnected, tools }: AccessCardProps) {
   const copy = useConnectionsCopy()
+
+  if (!hostedConnected) {
+    return null
+  }
+
   const access = toolsAccess(tools)
   const count = tools.tools.filter(tool => !tool.deprecated).length
 

@@ -18,7 +18,7 @@ import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
-import { AccessCard, toolsAccess } from './connection-access'
+import { AccessCard, toolsUnconfirmed } from './connection-access'
 import {
   AccountSection,
   AvailabilitySection,
@@ -332,7 +332,7 @@ export function ConnectionSheet({
             connected={connected}
             menu={menu}
             onClose={onClose}
-            signedInOnly={hostedConnected && toolsAccess(tools) !== 'found'}
+            signedInOnly={toolsUnconfirmed(hostedConnected, tools)}
           />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
@@ -349,7 +349,7 @@ export function ConnectionSheet({
                 togglePending={togglePending}
               />
 
-              {hostedConnected ? <AccessCard accounts={accounts} tools={tools} /> : null}
+              <AccessCard accounts={accounts} hostedConnected={hostedConnected} tools={tools} />
 
               <AccountSection
                 accounts={accounts}

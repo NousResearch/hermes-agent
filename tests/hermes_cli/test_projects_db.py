@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 
@@ -76,6 +77,38 @@ def test_project_for_path_skips_archived(conn):
 
     pdb.restore_project(conn, pid)
     assert pdb.project_for_path(conn, "/www/app/src").id == pid
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8",
+                   env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def test_linked_worktree_outside_the_folder_keeps_its_project(conn, tmp_path):
+    """A worktree made anywhere (`git worktree add ../app-feature`) belongs to the main clone's project,
+    a separate clone of the same remote never does, and removing the worktree leaves the project intact."""
+    main = tmp_path / "app"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    _git(main, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i")
+    _git(main, "remote", "add", "origin", "https://example.invalid/team/app.git")
+    (main / "pkg").mkdir()
+    sibling = tmp_path / "app-feature"
+    _git(main, "worktree", "add", "-q", "-b", "feature", str(sibling))
+    fork = tmp_path / "app-fork"
+    _git(tmp_path, "clone", "-q", str(main), str(fork))
+    _git(fork, "remote", "set-url", "origin", "https://example.invalid/team/app.git")
+    whole = pdb.create_project(conn, name="App", folders=[str(main)])
+    sub = pdb.create_project(conn, name="Pkg", folders=[str(main / "pkg")])
+
+    assert pdb.project_for_path(conn, str(sibling)).id == whole
+    assert pdb.project_for_path(conn, str(sibling / "pkg" / "deep")).id == sub
+    assert pdb.project_for_path(conn, str(fork)) is None
+    assert pdb.project_for_path(conn, str(fork / "pkg")) is None
+
+    _git(main, "worktree", "remove", str(sibling))
+    assert pdb.project_for_path(conn, str(main)).id == whole
+    assert pdb.project_for_path(conn, str(sibling)) is None
 
 
 def test_create_dedups_by_primary_path(conn):

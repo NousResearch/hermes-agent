@@ -27,6 +27,7 @@ import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 JOBS_BY_LEG = json.loads(os.environ.get("ROUTINE_COST_JOBS", "{}"))
@@ -71,7 +72,7 @@ class Recorder:
                 msg = json.loads(self.ws.recv(timeout=0.5))
             except TimeoutError:
                 continue
-            except Exception:
+            except ConnectionClosed:
                 return
             if msg.get("method") != "Page.screencastFrame":
                 continue
@@ -87,9 +88,9 @@ class Recorder:
         self.thread.join(timeout=3)
         try:
             self.ws.send(json.dumps({"id": 3, "method": "Page.stopScreencast"}))
-            self.ws.close()
-        except Exception:
-            pass
+        except ConnectionClosed:
+            print(f"{self.dir.name}: the page closed before the screencast stopped")
+        self.ws.close()
         lines = []
         for (name, stamp), nxt in zip(self.frames, self.frames[1:] + [(None, None)]):
             lines.append(f"file '{name}'")
@@ -256,7 +257,7 @@ def _job_clock(leg) -> dict:
     stores = {"default": home / "cron" / "jobs.json", "research": home / "profiles" / "research" / "cron" / "jobs.json"}
     return {f"{profile}:{job['name']}:{job['id']}": [job.get("last_run_at"), job.get("next_run_at")]
             for profile, path in stores.items()
-            for job in json.loads(path.read_text(encoding="utf-8")).get("jobs", [])}
+            for job in json.loads(path.read_text(encoding="utf-8-sig")).get("jobs", [])}
 
 
 def _sheets(leg) -> None:
@@ -364,7 +365,7 @@ def _usage(leg) -> None:
     stores = {"default": home / "cron" / "jobs.json", "research": home / "profiles" / "research" / "cron" / "jobs.json"}
     state = {}
     for profile, path in stores.items():
-        for job in json.loads(path.read_text(encoding="utf-8")).get("jobs", []):
+        for job in json.loads(path.read_text(encoding="utf-8-sig")).get("jobs", []):
             state[f"{profile}:{job['name']}:{job['id']}"] = {"enabled": job.get("enabled"), "state": job.get("state")}
     leg.record("jobs_after_pause", state)
     leg.record("paused_only_selected", all(

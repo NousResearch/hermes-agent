@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from agent.route_billing import (
-    PAID_CLASSES, RouteBilling, RoutePreviewRow, credential_digest, payer_key, route_billing, row_payer_key,
+    PAID_CLASSES, RouteBilling, RoutePreviewRow, bind_url_secrets, credential_digest, payer_key, route_billing,
+    row_payer_key,
 )
 
 _STORE_NAME = "paid_route_acceptance.json"
@@ -91,7 +92,7 @@ def refusal(*, role: str, provider: str, model: str, base_url: str, credential: 
     if billing not in PAID_CLASSES:
         return None
     digest = credential_digest(credential) or (hashlib.sha256(seat.encode("utf-8")).hexdigest() if seat else "")
-    if payer_key(provider, digest, normalize_route_base_url(base_url)) in accepted_payers():
+    if payer_key(provider, bind_url_secrets(digest, base_url), normalize_route_base_url(base_url)) in accepted_payers():
         return None
     how = "per token" if billing is RouteBilling.METERED else "on terms Hermes cannot see"
     return (f"The {role} route {provider} / {model} bills {how} to an account you have not accepted, and "

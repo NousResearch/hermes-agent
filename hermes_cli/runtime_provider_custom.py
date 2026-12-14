@@ -7,6 +7,8 @@ keeps working for moved bodies."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -778,13 +780,27 @@ def _named_entry_key(rp, entry: dict[str, Any], base_url: str, name: str) -> Any
          if rp.has_usable_secret(c)), "")
 
 
+_POOL_READS_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("custom_pool_reads_only", default=False)
+
+
+@contextlib.contextmanager
+def custom_pool_reads_only():
+    """Resolve custom endpoints with the pool's ``choose()`` (counts, rotates and saves nothing) instead of
+    ``select()``: a read-only preview (``hermes usage --routes``) names the entry without consuming it."""
+    token = _POOL_READS_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _POOL_READS_ONLY.reset(token)
+
+
 def _try_resolve_from_custom_pool(
     base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Runtime dict from the first credential pool that owns this custom endpoint (see
     :func:`_custom_pool_pick`), else None."""
     rp = _rp()
-    picked = _custom_pool_pick(rp, base_url, provider_name)
+    picked = _custom_pool_pick(rp, base_url, provider_name, probe=_POOL_READS_ONLY.get())
     if picked is None:
         return None
     pool_key, pool, pool_api_key = picked

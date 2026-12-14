@@ -233,3 +233,95 @@ def test_a_rotation_to_an_unaccepted_payer_is_refused_before_the_client_swaps(mo
     assert "no model request was sent" in notices[-1]
     _home("model: {provider: openrouter}\n", {})
     assert rotation_refused(agent, entry("sk-or-v1-unseen")) is False  # the setting off: unchanged behaviour
+
+
+def _auth(pools: dict) -> None:
+    (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": pools}), encoding="utf-8")
+
+
+def _entry(i: str, label: str, key: str, **extra) -> dict:
+    return {"id": i, "label": label, "auth_type": "api_key", "priority": int(i[-1]), "source": "manual",
+            "access_token": key, **extra}
+
+
+def test_unresolved_anthropic_is_unknown_not_per_token():
+    """The status-builder path with no readable credential (the Desktop rig's primary showed 'Per token')."""
+    import agent.route_billing as rb
+    route = {"provider": "anthropic", "available": False, "reason": "No usable credentials for anthropic."}
+    row = rb._row("primary", "claude-sonnet-4-6", route, {})
+    assert (row.available, row.billing) == (False, RouteBilling.UNKNOWN)
+
+
+def test_ipv6_endpoints_keep_their_brackets_and_acceptance_matches():
+    from agent.route_acceptance import accept_rows, refusal
+    from agent.route_billing import public_endpoint
+    url = "https://[2001:db8::1]:8443/v1"
+    assert public_endpoint("https://u:p@[2001:DB8::1]:8443/v1?key=s") == url
+    config = _home("auth: {require_paid_route_acceptance: true}\n"
+                   f"model: {{provider: custom, default: m, base_url: '{url}', api_key: sk-v6-test}}\n", {})
+    rows = build_route_preview(config)
+    assert rows[0].endpoint == url
+    accept_rows(rows)
+    assert refusal(role="model", provider="custom", model="m", base_url=url, credential="sk-v6-test", config=config) is None
+
+
+def test_url_credentials_are_part_of_the_payer_but_never_shown():
+    """A relay that bills by ?key= or user:token@: another value is another payer; neither is displayed."""
+    from agent.route_acceptance import accept_rows, refusal
+    from tui_gateway.methods_route_billing import route_policies_document
+    url = "https://llm.example.test/v1?key=q-secret-A"
+    config = _home("auth: {require_paid_route_acceptance: true}\n"
+                   f"model: {{provider: custom, default: m, base_url: '{url}', api_key: sk-same}}\n", {})
+    rows = build_route_preview(config)
+    first = preview_fingerprint(rows)
+    accept_rows(rows)
+    kw = dict(role="model", provider="custom", model="m", credential="sk-same", config=config)
+    assert refusal(base_url=url, **kw) is None
+    assert refusal(base_url=url.replace("q-secret-A", "q-secret-B"), **kw)
+    assert refusal(base_url="https://other:tok@llm.example.test/v1?key=q-secret-A", **kw)
+    other = _home(f"model: {{provider: custom, default: m, base_url: '{url.replace('-A', '-B')}', api_key: sk-same}}\n", {})
+    assert preview_fingerprint(build_route_preview(other)) != first
+    shown = json.dumps(route_policies_document(config)) + (get_hermes_home() / "paid_route_acceptance.json").read_text()
+    assert "q-secret" not in shown
+
+
+def test_nous_preview_binds_the_inference_host_the_runtime_uses(monkeypatch):
+    import hermes_cli.auth_nous as an
+    import agent.route_billing as rb
+    monkeypatch.setattr(an, "get_nous_auth_status_local", lambda: {
+        "logged_in": True, "source": "auth_store_local", "inference_base_url": "https://inference.example.test/v1"})
+    monkeypatch.setattr(rb, "_next_pool_entry", lambda *a, **k: None)
+    monkeypatch.setattr(an, "_nous_inference_env_override", lambda: None)
+    config = {"model": {"provider": "nous", "default": "hermes-4-405b"}}
+    stored = build_route_preview(config)[0]
+    assert stored.endpoint == "https://inference.example.test/v1"
+    monkeypatch.setattr(an, "_nous_inference_env_override", lambda: "https://staging.example.test/v1")
+    moved = build_route_preview(config)[0]
+    assert moved.endpoint == "https://staging.example.test/v1"
+    assert preview_fingerprint([stored]) != preview_fingerprint([moved])
+
+
+def test_pool_preview_uses_the_routes_model_like_the_session(monkeypatch):
+    """Account A is benched for another model only: the session for this model still uses A."""
+    import time
+    from agent.route_billing import _next_pool_entry
+    _auth({"openrouter": [
+        _entry("o0", "acct-a", "sk-or-v1-a-test", model_cooldowns={"openai/gpt-4o": time.time() + 3600}),
+        _entry("o1", "acct-b", "sk-or-v1-b-test")]})
+    picked = _next_pool_entry("openrouter", "openai/gpt-5.5")
+    assert picked is not None and picked.label == "acct-a"
+    rows = build_route_preview(_home("model: {provider: openrouter, default: openai/gpt-5.5}\n", {}))
+    assert rows[0].account == "acct-a"
+
+
+def test_named_custom_pool_preview_chooses_without_selecting(monkeypatch):
+    from agent.credential_pool import CredentialPool
+    monkeypatch.setattr(CredentialPool, "select", lambda *a, **k: pytest.fail("a preview must not select()"))
+    _auth({"custom:relay": [_entry("c0", "relay-team", "sk-relay-a-test", base_url="https://relay.example.test/v1"),
+                            _entry("c1", "relay-two", "sk-relay-b-test", base_url="https://relay.example.test/v1")]})
+    config = _home("model: {provider: 'custom:relay', default: m}\n"
+                   "providers: {relay: {base_url: 'https://relay.example.test/v1'}}\n", {})
+    before = _state(get_hermes_home())
+    rows = build_route_preview(config)
+    assert rows[0].available and rows[0].endpoint == "https://relay.example.test/v1"
+    assert _state(get_hermes_home()) == before

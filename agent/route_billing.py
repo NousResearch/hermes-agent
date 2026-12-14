@@ -198,12 +198,39 @@ def public_endpoint(url: str) -> str:
         return ""
     try:
         parts = urlsplit(url)
-        host = (parts.hostname or "") + (f":{parts.port}" if parts.port else "")
+        host = _host_port(parts)
     except ValueError:
         return ""
     if not host:
         return ""
     return normalize_route_base_url(urlunsplit((parts.scheme, host, parts.path, "", "")))
+
+
+def _host_port(parts: Any) -> str:
+    """``host[:port]`` of a split URL, lower-cased, with an IPv6 literal kept in brackets."""
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    return (host + (f":{parts.port}" if parts.port else "")) if host else ""
+
+
+def url_secret_digest(url: str) -> str:
+    """Digest of the parts of a URL that ``public_endpoint`` drops (userinfo, query): a relay can pick
+    the paying account from ``?key=`` or ``user:token@``, so they identify the payer without being shown."""
+    from urllib.parse import parse_qsl, urlsplit
+    try:
+        parts = urlsplit(str(url or "").strip())
+        userinfo = parts.netloc.rpartition("@")[0] if "@" in parts.netloc else ""
+        query = "&".join(f"{k}={v}" for k, v in sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    except ValueError:
+        return ""
+    return _digest(f"{userinfo}?{query}") if (userinfo or query) else ""
+
+
+def bind_url_secrets(digest: str, url: str) -> str:
+    """A credential digest bound to the URL's hidden credentials: another ``?key=`` is another payer."""
+    extra = url_secret_digest(url)
+    return _digest(f"{digest}|{extra}") if extra else digest
 
 
 def _payer_host(provider: str, endpoint: str) -> str:
@@ -215,8 +242,7 @@ def _payer_host(provider: str, endpoint: str) -> str:
         if provider == "openrouter":
             endpoint = endpoint or "https://openrouter.ai/api/v1"
     try:
-        parts = urlsplit(endpoint)
-        return ((parts.hostname or "") + (f":{parts.port}" if parts.port else "")).lower()
+        return _host_port(urlsplit(endpoint))
     except ValueError:
         return ""
 
@@ -241,7 +267,7 @@ def _read_only_status(provider: str) -> dict[str, Any]:
     return get_auth_status(provider)
 
 
-def _next_pool_entry(provider: str) -> Any:
+def _next_pool_entry(provider: str, model: str = "") -> Any:
     """The stored pool entry ``select`` would pick now, from a pool built in memory from the stored rows:
     ``choose`` counts, rotates, refreshes and saves nothing, and no seeding or healing runs."""
     try:
@@ -249,7 +275,8 @@ def _next_pool_entry(provider: str) -> Any:
         rows = [p for p in read_credential_pool(provider) if isinstance(p, dict)]
         if not rows:
             return None
-        return CredentialPool(provider, [PooledCredential.from_dict(provider, p) for p in rows]).choose()
+        # With the route's model, as the session selects: a per-model cooldown benches an account only for that model.
+        return CredentialPool(provider, [PooledCredential.from_dict(provider, p) for p in rows]).choose(model=model or None)
     except Exception:  # health: allow BLE001 -- an unreadable pool falls back to the status builder
         logger.debug("route preview: %s pool unreadable", provider, exc_info=True)
         return None
@@ -274,7 +301,11 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
             return {"provider": provider, "base_url": base_url, "api_key": explicit_key,
                     "source": "configured key", "available": True}
         # A stored pool entry answers first: the API-key status builder loads (and may re-save) the pool.
-        pooled = _next_pool_entry(provider)
+        if provider == "nous" and not base_url:
+            # The runtime layers the NOUS_INFERENCE_BASE_URL override over the stored inference host.
+            from hermes_cli.auth_nous import _nous_inference_env_override
+            base_url = _nous_inference_env_override() or ""
+        pooled = _next_pool_entry(provider, str(request.get("target_model") or ""))
         if pooled is not None:
             # The pool entry the session would use next (its key, auth type and endpoint), not a label.
             from hermes_cli.runtime_provider import _pool_entry_api_key, _pool_entry_base_url
@@ -291,12 +322,14 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
         reason = "" if ready else str(status.get("error") or f"No usable credentials for {provider}.")
         if ready and status.get("rate_limited"):
             ready, reason = False, str(status.get("error") or f"{provider} is rate limited until its reset.")
-        return {"provider": provider, "base_url": base_url or str(status.get("base_url") or ""),
+        return {"provider": provider, "base_url": base_url or str(status.get("base_url") or status.get("inference_base_url") or ""),
                 "api_key": env_key or "", "seat": "" if env_key else source, "source": source,
                 "available": ready, "reason": reason.splitlines()[0][:200] if reason else ""}
     # Custom / named-custom / alias endpoints: their key comes from config or a named env var, never
     # from an OAuth seat, so the session resolver itself has nothing to refresh on this path.
-    runtime = resolve_runtime_provider(**request)
+    from hermes_cli.runtime_provider_custom import custom_pool_reads_only
+    with custom_pool_reads_only():  # a pool-backed custom endpoint: choose(), never select()
+        runtime = resolve_runtime_provider(**request)
     ready = runtime_has_credentials(runtime)
     return {**runtime, "requested": provider, "available": ready,
             "reason": "" if ready else f"No usable credentials for {provider}."}
@@ -313,6 +346,8 @@ def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *
     billing = route_billing(provider, model, base_url, api_key)
     if provider == "anthropic" and not api_key and route.get("seat") and available:
         billing = RouteBilling.INCLUDED  # a Claude Code / Hermes OAuth login file, never an API key
+    elif provider == "anthropic" and not available:
+        billing = RouteBilling.UNKNOWN  # no credential read: an OAuth seat or an API key decides
     account = str(route.get("source") or "")
     raw_model = config.get("model")
     model_cfg: dict[str, Any] = raw_model if isinstance(raw_model, dict) else {}
@@ -324,7 +359,7 @@ def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *
         billing, account = RouteBilling.UNKNOWN, "Codex app-server login"
         note = "model.openai_runtime is codex_app_server: the app-server's own login pays; Hermes cannot see which."
         api_key, route = "", {**route, "seat": "codex-app-server"}
-    digest = credential_digest(api_key) or _digest(route.get("seat"))
+    digest = bind_url_secrets(credential_digest(api_key) or _digest(route.get("seat")), base_url)
     return RoutePreviewRow(
         role=role, provider=provider, model=model, billing=billing, account=account if available else "",
         available=available, reason=str(route.get("reason") or ""), inherits_primary=inherits,

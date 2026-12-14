@@ -109,8 +109,10 @@ def on_llm_execution(*, request, next_call, **kwargs):
   with `text` as the assistant's reply. It is never retried and never sent to a
   fallback provider. Subagents and cron runs receive it as their result.
 - In an auxiliary task, the attempt raises
-  `agent.auxiliary_hooks.AuxiliaryCallHeld(text)`. The task fails the same way it
-  does when its provider is unreachable.
+  `agent.auxiliary_hooks.AuxiliaryCallHeld(text, reason)`. The task fails the same
+  way it does when its provider is unreachable. A main-loop request whose provider
+  has no wire of its own (the MoA preset) can catch it in its `llm_execution`
+  middleware and return a `LocalReply`, so the whole turn ends locally.
 
 ### Auxiliary attempts
 
@@ -306,9 +308,11 @@ and system configuration, or through an explicit `plugins.toml` selected with
 - If execution middleware calls `next_call(...)` successfully and then raises
   during post-processing, Hermes preserves the downstream result and does not
   run the provider or tool a second time.
-- If downstream provider or tool execution fails, middleware may let that error
-  propagate or translate it deliberately. Hermes does not convert downstream
-  failure into a successful `None` result.
+- If downstream provider or tool execution fails, `next_call(...)` raises the
+  original exception (for example the SDK's `RateLimitError` with its HTTP
+  status), not a wrapper. Middleware may let that error propagate or translate it
+  deliberately. Hermes does not convert downstream failure into a successful
+  `None` result.
 - Tool request middleware runs before approvals. If it mutates file paths,
   commands, URLs, or arguments, the mutated values are what guardrails and
   approvals evaluate.

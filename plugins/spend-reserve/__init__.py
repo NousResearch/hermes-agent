@@ -147,15 +147,36 @@ def _book(*, request: dict, session_id: str, model: str, kind: str):
 _VIRTUAL_PROVIDERS = frozenset({"moa"})
 
 
+def _held_below(exc: BaseException) -> Any:
+    """The ``AuxiliaryCallHeld`` that ``exc`` is, or was raised from, else ``None``."""
+    from agent.auxiliary_hooks import AuxiliaryCallHeld
+
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, AuxiliaryCallHeld):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def reserve_call(*, request: dict, next_call, session_id: str = "", model: str = "", provider: str = "",
                  **_: Any) -> Any:
     """``llm_execution`` middleware: book, call, settle; or end the call locally (``LocalReply``,
     which the active transport renders) without contacting the provider. A virtual provider's
-    request is not booked here: its physical requests are (``reserve_aux_call``)."""
+    request is not booked here: its physical requests are (``reserve_aux_call``), and one of them
+    held ends the whole turn locally, so it is not retried, re-run or sent to a fallback."""
     from hermes_cli.middleware import LocalReply
 
     if str(provider or "") in _VIRTUAL_PROVIDERS:
-        return next_call(request)
+        try:
+            return next_call(request)
+        except Exception as exc:
+            held = _held_below(exc)
+            if held is None:
+                raise
+            return LocalReply(str(held), reason=held.reason)
     policy, model, decision = _book(request=request, session_id=session_id, model=model, kind="call")
     if not decision.granted:
         return LocalReply(held_text(decision, policy, model), reason=decision.reason)

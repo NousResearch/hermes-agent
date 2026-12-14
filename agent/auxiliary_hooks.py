@@ -31,7 +31,12 @@ POST_AUXILIARY_CALL = "post_auxiliary_call"
 
 class AuxiliaryCallHeld(RuntimeError):
     """An ``auxiliary_execution`` middleware ended this attempt locally (it returned a
-    ``LocalReply``): the provider was never called. The message is the middleware's text."""
+    ``LocalReply``): the provider was never called. The message is the middleware's text and
+    ``reason`` its ``LocalReply.reason``."""
+
+    def __init__(self, text: str, reason: str = "") -> None:
+        super().__init__(text)
+        self.reason = reason
 
 
 def _parent_turn_identity() -> dict[str, str]:
@@ -264,7 +269,7 @@ def _through_middleware(attempt: Callable[[], Any], *, aux_task: str, metadata: 
         **_parent_turn_identity(),
     )
     if isinstance(result, LocalReply):
-        raise AuxiliaryCallHeld(result.text)
+        raise AuxiliaryCallHeld(result.text, result.reason)
     return result
 
 

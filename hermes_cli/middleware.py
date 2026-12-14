@@ -173,15 +173,6 @@ def run_tool_execution_middleware(
         tool_name=tool_name, args=args, original_args=context.pop("original_args", args), **context)
 
 
-class _DownstreamExecutionError(Exception):
-    """Marks an exception raised BELOW a middleware frame so the frame's own failure handling
-    (skip-and-continue) doesn't swallow it."""
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(str(original))
-        self.original = original
-
-
 def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwargs: Any) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
@@ -200,9 +191,13 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
         next_called = False
         next_succeeded = False
         next_result: Any = None
+        # An exception raised BELOW this frame reaches the callback unwrapped (its type, status and
+        # attributes intact) and is re-raised as is, so the frame's own failure handling
+        # (skip-and-continue) doesn't swallow it. Matched by identity.
+        downstream_error: BaseException | None = None
 
         def next_call(next_payload: Any = None) -> Any:
-            nonlocal next_called, next_succeeded, next_result
+            nonlocal next_called, next_succeeded, next_result, downstream_error
             # Single-use per frame: a second call would re-run the downstream provider/tool, so it
             # is a contract violation, not a retry.
             if next_called:
@@ -217,16 +212,17 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
                 next_succeeded = True
                 return next_result
             except Exception as exc:
-                raise _DownstreamExecutionError(exc) from exc
+                downstream_error = exc
+                raise
 
         call_kwargs = middleware_payload(**kwargs)
         call_kwargs[payload_key] = payload
         call_kwargs["next_call"] = next_call
         try:
             return callback(**PluginDispatchMixin._hook_callback_kwargs(callback, call_kwargs))  # narrow signatures, as hooks
-        except _DownstreamExecutionError as exc:
-            raise exc.original
         except Exception as exc:
+            if exc is downstream_error:
+                raise
             # Runs once per tool/LLM call: a mis-declared callback fails identically every time,
             # so it goes through the manager's warn-once reporter (#111922).
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")

@@ -12,6 +12,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "spend-reserve"
@@ -49,6 +51,12 @@ class Provider:
         if self.fail:
             raise self.fail
         return SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=0, completion_tokens=1000))
+
+
+def _rate_limited():
+    """What the OpenAI SDK raises on a bare HTTP 429."""
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1/chat/completions"))
+    return openai.RateLimitError("Too Many Requests", response=response, body=None)
 
 
 REQUEST = {"model": "test-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000}
@@ -115,9 +123,10 @@ def test_a_reserved_job_keeps_its_share_while_ad_hoc_work_is_held(plugin):
     job = {"id": "j1", "name": "brief", "prompt": "x", "deliver": "local"}
     token = enter_cron_execution(job, "exec-1", {"source": "builtin"})
     try:
-        # The provider is out of quota: the job is held by the provider, its reserve stays kept.
-        exhausted = Provider(fail=RuntimeError("429 quota exceeded"))
-        with pytest.raises(RuntimeError):
+        # The provider answers HTTP 429 (no quota wording): the job is held by the provider, its
+        # reserve stays kept, and the SDK's own error type reaches the caller.
+        exhausted = Provider(fail=_rate_limited())
+        with pytest.raises(openai.RateLimitError):
             call(exhausted, "cron-session")
         status = sr.render_status(sr.LEDGER.snapshot(sr._policy()), sr._policy())
         assert "brief  reserve $0.40 | used $0.00 | kept $0.40" in status
@@ -210,6 +219,9 @@ def test_auxiliary_calls_are_admitted_before_they_are_sent_and_settle_once(plugi
     with pytest.raises(AuxiliaryCallHeld, match="no rate is configured"):
         _aux(provider, model="mystery-model")
     assert provider.calls == 0
+    # A bare HTTP 429 on an auxiliary call is released as held by the provider.
+    with pytest.raises(openai.RateLimitError):
+        _aux(Provider(fail=_rate_limited()))
     # A plain call settles at the usage it reported ($0.10).
     _aux(provider)
     # A stream read to the end settles once, at its reported usage ($0.05).
@@ -227,7 +239,8 @@ def test_auxiliary_calls_are_admitted_before_they_are_sent_and_settle_once(plugi
 
     asyncio.run(arun_with_aux_hooks(acall, aux_task="compression", metadata={}, client=None, kwargs=dict(REQUEST),
                                     provider="custom", model="test-model", api_mode="chat_completions"))
-    assert _rows(sr) == [("aux", "refused", "unpriced", 0.0, ""), ("aux", "settled", "", 0.1, "usage"),
+    assert _rows(sr) == [("aux", "refused", "unpriced", 0.0, ""), ("aux", "released", "provider_exhausted", 0.0, ""),
+                         ("aux", "settled", "", 0.1, "usage"),
                          ("aux", "settled", "", 0.05, "usage"), ("aux", "settled", "", 0.1, "estimate"),
                          ("aux", "settled", "", 0.1, "usage")]
     snap = sr.LEDGER.snapshot(sr._policy())
@@ -247,3 +260,24 @@ def test_a_moa_turn_is_booked_once_per_physical_request(plugin):
                                             model="my-preset", provider="moa")
     assert response.usage.completion_tokens == 1000 and provider.calls == 1
     assert _rows(sr) == [("aux", "settled", "", 0.1, "usage")]
+
+
+@pytest.mark.parametrize("plugin", [{"daily_usd": 0.15}], indirect=True)
+def test_a_held_moa_aggregator_ends_the_turn_locally(plugin):
+    """An over-allowance aggregator inside a MoA turn ends the turn with the held reply, as a main
+    call does, instead of failing it (which would retry it, spend the references again or fall back)."""
+    from hermes_cli.middleware import LocalReply, run_llm_execution_middleware
+
+    sr = _module()
+    provider = Provider()
+    request = {**REQUEST, "model": "my-preset"}
+
+    def moa_turn(_req):
+        _aux(provider)  # a reference ($0.10), then the aggregator: the allowance has $0.05 left
+        return _aux(provider)
+
+    response = run_llm_execution_middleware(request, moa_turn, session_id="moa-chat", model="my-preset",
+                                            provider="moa")
+    assert isinstance(response, LocalReply) and response.reason == "daily"
+    assert "today's allowance is used up" in response.text and provider.calls == 1
+    assert _rows(sr) == [("aux", "settled", "", 0.1, "usage"), ("aux", "refused", "daily", 0.0, "")]

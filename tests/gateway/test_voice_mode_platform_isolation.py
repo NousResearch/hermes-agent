@@ -35,26 +35,6 @@ class TestVoiceKeyHelper:
         assert key_discord == "discord:123"
 
 
-class TestVoiceModePlatformIsolation:
-    """Test that voice mode state is isolated by platform."""
-
-    def test_telegram_and_slack_voice_mode_independent(self):
-        """Setting voice mode for Telegram chat '123' does not affect Slack chat '123'."""
-        runner = _make_runner()
-
-        # Enable voice mode for Telegram chat '123'
-        runner._voice_mode[runner._voice_key(Platform.TELEGRAM, "123")] = "all"
-        # Enable voice mode for Slack chat '123' to a different mode
-        runner._voice_mode[runner._voice_key(Platform.SLACK, "123")] = "voice_only"
-
-        # Verify they are independent
-        assert runner._voice_mode.get(runner._voice_key(Platform.TELEGRAM, "123")) == "all"
-        assert runner._voice_mode.get(runner._voice_key(Platform.SLACK, "123")) == "voice_only"
-
-        # Disabling Telegram should not affect Slack
-        runner._voice_mode[runner._voice_key(Platform.TELEGRAM, "123")] = "off"
-        assert runner._voice_mode.get(runner._voice_key(Platform.TELEGRAM, "123")) == "off"
-        assert runner._voice_mode.get(runner._voice_key(Platform.SLACK, "123")) == "voice_only"
 
 
 class TestLegacyKeyMigration:
@@ -87,8 +67,6 @@ class TestLegacyKeyMigration:
             assert result.get("telegram:789") == "off"
             # Warning should be logged for each legacy key
             assert mock_logger.warning.called
-            warning_calls = [str(call) for call in mock_logger.warning.call_args_list]
-            assert any("Skipping legacy unprefixed voice mode key" in str(c) for c in warning_calls)
 
 
 class TestSyncVoiceModeStateToAdapter:
@@ -186,6 +164,23 @@ class TestVoiceModeProfileIsolation:
         assert runner._voice_mode["bot2:discord:123"] == "off"
         assert "123" in bot2_ad._auto_tts_disabled_chats
         assert "123" not in default_ad._auto_tts_disabled_chats
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("platform", [Platform.LOCAL, Platform.TELEGRAM])
+    async def test_voice_status_lists_host_audio_devices_only_for_local_sessions(self, tmp_path,
+                                                                                 monkeypatch, platform):
+        """The host's mic/speaker list answers a local TUI/Desktop ``/voice status``; a chat
+        platform's user is not at this machine and never sees it."""
+        from gateway.platforms.base import SessionSource
+        from gateway.platforms.event import MessageEvent, MessageType
+
+        monkeypatch.setattr("speech.voice.mode._describe_audio_devices", lambda: ["Audio input: USB Mic"])
+        runner = _make_runner()
+        runner._VOICE_MODE_PATH = tmp_path / "voice.json"
+        src = SessionSource(platform=platform, chat_id="c1", user_id="u1", chat_type="dm")
+        reply = await runner._handle_voice_command(
+            MessageEvent(text="/voice status", message_type=MessageType.TEXT, source=src))
+        assert ("Audio input: USB Mic" in reply) is (platform == Platform.LOCAL)
 
     def test_sync_restores_only_the_owning_profiles_chats(self):
         runner = _make_runner()

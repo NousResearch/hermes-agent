@@ -1,4 +1,4 @@
-"""Shared logic for the /codex-runtime slash command (CLI and gateway call into this module)."""
+"""Shared logic for the /model --runtime slash command (CLI and gateway call into this module)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _ARG_SYNONYMS = {
 
 _HERMES_TOOLS_CALLBACK_NOTE = (
     "Hermes tool callback registered: codex can now use "
-    "web_search, web_extract, browser_*, vision_analyze, "
+    "web_search, web_extract, vision_analyze, "
     "image_generate, skill_view, skills_list, text_to_speech, "
     "kanban_* (worker + orchestrator) via MCP.",
     "  (delegate_task, memory, session_search, todo run "
@@ -29,13 +29,25 @@ _HERMES_TOOLS_CALLBACK_NOTE = (
 
 @dataclass
 class CodexRuntimeStatus:
-    """Result of a /codex-runtime invocation; callers render it per surface (Rich panel / text)."""
+    """Result of a /model --runtime invocation; callers render it per surface (Rich panel / text)."""
 
     success: bool
     new_value: Optional[str] = None
     old_value: Optional[str] = None
     message: str = ""
     requires_new_session: bool = False
+
+
+RUNTIME_FLAG = "--runtime"
+
+
+def runtime_flag_args(model_args: str) -> Optional[str]:
+    """``/model --runtime [value]`` -> the runtime argument string (``""`` = show state); ``None`` when
+    the /model arguments are not the runtime form. Every /model surface routes on this."""
+    tokens = (model_args or "").strip().split(None, 1)
+    if not tokens or tokens[0].lower() != RUNTIME_FLAG:
+        return None
+    return tokens[1].strip() if len(tokens) > 1 else ""
 
 
 def parse_args(arg_string: str) -> tuple[Optional[str], list[str]]:
@@ -63,6 +75,17 @@ def get_current_runtime(config: dict) -> str:
     return value if value in VALID_RUNTIMES else "auto"
 
 
+def get_configured_codex_binary(config: dict) -> str:
+    """``model.codex_bin`` (one argv element, never shell-parsed) or bare ``codex`` from PATH.
+
+    Gateway/service/Kanban-worker processes often run with a minimal PATH that lacks the codex
+    CLI (e.g. a desktop-bundled ``.../Codex.app/Contents/Resources/codex``), so users need a
+    config-level override for every codex spawn site (#61360)."""
+    model_cfg = config.get("model") if isinstance(config, dict) else None
+    value = model_cfg.get("codex_bin") if isinstance(model_cfg, dict) else None
+    return str(value or "").strip() or "codex"
+
+
 def set_runtime(config: dict, new_value: str) -> str:
     """Persist *new_value* into the config dict in place; returns the previous value."""
     if new_value not in VALID_RUNTIMES:
@@ -74,12 +97,12 @@ def set_runtime(config: dict, new_value: str) -> str:
     return old
 
 
-def check_codex_binary_ok() -> tuple[bool, Optional[str]]:
+def check_codex_binary_ok(codex_bin: str = "codex") -> tuple[bool, Optional[str]]:
     """Best-effort codex CLI install/version check → ``(ok, version_or_message)``."""
     try:
         from agent.transports.codex_app_server import check_codex_binary
 
-        return check_codex_binary()
+        return check_codex_binary(codex_bin=codex_bin)
     except Exception as exc:  # pragma: no cover
         return False, f"codex check failed: {exc}"
 
@@ -88,10 +111,10 @@ def _migration_lines(config: dict) -> list[str]:
     """Run the ~/.codex/config.toml migration and describe it; failures are non-fatal."""
     lines: list[str] = []
     try:
-        from hermes_cli.codex_runtime_plugin_migration import migrate
+        from hermes_cli.codex_runtime_plugin_migration import HERMES_TOOLS_MCP_SERVER_NAME, migrate
         mig_report = migrate(config)
         # The hermes-tools callback is internal plumbing — surfaced separately below.
-        user_servers = [s for s in mig_report.migrated if s != "hermes-tools"]
+        user_servers = [s for s in mig_report.migrated if s != HERMES_TOOLS_MCP_SERVER_NAME]
         if user_servers:
             lines.append(f"Migrated {len(user_servers)} MCP server(s): {', '.join(user_servers)}")
         if mig_report.migrated_plugins:
@@ -104,7 +127,7 @@ def _migration_lines(config: dict) -> list[str]:
             lines.append(
                 f"Default sandbox: {mig_report.wrote_permissions_default} "
                 f"(no approval prompt on every write)")
-        if "hermes-tools" in mig_report.migrated:
+        if HERMES_TOOLS_MCP_SERVER_NAME in mig_report.migrated:
             lines.extend(_HERMES_TOOLS_CALLBACK_NOTE)
         lines.append(f"  (config: {mig_report.target_path})")
         for err in mig_report.errors:
@@ -119,15 +142,16 @@ def apply(
     """Entry point for CLI and gateway. ``config`` is mutated in place when ``new_value`` is set
     (None = show current state); ``persist_callback(config)`` writes it, skipped when None."""
     current = get_current_runtime(config)
+    codex_bin = get_configured_codex_binary(config)
 
     # Cached per apply() call: the enable path would otherwise spawn `codex --version` up to 3x.
     _check_binary_cached = functools.cache(check_codex_binary_ok)
 
     if new_value is None:
-        ok, ver = _check_binary_cached()
+        ok, ver = _check_binary_cached(codex_bin)
         msg = (
             f"openai_runtime: {current}\n"
-            f"codex CLI: {'OK ' + ver if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
+            f"codex CLI: {'OK ' + (ver or '') if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
         )
         return CodexRuntimeStatus(success=True, new_value=current, old_value=current, message=msg)
 
@@ -145,7 +169,7 @@ def apply(
     # Switching ON: verify codex CLI before persisting — an opt-in toggle that silently fails on
     # the first turn is the worst possible UX.
     if new_value == "codex_app_server":
-        ok, ver_or_msg = _check_binary_cached()
+        ok, ver_or_msg = _check_binary_cached(codex_bin)
         if not ok:
             return CodexRuntimeStatus(
                 success=False, new_value=None, old_value=current,
@@ -170,7 +194,7 @@ def apply(
         if reapplying_enable
         else f"openai_runtime: {current} → {new_value}"]
     if new_value == "codex_app_server":
-        ok, ver = _check_binary_cached()
+        ok, ver = _check_binary_cached(codex_bin)
         if ok:
             msg_lines.append(f"codex CLI: {ver}")
         # Migrate Hermes' MCP servers + Codex's curated plugins into ~/.codex/config.toml so the

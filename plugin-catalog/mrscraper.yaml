@@ -1,0 +1,23 @@
+name: mrscraper
+repo: https://github.com/ai-mrscraper/hermes-mrscraper-plugin
+sha: dea5f66b9ceca8c231449be33d5bac29594ae207
+description: "MrScraper status, HTML, Markdown, screenshot, brand, JSON extraction, and web search via direct HTTP APIs. Disclosure — page, brand, JSON, and search requests can consume paid account tokens; target URLs, prompts, search queries, and request options are sent to MrScraper; cookies passed to the HTML, Markdown, and screenshot tools are tool-call arguments that reach the model provider, and MrScraper forwards them to the target site as the Cookie header; HTML, Markdown, screenshot, and JSON results are always saved to the MrScraper dashboard; mrscraper_status returns the MrScraper account record as the API sends it (account identity, plan, usage and billing fields), which reaches the model provider."
+maintainer: ai-mrscraper
+tier: community
+category: web
+docs_url: https://github.com/ai-mrscraper/hermes-mrscraper-plugin#readme
+version: "4.2.0"
+capabilities:
+  provides_tools:
+    - mrscraper_status
+    - mrscraper_scrape_html
+    - mrscraper_scrape_markdown
+    - mrscraper_get_screenshot
+    - mrscraper_scrape_brand
+    - mrscraper_scrape_json
+    - mrscraper_web_search
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MRSCRAPER_API_TOKEN
+requires_hermes: ">=0.21.4"

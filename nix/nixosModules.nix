@@ -192,13 +192,20 @@
 
       # The CLI on the host reads this file, in get_container_exec_info. The
       # file tells the CLI to run in the container and not on the host.
-      containerModeFile = pkgs.writeText "hermes-container-mode" ''
-        # Written by the NixOS activation script. Do not edit manually.
+      # It goes to two places: $HERMES_HOME/.container-mode (older CLIs) and a
+      # root-owned copy at /etc/hermes/container-mode (environment.etc below).
+      # The container mounts the state directory, so it can change the home
+      # copy; it mounts nothing under /etc, so the CLI trusts only that copy
+      # for the home named by hermes_home (and its profiles) when it exists.
+      containerModeText = ''
+        # Written by the NixOS module. Do not edit manually.
         backend=${cfg.container.backend}
         container_name=${containerName}
         exec_user=${cfg.user}
         hermes_bin=${containerDataDir}/current-package/bin/hermes
+        hermes_home=${hermesHome}
       '';
+      containerModeFile = pkgs.writeText "hermes-container-mode" containerModeText;
 
       # Default: /var/lib/hermes/workspace → /data/workspace.
       # Custom paths outside stateDir pass through unchanged (user must add extraVolumes).
@@ -236,9 +243,17 @@
       commonUnitEnvironment = {
         HOME = cfg.stateDir;
       }
-      // common.processEnvironment { inherit hermesHome; };
+      // common.processEnvironment { inherit hermesHome; }
+      // common.backendSessionEnvironment { inherit cfg; };
 
       unitPath = common.processPath { inherit pkgs cfg; };
+
+      # Whether the service uid gets a systemd user manager, and with it the
+      # user bus that restart-safe cron workers need (see the `linger` attribute
+      # under createUser). Read back off `config` rather than assumed, so an
+      # operator who declares the user themselves — or who turns the default off
+      # — does not pay for a bus that will never arrive.
+      lingerEnabled = ((config.users.users.${cfg.user} or { }).linger or false) == true;
 
     in
     {
@@ -350,6 +365,16 @@
               home = cfg.stateDir;
               createHome = true;
               shell = pkgs.bashInteractive;
+
+              # The cron scheduler launches every job in a transient `systemd-run
+              # --user --scope` so a gateway restart cannot kill a running job,
+              # and that needs a systemd user manager for this uid. A system
+              # service has no /run/user/<uid> unless the uid lingers, and the
+              # dispatch fails closed — without this, no cron job runs at all.
+              #
+              # Needs nixpkgs >= 25.05 (users.manageLingering). In container mode cron
+              # runs inside the container, so the host uid needs no user manager.
+              linger = lib.mkDefault (!cfg.container.enable);
             };
           })
 
@@ -549,13 +574,41 @@
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway";
               wantedBy = [ "multi-user.target" ];
-              after = [ "network-online.target" ];
-              wants = [ "network-online.target" ];
+              # linger-users.service is the unit that runs `loginctl
+              # enable-linger` for a declared `users.users.<name>.linger`.
+              after = [
+                "network-online.target"
+              ]
+              ++ lib.optional lingerEnabled "linger-users.service";
+              wants = [
+                "network-online.target"
+              ]
+              ++ lib.optional lingerEnabled "linger-users.service";
 
               # cfg.environment and cfg.environmentFiles are written to
               # $HERMES_HOME/.env by the activation script. load_hermes_dotenv()
               # reads them at Python startup — no systemd EnvironmentFile needed.
               environment = commonUnitEnvironment;
+
+              # Wait for the user bus that `systemd-run --user --scope` connects
+              # to. Ordering after linger-users.service is not enough on its own:
+              # `loginctl enable-linger` returns before logind has finished
+              # starting user@<uid>.service, and run_gateway() resolves
+              # XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS exactly once at
+              # startup — so a bus that appears after ExecStart is a bus this
+              # process never sees, for its whole lifetime.
+              #
+              # Bounded and non-fatal: a gateway without cron beats no gateway.
+              preStart = lib.mkIf lingerEnabled ''
+                for _ in $(seq 1 50); do
+                  [ -S "/run/user/$(id -u)/bus" ] && break
+                  sleep 0.2
+                done
+                if [ ! -S "/run/user/$(id -u)/bus" ]; then
+                  echo "hermes-agent: no user bus at /run/user/$(id -u)/bus after 10s;" \
+                       "restart-safe cron dispatch will fail for the life of this process" >&2
+                fi
+              '';
 
               serviceConfig = commonServiceConfig // {
                 ExecStart = lib.escapeShellArgs (common.gatewayArgv cfg);
@@ -591,6 +644,14 @@
           (lib.mkIf cfg.container.enable {
             # Ensure the container runtime is available
             virtualisation.docker.enable = lib.mkDefault (cfg.container.backend == "docker");
+
+            # The routing file the host CLI trusts (see containerModeText). A
+            # `mode` makes NixOS copy it as a regular root:root file instead of
+            # a link into the store; it is removed when container mode is off.
+            environment.etc."hermes/container-mode" = {
+              text = containerModeText;
+              mode = "0644";
+            };
 
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway (container)";

@@ -1,25 +1,54 @@
+// @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { reasoningEffortPending } from '@/app/chat/session-view'
+import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
-import { setSessionOwnerHint, setSessions } from '@/store/session'
+import { textPart, toChatMessages } from '@/lib/chat-messages'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from '@/store/native-notifications'
+import { $notifications } from '@/store/notifications'
+import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
+import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
+import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
+
+import { beginModelPick, modelPickKey, settleModelPick } from '../../session/hooks/model-pick-ledger'
+import {
+  clearSingleFlightSessionResumeState,
+  singleFlightSessionResume
+} from '../../session/hooks/use-prompt-actions/single-flight-resume'
 
 import { useSessionTileDelegate } from './use-session-tile-delegate'
 
 vi.mock('@/hermes', async importActual => ({
   ...(await importActual<typeof HermesModule>()),
-  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' }))
+  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' })),
+  getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' })),
+  getSession: vi.fn()
 }))
+const noteSentMessage = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/ia-first-result', () => ({ noteSentMessage }))
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn(async () => false) }))
 vi.mock('@/store/gateway', async importActual => ({
   ...(await importActual<Record<string, unknown>>()),
   requestGatewayForAgent: vi.fn(),
   requestGatewayForProfile: vi.fn()
 }))
 
-const { getLatestSessionMessages } = await import('@/hermes')
+const { getLatestSessionMessages, getOlderSessionMessages, getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } =
+  await import('@/hermes')
 const { requestGatewayForAgent, requestGatewayForProfile } = await import('@/store/gateway')
+const { confirm } = await import('@/store/confirm')
 
 const row = (over: Partial<SessionInfo>): SessionInfo =>
   ({
@@ -41,33 +70,37 @@ const row = (over: Partial<SessionInfo>): SessionInfo =>
 
 function renderTile(
   requestGateway: ReturnType<typeof vi.fn>,
-  refs?: {
+  options: {
+    branchLoadedSession?: ReturnType<typeof vi.fn>
     runtimeIdByStoredSessionIdRef?: { current: Map<string, string> }
     sessionStateByRuntimeIdRef?: { current: Map<string, unknown> }
     updateSessionState?: ReturnType<typeof vi.fn>
-  }
+  } = {}
 ) {
   renderHook(() =>
     useSessionTileDelegate({
       archiveSession: vi.fn(async () => undefined),
+      branchLoadedSession: (options.branchLoadedSession ?? vi.fn(async () => false)) as never,
       branchStoredSession: vi.fn(async () => undefined),
       executeSlashCommand: vi.fn(async () => undefined) as never,
       removeSession: vi.fn(async () => undefined),
       requestGateway: requestGateway as never,
-      runtimeIdByStoredSessionIdRef: (refs?.runtimeIdByStoredSessionIdRef ?? { current: new Map() }) as never,
-      sessionStateByRuntimeIdRef: (refs?.sessionStateByRuntimeIdRef ?? { current: new Map() }) as never,
-      updateSessionState: (refs?.updateSessionState ?? vi.fn()) as never
+      runtimeIdByStoredSessionIdRef: (options.runtimeIdByStoredSessionIdRef ?? { current: new Map() }) as never,
+      sessionStateByRuntimeIdRef: (options.sessionStateByRuntimeIdRef ?? { current: new Map() }) as never,
+      updateSessionState: (options.updateSessionState ?? vi.fn()) as never
     })
   )
 }
 
 describe('useSessionTileDelegate resumeTile', () => {
   beforeEach(() => {
+    clearSingleFlightSessionResumeState()
     setSessions([])
     vi.mocked(getLatestSessionMessages).mockClear()
   })
 
   afterEach(() => {
+    clearSingleFlightSessionResumeState()
     setSessions([])
   })
 
@@ -194,6 +227,238 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(getLatestSessionMessages).not.toHaveBeenCalled()
   })
 
+  it('forces an owner-routed message snapshot into a warm tile without touching foreground state', async () => {
+    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
+
+    const pending = {
+      id: 'user-pending',
+      parts: [{ type: 'text', text: 'local pending prompt' }],
+      pending: true,
+      role: 'user'
+    }
+
+    const warm = { busy: false, messages: [pending], storedSessionId: 'stored-tile' }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
+    const states = { current: new Map([['runtime-tile', warm]]) }
+
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+
+    $activeSessionId.set('runtime-foreground')
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    stashSessionDraft('stored-tile', 'unsent tile draft', [])
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({
+      info: { model: 'snapshot-model' },
+      message_count: 2,
+      messages: [
+        { content: 'new prompt', role: 'user', timestamp: 1 },
+        { content: 'new answer', role: 'assistant', timestamp: 2 }
+      ],
+      resumed: 'stored-tile',
+      running: true,
+      session_id: 'runtime-tile'
+    } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('remote-tile', 'tile-profile', 'session.resume', {
+      cols: 96,
+      omit_messages: false,
+      profile: 'backend-tile',
+      session_id: 'stored-tile'
+    })
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    expect(states.current.get('runtime-tile')).toMatchObject({ busy: true, model: 'snapshot-model' })
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('new answer')
+    expect(states.current.get('runtime-tile')?.messages).toContainEqual(pending)
+    expect($activeSessionId.get()).toBe('runtime-foreground')
+    expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
+
+    clearSessionDraft('stored-tile')
+    $activeSessionId.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('preserves a newer completed tile turn when an older authoritative snapshot arrives late', async () => {
+    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
+
+    const baseline = {
+      busy: false,
+      messages: [
+        { id: 'old-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user' },
+        { id: 'old-answer', parts: [{ type: 'text', text: 'old answer' }], role: 'assistant' }
+      ],
+      storedSessionId: 'stored-tile'
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
+    const states = { current: new Map([['runtime-tile', baseline]]) }
+
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+
+    let resolveSnapshot!: (value: unknown) => void
+    const snapshot = new Promise(resolve => (resolveSnapshot = resolve))
+
+    vi.mocked(requestGatewayForAgent).mockReset()
+    vi.mocked(requestGatewayForAgent).mockReturnValueOnce(snapshot as never)
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    const refreshing = sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(1))
+
+    const completed = {
+      ...baseline,
+      messages: [
+        ...baseline.messages,
+        { id: 'new-user', parts: [{ type: 'text', text: 'new prompt' }], role: 'user' },
+        { id: 'new-answer', parts: [{ type: 'text', text: 'new completed answer' }], role: 'assistant' }
+      ]
+    }
+
+    states.current.set('runtime-tile', completed as never)
+    resolveSnapshot({
+      messages: [
+        { content: 'old prompt', role: 'user', timestamp: 1 },
+        { content: 'old answer', role: 'assistant', timestamp: 2 }
+      ],
+      resumed: 'stored-tile',
+      running: false,
+      session_id: 'runtime-tile'
+    })
+    await refreshing
+
+    const merged = states.current.get('runtime-tile')?.messages
+
+    // Each turn once, in order: the snapshot's rows, then the newer turn as the tile had it.
+    expect(merged?.map(message => message.parts[0]?.text)).toEqual([
+      'old prompt',
+      'old answer',
+      'new prompt',
+      'new completed answer'
+    ])
+    expect(merged?.slice(2)).toEqual(completed.messages.slice(2))
+    $sessionTiles.set([])
+  })
+
+  it('serializes an authoritative gap snapshot after an omitted-message resume already in flight', async () => {
+    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
+    const oldMessage = { id: 'old-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user' }
+
+    const pending = {
+      id: 'user-pending',
+      parts: [{ type: 'text', text: 'local pending prompt' }],
+      pending: true,
+      role: 'user'
+    }
+
+    const warm = { busy: false, messages: [oldMessage, pending], storedSessionId: 'stored-tile' }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
+    const states = { current: new Map([['runtime-tile', warm]]) }
+
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+
+    let resolveNormal!: (value: unknown) => void
+    let resolveAuthoritative!: (value: unknown) => void
+    const normalResponse = new Promise(resolve => (resolveNormal = resolve))
+    const authoritativeResponse = new Promise(resolve => (resolveAuthoritative = resolve))
+
+    vi.mocked(requestGatewayForAgent).mockReset()
+    vi.mocked(requestGatewayForAgent).mockImplementation(
+      async (_connectionId, _profile, _method, params) =>
+        (params?.omit_messages ? normalResponse : authoritativeResponse) as never
+    )
+
+    $activeSessionId.set('runtime-foreground')
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    stashSessionDraft('stored-tile', 'unsent tile draft', [])
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    const normal = singleFlightSessionResume(
+      'stored-tile',
+      () =>
+        requestGatewayForAgent('remote-tile', 'tile-profile', 'session.resume', {
+          omit_messages: true,
+          profile: 'backend-tile',
+          session_id: 'stored-tile'
+        }),
+      { scope: ownerRoute }
+    )
+
+    await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(1))
+
+    let authoritativeSettled = false
+
+    const authoritative = sessionTileDelegate()!
+      .resumeTile('stored-tile', { authoritativeSnapshot: true })
+      .finally(() => (authoritativeSettled = true))
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+    resolveNormal({ messages: [], resumed: 'stored-tile', session_id: 'runtime-tile' })
+    await normal
+    await Promise.resolve()
+    expect(authoritativeSettled).toBe(false)
+    expect(states.current.get('runtime-tile')?.messages).toEqual([oldMessage, pending])
+
+    await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(2))
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('remote-tile', 'tile-profile', 'session.resume', {
+      cols: 96,
+      omit_messages: false,
+      profile: 'backend-tile',
+      session_id: 'stored-tile'
+    })
+
+    resolveAuthoritative({
+      info: { model: 'snapshot-model' },
+      messages: [
+        { content: 'new prompt', role: 'user', timestamp: 1 },
+        { content: 'new answer', role: 'assistant', timestamp: 2 }
+      ],
+      resumed: 'stored-tile',
+      session_id: 'runtime-tile'
+    })
+    await authoritative
+
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('new answer')
+    expect(states.current.get('runtime-tile')?.messages).toContainEqual(pending)
+    expect($activeSessionId.get()).toBe('runtime-foreground')
+    expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
+
+    clearSessionDraft('stored-tile')
+    $activeSessionId.set(null)
+    $sessionTiles.set([])
+  })
+
   it('merges persisted messages into a warm tile on explicit reopen (#96183)', async () => {
     const stateA = {
       busy: false,
@@ -230,6 +495,91 @@ describe('useSessionTileDelegate resumeTile', () => {
     const texts = next.messages.flatMap(message => (message.parts ?? []).map(part => part.text ?? ''))
 
     expect(texts.some(text => text.includes('cron delivery'))).toBe(true)
+  })
+
+  it('keeps a completed tool card when a Bot Chat tile refreshes its final reply', async () => {
+    const state = {
+      busy: false,
+      storedSessionId: 'stored-bot',
+      streamId: null,
+      messages: [
+        { id: 'prompt', rowId: 10, role: 'user', parts: [{ type: 'text', text: 'Find the answer' }] },
+        {
+          id: 'tool-stream',
+          role: 'assistant',
+          interim: true,
+          pending: false,
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'search-1',
+              toolName: 'web_search',
+              args: { query: 'answer' },
+              result: 'Found it',
+              completedAt: 2
+            }
+          ]
+        },
+        {
+          id: 'reply',
+          rowId: 13,
+          role: 'assistant',
+          pending: false,
+          parts: [{ type: 'text', text: 'The answer is here.' }]
+        }
+      ]
+    } as ClientSessionState
+
+    const states = { current: new Map([['runtime-bot', state]]) }
+
+    const update = vi.fn((_id, updater) => {
+      const next = updater(states.current.get(_id))
+      states.current.set(_id, next)
+
+      return next
+    })
+
+    setSessions([row({ id: 'stored-bot', profile: 'bot', title: 'Bot Chat' })])
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-bot',
+      messages: [
+        { role: 'user', row_id: 10, content: 'Find the answer', timestamp: 1 },
+        { role: 'assistant', row_id: 13, content: 'The answer is here.', timestamp: 3 }
+      ]
+    } as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-bot', 'runtime-bot']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-bot', { refreshTranscript: true })
+
+    expect(
+      states.current
+        .get('runtime-bot')!
+        .messages.flatMap(message => message.parts)
+        .filter(part => part.type === 'tool-call')
+    ).toMatchObject([{ toolCallId: 'search-1', result: 'Found it' }])
+
+    // The same reply text on another durable row must not inherit this tool.
+    states.current.set('runtime-bot', state)
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-bot',
+      messages: [
+        { role: 'user', row_id: 10, content: 'Find the answer', timestamp: 1 },
+        { role: 'assistant', row_id: 14, content: 'The answer is here.', timestamp: 4 }
+      ]
+    } as never)
+
+    await sessionTileDelegate()!.resumeTile('stored-bot', { refreshTranscript: true })
+
+    expect(
+      states.current
+        .get('runtime-bot')!
+        .messages.flatMap(message => message.parts)
+        .filter(part => part.type === 'tool-call')
+    ).toEqual([])
   })
 
   it('refreshes a retained live tile even when the reverse lookup is absent', async () => {
@@ -441,14 +791,42 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(next.model).toBe('gpt-5')
     expect(next.provider).toBe('openai')
     expect(next.reasoningEffort).toBe('high')
+    expect(next.reasoningEffortPending).toBe(false)
     expect(next.fast).toBe(true)
+  })
+
+  it("keeps the tile's effort pending when the deferred-build resume has not reported it (#79807)", async () => {
+    setSessions([row({ id: 'stored-lazy', profile: 'default' })])
+
+    const updateSessionState = vi.fn()
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { lazy: true, model: 'gpt-5', running: false },
+      session_id: 'runtime-lazy'
+    } as never)
+
+    renderTile(vi.fn(), { updateSessionState })
+    await sessionTileDelegate()!.resumeTile('stored-lazy')
+
+    const updater = updateSessionState.mock.calls[0][1] as (state: ClientSessionState) => ClientSessionState
+    const next = updater(createClientSessionState('stored-lazy'))
+
+    expect(reasoningEffortPending(next)).toBe(true)
   })
 
   it('invalidateRuntimeBindings clears the stored→runtime map so tiles re-resume after reconnect', async () => {
     setSessions([row({ id: 'stored-c', profile: 'default' })])
 
     const liveState = { busy: false, messages: [{ id: 'm1' }], storedSessionId: 'stored-c' }
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-c', 'runtime-dead']]) }
+
+    const runtimeIdByStoredSessionIdRef = {
+      current: new Map([
+        ['stored-c', 'runtime-dead'],
+        // A canonical binding: the runtime id IS the durable id, which no backend can re-mint.
+        ['local-open', 'local-open']
+      ])
+    }
+
     const sessionStateByRuntimeIdRef = { current: new Map([['runtime-dead', liveState]]) }
 
     const requestGateway = vi.fn(async () => ({}) as never)
@@ -459,17 +837,292 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     // Gateway reconnect (what resetTileRuntimeBindings calls on wake):
     sessionTileDelegate()!.invalidateRuntimeBindings!()
-    expect(runtimeIdByStoredSessionIdRef.current.size).toBe(0)
+    expect([...runtimeIdByStoredSessionIdRef.current]).toEqual([['local-open', 'local-open']])
 
     // The next resume goes cold instead of reusing the dead binding.
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-c')
     expect(runtimeId).toBe('runtime-fresh')
   })
+
+  // #159809: mid-turn WS drop (code 1005) while a tile is mounted; the turn
+  // finishes server-side while detached, leaving the session parked under the
+  // SAME runtime id. On reconnect the tile re-resumes and must clear stale
+  // running/timer state AND merge the completed turn's final answer from REST.
+  it('merges completed reply and clears stale running state when a mounted tile re-resumes the same parked runtime (#159809)', async () => {
+    setSessions([row({ id: 'stored-159809', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-159809', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] },
+        {
+          id: 'assistant-stream-rt-parked',
+          pending: true,
+          role: 'assistant' as const,
+          parts: [{ type: 'text' as const, text: 'Working...' }]
+        }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      streamId: 'assistant-stream-rt-parked',
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map<string, string>() }
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-parked', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-159809'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'user', content: 'Run long task', timestamp: 10 },
+        { id: 2, role: 'assistant', content: 'Final completed answer', timestamp: 20 }
+      ],
+      session_id: 'stored-159809'
+    } as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-159809',
+      running: false,
+      session_id: 'rt-parked',
+      session_key: 'stored-159809'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    const runtimeId = await sessionTileDelegate()!.resumeTile('stored-159809')
+
+    expect(runtimeId).toBe('rt-parked')
+    expect(latestState.busy).toBe(false)
+    expect(latestState.awaitingResponse).toBe(false)
+    expect(latestState.turnLive).toBe(false)
+    expect(latestState.turnStartedAt).toBeNull()
+    expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
+      'Run long task',
+      'Final completed answer'
+    ])
+  })
+
+  // A turn that commits between the cold REST read and the idle `session.resume`
+  // leaves that early page without the reply; the idle resume is the barrier, so
+  // a merged tail that is still the local stream row must be read again.
+  it('re-reads the page after an idle resume when the reply committed after the early REST read', async () => {
+    setSessions([row({ id: 'stored-barrier', profile: 'default' })])
+
+    const userRow = { id: 1, role: 'user' as const, content: 'Run long task', timestamp: 10 }
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-barrier', [
+        ...toChatMessages([userRow]),
+        {
+          id: 'assistant-stream-barrier',
+          pending: true,
+          role: 'assistant' as const,
+          parts: [{ type: 'text' as const, text: 'Working...' }]
+        }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      streamId: 'assistant-stream-barrier',
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-barrier', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-barrier'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    // Early read: the turn has not committed yet.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [userRow],
+      session_id: 'stored-barrier'
+    } as never)
+    // After the idle resume answers, the reply is durable.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [userRow, { id: 2, role: 'assistant', content: 'Final completed answer', timestamp: 20 }],
+      session_id: 'stored-barrier'
+    } as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-barrier',
+      running: false,
+      session_id: 'rt-barrier',
+      session_key: 'stored-barrier'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    expect(await sessionTileDelegate()!.resumeTile('stored-barrier')).toBe('rt-barrier')
+    expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
+      'Run long task',
+      'Final completed answer'
+    ])
+    expect(latestState.busy).toBe(false)
+    expect(latestState.streamId).toBeNull()
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
+  })
+
+  // A long disconnected turn can push every loaded row off the newest
+  // 120-row page; the cold tile resume must page back to an overlapping row
+  // instead of replacing the loaded history with that page.
+  it('keeps earlier loaded tile history when a disconnected turn pushes it off the newest page', async () => {
+    setSessions([row({ id: 'stored-long', profile: 'default' })])
+
+    const stored = (id: number) => ({
+      id,
+      role: (id % 2 ? 'user' : 'assistant') as 'assistant' | 'user',
+      content: `row ${id}`,
+      timestamp: 1_000 + id
+    })
+
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+    const backend = range(1, 320)
+    const LIMIT = 120
+
+    const latestPage = (offset: number) => {
+      const end = Math.max(0, backend.length - offset)
+      const messages = backend.slice(Math.max(0, end - LIMIT), end).map(stored)
+
+      return {
+        messages,
+        pagination: { limit: LIMIT, offset, order: 'latest' as const, returned: messages.length },
+        session_id: 'stored-long'
+      }
+    }
+
+    const loaded = toChatMessages(range(1, 4).map(stored))
+    const idleState = createClientSessionState('stored-long', loaded)
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-long', idleState]]) }
+    let latestState: ClientSessionState = idleState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-long'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce(latestPage(0) as never)
+    vi.mocked(getOlderSessionMessages).mockImplementation(async (_id, _scope, offset) => latestPage(offset ?? 0) as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-long',
+      running: false,
+      session_id: 'rt-long',
+      session_key: 'stored-long'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    expect(await sessionTileDelegate()!.resumeTile('stored-long')).toBe('rt-long')
+    expect(latestState.messages.map(message => message.rowId)).toEqual(range(1, 320))
+
+    vi.mocked(getOlderSessionMessages).mockReset()
+  })
+
+  it('branches a tile from the live message array that rendered the clicked action', async () => {
+    const messages = [
+      { id: 'q1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question one' }] },
+      { id: 'a1', role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'answer one' }] },
+      { id: 'q2', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question two' }] }
+    ]
+
+    const state = { ...createClientSessionState('stored-x', messages), cwd: '/repo' }
+    const branchLoadedSession = vi.fn(async () => true)
+
+    renderTile(vi.fn(), {
+      branchLoadedSession,
+      sessionStateByRuntimeIdRef: { current: new Map([['runtime-x', state]]) }
+    })
+
+    await expect(sessionTileDelegate()!.branchSessionAtMessage('stored-x', 'runtime-x', 'a1')).resolves.toBe(true)
+    expect(branchLoadedSession).toHaveBeenCalledWith({
+      busy: false,
+      cwd: '/repo',
+      messageId: 'a1',
+      messages,
+      runtimeId: 'runtime-x',
+      storedSessionId: 'stored-x'
+    })
+  })
+
+  it('does not branch when the clicked tile no longer has live state', async () => {
+    const branchLoadedSession = vi.fn(async () => true)
+
+    renderTile(vi.fn(), { branchLoadedSession })
+
+    await expect(sessionTileDelegate()!.branchSessionAtMessage('stored-x', 'runtime-gone', 'a1')).resolves.toBe(false)
+    expect(branchLoadedSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSessionTileDelegate switchSessionModel', () => {
+  it('answers applied only after a guarded target is confirmed, and never on "keep current model"', async () => {
+    const asked = { key: 'model', session_id: 'rt-1', value: 'example/model-a --provider nous --session' }
+
+    const requestGateway = vi.fn(async (_method: string, params: Record<string, unknown>) =>
+      params.confirm_expensive_model ? {} : { confirm_message: 'Large model', confirm_required: true }
+    )
+
+    renderTile(requestGateway)
+    const switchSessionModel = sessionTileDelegate()!.switchSessionModel!
+
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    await expect(switchSessionModel('rt-1', 'example/model-a', 'nous')).resolves.toBe(false)
+    expect(requestGateway).toHaveBeenCalledTimes(1)
+    expect(requestGateway).toHaveBeenCalledWith('config.set', asked)
+
+    vi.mocked(confirm).mockResolvedValueOnce(true)
+    await expect(switchSessionModel('rt-1', 'example/model-a', 'nous')).resolves.toBe(true)
+    expect(requestGateway).toHaveBeenLastCalledWith('config.set', { ...asked, confirm_expensive_model: true })
+  })
 })
 
 describe('useSessionTileDelegate retireBusyClaim', () => {
   it('retires a stale busy claim through the session-state write path (#93059)', () => {
-    const busyState = { awaitingResponse: true, busy: true, messages: [{ id: 'm1' }], storedSessionId: 'stored-d' }
+    const busyState = {
+      awaitingResponse: true,
+      busy: true,
+      messages: [{ id: 'm1', pending: true }],
+      storedSessionId: 'stored-d',
+      turnLive: true,
+      turnStartedAt: 1_000
+    }
+
     const sessionStateByRuntimeIdRef = { current: new Map([['runtime-dead', busyState]]) }
     const updateSessionState = vi.fn()
 
@@ -481,10 +1134,17 @@ describe('useSessionTileDelegate retireBusyClaim', () => {
     expect(sessionTileDelegate()!.retireBusyClaim!('runtime-dead')).toBe(true)
     expect(updateSessionState).toHaveBeenCalledWith('runtime-dead', expect.any(Function))
 
-    // The updater is the downgrade: busy/awaiting off, everything else intact.
+    // Retire the running claim and its clock; a pending bubble can remain
+    // until the transcript is rehydrated from the recovered backend.
     const updater = updateSessionState.mock.calls[0][1] as (state: typeof busyState) => typeof busyState
 
-    expect(updater(busyState)).toEqual({ ...busyState, awaitingResponse: false, busy: false })
+    expect(updater(busyState)).toEqual({
+      ...busyState,
+      awaitingResponse: false,
+      busy: false,
+      turnLive: false,
+      turnStartedAt: null
+    })
   })
 
   it('reports a miss instead of minting a cache entry for a runtime it never held', () => {
@@ -529,5 +1189,462 @@ describe('useSessionTileDelegate interruptSession', () => {
     // Same 3s cooldown the primary chat's Stop sets: busy reads false while the
     // gateway winds down, so the rewind path must still interrupt-first.
     expect(isSessionRecentlyInterrupted('runtime-tile-1')).toBe(true)
+  })
+})
+
+describe('useSessionTileDelegate send from a tile behind the stored transcript', () => {
+  const storedId = 'stored-tile-peer'
+  const runtimeId = 'rt-tile-peer'
+
+  beforeEach(() => {
+    setSessions([])
+    $notifications.set([])
+    vi.mocked(getLatestSessionMessages).mockReset()
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => ({ messages: [], session_id: storedId }))
+  })
+
+  afterEach(() => {
+    setSessions([])
+    $notifications.set([])
+  })
+
+  it('submits without a pre-send transcript read or a warning when a peer window advanced the chat (#65047)', async () => {
+    setSessions([row({ id: storedId, profile: 'work-vps' })])
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({
+      session_id: storedId,
+      messages: [
+        { content: 'a', role: 'user', timestamp: 1 },
+        { content: 'b', role: 'assistant', timestamp: 2 },
+        { content: 'c', role: 'user', timestamp: 3 },
+        { content: 'd', role: 'assistant', timestamp: 4 }
+      ]
+    })
+
+    const behind = createClientSessionState(storedId, [
+      { id: 'u1', role: 'user', parts: [textPart('a')] },
+      { id: 'a1', role: 'assistant', parts: [textPart('b')] }
+    ])
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    renderTile(requestGateway, {
+      runtimeIdByStoredSessionIdRef: { current: new Map([[storedId, runtimeId]]) },
+      sessionStateByRuntimeIdRef: { current: new Map([[runtimeId, behind]]) }
+    })
+
+    await sessionTileDelegate()!.submitToSession(runtimeId, 'tile send from behind')
+
+    expect(requestGatewayForProfile).toHaveBeenCalledWith(
+      'work-vps',
+      'prompt.submit',
+      { session_id: runtimeId, text: 'tile send from behind' },
+      1_800_000,
+      undefined
+    )
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    expect($notifications.get().some(note => note.kind === 'warning')).toBe(false)
+  })
+})
+
+describe('useSessionTileDelegate submitToSession', () => {
+  beforeEach(() => {
+    setSessions([])
+    // A leftover mockResolvedValueOnce on getLatestSessionMessages from an
+    // earlier describe leaks into this suite's full-file run, so reset the
+    // mock and restore its default empty-transcript implementation (same
+    // pattern as the #65047 describe above).
+    vi.mocked(getLatestSessionMessages).mockReset()
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => ({ messages: [], session_id: '' }))
+  })
+
+  afterEach(() => {
+    setSessions([])
+  })
+
+  it('returns the accepted runtime and its stored binding', async () => {
+    setSessions([row({ id: 'stored-submit', profile: 'default' })])
+
+    const state = { busy: false, messages: [{ id: 'm1' }], storedSessionId: 'stored-submit' }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-submit', 'runtime-dead']]) }
+    const sessionStateByRuntimeIdRef = { current: new Map([['runtime-dead', state]]) }
+    // #92961: a known owner always routes through the profile router, even
+    // 'default', never the ambient socket — so the routed seam carries the
+    // failed submit, the recovery resume, and the retry.
+    const routed = vi.mocked(requestGatewayForProfile)
+    routed.mockReset()
+    routed.mockImplementation(async (_profile: string, method: string) => {
+      if (method === 'prompt.submit') {
+        return {} as never
+      }
+
+      if (method === 'session.resume') {
+        return { session_id: 'runtime-recovered' } as never
+      }
+
+      throw new Error(`unexpected gateway method: ${method}`)
+    })
+
+    let promptAttempts = 0
+    routed.mockImplementationOnce(async () => {
+      promptAttempts += 1
+      throw new Error('session not found')
+    })
+
+    renderTile(vi.fn(), { runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef })
+    const delegate = sessionTileDelegate()!
+
+    const recovered = await delegate.submitToSession('runtime-dead', 'Send from Quick Entry')
+    expect(recovered).toEqual({
+      runtimeSessionId: 'runtime-recovered',
+      storedSessionId: 'stored-submit'
+    })
+
+    const accepted = await delegate.submitToSession('runtime-recovered', 'Send again')
+    expect(accepted).toEqual({
+      runtimeSessionId: 'runtime-recovered',
+      storedSessionId: 'stored-submit'
+    })
+    expect(promptAttempts).toBe(1)
+    expect(runtimeIdByStoredSessionIdRef.current.get('stored-submit')).toBe('runtime-recovered')
+    expect(routed).toHaveBeenNthCalledWith(
+      1,
+      'default',
+      'prompt.submit',
+      { session_id: 'runtime-dead', text: 'Send from Quick Entry' },
+      PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
+      undefined
+    )
+    expect(routed).toHaveBeenNthCalledWith(
+      2,
+      'default',
+      'session.resume',
+      {
+        session_id: 'stored-submit',
+        source: 'desktop',
+        omit_messages: true,
+        profile: 'default'
+      },
+      undefined,
+      undefined
+    )
+    expect(routed).toHaveBeenNthCalledWith(
+      3,
+      'default',
+      'prompt.submit',
+      { session_id: 'runtime-recovered', text: 'Send from Quick Entry' },
+      PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
+      undefined
+    )
+    expect(routed).toHaveBeenNthCalledWith(
+      4,
+      'default',
+      'prompt.submit',
+      { session_id: 'runtime-recovered', text: 'Send again' },
+      PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
+      undefined
+    )
+  })
+})
+
+describe('useSessionTileDelegate read-only cron run (#88443)', () => {
+  const storedId = 'cron_job-1_20260929_120000'
+  const runtimeId = 'rt-cron-run'
+
+  beforeEach(() => {
+    setSessions([])
+    $notifications.set([])
+    $cronRunReadOnlyVerdicts.set(new Map())
+    vi.mocked(requestGatewayForProfile).mockClear()
+    vi.mocked(getLatestSessionMessages).mockReset()
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => ({ messages: [], session_id: storedId }))
+    vi.mocked(getSession).mockReset()
+  })
+
+  afterEach(() => {
+    setSessions([])
+    $notifications.set([])
+    $cronRunReadOnlyVerdicts.set(new Map())
+  })
+
+  const submitIntoRun = async (text: string) => {
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    renderTile(requestGateway, {
+      runtimeIdByStoredSessionIdRef: { current: new Map([[storedId, runtimeId]]) },
+      sessionStateByRuntimeIdRef: { current: new Map([[runtimeId, createClientSessionState(storedId, [])]]) }
+    })
+
+    await sessionTileDelegate()!.submitToSession(runtimeId, text)
+
+    return requestGateway
+  }
+
+  const promptSubmitted = (text: string) =>
+    vi
+      .mocked(requestGatewayForProfile)
+      .mock.calls.some(call => call[1] === 'prompt.submit' && (call[2] as { text?: string })?.text === text)
+
+  // A tile holding a run the scheduler no longer owns (never closed) must
+  // honour the same gate as the primary chat's `submit` — including a tile
+  // restored after a restart, which no Cron surface ever evaluated.
+  it('refuses a send into a never-closed run the scheduler does not own', async () => {
+    setSessions([row({ id: storedId, profile: 'work-vps', source: 'cron' })])
+    vi.mocked(getSession).mockResolvedValue(
+      row({ ended_at: null, id: storedId, scheduler_owned: false, source: 'cron' })
+    )
+
+    const requestGateway = await submitIntoRun('into the dead cron session')
+
+    expect(getSession).toHaveBeenCalledWith(storedId, expect.anything())
+    expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything(), expect.anything())
+    expect(promptSubmitted('into the dead cron session')).toBe(false)
+    expect($notifications.get().some(note => note.kind === 'info')).toBe(true)
+  })
+
+  // The review's blocker: a run marked read-only while it looked idle (a long
+  // tool call) must not stay locked once the authoritative row says the
+  // scheduler still owns it.
+  it('re-evaluates a stale read-only verdict and sends once the run is owned', async () => {
+    setSessions([row({ id: storedId, profile: 'work-vps', source: 'cron' })])
+    recordCronRunVerdict(storedId, true)
+    vi.mocked(getSession).mockResolvedValue(
+      row({ ended_at: null, id: storedId, scheduler_owned: true, source: 'cron' })
+    )
+
+    await submitIntoRun('still running, send it')
+
+    expect(promptSubmitted('still running, send it')).toBe(true)
+    expect($notifications.get().some(note => note.kind === 'info')).toBe(false)
+  })
+})
+
+describe('useSessionTileDelegate sent-message count', () => {
+  beforeEach(() => noteSentMessage.mockClear())
+
+  // A sent message (and a newcomer's first one) is one the backend took: a refused send spends nothing.
+  it('counts a tile send only once prompt.submit acknowledges it', async () => {
+    const refused = vi.fn(async () => {
+      throw new Error('session busy')
+    })
+
+    renderTile(refused)
+    await expect(sessionTileDelegate()!.submitToSession('runtime-loose', 'refused send')).rejects.toThrow()
+    expect(noteSentMessage).not.toHaveBeenCalled()
+
+    renderTile(vi.fn(async () => ({}) as never))
+    await sessionTileDelegate()!.submitToSession('runtime-loose', 'accepted send')
+    expect(noteSentMessage).toHaveBeenCalledExactlyOnceWith('sessions')
+  })
+})
+
+describe('resumeTile revision fence', () => {
+  it('does not let a delayed lower-revision tile resume overwrite a newer event route while preserving transcript', async () => {
+    setSessions([row({ id: 'stored-stale-resume', profile: 'default' })])
+
+    const newerState = {
+      ...createClientSessionState('stored-stale-resume', []),
+      fast: false,
+      model: 'model-new',
+      modelRevision: 7,
+      provider: 'provider-new',
+      reasoningEffort: 'high',
+      reasoningEffortWire: 'high',
+      revision: 7
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-stale-resume', 'runtime-stale-resume']]) }
+
+    const states = {
+      current: new Map<string, ReturnType<typeof createClientSessionState>>([['runtime-stale-resume', newerState]])
+    }
+
+    const update = vi.fn(
+      (
+        id: string,
+        updater: (state: ReturnType<typeof createClientSessionState>) => ReturnType<typeof createClientSessionState>
+      ) => {
+        const next = updater(states.current.get(id) ?? createClientSessionState('stored-stale-resume', []))
+        states.current.set(id, next)
+
+        return next
+      }
+    )
+
+    $sessionTiles.set([{ runtimeId: 'runtime-stale-resume', storedSessionId: 'stored-stale-resume' }] as never)
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: {
+        fast: true,
+        model: 'model-old',
+        provider: 'provider-old',
+        reasoning_effort: 'low',
+        reasoning_effort_wire: 'low',
+        revision: 5
+      },
+      messages: [{ content: 'persisted reply', role: 'assistant' }],
+      resumed: 'stored-stale-resume',
+      running: false,
+      session_id: 'runtime-stale-resume'
+    } as never)
+
+    renderTile(vi.fn() as never, {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states as never,
+      updateSessionState: update as never
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-stale-resume', { authoritativeSnapshot: true })
+
+    expect(states.current.get('runtime-stale-resume')).toMatchObject({
+      fast: false,
+      model: 'model-new',
+      modelRevision: 7,
+      provider: 'provider-new',
+      reasoningEffort: 'high',
+      reasoningEffortWire: 'high',
+      revision: 7
+    })
+    expect(states.current.get('runtime-stale-resume')?.messages).toHaveLength(1)
+  })
+
+  it('keeps an in-flight tile pick painted when a replay-gap resume answers with the pre-pick route', async () => {
+    setSessions([row({ id: 'stored-pick-resume', profile: 'default' })])
+    const routeA = { model: 'model-a', provider: 'provider-a' }
+    const routeB = { model: 'model-b', provider: 'provider-b' }
+    const composerSelection = { ...routeA, source: 'default' as const }
+
+    // The tile's own pick of B from A@5 is still in flight (session-tile keys it by its owner route).
+    const pickKey = modelPickKey('runtime-pick-resume', undefined, undefined)
+
+    const token = beginModelPick(
+      pickKey,
+      { composerSelection, ...routeA, reasoningEffortWire: 'high' },
+      { composerSelection, ...routeB, reasoningEffortWire: '' },
+      5
+    )
+
+    const paintedB = {
+      ...createClientSessionState('stored-pick-resume', []),
+      ...routeB,
+      modelRevision: 5,
+      reasoningEffort: 'high',
+      reasoningEffortWire: '',
+      revision: 5
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-pick-resume', 'runtime-pick-resume']]) }
+
+    const states = {
+      current: new Map<string, ReturnType<typeof createClientSessionState>>([['runtime-pick-resume', paintedB]])
+    }
+
+    const update = vi.fn(
+      (
+        id: string,
+        updater: (state: ReturnType<typeof createClientSessionState>) => ReturnType<typeof createClientSessionState>
+      ) => {
+        const next = updater(states.current.get(id) ?? createClientSessionState('stored-pick-resume', []))
+        states.current.set(id, next)
+
+        return next
+      }
+    )
+
+    $sessionTiles.set([{ runtimeId: 'runtime-pick-resume', storedSessionId: 'stored-pick-resume' }] as never)
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { ...routeA, reasoning_effort: 'high', reasoning_effort_wire: 'high', revision: 5 },
+      messages: [{ content: 'persisted reply', role: 'assistant' }],
+      resumed: 'stored-pick-resume',
+      running: false,
+      session_id: 'runtime-pick-resume'
+    } as never)
+
+    renderTile(vi.fn() as never, {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states as never,
+      updateSessionState: update as never
+    })
+
+    try {
+      await sessionTileDelegate()!.resumeTile('stored-pick-resume', { authoritativeSnapshot: true })
+
+      expect(states.current.get('runtime-pick-resume')).toMatchObject({ ...routeB, revision: 5 })
+      expect(states.current.get('runtime-pick-resume')?.messages).toHaveLength(1)
+    } finally {
+      settleModelPick(pickKey, token, true)
+    }
+  })
+})
+
+describe('a chat a tile opened or Quick Entry reached alerts on completion while Desktop is unfocused', () => {
+  const notify = vi.fn(async () => true)
+
+  const turnDone = (sessionId: string) => dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
+
+  beforeEach(() => {
+    setSessions([])
+    __resetTrackedDesktopChatSessionsForTests()
+    __resetNativeNotifyBaselineForTests()
+    setNativeNotifyEnabled(true)
+    setNativeNotifyKind('turnDone', true)
+    notify.mockClear()
+    window.hermesDesktop = { notify, notifySupported: () => Promise.resolve(true) } as never
+    // The main chat shows something else, and Desktop is behind another app.
+    $activeSessionId.set('rt-main')
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    vi.mocked(getLatestSessionMessages).mockReset()
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => ({ messages: [], session_id: '' }))
+  })
+
+  afterEach(() => {
+    setSessions([])
+    __resetTrackedDesktopChatSessionsForTests()
+    $activeSessionId.set(null)
+    delete (window as { hermesDesktop?: unknown }).hermesDesktop
+    vi.restoreAllMocks()
+  })
+
+  it('resuming an already-running secondary tile tracks its runtime without touching the main chat', async () => {
+    const running = {
+      ...createClientSessionState('stored-tile', [{ id: 'u1', role: 'user', parts: [textPart('go')] }]),
+      busy: true
+    }
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-tile', 'rt-tile']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['rt-tile', running]]) }
+    })
+
+    expect(turnDone('rt-tile')).toBe(false)
+    expect(await sessionTileDelegate()!.resumeTile('stored-tile')).toBe('rt-tile')
+    expect($activeSessionId.get()).toBe('rt-main')
+    expect(turnDone('rt-tile')).toBe(true)
+    // A gateway session no tile or send of this window touched stays quiet.
+    expect(turnDone('busy-bot-session')).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Quick Entry send tracks the runtime that accepted it, including a recovered one', async () => {
+    setSessions([row({ id: 'stored-qe', profile: 'default' })])
+    const state = { busy: false, messages: [{ id: 'm1' }], storedSessionId: 'stored-qe' }
+    const routed = vi.mocked(requestGatewayForProfile)
+    routed.mockReset()
+    routed.mockImplementation(async (_profile: string, method: string) =>
+      method === 'session.resume' ? ({ session_id: 'rt-qe-recovered' } as never) : ({} as never)
+    )
+    routed.mockImplementationOnce(async () => {
+      throw new Error('session not found')
+    })
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-qe', 'rt-qe-dead']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['rt-qe-dead', state]]) }
+    })
+
+    const accepted = await sessionTileDelegate()!.submitToSession('rt-qe-dead', 'Send from Quick Entry')
+    expect(accepted.runtimeSessionId).toBe('rt-qe-recovered')
+    expect($activeSessionId.get()).toBe('rt-main')
+    expect(turnDone('rt-qe-recovered')).toBe(true)
+    expect(turnDone('busy-bot-session')).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
   })
 })

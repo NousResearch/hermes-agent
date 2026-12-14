@@ -10,6 +10,7 @@ dispatcher's write txns); it carries its credential in the query string (browser
 from __future__ import annotations
 
 import asyncio
+import getpass
 import importlib
 import json
 import logging
@@ -24,11 +25,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from fastapi import (
-    APIRouter, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
+    APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from hermes_cli import kanban_db
+from hermes_cli import kanban_workflow
 from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
@@ -44,17 +46,57 @@ router = APIRouter()
 _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
 
 
+# --- Attribution ------------------------------------------------------------
+
+#: Login providers whose Session is a shared credential rather than a person
+#: (``plugins/dashboard_auth/session_token``: ``HERMES_DASHBOARD_SESSION_TOKEN``).
+_NON_PERSON_LOGIN_PROVIDERS = frozenset({"session-token"})
+
+
+def _dashboard_author(request: Request, client_author: Optional[str] = None) -> str:
+    """Author for a write made through the dashboard API.
+
+    A verified login wins over any client-supplied name: the dashboard auth
+    middleware puts the provider-verified ``Session`` on ``request.state.session``
+    for every authenticated request, and its display name / user id come
+    from the identity provider, not from the browser — so a shared self-hosted
+    dashboard can attribute comments, uploads and new tasks to whoever actually
+    signed in, and a client cannot spoof another user by sending a different
+    ``author``. Loopback mode (``auth_required`` False) has no interactive
+    identity: there the client-supplied name is kept as today, and a write that
+    names nobody is the person signed in to the machine hosting the board, so a
+    human's note never reads as an app label such as ``dashboard``. The deployment
+    session token's ``Session`` names a shared credential, not a person, so a caller
+    on it is treated like loopback.
+    """
+    session = getattr(request.state, "session", None)
+    if session is not None and getattr(session, "provider", "") not in _NON_PERSON_LOGIN_PROVIDERS:
+        # Comments are worker task context sent to model providers: never an email address.
+        # Self-hosted OIDC falls back to the email for display_name, so strip any to its local part.
+        for attr in ("display_name", "user_id"):
+            value = str(getattr(session, attr, "") or "").strip().partition("@")[0].strip()
+            if value:
+                return value
+    return (client_author or "").strip() or _host_user() or "dashboard"
+
+
+def _host_user() -> str:
+    """The OS account running this gateway, or ``""`` when it has no name (a bare container uid)."""
+    try:
+        return getpass.getuser().strip()
+    except (KeyError, OSError):
+        return ""
+
+
 # --- Connection / board helpers ---------------------------------------------
 
-def _ws_upgrade_authorized(ws: "WebSocket") -> bool:
-    """Authorize a WS upgrade via the dashboard's canonical gate (``web_server_chat._ws_auth_ok``:
-    ``?token=`` / ``?ticket=`` / ``?internal=``) so this endpoint can never drift from core
-    auth; accepts when the dashboard isn't importable (bare-FastAPI test harness)."""
-    try:
-        from hermes_cli import web_server_chat as _ws
-    except Exception:
-        return True
-    return bool(_ws._ws_auth_ok(ws))
+def _ws_upgrade_authorized(ws: WebSocket) -> bool:
+    """Authorize a WS upgrade via the dashboard's canonical gates, the same pair every core WS
+    route runs: ``_ws_auth_ok`` (``?token=`` / ``?ticket=`` / ``?internal=``) and
+    ``_ws_request_is_allowed`` (Host/Origin + loopback-peer guard)."""
+    from hermes_cli import web_server_chat as _ws
+
+    return bool(_ws._ws_auth_ok(ws)) and bool(_ws._ws_request_is_allowed(ws))
 
 
 def _normalize_slug_or_400(slug: str) -> Optional[str]:
@@ -68,8 +110,14 @@ def _resolve_board(board: Optional[str]) -> Optional[str]:
     if board is None or board == "":
         return None
     normed = _normalize_slug_or_400(board)
-    if normed and normed != kanban_db.DEFAULT_BOARD and not kanban_db.board_exists(normed):
-        raise HTTPException(status_code=404, detail=f"board {normed!r} does not exist")
+    if normed and normed != kanban_db.DEFAULT_BOARD:
+        if not kanban_db.board_exists(normed):
+            raise HTTPException(status_code=404, detail=f"board {normed!r} does not exist")
+        # An archived board has a tombstone board.json; it must not be openable
+        # (connect() would refuse anyway) — a stale dashboard tab gets a clean
+        # 404 instead of a resurrection or a 500 (#43243).
+        if kanban_db.read_board_metadata(normed).get("archived"):
+            raise HTTPException(status_code=404, detail=f"board {normed!r} is archived")
     return normed
 
 
@@ -82,12 +130,12 @@ def _existing_board_slug(slug: str) -> str:
 
 
 def _conn(board: Optional[str] = None):
-    """Connect to the already-normalised ``board`` (``None`` = active). ``init_db`` is
-    idempotent; running it here lets a fresh install self-heal if POST /tasks arrives first."""
-    try:
-        kanban_db.init_db(board=board)
-    except Exception as exc:
-        log.warning("kanban init_db failed: %s", exc)
+    """Connect to the already-normalised ``board`` (``None`` = active).
+
+    ``connect`` runs the schema/migration pass and the integrity probe the first time
+    this process opens a path (so a fresh install still self-heals on its first
+    request) and skips them afterwards. Calling ``init_db`` here forced that pass on
+    every request: on a large board a full ``PRAGMA integrity_check`` per API call."""
     return kbc.connect(board=board)
 
 
@@ -164,14 +212,15 @@ def _errors_to_500(prefix: str) -> Iterator[None]:
 
 # --- Serialization helpers --------------------------------------------------
 
-# Dashboard columns, left-to-right ("archived" is a filter toggle, not a column). Keep in
-# sync with kanban_db.VALID_STATUSES — a status missing here gets mis-bucketed into ``todo``.
-BOARD_COLUMNS: list[str] = ["triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done"]
+# Dashboard columns, left-to-right ("archived" is a filter toggle, not a column), from the
+# one workflow definition. A status missing here gets mis-bucketed into ``todo``.
+BOARD_COLUMNS: list[str] = list(kanban_workflow.DEFAULT_WORKFLOW.keys())
 
 _CARD_SUMMARY_PREVIEW_CHARS = 200
 
 
-def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None) -> dict[str, Any]:
+def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
+               current_run_started_at: Optional[int] = None) -> dict[str, Any]:
     d = asdict(task)
     # Derived age metrics so the UI can colour stale cards without client deltas.
     try:
@@ -180,6 +229,9 @@ def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None) ->
         d["age"] = {"created_age_seconds": None, "started_age_seconds": None, "time_to_complete_seconds": None}
     # Latest non-null run summary (workers hand off via ``task_runs.summary``, not ``tasks.result``).
     d["latest_summary"] = latest_summary
+    # Start of the current task_runs row (``tasks.started_at`` is the FIRST-EVER
+    # start; after a retry the run clock must tick from the fresh run).
+    d["current_run_started_at"] = current_run_started_at
     return d
 
 
@@ -210,15 +262,19 @@ def _compute_task_diagnostics(conn: sqlite3.Connection, task_ids: Optional[list[
         return {}
     row_ids = [r["id"] for r in rows]
 
-    def _rows_by_task(table: str) -> dict[str, list]:
+    task_filter = f"task_id IN ({_placeholders(row_ids)})"
+
+    def _rows_by_task(query: str) -> dict[str, list]:
         by_task: dict[str, list] = {tid: [] for tid in row_ids}
-        for row in conn.execute(
-            f"SELECT * FROM {table} WHERE task_id IN ({_placeholders(row_ids)}) ORDER BY id", tuple(row_ids)):
-            by_task.setdefault(row["task_id"], []).append(row)
+        for row in conn.execute(query, row_ids):
+            by_task[row["task_id"]].append(row)
         return by_task
 
-    events_by_task = _rows_by_task("task_events")
-    runs_by_task = _rows_by_task("task_runs")
+    # Liveness rules use tasks.last_heartbeat_at. The partial index skips the
+    # heartbeat log while preserving arrival order within each card's history.
+    events_by_task = _rows_by_task(
+        f"SELECT * FROM task_events WHERE {task_filter} AND kind != 'heartbeat' ORDER BY task_id, id")
+    runs_by_task = _rows_by_task(f"SELECT * FROM task_runs WHERE {task_filter} ORDER BY id")
     graph_by_task = kanban_db.task_graph_contexts(conn, row_ids)
     out: dict[str, list[dict]] = {}
     for r in rows:
@@ -262,6 +318,18 @@ def _links_for(conn: sqlite3.Connection, task_id: str) -> dict[str, list[str]]:
     return {"parents": _ids("parent_id", "child_id"), "children": _ids("child_id", "parent_id")}
 
 
+def _link_tasks(conn: sqlite3.Connection, links: dict[str, list[str]]) -> list[dict]:
+    """One {id, title, status} row per linked task, so UIs can render titles
+    instead of raw ids. Dropped/foreign rows are simply absent — callers fall
+    back to the id."""
+    rows = []
+    for task_id in dict.fromkeys([*links["parents"], *links["children"]]):
+        task = kanban_db.get_task(conn, task_id)
+        if task:
+            rows.append({"id": task.id, "title": task.title, "status": task.status})
+    return rows
+
+
 # --- GET /board -------------------------------------------------------------
 
 def get_board(
@@ -297,19 +365,34 @@ def get_board(
         # One window-function query for latest summaries (avoids N+1); cards get a
         # truncated preview, the full text comes from /tasks/:id.
         summary_map = kanban_db.latest_summaries(conn, [t.id for t in tasks])
+        # One query for the active run's start per card (avoids N+1); the run
+        # clock ticks from this, not the task's first-ever start.
+        run_start_map = kanban_db.current_run_started_ats(conn, [t.id for t in tasks])
         for t in tasks:
             full = summary_map.get(t.id)
-            d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None))
+            d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None),
+                           current_run_started_at=run_start_map.get(t.id))
             d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
             d["comment_count"] = comment_counts.get(t.id, 0)
             d["progress"] = progress.get(t.id)  # None when the task has no children
             _attach_diagnostics(d, diagnostics_per_task.get(t.id))
             columns[t.status if t.status in columns else "todo"].append(d)
 
-        # Per-column ordering (priority DESC, created_at ASC) comes from list_tasks.
+        # Queue lanes keep the list_tasks dispatch order; the done column is
+        # history, so order it newest-completed-first. Two stable sorts compose
+        # into the "completed_at DESC NULLS LAST, id DESC" SQL key.
+        columns["done"].sort(key=lambda d: d["id"], reverse=True)
+        columns["done"].sort(key=lambda d: (d["completed_at"] is None, -(d["completed_at"] or 0)))
+
+        # Queue columns keep list_tasks' dispatch order (priority DESC, created_at ASC).
         tenants = [r["tenant"] for r in conn.execute("SELECT DISTINCT tenant FROM tasks WHERE tenant IS NOT NULL ORDER BY tenant")]
-        assignees = [r["assignee"] for r in conn.execute(
-            "SELECT DISTINCT assignee FROM tasks WHERE assignee IS NOT NULL AND status != 'archived' ORDER BY assignee")]
+        # List of known assignees for the lane-by-profile sub-grouping.
+        # Uses kanban_db.known_assignees so the lane set unions profiles
+        # currently holding non-archived tasks with profiles configured on
+        # disk — a freshly-added profile shows up as a (possibly empty)
+        # lane immediately, matching the assignee picker at /assignees
+        # which already uses this helper.
+        assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
             "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
@@ -351,7 +434,9 @@ def get_task(
             raise HTTPException(status_code=400, detail="run_state_type must be 'status' or 'outcome'")
         task = _require_task(conn, task_id)
         # Drawer returns the FULL summary (cards on /board carry a 200-char preview).
-        task_d = _task_dict(task, latest_summary=kanban_db.latest_summary(conn, task_id))
+        task_d = _task_dict(
+            task, latest_summary=kanban_db.latest_summary(conn, task_id),
+            current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id))
         links = _links_for(conn, task_id)
         child_summaries = kanban_db.latest_summaries(conn, links["children"])
         children = filter(None, (kanban_db.get_task(conn, cid) for cid in links["children"]))
@@ -362,6 +447,7 @@ def get_task(
             "events": [asdict(e) for e in kanban_db.list_events(conn, task_id)],
             "attachments": [_attachment_dict(a) for a in kanban_db.list_attachments(conn, task_id)],
             "links": links,
+            "link_tasks": _link_tasks(conn, links),
             "child_results": [
                 {"id": c.id, "title": c.title, "status": c.status, "latest_summary": child_summaries.get(c.id), "result": c.result}
                 for c in children],
@@ -392,12 +478,15 @@ class CreateTaskBody(BaseModel):
 
 
 @router.post("/tasks")
-def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
+def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
         # CreateTaskBody field names match create_task's keyword parameters.
-        task_id = kanban_db.create_task(conn, created_by="dashboard", board=board, **payload.model_dump())
+        task_id = kanban_db.create_task(conn, created_by=_dashboard_author(request), board=board,
+                                        **payload.model_dump())
         task = kanban_db.get_task(conn, task_id)
-        body: dict[str, Any] = {"task": _task_dict(task) if task else None}
+        body: dict[str, Any] = {"task": _task_dict(
+            task, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)
+        ) if task else None}
         # Dispatcher-presence warning so the UI can banner a ready+assigned task that would
         # otherwise sit idle (no gateway / dispatch_in_gateway=false); triage/todo are expected
         # to wait, unassigned tasks can't dispatch anyway. Probe the request's active home: the
@@ -428,6 +517,7 @@ def list_task_attachments(task_id: str, board: Optional[str] = Query(None)):
 @router.post("/tasks/{task_id}/attachments")
 async def upload_task_attachment(
     task_id: str,
+    request: Request,
     file: UploadFile = File(...),
     board: Optional[str] = Query(None),
     uploaded_by: Optional[str] = Form(None)):
@@ -441,7 +531,7 @@ async def upload_task_attachment(
         dest_path = _collision_free_path(dest_dir, safe_name)  # foo.pdf → foo (1).pdf …
         total = 0  # stream in chunks with a hard size cap so one upload can't fill the disk
         try:
-            with open(dest_path, "wb") as out:
+            with open(dest_path, "wb") as out:  # noqa: ASYNC230 -- chunked local write of the upload stream; open() is non-blocking in practice
                 while chunk := await file.read(1024 * 1024):
                     total += len(chunk)
                     if total > KANBAN_ATTACHMENT_MAX_BYTES:
@@ -454,7 +544,7 @@ async def upload_task_attachment(
             raise HTTPException(status_code=500, detail=f"failed to store attachment: {exc}")
         att_id = kanban_db.add_attachment(
             conn, task_id, filename=dest_path.name, stored_path=str(dest_path.resolve()),
-            content_type=file.content_type, size=total, uploaded_by=(uploaded_by or "dashboard"))
+            content_type=file.content_type, size=total, uploaded_by=_dashboard_author(request, uploaded_by))
         att = kanban_db.get_attachment(conn, att_id)
         return {"attachment": _attachment_dict(att) if att else None}
 
@@ -547,9 +637,10 @@ def _drag_to(conn, task_id: str, s: str) -> bool:
 
 # Status verb dispatch shared by PATCH /tasks/{id} and POST /tasks/bulk: (conn, task_id,
 # payload) -> ok. ``review`` uses request_review (never a block, so it can't trip unblock-loop
-# detection) with ``force=True``: a dashboard action is a human override of a live worker claim.
+# detection) and ``done`` pass ``force=True``: a dashboard action is a human override of a live worker claim.
 _STATUS_HANDLERS: dict[str, Any] = {
-    "done": lambda conn, tid, p: kanban_db.complete_task(conn, tid, result=p.result, summary=p.summary, metadata=p.metadata),
+    "done": lambda conn, tid, p: kanban_db.complete_task(
+        conn, tid, result=p.result, summary=p.summary, metadata=p.metadata, force=True),
     "blocked": lambda conn, tid, p: kanban_db.block_task(conn, tid, reason=getattr(p, "block_reason", None)),
     "scheduled": lambda conn, tid, p: kanban_db.schedule_task(conn, tid, reason=getattr(p, "block_reason", None)),
     "review": lambda conn, tid, p: kanban_db.request_review(
@@ -571,13 +662,7 @@ def _apply_status(conn, task_id: str, s: str, p, unknown_detail: str) -> bool:
 
 
 def _set_priority(conn, task_id: str, priority: int, board: Optional[str]) -> None:
-    with kanban_db.write_txn(conn):
-        conn.execute("UPDATE tasks SET priority = ? WHERE id = ?", (int(priority), task_id))
-        conn.execute(
-            "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'reprioritized', ?, ?)",
-            (task_id, json.dumps({"priority": int(priority)}), int(time.time())))
-    # Mutation-boundary observer (post-commit): this direct-SQL write bypasses every kanban_db mutator.
-    kanban_db.notify_task_updated(conn, task_id, ("priority",), board=board)
+    kanban_db.edit_task(conn, task_id, priority=int(priority), board=board)
 
 
 def _apply_model_override(conn, task_id: str, p) -> bool:
@@ -599,12 +684,12 @@ _OVERRIDE_OPS = (
 
 def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_deferred: bool) -> None:
     """PATCH status phase: 400 on a rejected verb, 409 when the transition is refused
-    (naming the blocking parent(s) for ``ready`` so the UI renders an actionable toast)."""
+    (naming the blocking parent(s) for ``ready``/``done``/``review`` so the UI renders an actionable toast)."""
     s = payload.status
     if s == "archived":
         ok = kanban_db.archive_task(conn, task_id)
     else:
-        with _map_errors(400, _StatusRejected):
+        with _map_errors(400, _StatusRejected, ValueError):
             ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
         if s == "review" and ok and review_assignee_deferred and not payload.assignee:
             ok = kanban_db.assign_task(conn, task_id, None)
@@ -614,7 +699,19 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
     if blockers:
         names = ", ".join(f"{p['title']!r} ({p['id']}, status={p['status']})" for p in blockers)
         raise _conflict(f"Cannot move to 'ready': blocked by parent(s) not done — {names}")
-    raise _conflict(f"status transition to {s!r} not valid from current state")
+    raise _conflict(_open_parent_refusal(conn, task_id, s) or f"status transition to {s!r} not valid from current state")
+
+
+def _open_parent_refusal(conn, task_id: str, s: str) -> Optional[str]:
+    """complete_task/request_review return bare False for a dependency refusal too;
+    for a refused ``done``/``review`` name the open parents instead of the generic text."""
+    if s not in ("done", "review"):
+        return None
+    blockers = kanban_db.unsatisfied_parents(conn, task_id)
+    if not blockers:
+        return None
+    detail = ", ".join(f"{pid} ({status})" for pid, status in blockers)
+    return f"cannot move {task_id} to {s!r}: unsatisfied parent dependencies: {detail}; complete the parents first (done or archived)"
 
 
 def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Optional[str]) -> None:
@@ -661,7 +758,9 @@ def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Qu
         if payload.title is not None or payload.body is not None:
             _patch_title_body(conn, task_id, payload, board)
         updated = kanban_db.get_task(conn, task_id)
-        return {"task": _task_dict(updated) if updated else None}
+        return {"task": _task_dict(
+            updated, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)
+        ) if updated else None}
 
 
 @router.delete("/tasks/{task_id}")
@@ -691,11 +790,12 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
     """Direct status write for drag-drop moves without a structured verb (todo<->ready,
     running<->ready) + a ``status`` event. Leaving ``running`` closes the run as 'reclaimed'
     so attempt history isn't orphaned; the worker is killed only AFTER the txn commits."""
-    terminations: list[tuple[Optional[int], Optional[str]]] = []
+    terminations: list[tuple[Optional[int], Optional[str], Optional[int]]] = []
     effective_status = new_status
     with kanban_db.write_txn(conn):
         prev = conn.execute(
-            "SELECT status, current_run_id, worker_pid, claim_lock FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at FROM tasks WHERE id = ?",
+            (task_id,)).fetchone()
         if prev is None:
             return False
         if prev["status"] == "running" and new_status == "ready":
@@ -722,7 +822,7 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
             run_id = kanban_db._end_run(
                 conn, task_id, outcome="reclaimed", status="reclaimed",
                 summary=f"status changed to {effective_status} (dashboard/direct)")
-            terminations.append((prev["worker_pid"], prev["claim_lock"]))
+            terminations.append((prev["worker_pid"], prev["claim_lock"], prev["worker_started_at"]))
         conn.execute(
             "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'status', ?, ?)",
             (task_id, run_id, json.dumps({"status": effective_status, "requested_status": new_status}), int(time.time())))
@@ -731,8 +831,8 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
             # back worker terminations to perform post-commit.
             result = kanban_db.invalidate_descendants_for_parent_reopen(conn, task_id, author="dashboard")
             terminations.extend(result["terminations"])
-    for pid, claim_lock in terminations:
-        kanban_db._terminate_reclaimed_worker(pid, claim_lock)
+    for pid, claim_lock, started_at in terminations:
+        kanban_db._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
     # Re-opening something may have made children stale.
     if effective_status in {"done", "ready", "review"}:
         kanban_db.recompute_ready(conn)
@@ -743,16 +843,16 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
 
 class CommentBody(BaseModel):
     body: str
-    author: Optional[str] = "dashboard"
+    author: Optional[str] = None
 
 
 @router.post("/tasks/{task_id}/comments")
-def add_comment(task_id: str, payload: CommentBody, board: Optional[str] = Query(None)):
+def add_comment(task_id: str, payload: CommentBody, request: Request, board: Optional[str] = Query(None)):
     if not payload.body.strip():
         raise HTTPException(status_code=400, detail="body is required")
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
-        kanban_db.add_comment(conn, task_id, author=payload.author or "dashboard", body=payload.body)
+        kanban_db.add_comment(conn, task_id, author=_dashboard_author(request, payload.author), body=payload.body)
         return {"ok": True}
 
 
@@ -764,8 +864,8 @@ class LinkBody(BaseModel):
 @router.post("/links")
 def add_link(payload: LinkBody, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
-        kanban_db.link_tasks(conn, payload.parent_id, payload.child_id)
-        return {"ok": True}
+        gated = kanban_db.link_tasks(conn, payload.parent_id, payload.child_id)
+        return {"ok": True, "gated": gated}
 
 
 @router.delete("/links")
@@ -782,7 +882,7 @@ def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str],
     if payload.status is not None and not payload.archive:
         s = payload.status
         if not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
-            entry.update(ok=False, error=f"transition to {s!r} refused")
+            entry.update(ok=False, error=_open_parent_refusal(conn, tid, s) or f"transition to {s!r} refused")
     if payload.assignee is not None:
         try:
             ok = (kanban_db.reassign_task(conn, tid, payload.assignee or None, reclaim_first=True) if payload.reclaim_first
@@ -852,7 +952,8 @@ def list_diagnostics(
                 "diagnostics": dl})
         sev_idx = {s: i for i, s in enumerate(kd.SEVERITY_ORDER)}
         out.sort(key=lambda row: (
-            -sev_idx.get(row["diagnostics"][0].get("severity"), -1), -(row["diagnostics"][0].get("last_seen_at") or 0)))
+            -sev_idx.get(row["diagnostics"][0].get("severity"), -1) if row["diagnostics"] else 1,
+            -(row["diagnostics"][0].get("last_seen_at") or 0) if row["diagnostics"] else 0))
         return {"diagnostics": out, "count": sum(len(d["diagnostics"]) for d in out)}
 
 
@@ -1018,7 +1119,7 @@ class EstimateBody(BaseModel):
 @router.post("/estimate")
 def estimate_text_endpoint(payload: EstimateBody):
     """Estimate from raw title/body (create dialog, before a task exists)."""
-    return _run_estimate(payload.title, payload.body)
+    return _run_estimate(payload.title, payload.body, task_id=None)
 
 
 @router.post("/tasks/{task_id}/estimate")
@@ -1026,7 +1127,7 @@ def estimate_task_endpoint(task_id: str, board: Optional[str] = Query(None)):
     """Estimate for an existing task; ``{ok, est_tokens, complexity, rationale, model}``."""
     with _board_conn(board) as (board, conn):
         task = _require_task(conn, task_id)
-    return _run_estimate(task.title, task.body)
+    return _run_estimate(task.title, task.body, task_id=task_id)
 
 
 def _cap(s: Optional[str], n: int) -> str:
@@ -1034,7 +1135,7 @@ def _cap(s: Optional[str], n: int) -> str:
     return s if len(s) <= n else s[:n] + "…"
 
 
-def _run_estimate(title: str, body: Optional[str]) -> dict:
+def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) -> dict:
     """Never raises — config/parse/API errors become ``{"ok": False, "reason"}`` so the UI renders them inline."""
     if not (title or "").strip():
         return {"ok": False, "reason": "a title is required to estimate"}
@@ -1043,6 +1144,11 @@ def _run_estimate(title: str, body: Optional[str]) -> dict:
     except Exception:
         return {"ok": False, "reason": "auxiliary client unavailable"}
     user_msg = f"Title: {_cap(title, 400)}\n\nDescription:\n{_cap(body, 4000) or '(none)'}"
+    # Headless like specify/decompose's _call_aux: without a bound affinity scope the relay-affinity
+    # headers are omitted and the OpenCode Go relay answers 400 MissingSessionID (#112043). The
+    # create dialog has no task yet, so it shares one stable key.
+    from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
+    affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id or 'estimate'}")
     try:
         resp = call_llm(
             task="kanban_estimator",
@@ -1050,6 +1156,9 @@ def _run_estimate(title: str, body: Optional[str]) -> dict:
             temperature=0.0, max_tokens=300, timeout=60)
     except Exception as exc:
         return {"ok": False, "reason": f"LLM error: {type(exc).__name__}"}
+    finally:
+        if affinity_token is not None:
+            reset_affinity_scope(affinity_token)
     try:
         raw = (resp.choices[0].message.content or "").strip()
         model = getattr(resp, "model", None)
@@ -1248,6 +1357,9 @@ class CreateBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     # Project (id or slug) scoping the board: default_workdir mirrors its primary repo, tasks inherit it.
     project_id: Optional[str] = None
+    # Agent whose projects.db holds project_id (any agent's, from GET /projects?all_agents=1); omitted =
+    # the requesting agent's, unrecorded, as before.
+    project_profile: Optional[str] = None
     switch: bool = False
 
 
@@ -1259,6 +1371,7 @@ class RenameBoardBody(BaseModel):
     # For both fields: ``None`` = leave unchanged; "" = clear; value = validate/resolve + set.
     default_workdir: Optional[str] = None
     project_id: Optional[str] = None
+    project_profile: Optional[str] = None  # owner of project_id (see CreateBoardBody)
 
 
 # Board transfer exchanges filesystem PATHS, not bytes (same contract as profile export/import):
@@ -1281,28 +1394,47 @@ def _board_display_kwargs(p: BaseModel) -> dict[str, Any]:
     return {"name": p.name, "description": p.description, "icon": p.icon, "color": p.color}
 
 
-def _resolve_project(ref: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Resolve a project id/slug to ``(id, name, primary_path)``; ``(None,)*3``
-    for a falsy ref, 400 when a non-empty ref doesn't resolve."""
+def _resolve_project(
+    ref: Optional[str], owner: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Resolve a project id/slug to ``(id, name, primary_path, owner)`` in agent ``owner``'s store
+    (the requesting agent's, owner None, when not given); ``(None,)*4`` for a falsy ref, 400 when
+    it doesn't resolve or ``owner`` is not a valid agent name."""
     if not ref or not ref.strip():
-        return None, None, None
+        return None, None, None, None
     with _errors_to_500("projects unavailable"):
         from hermes_cli import projects_db as pdb
-        with pdb.connect_closing() as pconn:
-            proj = pdb.get_project(pconn, ref.strip())
+        with _value_error_400():
+            owner = pdb.canonical_agent(owner) if owner and owner.strip() else None
+        if owner:
+            proj = pdb.get_profile_project(owner, ref)
+        else:
+            with pdb.connect_closing() as pconn:
+                proj = pdb.get_project(pconn, ref.strip())
     if proj is None:
         raise HTTPException(status_code=400, detail=f"project {ref!r} does not exist")
-    return proj.id, proj.name, (proj.primary_path or None)
+    return proj.id, proj.name, (proj.primary_path or None), owner
 
 
-def _projects_by_id() -> dict[str, Any]:
-    """Map every project id -> Project (archived included) for annotation."""
+def _project_names() -> Callable[[Optional[str], Optional[str]], tuple[Optional[str], bool]]:
+    """``lookup(project_id, owner) -> (name, owner_missing)`` for board annotation: the recorded
+    owner's live project, else the requesting agent's (archived included). ``owner_missing``: the
+    recorded owner no longer has the project, so the board shows it and offers re-pointing."""
+    from hermes_cli import projects_db as pdb
     try:
-        from hermes_cli import projects_db as pdb
         with pdb.connect_closing() as pconn:
-            return {p.id: p for p in pdb.list_projects(pconn, include_archived=True)}
-    except Exception:
-        return {}
+            local = {p.id: p.name for p in pdb.list_projects(pconn, include_archived=True)}
+    except (sqlite3.Error, OSError):
+        local = {}
+
+    def lookup(project_id: Optional[str], owner: Optional[str]) -> tuple[Optional[str], bool]:
+        if not project_id:
+            return None, False
+        if not owner:
+            return local.get(project_id), False
+        proj = pdb.get_profile_project(owner, project_id)
+        return (proj.name, False) if proj else (None, True)
+    return lookup
 
 
 def _board_counts(slug: str) -> dict[str, int]:
@@ -1330,15 +1462,22 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 def _annotate_board_meta(meta: dict) -> dict:
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
-    _, meta["project_name"], _ = _resolve_project(meta.get("project_id"))
+    # Display only: an unresolved project (its owner agent gone) must not 400 a rename or re-point.
+    lookup = _project_names()
+    meta["project_name"], meta["project_owner_missing"] = lookup(meta.get("project_id"), meta.get("project_profile"))
     return meta
 
 
 @router.get("/projects")
-def list_kanban_projects():
-    """Live (non-archived) projects available for board scoping."""
+def list_kanban_projects(all_agents: bool = Query(False)):
+    """Live (non-archived) projects available for board scoping. ``all_agents``: every agent's,
+    each tagged with its owner (a board is shared by all agents while each keeps its own
+    projects; only id, slug, name and primary path are read from another agent's store)."""
     with _errors_to_500("failed to list projects"):
         from hermes_cli import projects_db as pdb
+        if all_agents:
+            return {"projects": [{"id": p.id, "name": p.name, "profile": agent}
+                                 for agent, p in pdb.list_agent_projects()]}
         with pdb.connect_closing() as pconn:
             projects = pdb.list_projects(pconn, include_archived=False)
     return {"projects": [
@@ -1352,7 +1491,7 @@ def list_boards(include_archived: bool = Query(False)):
     """Every board on disk with task counts and the active slug."""
     boards = kanban_db.list_boards(include_archived=include_archived)
     current = kanban_db.get_current_board()
-    proj_map = _projects_by_id()
+    project_name = _project_names()
     for b in boards:
         b["is_current"] = (b["slug"] == current)
         b["counts"] = _board_counts(b["slug"])
@@ -1361,8 +1500,7 @@ def list_boards(include_archived: bool = Query(False)):
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
-        proj = proj_map.get(pid) if pid else None
-        b["project_name"] = proj.name if proj else None
+        b["project_name"], b["project_owner_missing"] = project_name(pid, b.get("project_profile"))
     return {"boards": boards, "current": current}
 
 
@@ -1381,12 +1519,13 @@ def create_board_endpoint(payload: CreateBoardBody):
     """Create a board. Idempotent — ``slug`` collision returns the existing one."""
     default_workdir = _validate_workdir(payload.default_workdir) if payload.default_workdir else None
     # A chosen project's primary repo becomes the default workdir unless one was passed explicitly.
-    project_id, _pname, primary_path = _resolve_project(payload.project_id)
+    project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
     if primary_path and not default_workdir:
         default_workdir = primary_path
     with _value_error_400():
         meta = kanban_db.create_board(
-            payload.slug, default_workdir=default_workdir, project_id=project_id, **_board_display_kwargs(payload))
+            payload.slug, default_workdir=default_workdir, project_id=project_id,
+            project_profile=owner if project_id else None, **_board_display_kwargs(payload))
     if payload.switch:
         with _value_error_400():
             kanban_db.set_current_board(meta["slug"])
@@ -1404,15 +1543,17 @@ def rename_board(slug: str, payload: RenameBoardBody):
         default_workdir = _validate_workdir(raw) if raw else ""
     # A resolved project mirrors its repo into default_workdir unless the caller set it explicitly.
     project_id: Optional[str] = None
+    owner: Optional[str] = None
     if payload.project_id is not None:
         if payload.project_id.strip():
-            project_id, _pname, primary_path = _resolve_project(payload.project_id)
+            project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
             if primary_path and default_workdir is None:
                 default_workdir = primary_path
         else:
             project_id = ""  # clear the scope
     meta = kanban_db.write_board_metadata(
-        normed, default_workdir=default_workdir, project_id=project_id, **_board_display_kwargs(payload))
+        normed, default_workdir=default_workdir, project_id=project_id,
+        project_profile=owner if project_id else None, **_board_display_kwargs(payload))
     return {"board": _annotate_board_meta(meta)}
 
 
@@ -1561,10 +1702,20 @@ class OrchestrationSettingsBody(BaseModel):
 _PROFILE_SETTINGS = ("orchestrator_profile", "default_assignee")
 
 
+@router.get("/workflow")
+def get_workflow():
+    """Board columns (order, label, icon, drag target) and the manual move
+    allow-list. Every board uses the default workflow today; per-board
+    workflows (``board.json``) arrive in a later phase behind this same shape."""
+    return kanban_workflow.DEFAULT_WORKFLOW.to_dict()
+
+
 @router.get("/orchestration")
 def get_orchestration_settings():
     """Current orchestration knobs from config.yaml plus the resolved effective
-    values (fallbacks filled the same way the decomposer does)."""
+    values. An unset/unknown profile resolves to the active profile here; the
+    decomposer prefers the root card's assignee in that case and uses the active
+    profile only for cards with no assignee."""
     cfg = _load_config_or_empty()
     kanban_cfg = (cfg.get("kanban") or {}) if isinstance(cfg, dict) else {}
     explicit = {k: (kanban_cfg.get(k) or "").strip() for k in _PROFILE_SETTINGS}
@@ -1629,11 +1780,21 @@ def set_orchestration_settings(payload: OrchestrationSettingsBody):
 _EVENT_POLL_SECONDS = 0.3
 
 
-def _int_param(ws: WebSocket, name: str) -> int:
+def _since_param(ws: WebSocket) -> Optional[int]:
+    """The client's event cursor, or None when it sent none (or garbage).
+
+    None starts the stream at the board's current tail. Only an explicit
+    ``since`` replays history — including ``since=0``. A client that just
+    opened the board already holds the snapshot; replaying every
+    ``task_events`` row (200 per 300 ms) turned each open into a refetch storm.
+    """
+    raw = ws.query_params.get("since")
+    if raw is None or not str(raw).strip():
+        return None
     try:
-        return int(ws.query_params.get(name, "0"))
-    except ValueError:
-        return 0
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return None
 
 
 def _ws_board(raw: Optional[str]) -> Optional[str]:
@@ -1641,6 +1802,19 @@ def _ws_board(raw: Optional[str]) -> Optional[str]:
         return kanban_db._normalize_board_slug(raw) if raw else None
     except ValueError:
         return None
+
+
+def _ws_board_live(normed: Optional[str]) -> Optional[str]:
+    """Require an already-normalised slug to name a *live* board.
+
+    A stale dashboard tab can keep its old board slug around after the board
+    was archived or deleted; the event stream must reject it instead of handing
+    it to ``connect(board=slug)``, which would resurrect an empty board (#43243).
+    Returns ``None`` when the board is unknown/archived.
+    """
+    if not normed or normed == kanban_db.DEFAULT_BOARD:
+        return normed
+    return normed if kanban_db.board_exists(normed) else None
 
 
 class _EventTail:
@@ -1652,6 +1826,15 @@ class _EventTail:
         self._board = board
         self._conn: Optional[sqlite3.Connection] = None
         self._executor: Optional[ThreadPoolExecutor] = None
+
+    def _latest(self) -> int:
+        """The board's current tail: the cursor a client without one starts from."""
+        if self._conn is None:
+            self._conn = kbc.connect(board=self._board)
+        rows = self._conn.execute(
+            "SELECT COALESCE(MAX(id), 0) AS m FROM task_events", ()
+        ).fetchall()
+        return int(rows[0]["m"]) if rows else 0
 
     def _fetch(self, cursor: int) -> tuple[int, list[dict]]:
         if self._conn is None:
@@ -1674,10 +1857,16 @@ class _EventTail:
             self._conn.close()
             self._conn = None
 
-    async def poll(self, cursor: int) -> tuple[int, list[dict]]:
+    def _run(self, fn, *args):
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kanban-events")
-        return await asyncio.get_running_loop().run_in_executor(self._executor, self._fetch, cursor)
+        return asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+
+    async def latest(self) -> int:
+        return await self._run(self._latest)
+
+    async def poll(self, cursor: int) -> tuple[int, list[dict]]:
+        return await self._run(self._fetch, cursor)
 
     async def shutdown(self) -> None:
         if self._executor is None:
@@ -1698,9 +1887,20 @@ async def stream_events(ws: WebSocket):
     await ws.accept()
     # Board is pinned at the handshake; the UI opens a new WS on board change
     # rather than reconciling two cursors mid-stream.
-    tail = _EventTail(_ws_board(ws.query_params.get("board")))
-    cursor = _int_param(ws, "since")
+    raw_board = _ws_board(ws.query_params.get("board"))
+    board = _ws_board_live(raw_board)
+    if raw_board is not None and board is None:
+        # Stale tab: the slug names an archived or deleted board. Close the
+        # stream instead of connecting, which would resurrect the board (#43243).
+        await ws.close(code=http_status.WS_1008_POLICY_VIOLATION)
+        return
+    tail = _EventTail(board)
+    since = _since_param(ws)
     try:
+        # Capture the tail at accept, before the first wait, so an event that
+        # lands in that window is still delivered. A missing cursor must not
+        # mean 0 — that replays the whole history.
+        cursor = since if since is not None else await tail.latest()
         while True:
             # Race receive() against the poll interval so a disconnect is detected even when no
             # events flow (else idle boards leak poll tasks). Other client messages are ignored.
@@ -1708,7 +1908,7 @@ async def stream_events(ws: WebSocket):
                 msg = await asyncio.wait_for(ws.receive(), timeout=_EVENT_POLL_SECONDS)
                 if msg["type"] == "websocket.disconnect":
                     return
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass  # no client message — poll the DB
             cursor, events = await tail.poll(cursor)
             if events:

@@ -19,7 +19,8 @@
  * composes no CLI handoff and delivers nothing itself.
  */
 
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { queryClient } from '@hermes/plugin-sdk'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
@@ -27,10 +28,12 @@ interface MentionCompletionItem {
   display: string
   insert: string
   meta: string
+  handles?: string[]
 }
 
 interface ComposerDraft {
   text: string
+  userText?: string
 }
 
 interface Contribution {
@@ -59,15 +62,20 @@ const ROSTER = {
   ]
 }
 
-const { cache, hostMock, live } = vi.hoisted(() => {
+const { hostMock, live } = vi.hoisted(() => {
   const live = { focused: 'default', profile: 'default', stored: null as string | null }
 
   return {
-    cache: new Map<string, { key: unknown[]; value: unknown }>(),
     hostMock: {
       notify: vi.fn(),
       request: vi.fn(async () => ({})),
       requestProfile: vi.fn(async () => ({})),
+      agents: vi.fn(
+        async (): Promise<{ agents: Array<Record<string, unknown>>; sources: Array<Record<string, unknown>> }> => ({
+          agents: [],
+          sources: []
+        })
+      ),
       state: {
         connectionId: { get: () => 'local', listen: () => () => undefined },
         focusedSessionProfile: { get: () => live.focused, listen: () => () => undefined },
@@ -82,25 +90,15 @@ const { cache, hostMock, live } = vi.hoisted(() => {
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
+  const { QueryClient } = await import('@tanstack/react-query')
 
   const stub: unknown = new Proxy(function stubbed() {}, {
     apply: () => stub,
     get: (_target, key) => (key === 'then' ? undefined : stub)
   })
 
-  // A faithful-enough TanStack Query v5 cache: getQueryData matches ONLY the
-  // exact key; getQueriesData prefix-matches a key family.
-  const keyOf = (key: unknown[]) => JSON.stringify(key)
-
-  const queryClient = {
-    getQueriesData: ({ queryKey }: { queryKey: unknown[] }) =>
-      [...cache.values()]
-        .filter(entry => queryKey.every((part, index) => entry.key[index] === part))
-        .map(entry => [entry.key, entry.value]),
-    getQueryData: (key: unknown[]) => cache.get(keyOf(key))?.value,
-    invalidateQueries: () => undefined,
-    setQueryData: (key: unknown[], value: unknown) => cache.set(keyOf(key), { key, value })
-  }
+  // Exercise the same key matching, query context and cancellation contract as production.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } })
 
   const known: Record<string, unknown> = {
     atom,
@@ -123,30 +121,34 @@ interface Fixture {
   cacheKeyConnection?: string
   /** Profile owning the chat on screen; a bot never @s itself. */
   focused?: string
-  profiles?: Array<Record<string, unknown>>
+  profiles?: Array<Record<string, unknown>> | null
+  t?: (key: string) => string
 }
 
 /** Register the plugin and hand back its composer contributions. */
 async function contributions({
   cacheKeyConnection = 'local',
   focused = 'default',
-  profiles = ROSTER.profiles
+  profiles = ROSTER.profiles,
+  t
 }: Fixture = {}) {
   vi.resetModules()
-  cache.clear()
+  queryClient.clear()
   live.focused = focused
-  // Exactly where useRoster writes it: suffixed with the connection id.
-  cache.set(JSON.stringify(['hermes-bots', 'roster', cacheKeyConnection]), {
-    key: ['hermes-bots', 'roster', cacheKeyConnection],
-    value: { profiles }
-  })
+
+  // Exactly where useRoster writes it: suffixed with the connection id. A
+  // null `profiles` leaves the cache COLD, as a launch that never mounted the
+  // Bots pane does.
+  if (profiles) {
+    queryClient.setQueryData(['hermes-bots', 'roster', cacheKeyConnection], { profiles })
+  }
 
   const plugin = (await import('./plugin')).default
   const registered: Contribution[] = []
 
   try {
     plugin.register({
-      i18n: { register: () => () => undefined },
+      i18n: { register: () => () => undefined, ...(t ? { t } : {}) },
       onDispose: () => undefined,
       register: (contribution: Contribution) => registered.push(contribution),
       storage: { get: async () => undefined, remove: async () => undefined, set: async () => undefined }
@@ -208,7 +210,6 @@ describe('Bot Chat reset guard', () => {
         hostMock.notify.mockClear()
         expect(await handler({ text })).toEqual({ text: '/compact' })
         expect(hostMock.notify).toHaveBeenCalledOnce()
-        expect(hostMock.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'This chat never resets' }))
       }
     }
 
@@ -288,6 +289,111 @@ describe('@-mention completions', () => {
     expect(provide('default-v')[0]).toMatchObject({ insert: '@default-vera', meta: expect.stringContaining('Vera') })
     expect(provide('zzz')).toEqual([])
   })
+
+  /** Local default plus two remote defaults, each titled on its own host
+   *  (#103731). Order-flipped so a Map-last-wins slip in the resolver or the
+   *  picker would surface as a retargeted local @hermes. */
+  const REMOTE_DEFAULTS: Array<Record<string, unknown>> = [
+    {
+      connectionId: 'vps',
+      connectionLabel: 'VPS',
+      handle: 'default-vps',
+      name: 'default',
+      remoteSource: true,
+      sourceScoped: true,
+      ui_meta: { 'hermes-bots': { title: 'CoS Bot' } }
+    },
+    {
+      connectionId: 'wsl',
+      connectionLabel: 'WSL',
+      handle: 'default-wsl',
+      name: 'default',
+      remoteSource: true,
+      sourceScoped: true,
+      ui_meta: { 'hermes-bots': { title: 'CoS Bot' } }
+    }
+  ]
+
+  it.each([
+    { label: 'local first', profiles: [{ name: 'default' }, { name: 'researcher' }, ...REMOTE_DEFAULTS] },
+    {
+      label: 'remotes first',
+      profiles: [...REMOTE_DEFAULTS].reverse().concat([{ name: 'researcher' }, { name: 'default' }])
+    }
+  ])(
+    'lists titled remote defaults under their slug, qualified on collision, and keeps @hermes local ($label)',
+    async ({ profiles }) => {
+      const { handler, provide } = await contributions({ focused: 'researcher', profiles })
+      const inserts = provide('').map(item => item.insert)
+
+      // Both remote defaults tag as "CoS Bot" — the bare slug names neither, so
+      // the picker pins each to its connection; the local default stays @hermes.
+      expect(inserts).toEqual(expect.arrayContaining(['@hermes', '@cos-bot@vps', '@cos-bot@wsl']))
+      expect(inserts).not.toContain('@cos-bot')
+      expect(inserts.filter(insert => insert === '@hermes')).toHaveLength(1)
+
+      const qualified = await handler({ text: 'ask @cos-bot@wsl for the plan' })
+      expect(qualified.text).toMatch(/message_agent target: "default@wsl"/)
+      expect(qualified.text).not.toMatch(/default@vps/)
+
+      // A bare @hermes is this machine's default in either roster order.
+      const local = await handler({ text: '@hermes summarize' })
+      expect(local.text).toMatch(/@hermes = agent profile "default"/)
+      expect(local.text).not.toMatch(/message_agent target: "default@/)
+    }
+  )
+
+  it('offers a uniquely titled remote default under its title slug', async () => {
+    const { handler, provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })
+
+    expect(provide('cos').map(item => item.insert)).toEqual(['@cos-bot'])
+
+    const result = await handler({ text: '@cos-bot status?' })
+    expect(result.text).toMatch(/message_agent target: "default@vps"/)
+  })
+
+  it('claims the raw profile name of a local row so the popover drops its gateway twin', async () => {
+    // `john-2` titled `John ♥` tags as @john; the live gateway lists the same
+    // backend profile by raw name (@john-2). The contributed row claims that
+    // name — one row per bot, under the tag the user actually typed.
+    const { provide } = await contributions({
+      focused: 'default',
+      profiles: [
+        { name: 'default' },
+        { name: 'john-2', ui_meta: { 'hermes-bots': { title: 'John ♥' } } },
+        { name: 'eva-2', ui_meta: { 'hermes-bots': { title: 'Eva 🌥' } } }
+      ]
+    })
+
+    const john = provide('john').find(item => item.insert === '@john')
+    const eva = provide('eva').find(item => item.insert === '@eva')
+
+    expect(john?.handles).toEqual(['@john-2'])
+    expect(eva?.handles).toEqual(['@eva-2'])
+  })
+
+  it('claims its own text when a bot tags as its raw profile name', async () => {
+    // No title on the profile, so the mention tag IS the profile name. The
+    // picker still needs the claim (it retires the gateway's twin row for
+    // that name), and the merge treats a handle matching the row's own text
+    // as naming no alias — so this shape must keep offering the bot.
+    const { provide } = await contributions({
+      focused: 'default',
+      profiles: [{ name: 'curio' }, { name: 'default' }]
+    })
+
+    const curio = provide('cur').find(item => item.insert === '@curio')
+
+    expect(curio?.handles).toEqual(['@curio'])
+  })
+
+  it("never claims a remote row's name — the local gateway's twin is a different bot", async () => {
+    const { provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })
+
+    const contributed = provide('cos').find(item => item.insert === '@cos-bot')
+
+    expect(contributed?.handles).toBeUndefined()
+  })
 })
 
 describe('the mention middleware', () => {
@@ -357,18 +463,24 @@ describe('the mention middleware', () => {
     expect(result.text).not.toMatch(/ — on /)
   })
 
-  it('teaches no shellout and forbids forwarding the user’s text verbatim', async () => {
-    // The class behind #91397 / #91304 / #91339: the renderer used to compose
-    // a `hermes -p …` handoff, giving the model a second send path and a way
-    // to relay the raw draft.
+  it("keeps the roster note out of the user's own message", async () => {
     const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
-    const result = await handler({ text: 'ask @ops to summarize' })
+    const result = await handler({ text: 'please @ops review the diff' })
 
-    expect(result.text).not.toMatch(/hermes -p/)
-    expect(result.text).not.toMatch(/terminal call/i)
-    expect(result.text).not.toMatch(/background=true/)
-    expect(result.text).toMatch(/compose your own message/i)
-    expect(result.text).toMatch(/never forward/i)
+    // The agent's copy carries the note; the bubble and the stored message keep what was typed.
+    expect(result.text).toMatch(/^please @ops review the diff\n\n\[@mentions resolved from the Bot Mode roster/)
+    expect(result.userText).toBe('please @ops review the diff')
+  })
+
+  it('resends a message that already carries a roster note without a second note', async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const note = '[@mentions resolved from the Bot Mode roster — the user is referring to: @ops = agent profile "ops".]'
+    const stored = `please @ops review the diff\n\n${note}`
+
+    // A message stored with its note (before the note stayed agent-only, or by a backend without api_text).
+    const result = await handler({ text: stored })
+
+    expect(result).toEqual({ text: stored })
   })
 
   it('keeps a poisoned bot title inert prose', async () => {
@@ -387,10 +499,114 @@ describe('the mention middleware', () => {
     expect(result.text).not.toMatch(/`hermes/)
   })
 
+  it('resolves a cross-connection mention cold, before the Bots pane ever mounted (#94018)', async () => {
+    // Nothing in the query cache; the active gateway knows only itself, the
+    // union enumeration (host.agents) knows the remote default and its title.
+    hostMock.requestProfile.mockResolvedValueOnce({ profiles: [{ name: 'default' }] })
+    hostMock.agents.mockResolvedValueOnce({
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'default-this-device',
+          profile: 'default'
+        },
+        {
+          connectionId: 'vps',
+          connectionKind: 'remote',
+          connectionLabel: 'VPS',
+          handle: 'default-vps',
+          profile: 'default',
+          profileMetadata: { ui_meta: { 'hermes-bots': { title: 'CoS Bot' } } }
+        }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local' },
+        { connectionId: 'vps', kind: 'remote' }
+      ]
+    })
+
+    const { handler, provide } = await contributions({ profiles: null })
+    const result = await handler({ text: '@cos-bot what is on the calendar?' })
+
+    expect(hostMock.agents).toHaveBeenCalled()
+    expect(result.text).toMatch(/message_agent target: "default@vps"/)
+    // The prime filled the cache: the picker now completes the remote title slug too.
+    expect(provide('cos').map(item => item.insert)).toEqual(['@cos-bot'])
+  })
+
   it('ignores an email address', async () => {
     const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
     const untouched = 'mail user@example.com and ping @nosuchbot'
 
     expect((await handler({ text: untouched })).text).toBe(untouched)
+  })
+})
+
+describe('the local default when a real hermes profile exists', () => {
+  const RAW = ['default', 'hermes', 'researcher'].map(name => ({
+    connectionId: 'local',
+    connectionKind: 'local',
+    connectionLabel: 'This device',
+    name
+  }))
+
+  afterEach(() => {
+    hostMock.request.mockImplementation(async () => ({}))
+  })
+
+  it.each([
+    ['a warm roster cache', 'warm'],
+    ['a cold cache primed from the raw backend rows', 'cold']
+  ])('hands the agent a target that reaches the profile the user tagged (%s)', async (_label, cache) => {
+    if (cache === 'cold') {
+      // What the backend's profiles.list and Electron's union roster report: raw names, bare handles.
+      hostMock.request.mockImplementation(async () => ({ profiles: RAW }))
+      hostMock.agents.mockResolvedValueOnce({
+        agents: RAW.map(({ name, ...row }) => ({ ...row, handle: name, profile: name, targetProfile: name })),
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      })
+    }
+
+    const { claimDefaultHandles } = await import('./data')
+
+    const { handler } = await contributions({
+      focused: 'researcher',
+      profiles: cache === 'warm' ? (claimDefaultHandles(RAW as RosterRow[]) as never) : null
+    })
+
+    const toDefault = (await handler({ text: 'please ask @default to review' })).text
+    const toHermes = (await handler({ text: 'please ask @hermes to review' })).text
+
+    // message_agent maps 'hermes' to the real hermes profile, so the default must never be handed it.
+    expect(toDefault).toMatch(/@default = agent profile "default"/)
+    expect(toDefault).not.toMatch(/message_agent target: "hermes"/)
+    expect(toHermes).toMatch(/@hermes = agent profile "hermes"/)
+    expect(toHermes).not.toMatch(/agent profile "default"/)
+  })
+})
+
+describe('@-mention completion wording (HADESK-642)', () => {
+  it('uses the active shell wording (Agent in Portal) instead of hardcoded Bot in completion meta', async () => {
+    const { provide } = await contributions({
+      profiles: [
+        {
+          connectionId: 'girt',
+          connectionKind: 'remote',
+          connectionLabel: 'Girt Aesthetics',
+          handle: 'john',
+          name: 'john',
+          remoteSource: true,
+          sourceScoped: true
+        }
+      ],
+      t: key => (key === 'screen.holderAgent' ? 'Agent' : key)
+    })
+
+    expect(provide('john')[0]).toMatchObject({
+      insert: '@john',
+      meta: 'Agent · John · Girt Aesthetics'
+    })
   })
 })

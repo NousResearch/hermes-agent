@@ -1,15 +1,9 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
-import { GROUND_EPS, groundTop, type Ledge, overlapsX, resolveLedge } from './roam-geometry'
+import { GROUND_EPS, type Ledge, overlapsX, resolveLedge, snapshotLedges } from './roam-geometry'
 
 const ledge = (y: number, left = 0, right = 1000): Ledge => ({ left, right, y })
-
-describe('groundTop', () => {
-  it('sinks the feet by the padding offset so they meet the surface', () => {
-    // y - petH + FEET_DROP_PX(4)
-    expect(groundTop(ledge(500), 100)).toBe(404)
-  })
-})
 
 describe('overlapsX', () => {
   it('is true only when the walkable ranges share real width', () => {
@@ -47,5 +41,22 @@ describe('resolveLedge', () => {
     const petH = 100
     const justAbove = resolveLedge([floor], 10, floor.y - petH - GROUND_EPS + 0.5, petH)
     expect(justAbove).toBe(floor)
+  })
+})
+
+describe('snapshotLedges', () => {
+  it('skips a perch that would put the pet behind the window-top drag chrome', () => {
+    const perch = document.createElement('div')
+    perch.dataset.slot = 'profile-rail'
+    perch.getBoundingClientRect = () =>
+      ({ bottom: 200, height: 130, left: 0, right: 400, top: 70, width: 400, x: 0, y: 70 }) as DOMRect
+    document.body.append(perch)
+
+    try {
+      expect(snapshotLedges(64, 64, 0).some(ledge => ledge.y === 70)).toBe(true)
+      expect(snapshotLedges(64, 64, 37).some(ledge => ledge.y === 70)).toBe(false)
+    } finally {
+      perch.remove()
+    }
   })
 })

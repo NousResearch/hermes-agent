@@ -6,7 +6,7 @@ never lands on disk.
 """
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from tui_gateway import server
 
@@ -14,9 +14,9 @@ from tui_gateway import server
 @pytest.fixture
 def config_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    server._cfg_cache = server._cfg_mtime = server._cfg_path = None
+    server._cfg_cache = server._cfg_sig = server._cfg_path = None
     yield tmp_path / "config.yaml"
-    server._cfg_cache = server._cfg_mtime = server._cfg_path = None
+    server._cfg_cache = server._cfg_sig = server._cfg_path = None
 
 
 def _set(value):
@@ -26,6 +26,9 @@ def _set(value):
 def test_engine_choice_reaches_the_config_file_and_round_trips(config_home):
     assert _set("gpt-live")["result"] == {"key": "voice.voice_chat_mode", "value": "gpt-live"}
     assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gpt-live"
+
+    assert _set("Gemini-Live ")["result"] == {"key": "voice.voice_chat_mode", "value": "gemini-live"}
+    assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gemini-live"
 
     assert _set("Chained ")["result"]["value"] == "chained"
     assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "chained"

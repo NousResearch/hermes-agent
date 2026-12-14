@@ -1,9 +1,10 @@
+import '../redesign/portal-hud.css'
+
 import { useStore } from '@nanostores/react'
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
-import { chatMessageText } from '@/lib/chat-messages'
 import { $activeSessionAwaitingInput } from '@/store/prompts'
 import { $busy, $messages } from '@/store/session'
 
@@ -67,7 +68,7 @@ function useRecentActivity(): [boolean, () => void] {
 
   const bumpRef = useRef(() => {})
 
-  // eslint-disable-next-line no-restricted-syntax -- timer handle, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- timer handle, not an atom mirror
   useEffect(() => {
     let signature = ''
 
@@ -96,7 +97,9 @@ function useRecentActivity(): [boolean, () => void] {
     const onMessages = () => {
       const messages = $messages.get()
       const last = messages[messages.length - 1]
-      const next = `${messages.length}:${last?.id ?? ''}:${last ? chatMessageText(last).length : 0}`
+      const lastParts = last?.parts
+      const tail = lastParts?.[lastParts.length - 1] as { text?: string } | undefined
+      const next = `${messages.length}:${last?.id ?? ''}:${lastParts?.length ?? 0}:${tail?.text?.length ?? 0}`
 
       if (next === signature) {
         return
@@ -312,8 +315,12 @@ export function HudShell() {
     const style = document.createElement('style')
     style.textContent = 'html,body,#root{background:transparent !important;}'
     document.head.appendChild(style)
+    document.documentElement.setAttribute('data-hud-window', '')
 
-    return () => style.remove()
+    return () => {
+      style.remove()
+      document.documentElement.removeAttribute('data-hud-window')
+    }
   }, [])
 
   return (

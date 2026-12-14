@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router";
+import { PROFILE_ID_ARG_RE } from "@hermes/shared/profile-id";
 import { useProfileScope } from "@/contexts/useProfileScope";
 import {
   AlignLeft,
@@ -26,6 +27,7 @@ import spinners from "unicode-animations";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { api } from "@/lib/api";
 import type { ActiveProfileInfo, ProfileInfo } from "@/lib/api";
+import type { UnfinishedProfileDelete } from "@/lib/api-profiles";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
@@ -45,10 +47,10 @@ import { Checkbox } from "@nous-research/ui/ui/components/checkbox";
 import { useI18n } from "@/i18n";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { cn, themedBody } from "@/lib/utils";
+import { errorMessage } from "@/lib/api-error";
+import { ProfileCreationReceipt, type CreationReceipt } from "./ProfileCreationReceipt";
+import { ActiveProfileBanner, UnfinishedDeletesNotice } from "./ProfilesNotices";
 
-// Mirrors hermes_cli/profiles.py::_PROFILE_ID_RE so we can reject obviously
-// invalid names (uppercase, spaces, …) before round-tripping a doomed POST.
-const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /** Braille unicode spinner (`unicode-animations`); static first frame when reduced motion is preferred. */
 function ProfilesLoadingSpinner() {
@@ -253,12 +255,29 @@ function ProfileActionsMenu({
   );
 }
 
+function creationReceiptFor(title: string, warnings: string[] = [], modelFailed = false): CreationReceipt | null {
+  const messages = [
+    ...(modelFailed
+      ? ["Profile created, but the model could not be saved — set it from the profile editor."]
+      : []),
+    ...warnings,
+  ];
+  return messages.length ? { title, messages } : null;
+}
+
+function useCreationFeedback() {
+  const { toast, showToast } = useToast();
+  const [creationReceipt, setCreationReceipt] = useState<CreationReceipt | null>(null);
+  return { toast, showToast, creationReceipt, setCreationReceipt };
+}
+
 export default function ProfilesPage() {
   const navigate = useNavigate();
   const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
+  const [unfinishedDeletes, setUnfinishedDeletes] = useState<UnfinishedProfileDelete[]>();
   const [activeInfo, setActiveInfo] = useState<ActiveProfileInfo | null>(null);
   const [loading, setLoading] = useState(true);
-  const { toast, showToast } = useToast();
+  const { toast, showToast, creationReceipt, setCreationReceipt } = useCreationFeedback();
   const { t } = useI18n();
   const { setEnd } = usePageHeader();
   const { setProfile } = useProfileScope();
@@ -300,7 +319,7 @@ export default function ProfilesPage() {
       modelInherit: p.modelInherit ?? "Inherit from clone / default",
       modelLoading: p.modelLoading ?? "Loading models…",
       modelNone:
-        p.modelNone ?? "No authenticated providers — set a key first",
+        p.modelNone ?? "No model providers are set up yet. Add an API key under Keys or sign in to a provider under Models.",
       editModel: p.editModel ?? "Change model",
       modelSaved: p.modelSaved ?? "Model updated",
       modelSelect: p.modelSelect ?? "Select a model",
@@ -397,9 +416,10 @@ export default function ProfilesPage() {
     Promise.all([api.getProfiles(), api.getActiveProfile().catch(() => null)])
       .then(([res, active]) => {
         setProfiles(res.profiles);
+        setUnfinishedDeletes(res.unfinished_deletes);
         setActiveInfo(active);
       })
-      .catch((e) => showToast(`${t.status.error}: ${e}`, "error"))
+      .catch((e) => showToast(`${t.status.error}: ${errorMessage(e)}`, "error"))
       .finally(() => setLoading(false));
   }, [showToast, t.status.error]);
 
@@ -426,7 +446,7 @@ export default function ProfilesPage() {
       showToast(t.profiles.nameRequired, "error");
       return;
     }
-    if (!PROFILE_NAME_RE.test(name)) {
+    if (!PROFILE_ID_ARG_RE.test(name)) {
       showToast(`${t.profiles.invalidName}: ${t.profiles.nameRule}`, "error");
       return;
     }
@@ -447,13 +467,11 @@ export default function ProfilesPage() {
         provider: picked?.provider,
         model: picked?.model,
       });
-      showToast(`${t.profiles.created}: ${name}`, "success");
-      if (picked && res.model_set === false) {
-        showToast(
-          `Profile created, but the model could not be saved — set it from the profile editor.`,
-          "error",
-        );
-      }
+      const title = `${t.profiles.created}: ${name}`;
+      const receipt = creationReceiptFor(title, res.warnings, Boolean(picked) && res.model_set === false);
+      // Replaced only by a successful create: a failed retry keeps the last receipt.
+      setCreationReceipt(receipt);
+      if (!receipt) showToast(title, "success");
       setNewName("");
       setNewDescription("");
       setNoSkills(false);
@@ -463,7 +481,7 @@ export default function ProfilesPage() {
       setCreateModalOpen(false);
       load();
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     } finally {
       setCreating(false);
     }
@@ -477,7 +495,7 @@ export default function ProfilesPage() {
       setRenameTo("");
       return;
     }
-    if (!PROFILE_NAME_RE.test(target)) {
+    if (!PROFILE_ID_ARG_RE.test(target)) {
       showToast(`${t.profiles.invalidName}: ${t.profiles.nameRule}`, "error");
       return;
     }
@@ -488,7 +506,7 @@ export default function ProfilesPage() {
       setRenameTo("");
       load();
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     }
   };
 
@@ -507,7 +525,7 @@ export default function ProfilesPage() {
         prev ? { ...prev, active } : { active, current: active },
       );
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     } finally {
       setSettingActive(null);
     }
@@ -542,7 +560,7 @@ export default function ProfilesPage() {
         }
       } catch (e) {
         if (activeSoulRequest.current === name) {
-          showToast(`${t.status.error}: ${e}`, "error");
+          showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
         }
       }
     },
@@ -557,7 +575,7 @@ export default function ProfilesPage() {
       activeSoulRequest.current = null;
       setEditingSoulFor(null);
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     } finally {
       setSoulSaving(false);
     }
@@ -603,7 +621,7 @@ export default function ProfilesPage() {
       }
     } catch (e) {
       if (activeDescRequest.current === name) {
-        showToast(`${t.status.error}: ${e}`, "error");
+        showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
       }
     } finally {
       descSavingCount.current -= 1;
@@ -637,7 +655,7 @@ export default function ProfilesPage() {
       }
     } catch (e) {
       if (activeDescRequest.current === name) {
-        showToast(`${t.status.error}: ${e}`, "error");
+        showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
       }
     } finally {
       describingCount.current -= 1;
@@ -680,7 +698,7 @@ export default function ProfilesPage() {
       );
       setEditingModelFor(null);
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
     } finally {
       setModelSaving(false);
     }
@@ -707,7 +725,7 @@ export default function ProfilesPage() {
       const res = await api.getProfileSetupCommand(name);
       cmd = res.command;
     } catch (e) {
-      showToast(`${t.status.error}: ${e}`, "error");
+      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
       return;
     }
     if (await copyTextToClipboard(cmd)) {
@@ -725,7 +743,7 @@ export default function ProfilesPage() {
           showToast(`${t.profiles.deleted}: ${name}`, "success");
           load();
         } catch (e) {
-          showToast(`${t.status.error}: ${e}`, "error");
+          showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
           throw e;
         }
       },
@@ -790,6 +808,7 @@ export default function ProfilesPage() {
   return (
     <div className="flex flex-col gap-6">
       <Toast toast={toast} />
+      <ProfileCreationReceipt receipt={creationReceipt} onDismiss={() => setCreationReceipt(null)} />
 
       <DeleteConfirmDialog
         open={profileDelete.isOpen}
@@ -852,7 +871,7 @@ export default function ProfilesPage() {
                   }}
                   aria-invalid={
                     newName.trim() !== "" &&
-                    !PROFILE_NAME_RE.test(newName.trim())
+                    !PROFILE_ID_ARG_RE.test(newName.trim())
                   }
                 />
 
@@ -982,29 +1001,8 @@ export default function ProfilesPage() {
         </div>
       )}
 
-      {/* Active profile banner */}
-      {activeInfo && (
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3 text-xs">
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <Check className="h-3.5 w-3.5 text-success" />
-
-              <span>
-                {L.activeProfile}:{" "}
-                <span className="font-medium text-foreground">
-                  {activeInfo.active}
-                </span>
-              </span>
-            </span>
-
-            {activeInfo.current !== activeInfo.active && (
-              <span className="font-mono text-muted-foreground/80">
-                ({activeInfo.current})
-              </span>
-            )}
-          </CardContent>
-        </Card>
-      )}
+      <ActiveProfileBanner info={activeInfo} label={L.activeProfile} />
+      <UnfinishedDeletesNotice items={unfinishedDeletes} />
 
       {/* List */}
       <div className="flex flex-col gap-3">
@@ -1047,7 +1045,7 @@ export default function ProfilesPage() {
                         aria-invalid={
                           renameTo.trim() !== "" &&
                           renameTo.trim() !== p.name &&
-                          !PROFILE_NAME_RE.test(renameTo.trim())
+                          !PROFILE_ID_ARG_RE.test(renameTo.trim())
                         }
                       />
 
@@ -1056,7 +1054,7 @@ export default function ProfilesPage() {
                         const invalid =
                           trimmed !== "" &&
                           trimmed !== p.name &&
-                          !PROFILE_NAME_RE.test(trimmed);
+                          !PROFILE_ID_ARG_RE.test(trimmed);
                         return (
                           <p
                             className={cn(

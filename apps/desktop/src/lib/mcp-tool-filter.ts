@@ -1,7 +1,7 @@
 // Per-tool MCP gating. A server's optional `tools.include` (whitelist) /
 // `tools.exclude` (denylist) decide which discovered tools the agent registers
 // — `include` wins, no filter means all. Mirrors `_register_server_tools` in
-// `tools/mcp_tool.py`.
+// `tools/mcp/client.py`.
 
 export interface McpToolsFilter {
   exclude?: string[]
@@ -29,7 +29,7 @@ export function isToolEnabled(server: ServerConfig | null | undefined, name: str
   const { exclude, include } = readToolsFilter(server)
 
   // An explicit `include` (even []) is a whitelist — the runtime registers nothing for `[]`
-  // (tools/mcp_tool_registration.py), so the desktop must not show every tool as enabled (#12865).
+  // (tools/mcp/registration.py), so the desktop must not show every tool as enabled (#12865).
   if (include !== undefined) {
     return include.includes(name)
   }
@@ -52,6 +52,36 @@ export function toggleToolInServer(server: ServerConfig, name: string): ServerCo
     tools.exclude = names
   } else {
     delete tools.exclude
+  }
+
+  const next = { ...server }
+
+  if (Object.keys(tools).length) {
+    next.tools = tools
+  } else {
+    delete next.tools
+  }
+
+  return next
+}
+
+export function setDisabledTools(server: ServerConfig, disabled: string[], discovered: string[]) {
+  const { exclude, include } = readToolsFilter(server)
+  const off = new Set(disabled)
+  const seen = new Set(discovered)
+  const tools = { ...toolsObject(server) }
+  const kept = (stored: string[] | undefined) => (stored ?? []).filter(name => !seen.has(name))
+
+  if (include !== undefined) {
+    tools.include = [...discovered.filter(name => !off.has(name)), ...kept(include)]
+  } else {
+    const names = [...discovered.filter(name => off.has(name)), ...kept(exclude)]
+
+    if (names.length) {
+      tools.exclude = names
+    } else {
+      delete tools.exclude
+    }
   }
 
   const next = { ...server }

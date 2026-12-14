@@ -45,8 +45,30 @@ const HTTPS_JSON_AGENT = new https.Agent({ keepAlive: true, maxSockets: 50 })
 const HTTP_DOWNLOAD_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
 const HTTPS_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
 
-function jsonAgentFor(protocol) {
+// A keep-alive pool can hold a socket whose peer (an SSH forward channel)
+// stalled mid-session: it stays open locally but never delivers, so the next
+// reuse dies with 'socket hang up' or times out while the backend is healthy
+// (#131765). A liveness confirmation asks for `freshSocket`: a one-shot,
+// un-pooled agent, so the answer cannot come from a stale pool entry and the
+// probe never queues behind bulk JSON traffic. Never use it for bulk calls.
+function jsonAgentFor(protocol, freshSocket = false) {
+  if (freshSocket) {
+    return protocol === 'https:'
+      ? new https.Agent({ keepAlive: false, maxSockets: 1 })
+      : new http.Agent({ keepAlive: false, maxSockets: 1 })
+  }
+
   return protocol === 'https:' ? HTTPS_JSON_AGENT : HTTP_JSON_AGENT
+}
+
+/** Per-call options of main.ts's fetchJsonForBackend. */
+interface BackendFetchOptions {
+  body?: unknown
+  freshSocket?: boolean
+  method?: string
+  profileScoped?: boolean
+  timeoutMs?: number
+  upload?: unknown
 }
 
 function downloadAgentFor(protocol) {
@@ -194,13 +216,91 @@ function readStatusCode(error: unknown): number {
   return Number(error && typeof error === 'object' ? (error as { statusCode?: unknown }).statusCode : NaN)
 }
 
+/**
+ * The structured JSON body an httpStatusError carries after its "<status>: "
+ * prefix, or null when the body was not a JSON object. NAS answers
+ * `{ error: "<code>", ... }` on 4xx, and every reader of that code (the 409
+ * org picker, the stale-team fallback) must parse the prefix the same way.
+ */
+function readJsonErrorBody(error: unknown): null | Record<string, unknown> {
+  const message = error instanceof Error ? error.message : ''
+  const start = message.indexOf('{')
+
+  if (start < 0) {
+    return null
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(message.slice(start))
+
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Error for a JSON endpoint that did not answer JSON. A 2xx HTML body is the
+ * SPA index.html for an unregistered /api path, and downstream capability
+ * probes (isMissingHealthEndpointError, gateway-rpc) key on the "endpoint is
+ * likely missing" wording. A 3xx (callers never follow redirects, whatever
+ * the body) is the request being bounced elsewhere: an access proxy sending
+ * it to its login page, or a scheme / trailing-slash redirect when the saved
+ * URL is off by that much — so it must neither carry that wording nor blame
+ * the backend, and it names the Location when the server sent one.
+ */
+function htmlResponseError(url: string, statusCode: unknown, location?: unknown) {
+  const status = Number(statusCode)
+
+  if (status >= 300 && status < 400) {
+    const target = typeof location === 'string' && location.trim() ? location.trim() : null
+
+    const hint = isSchemeOrSlashRedirect(url, target)
+      ? 'The saved gateway URL differs from the server by scheme or trailing slash; update it to match.'
+      : 'This is usually an authentication proxy in front of the gateway; check the saved token and extra gateway headers.'
+
+    return new Error(
+      `Expected JSON from ${url} but the request was redirected (status ${statusCode})${target ? ` to ${target}` : ''}. ${hint}`
+    )
+  }
+
+  return new Error(
+    `Expected JSON from ${url} but got HTML (status ${statusCode}). The endpoint is likely missing on the Hermes backend.`
+  )
+}
+
+function isSchemeOrSlashRedirect(requestUrl: string, location: null | string): boolean {
+  if (!location) {
+    return false
+  }
+
+  try {
+    const from = new URL(requestUrl)
+    const to = new URL(location, requestUrl)
+    const strip = (value: string) => value.replace(/\/+$/, '')
+
+    return (
+      from.host === to.host &&
+      from.search === to.search &&
+      (from.protocol !== to.protocol || from.pathname !== to.pathname) &&
+      strip(from.pathname) === strip(to.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+export type { BackendFetchOptions }
+
 export {
   destroyKeepaliveAgents,
   downloadAgentFor,
+  htmlResponseError,
   httpStatusError,
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
+  readJsonErrorBody,
   readStatusCode,
   shouldRetryRequest,
   withRetry

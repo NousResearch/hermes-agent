@@ -21,11 +21,25 @@ import {
   beginAliasRouteIndex,
   botConnectionRoute,
   botRosterMeta,
+  groupTranscriptSpeakerMeta,
   indexAliasRoutes,
   requestForBot,
   resolveBotConnectionRoute
 } from './routing'
 import type { ProfileRoute, RosterRow } from './types'
+
+describe('scoped alias refresh', () => {
+  it.each(['source-b', 'source-a::child'])('preserves alias on %s and clears only the refreshed owner', other => {
+    indexAliasRoutes([
+      { connectionId: 'source-a', mode: 'remote', profile: 'alias-a', targetProfile: 'default' },
+      { connectionId: other, mode: 'remote', profile: 'alias-b', targetProfile: 'default' }
+    ])
+    indexAliasRoutes([], beginAliasRouteIndex(), 'source-a')
+
+    expect(aliasIdentityFor({ connectionId: 'source-a', name: 'default', sourceScoped: true })).toBeNull()
+    expect(aliasIdentityFor({ connectionId: other, name: 'default', sourceScoped: true })?.name).toBe('alias-b')
+  })
+})
 
 const { hostMock } = vi.hoisted(() => ({
   hostMock: {
@@ -255,10 +269,13 @@ describe('requestForBot rides the bot’s own source', () => {
       soul: '# hi'
     })
 
-    expect(hostMock.requestProfile).toHaveBeenCalledWith(MOXIE_ROUTE, 'profiles.configure', {
-      name: 'default',
-      soul: '# hi'
-    })
+    expect(hostMock.requestProfile).toHaveBeenCalledWith(
+      MOXIE_ROUTE,
+      'profiles.configure',
+      { name: 'default', soul: '# hi' },
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
   })
 
   it('fails closed rather than falling back to the ambient request', async () => {
@@ -284,5 +301,49 @@ describe('requestForBot rides the bot’s own source', () => {
     expect(error).toBeInstanceOf(Error)
     expect(typeof (error as Error).name).toBe('string')
     expect((error as Error).message).toBe('profile busy')
+  })
+})
+
+describe('group transcript speaker meta (#96432)', () => {
+  const localDefault = { name: 'default' } as RosterRow
+
+  const remoteDefault = {
+    name: 'default',
+    connectionId: 'spark',
+    connectionLabel: 'spark',
+    remoteSource: true,
+    sourceScoped: true
+  } as RosterRow
+
+  const allMeta = {
+    default: { title: 'Local Default', image: 'local.png' },
+    'spark::default': { title: 'Remote Default', image: 'remote.png' }
+  }
+
+  it('gives user lines no bot meta', () => {
+    expect(
+      groupTranscriptSpeakerMeta({ from: { kind: 'user', name: 'You' } }, [localDefault, remoteDefault], allMeta)
+    ).toBeNull()
+  })
+
+  it('keeps local meta for a local same-name speaker', () => {
+    const meta = groupTranscriptSpeakerMeta(
+      { from: { kind: 'member', name: 'default' } },
+      [localDefault, remoteDefault],
+      allMeta
+    )
+
+    expect(meta?.image).toBe('local.png')
+  })
+
+  it('keeps owner meta for a remote same-name speaker instead of null or the local twin', () => {
+    const meta = groupTranscriptSpeakerMeta(
+      { from: { kind: 'member', name: 'default', source: 'spark' } },
+      [localDefault, remoteDefault],
+      allMeta
+    )
+
+    expect(meta?.image).toBe('remote.png')
+    expect(meta?.title).toBe('Remote Default')
   })
 })

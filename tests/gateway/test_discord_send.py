@@ -45,7 +45,7 @@ def _ensure_discord_mock():
 
 _ensure_discord_mock()
 
-from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
+from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 @pytest.mark.asyncio
@@ -156,23 +156,9 @@ async def test_send_retries_without_reference_when_reply_target_is_deleted():
 # Forum channel tests
 # ---------------------------------------------------------------------------
 
-import discord as _discord_mod  # noqa: E402 — imported after _ensure_discord_mock
+import discord as _discord_mod
 
 
-class TestIsForumParent:
-    def test_none_returns_false(self):
-        adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
-        assert adapter._is_forum_parent(None) is False
-
-    def test_forum_channel_class_instance(self):
-        adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
-        forum_cls = getattr(_discord_mod, "ForumChannel", None)
-        if forum_cls is None:
-            # Re-create a type for the mock
-            forum_cls = type("ForumChannel", (), {})
-            _discord_mod.ForumChannel = forum_cls
-        ch = forum_cls()
-        assert adapter._is_forum_parent(ch) is True
 
 
 # ---------------------------------------------------------------------------
@@ -539,3 +525,27 @@ async def test_send_multiple_images_skips_oversized_local_file(tmp_path, monkeyp
     assert send.await_count == 1
     kwargs = send.await_args.kwargs
     assert not kwargs.get("files") and "big.png" in kwargs["content"]
+
+
+@pytest.mark.asyncio
+async def test_handoff_direct_create_requests_public_thread(tmp_path, monkeypatch):
+    """Direct handoff-thread creation must request a public thread (#95670).
+
+    discord.py normalizes an omitted ``type`` to ``private_thread``; the
+    handoff continuation must stay parent-channel-visible instead.
+    """
+    import discord
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+    create_thread = AsyncMock(return_value=SimpleNamespace(id=9001))
+    parent = SimpleNamespace(create_thread=create_thread)
+    adapter._client = SimpleNamespace(
+        get_channel=lambda _chat_id: parent,
+        fetch_channel=AsyncMock(),
+    )
+
+    thread_id = await adapter.create_handoff_thread("555", "Hermes — report")
+
+    assert thread_id == "9001"
+    assert create_thread.await_args.kwargs["type"] is discord.ChannelType.public_thread

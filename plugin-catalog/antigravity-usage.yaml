@@ -1,0 +1,22 @@
+name: antigravity-usage
+title: "Antigravity Usage"
+repo: https://github.com/WaziXuan/hermes-antigravity-usage
+sha: 466b2f0d27540d79d7b56f45c4de1092de1a842a
+description: "Google Antigravity plan quota in the Desktop status bar, per model group (`Gemini 5h 1% · 3h 33m`). Auto mode shows the 5-hour window and switches to the weekly one once it is 75%+ used and tighter; 5h, Week and Both (VS Code Codex-Usage style) are one click away in the popover. Yellow at 75% used, red at 90%. The popover lists every window with a bar and exact reset time, plus a used/remaining toggle and refresh. Works with Antigravity providers that report quota to Hermes (antigravity-oauth 0.1.7+, antigravity-subscription-directsdk) and says why when one does not. EN/ZH. Disclosure — no network calls of its own (reads the gateway's model.options usage cache, which the Antigravity provider plugin fills), never reads or stores credentials, no subprocesses, no telemetry; stores two display preferences (status-bar mode, used vs remaining) in plugin storage."
+maintainer: WaziXuan
+tier: community
+category: desktop
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/WaziXuan/hermes-antigravity-usage#readme
+version: "0.2.0"
+readme: true
+screenshots:
+- https://raw.githubusercontent.com/WaziXuan/hermes-antigravity-usage/466b2f0d27540d79d7b56f45c4de1092de1a842a/docs/statusbar.png
+known_issues:
+- "Needs antigravity-oauth 0.1.7 or newer for data; the catalog's antigravity-oauth pin (0.1.2) does not report quota. Update it with `npx hermes-antigravity-oauth --force`."
+- "antigravity-acp and antigravity-agy do not report quota to Hermes, so the chip has nothing to show for them."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,4 +1,10 @@
+// Loaded by src/entry.ts once the machine's shared UI preferences hydrated.
 import './styles.css'
+// The redesign's tokens: after styles.css, whose `:root.dark` rules they tie on specificity.
+import './app/redesign/tokens/index.css'
+// Install the loopback browser host before any store/App modules evaluate.
+// Electron preload remains authoritative when its bridge already exists.
+import './lib/browser-desktop-bridge-install'
 // Side-effect: reports in-flight turns to the main process for the quit guard.
 import './store/active-work'
 // Side-effect: mirrors the machine's AC/battery state for poll demotion.
@@ -7,6 +13,11 @@ import './store/power'
 import './store/translucency'
 // Side-effect: applies the persisted user-bubble transparency on load.
 import './store/user-bubble-transparency'
+// Side-effect: restores chat typography before the first conversation paints.
+import './store/chat-text-scale'
+// Side-effect: mirrors the keep-awake mode to main and listens for main's
+// one-time keep-awake offer. Settings loads lazily, too late for the offer.
+import './store/keep-awake'
 // Dev-only render/state churn counters. MUST precede the `react-dom` import
 // below: react-dom captures the devtools hook at module init, so bippy has to
 // install during THIS import's evaluation or every commit goes unseen
@@ -21,26 +32,70 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { scheduleTerminalWorkspacePreload } from './app/right-sidebar/terminal/persistent'
+import { startTerminalFontPrewarm } from './app/right-sidebar/terminal/terminal-font'
+import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
-import { I18nProvider } from './i18n'
+import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { installClipboardShim } from './lib/clipboard'
+import { listenForCloudSignIn } from './lib/cloud-signin'
+import { installImeEscapeGuard } from './lib/ime'
+import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
+import { isTransparentWindow } from './lib/transparent-windows'
+import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { installBrowserTabTitle } from './store/browser-tab-title'
+import { installShellAttribute } from './store/shell-variant'
+import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
+import { installVisitorAccess } from './store/visitor-access'
+import { redialAfterNousSignIn } from './store/window-machine-redial'
+import { isAuxiliaryWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
+// Desktop and the Webapp: a Cloud machine's refused Nous login, met by a request the user made,
+// shows the one sign-in prompt.
+listenForCloudSignIn(refused => void redialAfterNousSignIn(refused))
+// Before any component mounts its own keydown listener: an IME's Escape cancels
+// the conversion and must not also close the dialog or menu being typed into.
+installImeEscapeGuard()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
 // theme's computed colors inlined; without this guard a dark-theme selection
 // pastes as near-white text into light-background targets.
 installSelectionCopyColorGuard()
+// Browser host only: the tab carries session status while the user is away.
+installBrowserTabTitle()
+// One preferences store per machine, shared by native Desktop and its Webapp (#145213).
+startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
+// <html data-shell> gates every redesign rule, including body-portalled surfaces;
+// set it before the first render and keep it in step with runtime toggles.
+installShellAttribute()
+// Paint the last sidebar page for this (machine, profile) as soon as the
+// window's descriptor lands, so a cold launch shows rows instead of a skeleton
+// while the first session list RPC is still in flight. Auxiliary renderers
+// (session pop-outs, HUD, Browser) have no sidebar and their own boot flow;
+// hydrating a shared cache there would paint another window's rows.
+if (!isAuxiliaryWindow()) {
+  installSidebarSnapshotBoot()
+}
+// The redesign's boot installers (accent, density, artwork, scale, sheets, browser chrome) follow
+// the RESOLVED shell: `?shell=classic` AND a stored classic rollback both skip them on every
+// launch, so a broken redesign installer can never crash a classic boot. A session switched back
+// to the redesign installs them then, at most once.
+installPortalBootAttributes()
+// Whether this visitor must sign up before anything runs: settled from the serving page, once.
+installVisitorAccess()
+// Body-portalled surfaces clear the band through this root property, in every window.
+installTitlebarBandProperty()
 
 // The perf probe ships in dev, and in a production build ONLY when explicitly
 // opted in (VITE_PERF_PROBE=1) — this lets the perf harness measure a real,
 // minified production renderer for representative absolute numbers. Normal
-// `npm run build` leaves the flag unset, so the probe never reaches users.
+// `pnpm run build` leaves the flag unset, so the probe never reaches users.
 if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE === '1') {
   import('./app/chat/perf-probe')
 }
@@ -51,13 +106,6 @@ if (winParam === 'hud') {
   document.title = 'Hermes HUD'
 }
 
-// The `?win=` kinds whose Electron window is `transparent: true` and so paints
-// nothing but its own surface over the user's desktop. `secondary` (a session
-// window) and `browser` are ordinary opaque windows and are deliberately not
-// in here. index.html's pre-paint script skips exactly this list — keep the
-// two in step.
-const TRANSPARENT_WINDOWS = new Set(['hud', 'overlay', 'quick', 'wake', 'intro'])
-
 // Each transparent root used to force its host layers see-through when it
 // MOUNTED. That is far too late: `styles.css` above paints the theme's opaque
 // `--background` as soon as it lands, and the root behind it is a dynamic
@@ -65,7 +113,7 @@ const TRANSPARENT_WINDOWS = new Set(['hud', 'overlay', 'quick', 'wake', 'intro']
 // rendered as a full-screen near-white rectangle. Claim it here instead, in the
 // same task as the stylesheet, so no window ever paints a background it does
 // not want.
-if (winParam && TRANSPARENT_WINDOWS.has(winParam)) {
+if (isTransparentWindow()) {
   const transparent = document.createElement('style')
 
   transparent.textContent = 'html,body,#root{background:transparent !important;}'
@@ -78,13 +126,13 @@ if (winParam === 'overlay') {
   void import('./app/quick-entry/quick-entry-root').then(({ mountQuickEntry }) => mountQuickEntry())
 } else if (winParam === 'wake') {
   void import('./app/wake-indicator/wake-indicator-root').then(({ mountWakeIndicator }) => mountWakeIndicator())
-} else if (winParam === 'intro') {
-  void import('./components/intro-reveal/intro-root').then(({ mountIntroReveal }) => mountIntroReveal())
 } else {
   // CSS animations do not inherit Chromium's JS-loop pause policy. Mirror the
   // main window's visibility state to :root so decorative infinite
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
+  startTerminalFontPrewarm()
+  scheduleTerminalWorkspacePreload()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

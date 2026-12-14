@@ -1,22 +1,52 @@
-import { createContext, type ReactNode, useContext } from 'react'
+import { createContext, type ReactNode, useContext, useMemo } from 'react'
+
+import type { ChatMessage } from '@/lib/chat-messages'
 
 export interface TranscriptWindowValue {
   /** Store holds older messages the runtime window has not materialized. */
   olderAvailable: boolean
-  /** Pull one more page of older messages out of the session store. */
-  expandWindow: () => void
+  /** Direct row addressing replaces only the display page; null means no jump. */
+  revealRow?: (rowId: number, signal: AbortSignal) => Promise<string | null>
+  /** Cancel any pending jump and reselect the current live tail. */
+  returnToLatest?: () => void
+  isHistorical?: boolean
+  newerAvailable?: boolean
+  /** Selected historical page; live navigation reads the session store. */
+  currentMessages?: readonly ChatMessage[]
+  /** Pull a page, capturing the reader immediately before the prepend commits.
+   * A remote page resolves false on failure; callers can retry without growing
+   * an empty render window or holding the reader still during network I/O. */
+  expandWindow: (beforePrepend?: () => void) => void | Promise<boolean>
+  /** Pull the next newer page for an open historical window. */
+  expandNewerWindow?: () => void | Promise<boolean>
 }
 
-const TranscriptWindowContext = createContext<TranscriptWindowValue>({
+const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
   olderAvailable: false,
-  expandWindow: () => {}
-})
-
-export function TranscriptWindowProvider({ children, value }: { children: ReactNode; value: TranscriptWindowValue }) {
-  return <TranscriptWindowContext.Provider value={value}>{children}</TranscriptWindowContext.Provider>
+  expandWindow: () => {},
+  expandNewerWindow: async () => false,
+  revealRow: async () => null,
+  returnToLatest: () => {},
+  isHistorical: false,
+  newerAvailable: false,
+  currentMessages: []
 }
 
-export function useTranscriptWindow(): TranscriptWindowValue {
+const TranscriptWindowContext = createContext<Required<TranscriptWindowValue>>(DEFAULT_TRANSCRIPT_WINDOW)
+
+export function TranscriptWindowProvider({
+  children,
+  value
+}: {
+  children: ReactNode
+  value: Pick<TranscriptWindowValue, 'olderAvailable' | 'expandWindow'> & Partial<TranscriptWindowValue>
+}) {
+  const complete = useMemo(() => ({ ...DEFAULT_TRANSCRIPT_WINDOW, ...value }), [value])
+
+  return <TranscriptWindowContext.Provider value={complete}>{children}</TranscriptWindowContext.Provider>
+}
+
+export function useTranscriptWindow(): Required<TranscriptWindowValue> {
   return useContext(TranscriptWindowContext)
 }
 
@@ -71,4 +101,35 @@ export function shouldAutoShowEarlier({
 
   // A wheel at the clamped top is intent only when it points up.
   return wheelDeltaY === undefined || wheelDeltaY < 0
+}
+
+/** Slack (px) within which a historical reader counts as "at the bottom edge". */
+export const BOTTOM_EDGE_PX = 48
+
+export interface ShouldAutoShowNewerInput {
+  newerAvailable: boolean
+  loadSettled: boolean
+  restorePending: boolean
+  remaining: number
+  /** Present only for `wheel` events; omitted for `scroll`. */
+  wheelDeltaY?: number
+}
+
+/**
+ * Whether reading at the bottom of an open historical window should page newer
+ * rows in automatically instead of hitting a hard stop.
+ */
+export function shouldAutoShowNewer({
+  newerAvailable,
+  loadSettled,
+  restorePending,
+  remaining,
+  wheelDeltaY
+}: ShouldAutoShowNewerInput): boolean {
+  if (!newerAvailable || !loadSettled || restorePending || remaining > BOTTOM_EDGE_PX) {
+    return false
+  }
+
+  // A wheel at the clamped bottom is intent only when it points down.
+  return wheelDeltaY === undefined || wheelDeltaY > 0
 }

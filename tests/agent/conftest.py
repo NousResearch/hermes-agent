@@ -24,6 +24,23 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _fresh_structured_output_memo(monkeypatch):
+    """The aux client remembers routes that rejected ``response_format`` for the whole process;
+    a rejection recorded by one test must not strip the field from the next test's request."""
+    from agent import auxiliary_structured_output
+    monkeypatch.setattr(auxiliary_structured_output, "_REJECTED_ROUTES", set())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_prompt_cache_misses(monkeypatch):
+    """A keep-alive miss is remembered per session id for the process; test chats reuse ids."""
+    from collections import OrderedDict
+
+    from agent.prompt_cache_lifecycle import warmer
+    monkeypatch.setattr(warmer, "_MISSED_ROUTES", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
 def _fast_retry_backoff(request, monkeypatch):
     """Short-circuit retry backoff for all tests in this directory.
 
@@ -37,3 +54,20 @@ def _fast_retry_backoff(request, monkeypatch):
     # server-error retries don't burn real wall-clock seconds.
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
+
+
+@pytest.fixture
+def fake_pool_store(monkeypatch):
+    """Stand in for ``~/.hermes/auth.json`` so separate CredentialPool instances (separate processes in
+    production) see each other's persisted writes without touching the real filesystem."""
+    store: dict[str, list] = {}
+
+    def _write(provider, entries, *, removed_ids=None, status_cleared_ids=None, token_bases=None):
+        store[provider] = list(entries)
+
+    def _read(provider=None):
+        return dict(store) if provider is None else list(store.get(provider, []))
+
+    monkeypatch.setattr("agent.credential_pool.write_credential_pool", _write)
+    monkeypatch.setattr("agent.credential_pool.read_credential_pool", _read)
+    return store

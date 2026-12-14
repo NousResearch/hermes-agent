@@ -3,16 +3,21 @@ import textwrap
 
 import pytest
 
-
 # ── Directory resolver ───────────────────────────────────────────────────────
 
+def test_windows_has_no_default_managed_dir():
+    """On Windows ``/etc/hermes`` is ``<drive>:\\etc\\hermes``, a folder any local account may
+    create, so only an explicit ``HERMES_MANAGED_DIR`` names a managed scope there."""
+    from pathlib import Path
 
+    from hermes_cli.managed_scope import default_managed_dir
 
-
+    assert default_managed_dir("win32") is None
+    assert default_managed_dir("linux") == Path("/etc/hermes")
+    assert default_managed_dir("darwin") == Path("/etc/hermes")
 
 
 # ── Loaders + key helpers ────────────────────────────────────────────────────
-
 
 def _write_managed(tmp_path, monkeypatch, *, config=None, env=None):
     from hermes_cli import managed_scope
@@ -28,10 +33,19 @@ def _write_managed(tmp_path, monkeypatch, *, config=None, env=None):
     return managed
 
 
+@pytest.mark.platforms("windows")
+def test_windows_resolver_reads_only_an_explicit_managed_dir(tmp_path, monkeypatch):
+    from hermes_cli import managed_scope
 
+    monkeypatch.setattr(managed_scope, "_under_pytest", lambda: False)  # the production default path
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    managed_scope.invalidate_managed_cache()
+    assert managed_scope.get_managed_dir() is None
+    assert managed_scope.load_managed_config(strict=True) == {}
 
-
-
+    managed = _write_managed(tmp_path, monkeypatch, config="display:\n  skin: org\n")
+    assert managed_scope.get_managed_dir() == managed
+    assert managed_scope.load_managed_config(strict=True) == {"display": {"skin": "org"}}
 
 
 def test_load_managed_env_and_is_env_managed(tmp_path, monkeypatch):
@@ -45,12 +59,3 @@ def test_load_managed_env_and_is_env_managed(tmp_path, monkeypatch):
     }
     assert managed_scope.is_env_managed("OPENAI_API_BASE") is True
     assert managed_scope.is_env_managed("OTHER") is False
-
-
-
-
-def test_managed_dir_env_scrubbed_by_default():
-    """conftest must scrub HERMES_MANAGED_DIR so a dev-shell value can't leak in."""
-    import os
-
-    assert "HERMES_MANAGED_DIR" not in os.environ

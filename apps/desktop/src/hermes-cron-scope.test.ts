@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestLocalMode } from './api/client'
 import {
   createCronJob,
   deleteCronJob,
@@ -13,6 +15,7 @@ import {
   triggerCronJob,
   updateCronJob
 } from './hermes'
+import { deferred } from './test/deferred'
 
 // Contract: every cron helper must carry the active gateway profile, so a
 // multi-profile / remote user's cron list, runs, and mutations hit the backend
@@ -103,5 +106,78 @@ describe('cron helpers are profile-scoped', () => {
     // Omitting the arg keeps the legacy unfiltered path.
     void getCronJobs()
     expect(api.mock.calls.at(-1)?.[0].path).toBe('/api/cron/jobs')
+  })
+})
+
+// Contract (#82527): the run rows a cron job returns are sessions like any
+// other backend page, so they must carry the same ownership tag the session
+// lists do — the registry connection that served them. Clicking a run then
+// hands the open path a row whose (connection, profile) names the backend
+// that actually holds it, instead of the ambient one a bare id resolves to.
+describe('cron run rows carry their owning connection', () => {
+  const run: { connection_id?: string; id: string; profile: string; source: string } = {
+    id: 'cron-nightly-1',
+    profile: 'research',
+    source: 'cron'
+  }
+
+  const api = vi.fn(async () => ({ runs: [{ ...run }] }))
+
+  beforeEach(() => {
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { api }
+    api.mockClear()
+  })
+
+  afterEach(() => {
+    setApiRequestProfile(null)
+    setApiRequestConnection(null)
+    delete (window as { hermesDesktop?: unknown }).hermesDesktop
+  })
+
+  it('stamps the active registry connection onto every run row', async () => {
+    setApiRequestProfile('research')
+    setApiRequestConnection('gw-tailscale')
+
+    const rows = await getCronJobRuns('job-1')
+
+    expect(rows[0].connection_id).toBe('gw-tailscale')
+    // The backend's owning profile is preserved, not overwritten.
+    expect(rows[0].profile).toBe('research')
+  })
+
+  it('leaves connectionless legacy primary rows on the profile-only route', async () => {
+    const rows = await getCronJobRuns('job-1')
+
+    expect(rows[0].connection_id).toBeUndefined()
+  })
+
+  it('leaves delayed local-primary runs on the profile door after selecting a remote gateway', async () => {
+    // The ambient local door can resolve a profile to its legacy remote
+    // override; a `local` tag would pin those runs back to this machine.
+    setApiRequestLocalMode(true)
+    const pending = deferred<{ runs: typeof run[] }>()
+    api.mockReturnValueOnce(pending.promise)
+    const request = getCronJobRuns('job-1')
+    setApiRequestConnection('gw-tailscale')
+    pending.resolve({ runs: [{ ...run }] })
+    expect((await request)[0].connection_id).toBeUndefined()
+    setApiRequestLocalMode(false)
+  })
+
+  it('stamps runs fetched through an explicit local pin with that pin', async () => {
+    setApiRequestConnection('gw-tailscale')
+
+    const rows = await getCronJobRuns('job-1', 20, { connectionId: 'local', profile: 'research' })
+
+    expect(rows[0]).toMatchObject({ connection_id: 'local', profile: 'research' })
+  })
+
+  it('never clobbers an owner a row already names', async () => {
+    setApiRequestConnection('gw-tailscale')
+    api.mockResolvedValueOnce({ runs: [{ ...run, connection_id: 'gw-homelab' }] })
+
+    const rows = await getCronJobRuns('job-1')
+
+    expect(rows[0].connection_id).toBe('gw-homelab')
   })
 })

@@ -45,6 +45,14 @@ name: install-e2e windows leg
 on:
   workflow_call:
     inputs:
+      commit:
+        description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
+        type: string
+        default: ''
       install-method:
         description: 'How OLD gets installed. Supported: desktop-installer@latest (website exe, AHK-clicked), installer-script (irm | iex install.ps1) and installer-script+desktop (the same with -IncludeDesktop). Declared-but-TODO methods skip.'
         required: true
@@ -58,13 +66,18 @@ on:
         required: false
         type: string
         default: auto
+      update-ref:
+        description: "What to update TO: HEAD (the commit under test), or NEXT -- a synthetic child of install-ref that the driver mints, so a leg that installs HEAD still has an update to take (HEAD's own updater)."
+        required: false
+        type: string
+        default: HEAD
       tag-has-desktop:
         description: "Whether install-ref ships the desktop app (apps/desktop). The caller annotates this from the tag's own tree; desktop-method legs from pre-desktop releases natively skip."
         required: false
         type: boolean
         default: true
       leg-id:
-        description: 'Artifact-safe matrix leg id (from generate-e2e-matrix.mjs legId). Names this leg''s logs + player artifacts so the report job can link a row to its zip.'
+        description: "Artifact-safe matrix leg id (from generate-e2e-matrix.mjs legId). Names this leg's logs + player artifacts so the report job can link a row to its zip."
         required: true
         type: string
       setup-exe-url:
@@ -76,10 +89,32 @@ on:
         description: 'Job timeout. The install leg does real toolchain work and the update leg a full Electron rebuild.'
         required: false
         type: number
-        default: 60
+        # Green legs took 12-17 min of job time across the 53 legs of three v1.0.x release runs
+        # (leg step at most 15 min). The leg's own --pass-timeout (25 min) and --budget (40 min)
+        # end a hung or retried leg first; this cap only has to clear setup and evidence upload.
+        default: 50
+      inputs-artifact:
+        description: "Artifact holding Hermes-Setup.exe and the AutoHotkey zip fetched once for the run (install-e2e.yml prepare-inputs). Empty or missing: the leg downloads them itself."
+        required: false
+        type: string
+        default: ''
+      bundle-manifest-url:
+        type: string
+        default: ''
+      bundle-manifest-sha256:
+        description: Pinned transition manifest digest for stable acceptance
+        type: string
+        default: ''
+      bundle-arch:
+        type: string
+        default: x64
 
 permissions:
   contents: read
+
+env:
+  # A stable run is on the default branch, so GITHUB_SHA is not the commit under test.
+  HERMES_TESTED_COMMIT: ${{ inputs.commit || github.sha }}
 
 jobs:
   e2e:
@@ -99,7 +134,8 @@ jobs:
         || (contains(fromJSON('["installer-script+desktop", "hermes-desktop-app-update", "desktop-installer@latest"]'), inputs.update-method) && inputs.tag-has-desktop)
         || (inputs.update-method == 'open-app-update' && inputs.tag-has-desktop
             && contains(fromJSON('["desktop-installer@latest", "installer-script+desktop"]'), inputs.install-method)))
-    runs-on: windows-latest
+    # Extra cores save little time on installs and updates.
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     env:
@@ -111,15 +147,94 @@ jobs:
       HERMES_E2E_WORKROOT: ${{ github.workspace }}\..\hermes-desktop-gui-e2e
 
     steps:
+      # The leg's own timers (--budget) must fire before the job timeout, and setup runs on the
+      # job's clock first: the leg gets what is left, less 3 min for the evidence upload.
+      - name: Start the leg's job clock
+        shell: bash
+        run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
+
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to, and both OLD and HEAD must be reachable
       # in that clone. A shallow checkout cannot serve either need.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
+          ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
           fetch-depth: 0
 
-      # One recording mechanism on every OS: the composite action installs
-      # ffmpeg (cached - winget's download is the slow part), starts the
+      # Old installers refresh PATH after winget installs ripgrep, dropping the
+      # process-only uv path. Supply the tool before running those shipped scripts.
+      # Restore-only: install-e2e.yml's prepare-inputs saves this store once per OS per run, so
+      # a leg on a healthy cache makes no network call here. Bounded and tried twice: on a cache
+      # miss over a dead network this step used to run 40-59 min (rc.2-v1.0.2) and take the job
+      # timeout with it.
+      - name: Set up driver tools only
+        id: tools
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        continue-on-error: true
+        with:
+          toolchain: all
+          packages: ffmpeg,ripgrep
+          save-tools-cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Set up driver tools only (second try)
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        with:
+          toolchain: all
+          packages: ffmpeg,ripgrep
+          save-tools-cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Install locked chat driver dependencies
+        shell: bash
+        timeout-minutes: 8
+        run: just js-install-tests
+
+      - name: Fetch the run's shared leg inputs
+        if: inputs.inputs-artifact != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.inputs-artifact }}
+          path: ${{ runner.temp }}/e2e-inputs
+
+      # A released tag prints its one-shot chat through prompt_toolkit, whose Windows
+      # output object needs a console screen buffer -- piping the CLI's stdout into the
+      # evidence log takes that away and the turn dies with NoConsoleScreenBufferError.
+      # The driver therefore runs that turn under e2e-assets/pty-run.py, which uses
+      # pywinpty: the same ConPTY spawner the product uses on Windows, pinned to the
+      # version pyproject.toml requires. Install it with uv (the toolchain python ships
+      # without pip) out of HERMES_RUNTIME_DIR, which is the tools directory itself and
+      # is not on PATH for workflow steps; the import check proves it landed.
+      # py-spy lands beside it: the driver's hang watchdog dumps the stack of
+      # every Python process of a stuck install or update before stopping it.
+      # psutil too: leg_retry.py stops a first-pass gateway only once its start time
+      # (psutil's, as gateway.status records it) proves it is the one gateway.pid names.
+      - name: Install the pseudoconsole runner's dependency
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          # A dead index fails in about a minute instead of uv's default 30 s x 3 per request.
+          UV_HTTP_TIMEOUT: '20'
+          UV_HTTP_RETRIES: '5'
+        run: |
+          $uvDir = Get-ChildItem $env:HERMES_RUNTIME_DIR -Filter 'uv-*' -Directory | Select-Object -First 1
+          if (-not $uvDir) { throw "uv not found under $env:HERMES_RUNTIME_DIR" }
+          & (Join-Path $uvDir.FullName 'uv.exe') pip install --system --python $env:HERMES_PYTHON --quiet "pywinpty==3.1.2" "py-spy==0.4.2" "psutil==7.2.2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import winpty; print('pty-run dependency ready')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path (Split-Path $env:HERMES_PYTHON) 'py-spy.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # One recording mechanism on every OS: the composite action verifies
+      # ffmpeg from the PM toolchain (packages: ffmpeg above), starts the
       # capture, and record-stop fails on a zero-frame file so a silently
       # missing recording cannot go green.
       - name: Start screen recording
@@ -128,18 +243,49 @@ jobs:
           mode: start
           output: ${{ github.workspace }}\gui-e2e-proof\recording.mkv
 
-      - name: Stage serve repo (main -> ${{ inputs.install-ref }})
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase stage -InstallMethod "${{ inputs.install-method }}" -Route "${{ inputs.update-method }}" -InstallRef "${{ inputs.install-ref }}" -SetupExeUrl ${{ inputs.setup-exe-url }}
-
-      - name: Install ${{ inputs.install-ref }} (${{ inputs.install-method }})
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase install -InstallMethod "${{ inputs.install-method }}" -Route "${{ inputs.update-method }}" -InstallRef "${{ inputs.install-ref }}" -SetupExeUrl ${{ inputs.setup-exe-url }}
-
-      - name: Update ${{ inputs.install-ref }} -> HEAD (${{ inputs.update-method }})
+      # Product steps below never see setup-pm's HERMES_RUNTIME_DIR or
+      # HERMES_PYTHON: windows-e2e.ps1 drops both on entry, so the installer,
+      # the app, `hermes update` and every chat turn share the leg's one store
+      # (<HERMES_HOME>\tools), as on a user's machine. setup-pm reaches the
+      # driver's own tooling only through HERMES_PYTHON (and PATH for older
+      # installers' uv/ripgrep).
+      # The whole leg is ONE step: stage -> install -> update -> verify-stamp share the workroot,
+      # so e2e-assets/leg_retry.py reruns all four from a clean workroot when any fails, and the
+      # leg passes only when a whole pass does (a pass on the retry is flagged FLAKY). The
+      # gateway the first pass's desktop detached outside the job is stopped by the identity its
+      # hermes-home records (it keeps the first pass's mock URL), then the first pass's workroot
+      # moves to <workroot>-attempt-1 and is collected below as attempt-1/. A
+      # known failure exits 0, so it is never retried and verify-stamp does not run after it
+      # (known-failure legs legitimately never reach the new HEAD). verify-stamp runs last on
+      # purpose: the bootstrap marker can complete on a later run than the install, so stamp
+      # truthfulness is asserted after the new runtime's launch and smoke checks.
+      - name: Install ${{ inputs.install-ref }} (${{ inputs.install-method }}), update to ${{ inputs.update-ref }} (${{ inputs.update-method }})
         id: update
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase update -InstallMethod "${{ inputs.install-method }}" -Route "${{ inputs.update-method }}" -InstallRef "${{ inputs.install-ref }}" -SetupExeUrl ${{ inputs.setup-exe-url }}
+        env:
+          INSTALL_METHOD: ${{ inputs.install-method }}
+          UPDATE_METHOD: ${{ inputs.update-method }}
+          INSTALL_REF: ${{ inputs.install-ref }}
+          UPDATE_REF: ${{ inputs.update-ref }}
+          SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
+        run: |
+          $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
+          # The run's shared copies (prepare-inputs), when the leg uses the published defaults.
+          $setupExeUrl = $env:SETUP_EXE_URL
+          $ahkZipUrl = 'https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip'
+          $shared = Join-Path $env:RUNNER_TEMP 'e2e-inputs'
+          if ($setupExeUrl -eq 'https://hermes-assets.nousresearch.com/Hermes-Setup.exe' -and (Test-Path -LiteralPath (Join-Path $shared 'Hermes-Setup.exe'))) {
+            $setupExeUrl = ([System.Uri](Join-Path $shared 'Hermes-Setup.exe')).AbsoluteUri
+          }
+          if (Test-Path -LiteralPath (Join-Path $shared 'AutoHotkey_2.0.19.zip')) {
+            $ahkZipUrl = ([System.Uri](Join-Path $shared 'AutoHotkey_2.0.19.zip')).AbsoluteUri
+          }
+          $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
+          python tests\install\e2e-assets\leg_retry.py --pass-timeout 1500 --budget 2400 --job-deadline $env:LEG_JOB_DEADLINE --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
+            --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
+            --phase stage --phase install --phase update --phase verify-stamp -- `
+            powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $setupExeUrl -AhkZipUrl $ahkZipUrl
+          exit $LASTEXITCODE
 
       - name: Stage known-failure receipt
         if: steps.update.outputs.known_failure != ''
@@ -179,16 +325,21 @@ jobs:
         run: |
           $out = "gui-e2e-proof"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          $work = $env:HERMES_E2E_WORKROOT
-          $home_ = Join-Path $work "hermes-home"
-          foreach ($pair in @(
-            @{ src = (Join-Path $work "proof");                          dst = "proof" },
-            @{ src = (Join-Path $work "logs");                           dst = "driver-logs" },
-            @{ src = (Join-Path $work "shas.json");                      dst = "shas.json" },
-            @{ src = (Join-Path $home_ "logs");                          dst = "logs" },
-            @{ src = (Join-Path $home_ ".hermes-update-result.json");    dst = ".hermes-update-result.json" }
-          )) {
-            if (Test-Path $pair.src) { Copy-Item $pair.src (Join-Path $out $pair.dst) -Recurse -Force }
+          $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
+          # A leg that passed on retry (leg_retry.py) left its first pass in <workroot>-attempt-1.
+          foreach ($root in @(@{ work = $work; out = $out }, @{ work = "$work-attempt-1"; out = (Join-Path $out "attempt-1") })) {
+            if (-not (Test-Path -LiteralPath $root.work)) { continue }
+            New-Item -ItemType Directory -Path $root.out -Force | Out-Null
+            $home_ = Join-Path $root.work "hermes-home"
+            foreach ($pair in @(
+              @{ src = (Join-Path $root.work "proof");                     dst = "proof" },
+              @{ src = (Join-Path $root.work "logs");                      dst = "driver-logs" },
+              @{ src = (Join-Path $root.work "shas.json");                 dst = "shas.json" },
+              @{ src = (Join-Path $home_ "logs");                          dst = "logs" },
+              @{ src = (Join-Path $home_ ".hermes-update-result.json");    dst = ".hermes-update-result.json" }
+            )) {
+              if (Test-Path $pair.src) { Copy-Item $pair.src (Join-Path $root.out $pair.dst) -Recurse -Force }
+            }
           }
 
       - name: Upload proof + logs

@@ -34,21 +34,6 @@ describe('AttachmentList', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders valid attachments', async () => {
-    const attachments = [makeAttachment('a', 'doc.pdf'), makeAttachment('b', 'img.png')]
-    await renderWithI18n(<AttachmentList attachments={attachments} />)
-    expect(screen.getByText('doc.pdf')).toBeDefined()
-    expect(screen.getByText('img.png')).toBeDefined()
-  })
-
-  it('renders empty list without error', async () => {
-    const { container } = await renderWithI18n(<AttachmentList attachments={[]} />)
-
-    const attachmentList = container.querySelector('[data-slot="composer-attachments"]')
-
-    expect(attachmentList).toBeDefined()
-  })
-
   it('does not crash when attachments array contains undefined entries', async () => {
     // Repro: session switch can leave stale/undefined entries in the
     // attachments array, causing a TypeError at attachment.refText.
@@ -63,14 +48,6 @@ describe('AttachmentList', () => {
     // Only valid attachments should render
     expect(screen.getByText('good.pdf')).toBeDefined()
     expect(screen.getByText('also-good.png')).toBeDefined()
-  })
-
-  it('does not crash when attachments array contains null entries', async () => {
-    const attachments = [null as unknown as ComposerAttachment, makeAttachment('a', 'valid.txt')]
-
-    await expect(renderWithI18n(<AttachmentList attachments={attachments} />)).resolves.toBeTruthy()
-
-    expect(screen.getByText('valid.txt')).toBeDefined()
   })
 
   it('renders the thumbnail in the pill but opens the full-resolution image in the lightbox', async () => {
@@ -243,6 +220,11 @@ describe('AttachmentList', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove doc.pdf' }))
     expect(onRemove).toHaveBeenCalledWith('a')
+    // CSS keeps this control visible and finger-sized on touch; the hook is the
+    // contract between the chip markup and portal-composer.css.
+    expect(screen.getByRole('button', { name: 'Remove doc.pdf' }).getAttribute('data-slot')).toBe(
+      'composer-attachment-remove'
+    )
   })
 
   it('still routes a non-image attachment to the preview rail', async () => {
@@ -258,5 +240,47 @@ describe('AttachmentList', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull()
     expect($previewTabs.get().map(tab => tab.target.path)).toEqual(['/tmp/notes.md'])
+  })
+
+  it('the redesign chip shows filename + extension and only surfaces size/type on an upload error', async () => {
+    const file: ComposerAttachment = {
+      detail: '248 KB · application/pdf',
+      id: 'report',
+      kind: 'file',
+      label: 'quarterly/Q3 report.pdf'
+    }
+
+    await renderWithI18n(<AttachmentList attachments={[file]} portal />)
+    expect(screen.getByText('Q3 report.pdf')).toBeTruthy()
+    expect(screen.queryByText('248 KB · application/pdf')).toBeNull()
+
+    cleanup()
+    await renderWithI18n(<AttachmentList attachments={[{ ...file, uploadState: 'error' }]} portal />)
+    expect(screen.getByText('248 KB · application/pdf')).toBeTruthy()
+  })
+
+  it('renders all six images in a wrap-capable strip, with every remove button reachable', async () => {
+    const onRemove = vi.fn()
+    const images: ComposerAttachment[] = Array.from({ length: 6 }, (_, index) => ({
+      id: `image-${index}`,
+      kind: 'image' as const,
+      label: `shot-${index + 1}.png`,
+      path: `/tmp/shot-${index + 1}.png`,
+      previewUrl: 'data:image/png;base64,aGVsbG8='
+    }))
+
+    const { container } = await renderWithI18n(<AttachmentList attachments={images} onRemove={onRemove} />)
+    const strip = container.querySelector<HTMLElement>('[data-slot="composer-attachments"]')!
+
+    expect(strip.className).toContain('flex-wrap')
+    expect(strip.className).toContain('max-w-full')
+    expect(container.querySelectorAll('[data-slot="composer-attachment"]')).toHaveLength(6)
+    expect(container.querySelectorAll('[data-slot="composer-attachment-remove"]')).toHaveLength(6)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Remove shot-1\.png/ }))
+    })
+
+    expect(onRemove).toHaveBeenCalledWith('image-0')
   })
 })

@@ -831,6 +831,28 @@ if (REMOTE_DISPLAY_REASON) {
   )
 }
 
+// Linux: force the renderer accessibility tree on. Chromium's lazy a11y
+// activation never fires on this session (no registered AT on the a11y bus),
+// so AT-SPI clients — cua-driver computer-use — see a single window element
+// instead of the real tree. Must run before app `ready` — switches only
+// apply pre-launch.
+// Desktop-entry/scope launches can arrive with an EMPTY environment (the
+// gateway-restart app-restart path, 2026-12-14): without DBUS_SESSION_BUS_ADDRESS
+// Chromium's AT-SPI bridge can't reach org.a11y.Bus and the tree stays a single
+// placeholder no matter the switch. Re-add the standard session vars here
+// (module scope, pre-relaunch) — relaunchApp spreads process.env into the
+// ozone-relaunched child, which then inherits them.
+if (process.platform === 'linux') {
+  if (typeof process.getuid === 'function' && !process.env.DBUS_SESSION_BUS_ADDRESS) {
+    const uid = process.getuid()
+    process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=/run/user/${uid}/bus`
+    if (!process.env.XDG_RUNTIME_DIR) process.env.XDG_RUNTIME_DIR = `/run/user/${uid}`
+    console.log(`[hermes] session env re-added for AT-SPI (dbus=/run/user/${uid}/bus)`)
+  }
+  app.commandLine.appendSwitch('force-renderer-accessibility')
+  console.log('[hermes] renderer accessibility forced on (AT-SPI / computer-use)')
+}
+
 // #108047: a local Windows renderer crash loop with STATUS_STACK_BUFFER_OVERRUN
 // (0xC0000409) is recovered by disabling GPU — NOT by dropping the sandbox
 // (that path stays owned by STATUS_BREAKPOINT / #38216). Must run before app

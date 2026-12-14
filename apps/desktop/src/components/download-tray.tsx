@@ -41,7 +41,7 @@ export function DownloadTray() {
   const heading = activeCount > 0 ? t.downloads.activeHeading(activeCount) : t.downloads.heading(rows.length)
 
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 w-[22rem] max-w-[calc(100vw-2rem)]">
+    <div className="pointer-events-none fixed bottom-8 right-4 z-50 w-[22rem] max-w-[calc(100vw-2rem)]">
       <div className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-background/95 shadow-lg backdrop-blur">
         <button
           className="flex w-full items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-left"

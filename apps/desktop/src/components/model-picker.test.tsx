@@ -117,9 +117,9 @@ describe('persistent pooled usage in the dialog', () => {
   })
 
   const portal = () =>
-    screen.queryByLabelText('Close', { selector: '[data-model-picker-portal="true"] button' })?.closest<HTMLElement>(
-      '[data-model-picker-portal="true"]'
-    ) ?? null
+    screen
+      .queryByLabelText('Close', { selector: '[data-model-picker-portal="true"] button' })
+      ?.closest<HTMLElement>('[data-model-picker-portal="true"]') ?? null
 
   it('keeps the Codex chip, tooltip, rounding and a single request', async () => {
     const windows = [
@@ -177,29 +177,34 @@ describe('persistent pooled usage in the dialog', () => {
     [89.9, 0, '10% remaining', 'text-ds-warning'],
     [90, 0, '10% remaining', 'text-ds-danger'],
     [100, 1, '0.0% remaining', 'text-ds-danger']
-  ] as const)('uses the declared thresholds and precision at %s%% used', async (used_percent, precision, label, tone) => {
-    vi.mocked(requestModelOptions).mockResolvedValue({
-      providers: [
-        row({
-          danger_used_percent: 90,
-          model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
-          precision,
-          warn_used_percent: 70,
-          windows: [{ label: 'Pooled', used_percent }]
-        })
-      ]
-    })
-    renderPicker()
-    const chip = await screen.findByText(label)
-    expect(chip.classList.contains(tone)).toBe(true)
-    fireEvent.click(chip)
-    await waitFor(() => expect(portal()).toBeTruthy())
-    // Zero used: no share breakdown (there is nothing to divide).
-    expect(Boolean(within(portal()!).queryByText('Share of usage by model'))).toBe(used_percent > 0)
-  })
+  ] as const)(
+    'uses the declared thresholds and precision at %s%% used',
+    async (used_percent, precision, label, tone) => {
+      vi.mocked(requestModelOptions).mockResolvedValue({
+        providers: [
+          row({
+            danger_used_percent: 90,
+            model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
+            precision,
+            warn_used_percent: 70,
+            windows: [{ label: 'Pooled', used_percent }]
+          })
+        ]
+      })
+      renderPicker()
+      const chip = await screen.findByText(label)
+      expect(chip.classList.contains(tone)).toBe(true)
+      fireEvent.click(chip)
+      await waitFor(() => expect(portal()).toBeTruthy())
+      // Zero used: no share breakdown (there is nothing to divide).
+      expect(Boolean(within(portal()!).queryByText('Share of usage by model'))).toBe(used_percent > 0)
+    }
+  )
 
   it('hides an unavailable allowance when the policy says so, shows it otherwise', async () => {
-    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [row({ show_unavailable: false, unavailable: true })] })
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [row({ show_unavailable: false, unavailable: true })]
+    })
     const { unmount } = renderPicker()
     expect(await screen.findByText('acme-pooled · 1')).toBeTruthy()
     expect(screen.queryByText('Usage temporarily unavailable')).toBeNull()

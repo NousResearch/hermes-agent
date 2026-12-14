@@ -163,7 +163,12 @@ test.skipIf(process.platform === 'win32')('a POSIX working directory with a tab 
 })
 
 test('the POSIX launcher refuses only NUL in values, which /bin/sh cannot carry', () => {
-  const spec = { args: ['--resume', 'sess'], command: '/usr/bin/hermes', cwd: '/home/b/a\tb', platform: 'linux' as const }
+  const spec = {
+    args: ['--resume', 'sess'],
+    command: '/usr/bin/hermes',
+    cwd: '/home/b/a\tb',
+    platform: 'linux' as const
+  }
 
   assert.match(buildTerminalScript(spec), /^cd '\/home\/b\/a\tb' \|\| exit 1$/m)
   assert.throws(() => buildTerminalScript({ ...spec, cwd: '/home/b/a\u0000b' }), /cwd contains control characters/)

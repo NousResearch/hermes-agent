@@ -20,8 +20,7 @@ export function scopedPinnedIdsForConnection(targetConnectionId: null | string):
 
   const activeSocket = normalizePinConnectionId(activeGatewayConnectionId())
   const descriptorOwner = normalizePinConnectionId(
-    descriptor.connectionId?.trim() ||
-      (descriptor.mode === 'remote' ? descriptor.baseUrl : ambientOwnerConnectionId())
+    descriptor.connectionId?.trim() || (descriptor.mode === 'remote' ? descriptor.baseUrl : ambientOwnerConnectionId())
   )
 
   if (descriptorOwner !== activeSocket || normalizePinConnectionId(targetConnectionId) !== descriptorOwner) {

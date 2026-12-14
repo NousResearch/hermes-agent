@@ -279,7 +279,6 @@ describe('the device row’s resting and folded states', () => {
     mount({ open: true })
     expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(-1)')
   })
-
 })
 
 describe('the unified device dropdown', () => {

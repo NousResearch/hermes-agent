@@ -1146,16 +1146,15 @@ def create_task(
     an explicit ``"scratch"`` or ``project_id=""`` is a request for no project.
     """
     from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin
-    from hermes_cli.kanban_pr_acceptance import validate_contract
 
-    completion_contract = validate_contract(completion_contract)
-    model_override, provider_override = _validate_model_override(model_override, provider_override)
-    reasoning_effort = normalize_reasoning_effort(reasoning_effort)
-    assignee = _canonical_assignee(assignee)
-    if not title or not title.strip():
-        raise ValueError("title is required")
-    if initial_status not in VALID_INITIAL_STATUSES:
-        raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}")
+    request = validate_create_request(
+        title=title, initial_status=initial_status, workspace_kind=workspace_kind,
+        branch_name=branch_name, assignee=assignee, model_override=model_override,
+        provider_override=provider_override, reasoning_effort=reasoning_effort,
+        completion_contract=completion_contract)
+    assignee, model_override, provider_override = (
+        request["assignee"], request["model_override"], request["provider_override"])
+    reasoning_effort, completion_contract = request["reasoning_effort"], request["completion_contract"]
     # A project-scoped board anchors every new task to its project's repo
     # (deterministic worktree + branch) without each surface repeating it.
     # An explicit ``scratch`` (or ``project_id=""``) is a request for no project:
@@ -1163,17 +1162,7 @@ def create_task(
     board_project_id, project_owner = board_project_link(_board_meta_for, board)
     if project_id is None and workspace_kind != "scratch":
         project_id = board_project_id
-    if workspace_kind is None:
-        workspace_kind = "scratch"
-    if workspace_kind not in VALID_WORKSPACE_KINDS:
-        raise ValueError(
-            f"workspace_kind must be one of {sorted(VALID_WORKSPACE_KINDS)}, "
-            f"got {workspace_kind!r}"
-        )
-    if branch_name is not None:
-        branch_name = str(branch_name).strip() or None
-    if branch_name and workspace_kind != "worktree":
-        raise ValueError("branch_name is only valid for worktree workspaces")
+    workspace_kind, branch_name = request["workspace_kind"], request["branch_name"]
 
     project_id, project_obj, project_repo, workspace_kind = _resolve_project_link(
         conn, project_id, project_source_task_id, workspace_kind, workspace_path,
@@ -4145,6 +4134,7 @@ from hermes_cli.kanban_db_workspace import (
     _managed_scratch_path_info,
     _scratch_workspace,
     find_task_id_by_idempotency_key,
+    validate_create_request,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_dispatch import (

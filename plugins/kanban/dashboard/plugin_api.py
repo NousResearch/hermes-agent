@@ -484,6 +484,13 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # inherits the board default instead of being stored as a blank relative path.
         fields = payload.model_dump()
         fields["workspace_path"] = (fields["workspace_path"] or "").strip() or None
+        # Request-intrinsic validation first, as create_task does, so a retry carrying a bad
+        # field is still refused (400) rather than answered from the idempotency shortcut.
+        kbw.validate_create_request(
+            title=fields["title"], workspace_kind=fields["workspace_kind"],
+            assignee=fields["assignee"], model_override=fields["model_override"],
+            provider_override=fields["provider_override"],
+            reasoning_effort=fields["reasoning_effort"])
         # An idempotent retry returns the existing task whatever the board looks like now.
         task_id = (kanban_db.find_task_id_by_idempotency_key(conn, payload.idempotency_key)
                    if payload.idempotency_key else None)

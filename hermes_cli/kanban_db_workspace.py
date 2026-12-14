@@ -790,6 +790,49 @@ def find_task_id_by_idempotency_key(conn: sqlite3.Connection, idempotency_key: s
     return row["id"] if row else None
 
 
+def validate_create_request(
+    *, title: Optional[str], workspace_kind: Optional[str], initial_status: str = "running",
+    branch_name: Optional[str] = None, assignee: Optional[str] = None,
+    model_override: Optional[str] = None, provider_override: Optional[str] = None,
+    reasoning_effort: Optional[str] = None, completion_contract: Optional[str] = None,
+) -> dict:
+    """Validate and normalize the ``create_task`` fields that depend on nothing but the request.
+
+    Raises ``ValueError`` on the first bad field, in the order ``create_task`` always checked
+    them, and runs before the idempotency lookup so a retry with a bad field is still refused.
+    Returns the normalized ``assignee``, ``model_override``, ``provider_override``,
+    ``reasoning_effort``, ``completion_contract``, ``workspace_kind`` (``None`` becomes
+    ``"scratch"``) and ``branch_name``.
+    """
+    from hermes_cli.kanban_pr_acceptance import validate_contract
+
+    completion_contract = validate_contract(completion_contract)
+    model_override, provider_override = _kb._validate_model_override(model_override, provider_override)
+    reasoning_effort = _kb.normalize_reasoning_effort(reasoning_effort)
+    assignee = _kb._canonical_assignee(assignee)
+    if not title or not title.strip():
+        raise ValueError("title is required")
+    if initial_status not in _kb.VALID_INITIAL_STATUSES:
+        raise ValueError(f"initial_status must be one of {sorted(_kb.VALID_INITIAL_STATUSES)}")
+    if workspace_kind is None:
+        workspace_kind = "scratch"
+    if workspace_kind not in _kb.VALID_WORKSPACE_KINDS:
+        raise ValueError(
+            f"workspace_kind must be one of {sorted(_kb.VALID_WORKSPACE_KINDS)}, "
+            f"got {workspace_kind!r}"
+        )
+    if branch_name is not None:
+        branch_name = str(branch_name).strip() or None
+    if branch_name and workspace_kind != "worktree":
+        raise ValueError("branch_name is only valid for worktree workspaces")
+    return {
+        "assignee": assignee, "model_override": model_override,
+        "provider_override": provider_override, "reasoning_effort": reasoning_effort,
+        "completion_contract": completion_contract, "workspace_kind": workspace_kind,
+        "branch_name": branch_name,
+    }
+
+
 def worktree_request_problem(
     conn: sqlite3.Connection, *, workspace_kind: Optional[str], workspace_path: Optional[str],
     project_id: Optional[str], board: Optional[str],

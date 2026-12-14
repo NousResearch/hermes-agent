@@ -216,6 +216,38 @@ def test_idempotent_retry_returns_existing_task_after_board_default_removed(clie
     assert retry.json()["task"]["id"] == first.json()["task"]["id"]
 
 
+def _create_keyed_task(client, key):
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "once", "idempotency_key": key})
+    assert r.status_code == 200, r.text
+
+
+def test_idempotent_retry_with_empty_title_is_400(client):
+    _create_keyed_task(client, "k-title")
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "  ", "idempotency_key": "k-title"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_invalid_workspace_kind_is_400(client):
+    _create_keyed_task(client, "k-kind")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "workspace_kind": "bogus", "idempotency_key": "k-kind"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_invalid_reasoning_effort_is_400(client):
+    _create_keyed_task(client, "k-effort")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "reasoning_effort": "bogus", "idempotency_key": "k-effort"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_provider_override_without_model_is_400(client):
+    _create_keyed_task(client, "k-provider")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "provider_override": "openrouter", "idempotency_key": "k-provider"})
+    assert r.status_code == 400, r.text
+
+
 def test_create_worktree_task_with_absolute_path_is_accepted(client, tmp_path):
     r = client.post(
         "/api/plugins/kanban/tasks",

@@ -998,7 +998,7 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($messages.get().at(-1)?.queuedTurnStarted).toBe(true)
   })
 
-  it('evicts the oldest warm transcript with its reverse ownership while retaining lightweight state', () => {
+  it('evicts the oldest settled, unreferenced runtime with its reverse ownership and mirror entry', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
 
@@ -1014,8 +1014,9 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
 
     expect(cache.sessionStateByRuntimeIdRef.current.has('runtime-0')).toBe(false)
     expect(cache.runtimeIdByStoredSessionIdRef.current.has('stored-0')).toBe(false)
-    expect($sessionStates.get()['runtime-0']).toMatchObject({ storedSessionId: 'stored-0', busy: false })
-    expect($sessionStates.get()['runtime-0']?.messages).toEqual([])
+    // No work, turn or reference left: nothing keeps a cold entry (#169813).
+    expect($sessionStates.get()['runtime-0']).toBeUndefined()
+    expect(Object.keys($sessionStates.get())).toHaveLength(24)
     expect(cache.getRuntimeIdForStoredSession('stored-24')).toBe('runtime-24')
   })
 

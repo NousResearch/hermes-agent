@@ -7,6 +7,7 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { backgroundWorkSettled } from '@/store/composer-status'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -35,11 +36,13 @@ import {
   $parkedTileStoredIds,
   $sessionStates,
   $sessionTiles,
+  dropSessionState,
   isSessionInForeground,
   publishSessionState,
   rekeySessionTile,
   releaseSessionTranscript
 } from '@/store/session-states'
+import { subagentWorkSettled } from '@/store/subagents'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
 import type { ClientSessionState } from '../../types'
@@ -197,8 +200,50 @@ export function useSessionStateCache({
 
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
   const sessionStateByRuntimeIdRef = useRef<SessionStateCache>(null!)
+  // Runtimes the LRU let go of while they still owned something (live work, a
+  // turn, a tile or focus), mapped to the stored id they were bound to then.
+  // Their $sessionStates entry stays; each later eviction reconsiders them.
+  const retainedBindingsRef = useRef(new Map<string, null | string>())
 
   if (sessionStateByRuntimeIdRef.current === null) {
+    // A cold runtime may leave $sessionStates only when nothing still names it
+    // and every work row it owns is in a known terminal state (#169813).
+    const runtimeReleasable = (runtimeId: string, live: ClientSessionState) =>
+      !live.busy &&
+      !live.awaitingResponse &&
+      !live.needsInput &&
+      !live.turnLive &&
+      runtimeId !== activeSessionIdRef.current &&
+      runtimeId !== $activeSessionId.get() &&
+      (live.storedSessionId === null || live.storedSessionId !== selectedStoredSessionIdRef.current) &&
+      !$sessionTiles
+        .get()
+        .some(
+          tile =>
+            tile.runtimeId === runtimeId || (live.storedSessionId && tile.storedSessionId === live.storedSessionId)
+        ) &&
+      subagentWorkSettled(runtimeId) &&
+      backgroundWorkSettled(runtimeId)
+
+    // Runs only when the LRU evicts, never per streamed token.
+    const releaseColdRuntimes = () => {
+      const cache = sessionStateByRuntimeIdRef.current
+      const retained = retainedBindingsRef.current
+
+      for (const [runtimeId, boundStoredId] of retained) {
+        const live = $sessionStates.get()[runtimeId]
+
+        // Rebound while cold (a status mirror named a new stored id): this
+        // eviction decided about the old binding only, so leave the new one.
+        if (!live || cache.has(runtimeId) || live.storedSessionId !== boundStoredId) {
+          retained.delete(runtimeId)
+        } else if (runtimeReleasable(runtimeId, live)) {
+          retained.delete(runtimeId)
+          dropSessionState(runtimeId)
+        }
+      }
+    }
+
     sessionStateByRuntimeIdRef.current = new SessionStateCache({
       isReferenced: (runtimeId, state) =>
         runtimeId === activeSessionIdRef.current ||
@@ -229,7 +274,12 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
-        releaseSessionTranscript(runtimeId, state)
+        // The mirror can be newer than this snapshot (an active_list poll that
+        // proved a working or waiting turn): blank that projection instead of
+        // rolling its flags back to the snapshot's.
+        releaseSessionTranscript(runtimeId, $sessionStates.get()[runtimeId] ?? state)
+        retainedBindingsRef.current.set(runtimeId, $sessionStates.get()[runtimeId]?.storedSessionId ?? null)
+        releaseColdRuntimes()
       }
     })
   }

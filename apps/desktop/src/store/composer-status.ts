@@ -639,6 +639,17 @@ export function ensureBackgroundProcessListed(sid: string, processId: string): v
   void refreshBackgroundProcesses(sid)
 }
 
+const backgroundReadsInFlight = new Map<string, number>()
+
+/** Every process row of `sid` has finished and no `process.list` read is out:
+ *  a child's completion hands its processes off through exactly that read. */
+export function backgroundWorkSettled(sid: string): boolean {
+  return (
+    !backgroundReadsInFlight.has(sid) &&
+    ($backgroundStatusBySession.get()[sid] ?? []).every(item => item.state === 'done' || item.state === 'failed')
+  )
+}
+
 /** Pull the session's live process snapshot from the gateway. */
 export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   const gateway = $gateway.get()
@@ -650,6 +661,7 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   const seq = (refreshIssuedBySession.get(sid) ?? 0) + 1
   refreshIssuedBySession.set(sid, seq)
   const rebinds = sessionRebindCount(sid)
+  backgroundReadsInFlight.set(sid, (backgroundReadsInFlight.get(sid) ?? 0) + 1)
 
   try {
     const result = await requestForOwnedSession<{ processes?: GatewayProcessEntry[] }>(
@@ -685,6 +697,14 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     }
 
     // Transient socket loss — the next trigger (event or poll) retries.
+  } finally {
+    const reads = (backgroundReadsInFlight.get(sid) ?? 1) - 1
+
+    if (reads > 0) {
+      backgroundReadsInFlight.set(sid, reads)
+    } else {
+      backgroundReadsInFlight.delete(sid)
+    }
   }
 }
 

@@ -53,6 +53,10 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
+/** Every child row of `sid` is in a known terminal state. Unknown is live. */
+export const subagentWorkSettled = (sid: string): boolean =>
+  ($subagentsBySession.get()[sid] ?? []).every(item => TERMINAL.has(item.status))
+
 // A turn prunes display rows, not child identities. Keep retired IDs with the
 // session's current list so late starts/rosters cannot recreate completed work.
 // Clearing the session (or resetting the store) releases this history too.

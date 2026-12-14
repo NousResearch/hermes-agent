@@ -2130,11 +2130,7 @@ def _prepare_job_prompt(
 
     # Wake-gate: run the pre-check script BEFORE building the prompt; its result is passed into
     # _build_job_prompt so the script runs only once.
-    # NOTE: the SQLite session store used to be initialized here, BEFORE the wake-gate and prompt-validation
-    # early returns below. Every gated run (``wakeAgent: false``, blocked prompt) opened state.db and
-    # returned without reaching the finally that closes it, relying on GC to release the handle. Init now
-    # happens inside the main try, right before the agent is constructed — after every early-return path
-    # (#96290).
+    # Do not open state.db before these early returns (#96290).
     prerun_script = None
     script_path = job.get("script")
     if script_path:
@@ -2147,6 +2143,7 @@ def _prepare_job_prompt(
         _ran_ok, _script_output = prerun_script
         if _ran_ok and not _parse_wake_gate(_script_output):
             logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
+            job["_agent_skip_reason"] = "prerun_wake_gate"
             note_cron_skipped(job)
             silent_doc = (
                 f"# Cron Job: {job_name}\n\n"
@@ -2182,6 +2179,7 @@ def _prepare_job_prompt(
         return (False, blocked_doc, "", str(block_exc)), None
     if prompt is None:
         logger.info("Job '%s': script produced no output, skipping AI call.", job_name)
+        job["_agent_skip_reason"] = "empty_prerun_output"
         note_cron_skipped(job)
         return (True, "", SILENT_MARKER, None), None
     return None, prompt

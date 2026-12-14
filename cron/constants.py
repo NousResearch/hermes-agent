@@ -23,3 +23,13 @@ NOT_RUNNABLE_ERROR = "Job is paused/disabled; resume it before running."
 def is_recurring(job: dict) -> bool:
     """A cron/interval job (vs a one-shot); a null ``schedule`` counts as not recurring."""
     return (job.get("schedule") or {}).get("kind") in {"cron", "interval"}
+
+
+
+def describe_agent_skip(reason: str) -> str:
+    """Operator-facing explanation of a deliberate pre-run decision, not a delivery failure."""
+    detail = {
+        "empty_prerun_output": "the pre-run script produced no output",
+        "prerun_wake_gate": "the pre-run script requested wakeAgent=false",
+    }.get(reason, "the pre-run check skipped the agent")
+    return f"Agent skipped: {detail}; additional instructions were not processed."

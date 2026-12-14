@@ -1485,6 +1485,8 @@ If your cron job attaches a pre-check script (via `script=`), the script can dec
 
 …and cron skips the agent run entirely for this tick. Useful for frequent polls (every 1–5 min) that only need to wake the LLM when state actually changed — otherwise you pay for zero-content agent turns over and over.
 
+An agent-enabled job also skips the agent when its pre-run script exits successfully without printing anything. Manually running the job does not bypass either gate, even when you supply additional instructions. The manual run reports the skip separately from a job that ran the agent and chose to deliver nothing.
+
 ```python
 # pre-check script
 import json, sys

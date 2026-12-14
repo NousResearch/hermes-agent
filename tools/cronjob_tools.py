@@ -41,7 +41,7 @@ from cron.jobs import (
     resume_job,
     trigger_job,
     update_job)
-from cron.constants import NOT_RUNNABLE_ERROR
+from cron.constants import NOT_RUNNABLE_ERROR, describe_agent_skip
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
     _apply_continuity,
@@ -423,7 +423,10 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         if execution is not None and execution.get("status") != "completed":
             ok = False
             run_error = execution.get("error") or f"execution ended in {execution.get('status') or 'unknown'} state"
-        return {"claimed": True, "success": bool(processed and ok), "error": run_error}
+        result = {"claimed": True, "success": bool(processed and ok), "error": run_error}
+        if result["success"] and execution and execution.get("agent_skip_reason"):
+            result["agent_skip_reason"] = execution["agent_skip_reason"]
+        return result
     except Exception as e:
         logger.error("Failed to execute cron job %s immediately: %s", job_id, e)
         with contextlib.suppress(Exception):
@@ -555,6 +558,12 @@ def _manual_run_completion(
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
     refreshed = get_job(job_id) or {}
+    if reason := res.get("agent_skip_reason"):
+        return {
+            "status": "completed", "agent_skip_reason": reason, "error": None,
+            "summary": f"Cron job '{job_name}' ({job_id}): {describe_agent_skip(reason)}",
+            "duration_seconds": duration,
+        }
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
         f"Result: {'ok' if res.get('success') else 'FAILED'}"
@@ -863,6 +872,8 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
     if not claimed:
         result["execution_skipped"] = exec_result.get("error") or (
             "Already being fired by the scheduler; not run again.")
+    elif reason := exec_result.get("agent_skip_reason"):
+        result["agent_skip_reason"] = reason
     elif exec_result.get("error"):
         result["execution_error"] = exec_result["error"]
     return _dumps({"success": True, "job": result})

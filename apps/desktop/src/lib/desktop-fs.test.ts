@@ -415,6 +415,35 @@ describe('desktop filesystem facade', () => {
     expect(remoteSelect).not.toHaveBeenCalled()
   })
 
+  it("browses another machine's folders as that machine, even from a local window (HADESK-814)", async () => {
+    const remoteSelect = vi.fn(async () => ['/opt/data/workspace/repo'])
+    const scope = { owner: { connectionId: 'box-b', profile: 'work' } }
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setDesktopFsRemotePicker({ selectPaths: remoteSelect })
+
+    await expect(desktopDefaultCwd(scope)).resolves.toEqual({ cwd: '/backend/project', branch: 'main' })
+    await expect(selectDesktopPaths({ directories: true }, scope)).resolves.toEqual(['/opt/data/workspace/repo'])
+    await readDesktopDir('/opt/data/workspace', scope)
+    await createRemoteDir('/opt/data/workspace/new', scope)
+
+    expect(remoteSelect).toHaveBeenCalledWith({ directories: true, multiple: false }, scope)
+    expect(api).toHaveBeenCalledWith({ connectionId: 'box-b', path: '/api/fs/default-cwd', profile: 'work' })
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'box-b',
+      path: '/api/fs/list?path=%2Fopt%2Fdata%2Fworkspace',
+      profile: 'work'
+    })
+    expect(api).toHaveBeenCalledWith({
+      body: { path: '/opt/data/workspace/new' },
+      connectionId: 'box-b',
+      method: 'POST',
+      path: '/api/files/mkdir',
+      profile: 'work'
+    })
+    expect(selectPaths).not.toHaveBeenCalled()
+    expect(readDir).not.toHaveBeenCalled()
+  })
+
   it('limits the remote picker to single-directory selection', async () => {
     const remoteSelect = vi.fn(async () => ['/remote/project'])
     $connection.set({ mode: 'remote' } as never)

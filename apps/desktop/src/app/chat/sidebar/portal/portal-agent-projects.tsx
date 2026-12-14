@@ -611,7 +611,7 @@ function PortalProjectRow({
 
   const attachFolder = async () => {
     try {
-      const picked = await pickProjectFolder()
+      const picked = await pickProjectFolder(owner)
 
       if (picked) {
         addPortalProjectFolderSynced(owner, project, picked)

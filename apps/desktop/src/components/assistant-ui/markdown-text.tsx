@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
+import { CitationLink } from '@/components/assistant-ui/citation-link'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -38,6 +39,7 @@ import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { firstStrongDirection, markBidiIsolated } from '@/lib/bidi'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
+import { citationFromMarkdownHref } from '@/lib/citation-sources'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
@@ -304,6 +306,12 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
 }
 
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const citation = citationFromMarkdownHref(href)
+
+  if (citation) {
+    return <CitationLink source={citation} />
+  }
+
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
   if (mediaImagePath) {

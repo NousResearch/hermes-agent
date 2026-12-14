@@ -50,6 +50,10 @@ export const esOverrides = {
     showAllCategories: (count: number) => `Mostrar las ${count}`,
     relevance: 'Relevancia'
   },
+  citationLink: {
+    source: 'Fuente',
+    quoted: 'Cita de la lista de fuentes'
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',

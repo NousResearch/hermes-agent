@@ -17,6 +17,10 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  citationLink: {
+    source: '來源',
+    quoted: '來源清單中的引文'
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

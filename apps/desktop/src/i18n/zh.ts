@@ -39,6 +39,10 @@ import { zhUpdateWait } from './zh_update_wait'
 import { zhVersionHistory } from './zh_version_history'
 
 export const zhOverrides = {
+  citationLink: {
+    source: '来源',
+    quoted: '来源列表中的引文'
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

@@ -513,3 +513,50 @@ def test_fit_to_free_memory_without_a_pin_still_narrows_to_the_rung():
     fitted = fit_to_free_memory(plan, profile, live)
     assert isinstance(fitted.decision, WindowDecision)
     assert fitted.decision.window == 497664 and not fitted.decision.spilled
+
+
+def test_fit_to_free_memory_climbs_when_ram_cannot_back_the_pin():
+    """A RAM-less card rejects the grown window in physics_check, so plan_launch returns a
+    smaller NON-spilled ladder result — a spill-only trigger never fires and the pin still
+    falls to the rung. The climb triggers on "returned window below the bounded grant" too
+    (independent qualification, Dec 2026): pin 660K, live card priced at ~560K, RAM 0."""
+    from hermes_cli.local_runtime.context_policy import fit_to_free_memory, plan_launch
+
+    profile = _fit_profile()
+    pin = 660000
+    cap_usable = _need(profile, pin)
+    live_usable = _need(profile, 560000) - 1
+    cap = HardwareBudget(cap_usable, cap_usable, 64 * GIB)
+    live = HardwareBudget(live_usable, 32 * GIB, 0)
+
+    plan = plan_launch(profile, cap, requested_window=pin)
+    assert isinstance(plan.decision, WindowDecision)
+    assert plan.decision.window == pin and not plan.decision.spilled
+
+    fitted = fit_to_free_memory(plan, profile, live, requested_window=pin)
+    assert isinstance(fitted.decision, WindowDecision)
+    w = fitted.decision.window
+    assert not fitted.decision.spilled
+    assert w > 497664, (
+        f"climbed past the rung the physics rejection alone would have stopped at (got {w})")
+    assert _need(profile, w) <= live_usable, "returned window is zero-spill on the live card"
+    assert w + 64 > pin or _need(profile, w + 64) > live_usable, "and the largest such window"
+
+
+def test_fit_to_free_memory_lands_on_the_exact_aligned_boundary():
+    """Live usable prices EXACTLY a 64-aligned window: the climb returns that window, not one
+    step below (no off-by-one-step at the boundary)."""
+    from hermes_cli.local_runtime.context_policy import fit_to_free_memory, plan_launch
+
+    profile = _fit_profile()
+    pin = 660000
+    edge = 560064  # 64-aligned
+    cap_usable = _need(profile, pin)
+    cap = HardwareBudget(cap_usable, cap_usable, 64 * GIB)
+    live = HardwareBudget(_need(profile, edge), 32 * GIB, 0)
+
+    plan = plan_launch(profile, cap, requested_window=pin)
+    fitted = fit_to_free_memory(plan, profile, live, requested_window=pin)
+    assert isinstance(fitted.decision, WindowDecision)
+    assert fitted.decision.window == edge
+    assert not fitted.decision.spilled

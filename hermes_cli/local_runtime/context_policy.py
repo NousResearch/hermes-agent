@@ -186,19 +186,25 @@ def _largest_fitting_window(profile: ModelProfile, live: HardwareBudget, *, mtp_
     """The largest multiple of 64 in (lo, hi] that ``plan_launch`` prices as zero-spill against
     ``live``, or None if even ``lo`` fails a re-pricing.
 
-    ``lo`` must fit (the ladder's answer) and ``hi`` must not (the grant that failed); memory
-    grows monotonically with the window, so a binary search at the engine's 64-token n_ctx
-    granularity converges in ~log2(range/64) pure-arithmetic probes. Rung-quantized fallbacks
-    leave the space between rungs on the table: a pinned 660K window once fell to 497664 at a
-    cold boot where ~625K fit beside the desktop (2026-12-06).
+    ``lo`` must fit (the ladder's answer); ``hi`` is the bounded grant -- probed first, since
+    the request can itself fit when the physics check, not the spill test, is what rejected
+    it. A probe counts as fitting only when plan_launch adopts the window itself
+    (``decision.window >= window``) non-spilled: a smaller non-spill fallback is a rejection,
+    not a fit. Memory grows monotonically with the window, so the binary search at the
+    engine's 64-token n_ctx granularity converges in ~log2(range/64) pure-arithmetic probes.
+    Rung-quantized fallbacks leave the space between rungs on the table: a pinned 660K window
+    once fell to 497664 at a cold boot where ~625K fit beside the desktop (2026-12-06).
     """
     def fits(window: int) -> bool:
         decision = plan_launch(profile, live, mtp_capable=mtp_capable,
                                fixed_overhead=fixed_overhead, requested_window=window).decision
-        return isinstance(decision, WindowDecision) and not decision.spilled
+        return (isinstance(decision, WindowDecision) and not decision.spilled
+                and decision.window >= window)
 
     lo = (lo // 64) * 64
     hi = (hi // 64) * 64
+    if hi > lo and fits(hi):
+        return hi
     while hi - lo > 64:
         mid = ((lo + hi) // 2 // 64) * 64
         if fits(mid):
@@ -227,22 +233,31 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
         return plan
     now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead,
                       requested_window=requested_window)
-    if (isinstance(now.decision, WindowDecision) and now.decision.spilled
-            and requested_window is not None):
-        # The grant does not fit zero-spill on the busy card: re-plan on the ladder alone so a
-        # spilled "restored" window cannot drag the plan into the floor-hold branch, then climb
-        # continuously from that rung toward the grant — rung quantization alone once dropped a
-        # pinned 660K window to 497664 at a cold boot where ~625K fit beside the desktop.
-        now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead)
-        if (isinstance(now.decision, WindowDecision) and not now.decision.spilled
-                and requested_window > now.decision.window):
-            climbed = _largest_fitting_window(
-                profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead,
-                lo=now.decision.window,
-                hi=min(requested_window, profile.n_ctx_train or requested_window))
-            if climbed is not None and climbed > now.decision.window:
+    if isinstance(now.decision, WindowDecision) and requested_window is not None:
+        # The grant is bounded by what the capacity plan itself would grant, the request, and
+        # the model's native training length.
+        grant_ceiling = min(requested_window, profile.n_ctx_train or requested_window,
+                            decision.window)
+        if now.decision.spilled or now.decision.window < grant_ceiling:
+            # The grant did not survive the live card: it either spilled (re-plan on the
+            # ladder alone so a spilled "restored" window cannot drag the plan into the
+            # floor-hold branch), or the physics check rejected it and returned a smaller
+            # NON-spilled rung — the RAM-poor variant a spill-only trigger never sees. Either
+            # way, climb continuously from the fitted rung toward the ceiling: rung
+            # quantization alone once dropped a pinned 660K window to 497664 at a cold boot
+            # where ~625K fit beside the desktop.
+            if now.decision.spilled:
                 now = plan_launch(profile, live, mtp_capable=mtp_capable,
-                                  fixed_overhead=fixed_overhead, requested_window=climbed)
+                                  fixed_overhead=fixed_overhead)
+            if (isinstance(now.decision, WindowDecision) and not now.decision.spilled
+                    and grant_ceiling > now.decision.window):
+                climbed = _largest_fitting_window(
+                    profile, live, mtp_capable=mtp_capable,
+                    fixed_overhead=fixed_overhead,
+                    lo=now.decision.window, hi=grant_ceiling)
+                if climbed is not None and climbed > now.decision.window:
+                    now = plan_launch(profile, live, mtp_capable=mtp_capable,
+                                      fixed_overhead=fixed_overhead, requested_window=climbed)
     if isinstance(now.decision, WindowDecision) and not now.decision.spilled:
         if now.decision.window >= decision.window:
             return plan

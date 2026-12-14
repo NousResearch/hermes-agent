@@ -63,6 +63,8 @@ export class TransferRestoreError extends Error {
   }
 }
 
+export const cloudDashboardKey = (url?: string | null) => (url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+
 /** A Hermes Cloud agent hosts one profile. */
 export const cloudEndpoint = (connectionId: string): TransferEndpoint => ({ connectionId, profile: 'default' })
 

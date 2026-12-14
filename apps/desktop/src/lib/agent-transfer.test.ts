@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import type { HermesApiRequest } from '@/global'
+import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
+import { transferRequest } from '@/lib/hermes-cloud-agents'
+import { $agentTransfers, startTransfer } from '@/store/agent-transfer'
 
 import {
   base64Bytes,
@@ -156,6 +158,39 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 }
 
 const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
+
+vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
+
+it('prevents overlapping restores when different dashboards resolve to the same saved connection', async () => {
+  const agent: DesktopCloudAgent = {
+    dashboardGatewayState: 'active',
+    dashboardUrl: 'https://old.cloud.example',
+    id: 'old',
+    name: 'Original',
+    status: 'running'
+  }
+  const backend = fakeBackends(new Uint8Array(2))
+  const polls: TransferEndpoint[] = []
+  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+    if (req.path.startsWith('/api/actions/import/status')) {
+      polls.push(owner)
+      return new Promise<never>(() => undefined)
+    }
+    return backend.request(owner, req)
+  })
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent)
+    startTransfer({ ...SOURCE, profile: 'work' }, { ...agent, id: 'new', dashboardUrl: 'https://new.cloud.example' })
+    await vi.runAllTimersAsync()
+    expect(backend.calls.filter(({ req }) => req.path === '/api/ops/transfer/restore')).toHaveLength(1)
+    expect(polls).toEqual([cloudEndpoint('saved')])
+  } finally {
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
 
 describe('transferAgent', () => {
   it('sends the jobs paused, so a cloud agent that does not pause them on restore still never runs them', async () => {

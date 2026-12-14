@@ -121,6 +121,7 @@ describe('Transfer to Hermes Cloud', () => {
     mocks.transferAgent.mockReturnValue(new Promise(() => undefined))
     runTransfer(source, AGENT)
     runTransfer(other, AGENT)
+    runTransfer(other, { ...AGENT, id: 'reassigned', dashboardUrl: 'https://AGENT-1.cloud.example///' })
     expect(mocks.connectCloudAgent).toHaveBeenCalledOnce()
     runTransfer(other, { ...AGENT, id: 'two', dashboardUrl: 'https://two.cloud.example' })
     await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
@@ -143,7 +144,11 @@ describe('Transfer to Hermes Cloud', () => {
     expect(mocks.connectCloudAgent).toHaveBeenCalledTimes(2)
   })
 
-  it('blocks Retry and Undo while another source owns the target and reattaches to the first archive', async () => {
+  it.each([
+    { ...AGENT, dashboardUrl: 'https://renamed.cloud.example' },
+    { ...AGENT, id: 'reassigned', dashboardUrl: 'https://AGENT-1.cloud.example/' },
+    { ...AGENT, id: 'alias', dashboardUrl: 'https://alias.cloud.example' }
+  ])('blocks Retry and Undo while $id owns the target and reattaches to the first archive', async agent => {
     const active = Promise.withResolvers<AgentTransfer.TransferResult>()
     mocks.transferAgent
       .mockImplementationOnce(async (...args: unknown[]) => {
@@ -156,7 +161,10 @@ describe('Transfer to Hermes Cloud', () => {
     await screen.findByRole('button', { name: 'Undo' })
     page.unmount()
     const recovery = $agentTransfers.get()[transferKey(source)]
-    runTransfer(other, AGENT)
+    if (agent.id !== 'alias') {
+      mocks.connectCloudAgent.mockResolvedValueOnce('new-conn')
+    }
+    runTransfer(other, agent)
     await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
     retryTransfer(recovery)
     await undoAgentTransfer(recovery)

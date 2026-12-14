@@ -299,7 +299,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const targets = useStore($busyTransferTargets)
   const target = 'agent' in phase ? phase.agent : undefined
-  const activity = target && targets.get(target.id)
+  const activity = target && targets.activity(target, operation?.target, operation?.controller)
   const busy = activity && target && {
     backup: copy.backupRunning,
     restore: copy.stepRestore(target.name),
@@ -345,8 +345,8 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           agent={phase.agent.name}
           busy={busy}
           copy={copy}
-          onCancel={() => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
-          onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
+          onCancel={operation ? backToAgents : () => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
+          onReplace={() => operation ? retryTransfer(operation) : startTransfer(owner, phase.agent, cloud.org)}
         />
       ),
     working: () =>

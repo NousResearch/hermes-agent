@@ -2,6 +2,7 @@ import { computed, map } from 'nanostores'
 
 import type { DesktopCloudAgent } from '@/global'
 import {
+  cloudDashboardKey,
   cloudEndpoint,
   createUndoLedger,
   transferAgent,
@@ -25,6 +26,7 @@ interface Flow {
 }
 
 export type TransferStatus =
+  | { kind: 'confirm' }
   | { kind: 'working'; progress: TransferProgress }
   | { kind: 'done'; result: TransferResult; target: TransferEndpoint }
   | { kind: 'undoing'; line?: string }
@@ -41,15 +43,23 @@ export const $agentTransfers = map<Record<string, Operation>>()
 // The target has one shared import action. Derive reservations from the current attempts
 // so connection setup counts, and a stale completion has no separate lock to release.
 export const $busyTransferTargets = computed($agentTransfers, transfers => {
-  const busy = new Map<string, TransferProgress['phase'] | 'undoing'>()
-  for (const { agent, status } of Object.values(transfers)) {
-    if (status.kind === 'working') {
-      busy.set(agent.id, status.progress.phase)
-    } else if (status.kind === 'undoing') {
-      busy.set(agent.id, 'undoing')
+  // Portal can reassign a dashboard URL, and distinct URLs can resolve to one saved gateway.
+  const active = Object.values(transfers).filter(({ status }) => status.kind === 'working' || status.kind === 'undoing')
+  return {
+    activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
+      const url = cloudDashboardKey(agent.dashboardUrl)
+      const match = active.find(
+        other =>
+          other.controller !== self &&
+          (other.agent.id === agent.id ||
+            (url && url === cloudDashboardKey(other.agent.dashboardUrl)) ||
+            (target && other.target && transferKey(target) === transferKey(other.target)))
+      )
+      if (match) {
+        return match.status.kind === 'working' ? match.status.progress.phase : 'undoing'
+      }
     }
   }
-  return busy
 })
 
 // Each attempt's controller doubles as its generation token, including after cancellation.
@@ -62,7 +72,7 @@ function publish(operation: Operation, status: TransferStatus) {
 }
 
 async function run(flow: Flow, previous?: TransferStatus) {
-  if ($busyTransferTargets.get().has(flow.agent.id)) {
+  if ($busyTransferTargets.get().activity(flow.agent, flow.target)) {
     return
   }
   const controller = new AbortController()
@@ -79,6 +89,12 @@ async function run(flow: Flow, previous?: TransferStatus) {
     const target = flow.target ?? cloudEndpoint(await connectCloudAgent(agent, org))
     controller.signal.throwIfAborted()
     operation = { ...operation, target }
+    // Claim the resolved route synchronously, before transferAgent's first request.
+    if ($busyTransferTargets.get().activity(agent, target, controller)) {
+      publish(operation, { kind: 'confirm' })
+      return
+    }
+    publish(operation, operation.status)
     const record = (archive: string) => {
       if ($agentTransfers.get()[transferKey(source)]?.controller === controller && !controller.signal.aborted) {
         points.record(agent.id, { archive, target })
@@ -105,7 +121,10 @@ export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent
 }
 
 export function retryTransfer(operation: Operation) {
-  if ($agentTransfers.get()[transferKey(operation.source)] === operation && operation.status.kind === 'failed') {
+  if (
+    $agentTransfers.get()[transferKey(operation.source)] === operation &&
+    (operation.status.kind === 'failed' || operation.status.kind === 'confirm')
+  ) {
     void run(operation, operation.points.get(operation.agent.id) ? operation.status : undefined)
   }
 }
@@ -133,7 +152,7 @@ export async function undoAgentTransfer(operation: Operation) {
   const { agent, points, source } = operation
   const point = points.get(agent.id)
   const key = transferKey(source)
-  if (!point || $agentTransfers.get()[key] !== operation || $busyTransferTargets.get().has(agent.id)) {
+  if (!point || $agentTransfers.get()[key] !== operation || $busyTransferTargets.get().activity(agent, point.target)) {
     return
   }
 

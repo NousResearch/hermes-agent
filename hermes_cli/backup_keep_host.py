@@ -116,7 +116,7 @@ _DB_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal")
 _UNDO_PREFIX = "pre-transfer-"
 _UNDO_KEEP = 3
 _UNFINISHED_MARKER = ".transfer-unfinished"
-# In an undo point: the profiles the agent had, so the undo removes the ones the transfer brought.
+# In an undo point: the profiles the agent had and those introduced by this transfer.
 _PROFILES_MANIFEST = ".keep-host-profiles.json"
 # The line the dashboard's action status reads the undo point from.
 UNDO_POINT_LINE = "Undo point: "
@@ -352,7 +352,7 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path], incoming: set[str]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
     the home included), plus the existing files at ``external_targets``, the paths the archive's
     ``_external/`` members are written to, each under the name it maps from (one that restores to it).
@@ -374,30 +374,37 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optio
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = backups / _PROFILES_MANIFEST
-    atomic_write_text(manifest, json.dumps(sorted(_profile_names(root))), mode=0o600)
+    before = _profile_names(root)
+    atomic_write_text(manifest, _profile_manifest(before, incoming - before), mode=0o600)
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
     return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
 
 
-def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
-    """``undo``, an unfinished import's undo point, holding as well the existing files at
+def _extend_undo_point(undo: Path, external_targets: Mapping[str, Path], introduced: set[str]) -> Optional[Path]:
+    """Record profiles introduced on retry and extend the unfinished undo point with files at
     ``external_targets`` it lacks: running that import again can replace files its first run left
     out. The archive is extended in a copy beside it, flushed, and renamed over it: never written in
     place, so a failure (``OSError``) leaves the undo point as it was. None when one is a link."""
     with zipfile.ZipFile(undo) as zf:
         held = set(zf.namelist())
+        before, created = _undo_profiles(zf, "")
+    additions = introduced - before - created
     missing = {name: target for name, target in external_targets.items()
                if name not in held and (target.is_symlink() or target.is_file())}
     if any(target.is_symlink() for target in missing.values()):
         logger.warning("Undo point cannot include linked external state: %s", undo)
         return None
-    if missing:
+    if missing or additions:
         from utils import fsync_directory, mkstemp_beside
         fd, staged = mkstemp_beside(undo, suffix=".partial")
         try:
-            with open(fd, "wb") as out, undo.open("rb") as src:
-                shutil.copyfileobj(src, out)
+            with open(fd, "wb") as out:
+                if additions:
+                    _replace_profile_manifest(undo, out, _profile_manifest(before, created | additions))
+                else:
+                    with undo.open("rb") as src:
+                        shutil.copyfileobj(src, out)
             with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
                 for name, target in missing.items():
                     zf.write(target, name)
@@ -470,9 +477,9 @@ class KeepHostImport:
             if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
                 self.legacy_flags[label] = _legacy_flags(zf.read(member))
-        had_profiles = _had_profiles(zf, prefix)
-        # Restoring an undo point: a profile the agent did not have then came with the transfer.
-        self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
+        before, introduced = _undo_profiles(zf, prefix)
+        # Absence from the snapshot alone says nothing about who added a profile later.
+        self.created = (_profile_names(root) & introduced) - before - self.profiles if introduced else set()
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
         base = root.resolve()
         for target in self.external.values():
@@ -528,8 +535,8 @@ class KeepHostImport:
                                       "nothing was restored. Finish that delete, then try again")
         reused = self._unfinished_undo()
         try:
-            self.undo = (_hold_external_originals(reused, self.external) if reused
-                         else create_undo_point(self.root, self.external))
+            self.undo = (_extend_undo_point(reused, self.external, self.profiles - _profile_names(self.root)) if reused
+                         else create_undo_point(self.root, self.external, self.profiles))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:
@@ -967,14 +974,32 @@ def gateway_paused(home: Path):
             print(f"{GATEWAY_DOWN_LINE}{slot}: {exc}\n  Start it with: hermes gateway start")
 
 
-def _had_profiles(zf: zipfile.ZipFile, prefix: str) -> Optional[set[str]]:
+def _profile_manifest(before: set[str], created: set[str]) -> str:
+    return json.dumps({"before": sorted(before), "created": sorted(created)})
+
+
+def _replace_profile_manifest(undo: Path, out, manifest: str) -> None:
+    # ZIP append would leave duplicate manifest entries. Stream the other members unchanged.
+    with zipfile.ZipFile(undo) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            if info.filename != _PROFILES_MANIFEST:
+                with src.open(info) as reader, dst.open(copy.copy(info), "w") as writer:
+                    shutil.copyfileobj(reader, writer)
+        dst.writestr(_PROFILES_MANIFEST, manifest)
+
+
+def _undo_profiles(zf: zipfile.ZipFile, prefix: str) -> tuple[set[str], set[str]]:
     try:
         names = json.loads(zf.read(f"{prefix}{_PROFILES_MANIFEST}").decode("utf-8-sig"))
     except KeyError:
-        return None
+        return set(), set()
     except ValueError as exc:
         raise KeepHostRefused(f"the undo point's profile list is unreadable ({exc}); nothing was restored") from exc
-    return {str(n) for n in names} if isinstance(names, list) else None
+    if isinstance(names, list):  # Older undo points recorded only the original names.
+        return set(map(str, names)), set()
+    if isinstance(names, dict) and all(isinstance(names.get(k), list) for k in ("before", "created")):
+        return set(map(str, names["before"])), set(map(str, names["created"]))
+    return set(), set()
 
 
 @contextmanager

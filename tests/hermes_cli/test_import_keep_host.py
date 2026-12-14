@@ -348,7 +348,9 @@ def test_undo_removes_the_profile_the_transfer_brought_only_after_releasing_its_
         return real_delete(name, yes=yes)
 
     monkeypatch.setattr(profiles, "delete_profile", delete)
+    _write(dst, "profiles/later/SOUL.md", "independent\n")
     _import(monkeypatch, dst, _undo_point(dst), keep_host=True)
+    assert (dst / "profiles/later/SOUL.md").read_text() == "independent\n"
 
     assert seen == [("writer", False, True)] and not (dst / "profiles/writer").exists()
 
@@ -593,6 +595,7 @@ def test_a_retry_after_a_failed_restore_keeps_the_first_undo_point(homes, monkey
     backing up the half-restored agent, and the refusal message is never claimed."""
     from hermes_cli import backup
     src, dst, tmp = homes
+    _write(src, "profiles/first/SOUL.md", "first")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     real = backup._extract_member_atomically
 
@@ -609,11 +612,15 @@ def test_a_retry_after_a_failed_restore_keeps_the_first_undo_point(homes, monkey
     assert (dst / "skills/cloud-only/SKILL.md").exists()  # nothing pruned after a failed restore
 
     monkeypatch.setattr(backup, "_extract_member_atomically", real)
-    _import(monkeypatch, dst, archive, keep_host=True)
+    _write(src, "profiles/second/SOUL.md", "second")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "retry.zip"), keep_host=True)
+    assert (dst / "profiles/second/SOUL.md").exists()
     assert f"Undo point: {first}" in capsys.readouterr().out
     assert sorted((dst / "backups").glob("pre-transfer-*.zip")) == [first]
     _import(monkeypatch, dst, first, keep_host=True)
     assert (dst / "SOUL.md").read_text() == "cloud persona\n"
+    assert not (dst / "profiles/first").exists()
+    assert not (dst / "profiles/second").exists()
 
 
 def test_plain_import_is_unchanged(homes, monkeypatch):
@@ -972,6 +979,19 @@ def test_plain_import_of_an_older_archive_leaves_the_hosts_portal_recovery_alone
     assert not (dst / "lost+found").exists()
     assert (dst / "profiles/work/portal-recovery/notes.md").read_text() == "user content\n"
 
+def test_old_undo_keeps_and_reports_profiles_without_ownership(homes, monkeypatch, capsys):
+    _, dst, tmp = homes
+    _write(dst, "profiles/later/SOUL.md", "independent\n")
+    with zipfile.ZipFile(tmp / "old.zip", "w") as archive:
+        archive.writestr("config.yaml", "display: {skin: mono}\n")
+        archive.writestr(".keep-host-profiles.json", "[]")
+        archive.writestr("SOUL.md", "original\n")
+    _import(monkeypatch, dst, tmp / "old.zip", keep_host=True)
+    assert (dst / "SOUL.md").read_text() == "original\n"
+    assert (dst / "profiles/later/SOUL.md").read_text() == "independent\n"
+    assert "profile(s) later" in capsys.readouterr().out
+
+
 def test_undo_under_a_named_profile_preserves_the_install_profile_of_the_same_name(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     root, src = tmp_path / ".hermes", tmp_path / "src"
@@ -985,7 +1005,9 @@ def test_undo_under_a_named_profile_preserves_the_install_profile_of_the_same_na
 
     _import(monkeypatch, coder, archive, keep_host=True)
     assert (coder / "profiles/writer/config.yaml").exists()
+    _write(coder, "profiles/later/SOUL.md", "independent\n")
     _import(monkeypatch, coder, _undo_point(coder), keep_host=True)
+    assert (coder / "profiles/later/SOUL.md").read_text() == "independent\n"
 
     assert (writer / "SOUL.md").read_text() == "the install's own writer\n"
     assert not (coder / "profiles/writer").exists()
@@ -1185,8 +1207,8 @@ def test_a_delete_that_starts_while_the_undo_point_is_taken_refuses_the_transfer
     _write(writer, "config.yaml", "display:\n  skin: old\n")
     undo_point = keep_host.create_undo_point
 
-    def delete_begins(root, external):
-        made = undo_point(root, external)
+    def delete_begins(root, external, incoming):
+        made = undo_point(root, external, incoming)
         mark_named_profile_deleted(writer, incomplete=True)
         return made
 

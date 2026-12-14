@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   type Dispatch,
   type DragEvent,
   type PointerEvent,
@@ -19,7 +20,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { ChevronDown, Plus } from '@/lib/icons'
+import { ChevronDown, Loader2, Plus } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
@@ -56,6 +57,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
+import { $pendingNewSessionTabs, newSessionTabKey } from '../../new-session-tab'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
@@ -112,6 +114,27 @@ interface PortalAgentGroupsProps {
   /** Create a new chat as its own tab (classic's occupied-"+" rule; ⌘/⌃-click always). */
   onNewSessionSplit?: NewSessionSplitHandler
   scrollRef: RefObject<HTMLDivElement | null>
+}
+
+/** The card's New chat "+". The tab it stacks waits on session.create, so while that is pending it
+ *  shows a spinner: a slow gateway must not read as a dead click (a repeat click joins the pending
+ *  tab, never a twin). */
+function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> & { agent: SimplifiedAgent }) {
+  const creating = useStore($pendingNewSessionTabs).has(newSessionTabKey(newSessionSplitTarget(agent)))
+
+  // `props` carries the Tip trigger's handlers and ref (asChild).
+  return (
+    <Button
+      {...props}
+      aria-busy={creating || undefined}
+      className="portal-agent-new"
+      data-creating={creating ? '' : undefined}
+      size="icon-xs"
+      variant="ghost"
+    >
+      {creating ? <Loader2 aria-hidden className="animate-spin" /> : <Plus aria-hidden />}
+    </Button>
+  )
 }
 
 interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
@@ -321,15 +344,7 @@ function AgentCard({
             pending={pending !== null}
           />
           <Tip label={c.newChat}>
-            <Button
-              aria-label={`${c.newChat}: ${agent.label}`}
-              className="portal-agent-new"
-              onClick={startNewChat}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Plus aria-hidden />
-            </Button>
+            <AgentNewChatButton agent={agent} aria-label={`${c.newChat}: ${agent.label}`} onClick={startNewChat} />
           </Tip>
           {foldable && (
             <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>

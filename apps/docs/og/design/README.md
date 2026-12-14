@@ -19,7 +19,7 @@ CHROMIUM=/path/to/chrome node render.mjs "$OUT"
 for n in docs page-bg; do ffmpeg -y -i "$OUT/$n@2x.png" -vf scale=1200:630:flags=lanczos "$OUT/$n.png"; done
 ffmpeg -y -framerate 24 -i "$OUT/frames/f%04d.png" -vf scale=1200:630:flags=lanczos \
   -c:v libx264 -pix_fmt yuv420p -crf 22 -movflags +faststart -an "$OUT/docs.mp4"
-cp "$OUT/docs.png" "$OUT/docs.mp4" ../../../public/img/og/ && cp "$OUT/page-bg.png" ../assets/
+cp "$OUT/docs.png" "$OUT/docs.mp4" ../../public/img/og/ && cp "$OUT/page-bg.png" ../assets/
 ```
 
 Fonts: Oswald, Mona Sans and DM Mono (SIL Open Font License), fetched from Google Fonts for the render; the static

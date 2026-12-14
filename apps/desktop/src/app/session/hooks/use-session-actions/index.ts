@@ -706,7 +706,7 @@ export function useSessionActions({
           await setSessionYolo(requestGateway, created.session_id, true).catch(() => undefined)
         }
 
-        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway)
+        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway, createOverrides?.voiceChat)
 
         return created.session_id
       } finally {

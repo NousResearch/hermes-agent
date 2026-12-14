@@ -42,9 +42,9 @@ def defer_pick(authority, actor, ref, params):
 async def reask_on_attach(authority, ref, live):
     """A guarded pick asked only the viewers present at its boundary (and an owner restart drops
     the stream): a newly attached viewer gets the ask again, re-checked at the next boundary."""
-    import asyncio
     from gateway.session_persistence import authority_persistence
-    stored = await asyncio.to_thread(authority_persistence(authority).runtime.deferred_pick, ref.session_id)
+    # The store's own pool: an attach must not queue behind slow work on asyncio.to_thread's shared one.
+    stored = await authority_persistence(authority).aio.runtime.deferred_pick(ref.session_id)
     if stored is not None and 'awaiting_confirm' in stored.pick:
         live.reask_pick = True
         authority._schedule(ref)
@@ -53,15 +53,13 @@ async def reask_on_attach(authority, ref, live):
 async def _commit(authority, ref, entry, operation):
     """Commit the deferred *entry* as an *operation* mutation. Returns None while a worker still holds
     the transcript (the pick waits for the next boundary), else the mutation's result."""
-    import asyncio
     from gateway.session_mutations import write_mutation
     from gateway.session_persistence import authority_persistence
     from persistence.core.errors import MUTATION_GUARD_REFUSALS
     store = authority_persistence(authority)
-    if await asyncio.to_thread(store.runtime.has_mutation_receipt, entry['principal_id'], ref.session_id,
-                               entry['application_id']):
+    if await store.aio.runtime.has_mutation_receipt(entry['principal_id'], ref.session_id, entry['application_id']):
         return {'status': 'replayed'}  # committed before a restart, not yet removed: never apply it twice
-    row = await asyncio.to_thread(store.sessions.get, ref.session_id)
+    row = await store.aio.sessions.get(ref.session_id)
     params = {'session_id': ref.session_id, 'request_id': entry['application_id'],
               'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
               'operation': operation, 'payload': entry['payload']}
@@ -84,27 +82,26 @@ async def _commit(authority, ref, entry, operation):
 async def _commit_level(authority, ref, raw, pick):
     """Commit the level deferred in *pick* (stored as *raw*) and drop it from the slot. Returns the
     remaining slot value, or None when nothing is left or a worker still holds the transcript."""
-    import asyncio
     from gateway.session_persistence import authority_persistence
     result = await _commit(authority, ref, pick.pop('reasoning'), 'reasoning')
     if result is None:
         return None
     if result.get('status') == 'refused':
         logger.warning('Deferred reasoning pick on %s not applied: %s', ref.session_id, result['reason'])
-    runtime = authority_persistence(authority).runtime
+    runtime = authority_persistence(authority).aio.runtime
     if 'application_id' not in pick:
-        await asyncio.to_thread(runtime.forget_deferred_pick, ref.session_id, stored=raw)
+        await runtime.forget_deferred_pick(ref.session_id, stored=raw)
         return None
-    return await asyncio.to_thread(runtime.replace_deferred_pick, ref.session_id, stored=raw, pick=pick)
+    return await runtime.replace_deferred_pick(ref.session_id, stored=raw, pick=pick)
 
 
 async def apply_deferred_pick(authority, ref, live):
     """Commit a deferred pick. The drain calls this under the claim gate and mutation lock, before
-    claiming, so no turn is running. A pick that no longer resolves is dropped and announced."""
-    import asyncio
+    claiming, so no turn is running. A pick that no longer resolves is dropped and announced. Its storage
+    steps run on the store's own pool, so the claim never queues behind asyncio.to_thread's shared one."""
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
-    stored = await asyncio.to_thread(store.runtime.deferred_pick, ref.session_id)
+    stored = await store.aio.runtime.deferred_pick(ref.session_id)
     if stored is None:
         return
     raw = stored.stored
@@ -127,21 +124,20 @@ async def apply_deferred_pick(authority, ref, live):
         # A guarded target (cost / data policy / large context): nothing was written. The pick stays
         # pending, marked as asked, and the owner's confirmation exchange goes to every viewer; the
         # confirmed resend (``payload.confirm``) commits it through session.mutate.
-        await asyncio.to_thread(store.runtime.mark_deferred_pick_asked, ref.session_id, stored=raw,
-                                confirm=result['confirm'])
-        current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+        await store.aio.runtime.mark_deferred_pick_asked(ref.session_id, stored=raw, confirm=result['confirm'])
+        current = await store.aio.sessions.get(ref.session_id)
         provider = current.model_config.get('provider') if current else None
         # The committed selection rides along, so a viewer that declines paints it back.
         live.event_stream.publish(ref.session_id, {
             **result, 'payload': pick['payload'], 'committed_model': current.model if current else None,
             **({'committed_provider': provider} if provider else {})}, event_type='session.updated')
         return
-    await asyncio.to_thread(store.runtime.forget_deferred_pick, ref.session_id, stored=raw)
+    await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=raw)
     if result.get('status') == 'refused':
         logger.warning('Deferred model pick on %s not applied: %s', ref.session_id, result.get('reason'))
         # Named for the viewers that showed "applies from your next message": the target that was
         # refused, and the committed model they must show again.
-        current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+        current = await store.aio.sessions.get(ref.session_id)
         provider = current.model_config.get('provider') if current else None
         live.event_stream.publish(ref.session_id, {
             **result, 'target_model': pick['payload']['model'], 'model': current.model if current else None,

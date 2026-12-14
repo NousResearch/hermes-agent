@@ -275,6 +275,58 @@ describe('MessageRenderBoundary', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('auto-recovers a React portal teardown race in place, then shows the card once the budget is spent', () => {
+    // Radix portals inside a turn (reaction picker popover) can hit React's
+    // own teardown race. ErrorBoundary auto-recovers that class at every
+    // scope; the turn boundary must not turn it into a sticky Retry card.
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let failing = true
+
+    function PortalRace() {
+      if (failing) {
+        throw new Error('Tried to unmount a fiber that is already unmounted.')
+      }
+
+      return <div>turn content</div>
+    }
+
+    const { rerender } = render(
+      <MessageRenderBoundary resetKey="a">
+        <PortalRace />
+      </MessageRenderBoundary>
+    )
+
+    failing = false
+
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+
+    expect(screen.getByText('turn content')).toBeTruthy()
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+
+    // A persistent race exhausts the shared budget (3 per window) and
+    // surfaces the inline card instead of looping.
+    failing = true
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      rerender(
+        <MessageRenderBoundary resetKey="a">
+          <PortalRace />
+        </MessageRenderBoundary>
+      )
+      act(() => {
+        vi.advanceTimersByTime(0)
+      })
+    }
+
+    expect(vi.getTimerCount()).toBe(0)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+
   it('keeps sibling rows and the composer mounted when one message throws', () => {
     // Production shape: the chat pane's ContribBoundary wraps every TurnRow
     // (each in its own MessageRenderBoundary) plus the composer. One bad

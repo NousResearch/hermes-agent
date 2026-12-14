@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { createAutoRecoveryBudget, isTransientPortalUnmountError } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 
@@ -63,6 +64,8 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
 
   private transientRetries = 0
 
+  private portalRecoveryBudget = createAutoRecoveryBudget()
+
   static getDerivedStateFromError(error: Error) {
     return { error }
   }
@@ -84,6 +87,13 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
         // Logging must never take the boundary down with it.
       }
 
+      // React's own portal teardown race (Radix popovers inside a turn) heals
+      // once the swap commits: recover in place with ErrorBoundary's shared
+      // matcher and budget; once the budget is spent the card stays.
+      if (isTransientPortalUnmountError(error) && this.portalRecoveryBudget.take()) {
+        this.scheduleRetry()
+      }
+
       return
     }
 
@@ -101,6 +111,10 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
     }
 
     this.transientRetries += 1
+    this.scheduleRetry()
+  }
+
+  private scheduleRetry() {
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null
       this.setState({ error: null })

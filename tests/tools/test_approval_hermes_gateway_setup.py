@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.approval_detection import detect_dangerous_command
+from approval.detection.patterns import detect_dangerous_command
 
 
 @pytest.mark.parametrize("command", [

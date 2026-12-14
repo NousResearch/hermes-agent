@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import { SubagentRow } from '@/app/agents'
+import { stopPendingText } from '@/components/assistant-ui/tool/delegate-model'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
@@ -180,7 +181,10 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
-      line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      // A stop the worker has not honoured yet outranks its last activity: that activity is what it is stuck in.
+      line: item.stopRequestedAt
+        ? stopPendingText(item.stopRequestedAt, Date.now(), t.agents)
+        : item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
       startedAt: item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'

@@ -1,5 +1,5 @@
 import { firstStringField, normalize } from '@/lib/text'
-import type { SubagentProgress, SubagentStatus } from '@/store/subagents'
+import { asStopReceipt, type StopReceipt, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
 
 import { numberValue, parseMaybeObject } from './fallback-model'
 
@@ -22,6 +22,11 @@ export interface DelegateRow {
   /** The child's own session id, when it reported one — opens its window. */
   sessionId?: string
   status: DelegateRowStatus
+  /** The parent stopped waiting while the child's worker was still inside a step that ignored the stop. */
+  cleanupPending?: boolean
+  /** Epoch ms of the first accepted stop on a child that is still live. */
+  stopRequestedAt?: number
+  stopReceipt?: StopReceipt
 }
 
 /**
@@ -103,7 +108,9 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
       goal,
       id: `${toolCallId}:${index}`,
       model: entry ? field(entry, 'model') || undefined : undefined,
-      status: entry ? settledRowStatus(field(entry, 'status')) : idle
+      status: entry ? settledRowStatus(field(entry, 'status')) : idle,
+      ...(entry && field(entry, 'cleanup') === 'pending' ? { cleanupPending: true } : {}),
+      ...(entry && asStopReceipt(entry.stop_receipt) ? { stopReceipt: asStopReceipt(entry.stop_receipt) } : {})
     }
   })
 }
@@ -116,7 +123,9 @@ function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: 
     id: live.id || fallbackId,
     model: live.model,
     sessionId: live.sessionId,
-    status: live.status
+    status: live.status,
+    stopReceipt: live.stopReceipt,
+    stopRequestedAt: live.stopRequestedAt
   }
 }
 
@@ -200,3 +209,18 @@ export function mergeDelegateRows(
 }
 
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'
+
+/** A stop that has not finished yet reads as overdue after this long. */
+const STOP_OVERDUE_MS = 30_000
+
+interface StopCopy {
+  stopOverdue: (seconds: number) => string
+  stopping: string
+}
+
+/** The line a live child shows once a stop was accepted but its worker has not exited. */
+export function stopPendingText(stopRequestedAt: number, nowMs: number, copy: StopCopy): string {
+  const waited = nowMs - stopRequestedAt
+
+  return waited >= STOP_OVERDUE_MS ? copy.stopOverdue(Math.floor(waited / 1000)) : copy.stopping
+}

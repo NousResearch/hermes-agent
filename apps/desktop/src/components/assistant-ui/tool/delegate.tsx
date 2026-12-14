@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useMemo } from 'react'
+import { type FC, type ReactNode, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
@@ -9,6 +9,7 @@ import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
+import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
@@ -22,7 +23,8 @@ import {
   delegateRowsFromCall,
   type DelegateRowStatus,
   isDelegateRowLive,
-  mergeDelegateRows
+  mergeDelegateRows,
+  stopPendingText
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
@@ -55,6 +57,28 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
   return <CheckCircle2 aria-label={label} className="size-3.5 text-ds-success" />
 }
 
+/** The live clock only ticks while a stop is pending, so a settled card never re-renders on a timer. */
+function StopPendingNote({ stopRequestedAt }: { stopRequestedAt: number }) {
+  const { t } = useI18n()
+  const [nowMs, setNowMs] = useState(Date.now)
+  useViewedInterval(() => setNowMs(Date.now()), 1000, true)
+
+  return (
+    <p className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')} data-slot="delegate-stop-note">
+      {stopPendingText(stopRequestedAt, nowMs, t.agents)}
+    </p>
+  )
+}
+
+/** After a stop: what the child's tool calls did, from their recorded outcomes. Never offers a replay. */
+function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t']['agents']): string {
+  if (row.stopReceipt) {
+    return agents.stopReceipt(row.stopReceipt.finished, row.stopReceipt.skipped, row.stopReceipt.unknown)
+  }
+
+  return row.cleanupPending ? agents.stopLeftRunning : ''
+}
+
 /**
  * One delegated child: who it is on the first line, what it is doing on the
  * second.
@@ -73,6 +97,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const live = isDelegateRowLive(row.status)
   const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
   const activity = row.activity.slice(-TICKER_DEPTH)
+  const settledStop = live ? '' : stopSettledText(row, t.agents)
 
   const statusLabel = live
     ? copy.statusRunning
@@ -127,6 +152,22 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
           </ToolRunTicker>
         </div>
       )}
+      {live && row.stopRequestedAt ? (
+        <div className="min-w-0 max-w-full pl-5">
+          <StopPendingNote stopRequestedAt={row.stopRequestedAt} />
+        </div>
+      ) : null}
+      {settledStop ? (
+        <div className="min-w-0 max-w-full pl-5">
+          <p
+            className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
+            data-selectable-text="true"
+            data-slot="delegate-stop-receipt"
+          >
+            {settledStop}
+          </p>
+        </div>
+      ) : null}
     </div>
   )
 }

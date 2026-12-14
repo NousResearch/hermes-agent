@@ -2901,6 +2901,12 @@ export const frOverrides = {
     steerPlaceholder: 'Instructions pour ce sous-agent',
     steerQueued: 'Instructions prévues au prochain point de contrôle',
     stopRequested: 'Arrêt demandé',
+    stopping: 'Arrêt en cours — attente de la fin de l’étape actuelle',
+    stopLeftRunning:
+      'Arrêté avant la fin de l’étape en cours ; cette étape peut encore se terminer d’elle-même',
+    stopOverdue: seconds => `Toujours en cours d’arrêt après ${seconds} s : l’étape actuelle n’est pas terminée`,
+    stopReceipt: (finished, skipped, unknown) =>
+      `Arrêté — terminés : ${finished}, non démarrés : ${skipped}, résultat inconnu : ${unknown}. Rien n’a été annulé.`,
     requestRejected: "Le sous-agent n'a pas accepté la demande",
     delegation: index => `Délégation ${index}`,
     workers: count => `${count} travailleurs`,

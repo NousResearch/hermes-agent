@@ -149,6 +149,11 @@ export const zhHantCapabilities = {
     steerPlaceholder: '此子代理的指令',
     steerQueued: '已排隊，等待下一個檢查點',
     stopRequested: '已請求停止',
+    stopping: '正在停止 — 等待目前步驟結束',
+    stopLeftRunning: '在目前步驟結束前已停止；該步驟仍可能自行完成',
+    stopOverdue: seconds => `${seconds} 秒後仍在停止：目前步驟尚未結束`,
+    stopReceipt: (finished, skipped, unknown) =>
+      `已停止 — 已完成：${finished}，未開始：${skipped}，結果未知：${unknown}。沒有復原任何操作。`,
     requestRejected: '子代理未接受請求',
     delegation: index => `派發 ${index}`,
     workers: count => `${count} 個工作單元`,

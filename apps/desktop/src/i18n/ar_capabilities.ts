@@ -108,6 +108,11 @@ export const arCapabilities = {
     steerPlaceholder: 'تعليمات لهذا الوكيل الفرعي',
     steerQueued: 'في انتظار نقطة التحقق التالية',
     stopRequested: 'تم طلب الإيقاف',
+    stopping: 'جارٍ الإيقاف — بانتظار انتهاء الخطوة الحالية',
+    stopLeftRunning: 'تم الإيقاف قبل انتهاء الخطوة الحالية؛ قد تكتمل هذه الخطوة من تلقاء نفسها',
+    stopOverdue: seconds => `لا يزال الإيقاف جاريًا بعد ${seconds} ث: لم تنتهِ الخطوة الحالية`,
+    stopReceipt: (finished, skipped, unknown) =>
+      `تم الإيقاف — مكتملة: ${finished}، لم تبدأ: ${skipped}، النتيجة غير معروفة: ${unknown}. لم يتم التراجع عن أي شيء.`,
     requestRejected: 'لم يقبل الوكيل الفرعي الطلب',
     delegation: index => `التفويض ${index}`,
     workers: count => `${count} عامل`,

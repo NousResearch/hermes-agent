@@ -2885,6 +2885,12 @@ export const esOverrides = {
     steerPlaceholder: 'Instrucciones para este subagente',
     steerQueued: 'En cola para el siguiente punto de control',
     stopRequested: 'Detención solicitada',
+    stopping: 'Deteniendo: esperando a que termine el paso actual',
+    stopLeftRunning:
+      'Detenido antes de que terminara el paso actual; ese paso aún puede terminar por sí solo',
+    stopOverdue: seconds => `Sigue deteniéndose tras ${seconds} s: el paso actual no ha terminado`,
+    stopReceipt: (finished, skipped, unknown) =>
+      `Detenido: completados: ${finished}, sin iniciar: ${skipped}, resultado desconocido: ${unknown}. No se deshizo nada.`,
     requestRejected: 'El subagente no aceptó la solicitud',
     delegation: index => `Delegación ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabajador' : 'trabajadores'}`,

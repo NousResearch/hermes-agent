@@ -38,6 +38,16 @@ export interface SubagentProgress {
   summary?: string
   /** Active tool while running — cleared on terminal status. */
   currentTool?: string
+  /** Epoch ms of the first accepted stop; a live row carrying it is a worker that has not exited yet. */
+  stopRequestedAt?: number
+  /** A stopped child's tool calls by recorded outcome (never a rollback claim). */
+  stopReceipt?: StopReceipt
+}
+
+export interface StopReceipt {
+  finished: number
+  skipped: number
+  unknown: number
 }
 
 export interface SubagentNode extends SubagentProgress {
@@ -208,6 +218,19 @@ function streamFromPayload(
   return out
 }
 
+export function asStopReceipt(value: unknown): StopReceipt | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+
+  const record = value as Record<string, unknown>
+  const [finished, skipped, unknown] = [num(record.finished), num(record.skipped), num(record.unknown)]
+
+  return finished === undefined || skipped === undefined || unknown === undefined
+    ? undefined
+    : { finished, skipped, unknown }
+}
+
 function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
   const at = Date.now()
   const status = asStatus(payload.status, eventType === 'subagent.complete')
@@ -237,7 +260,9 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
-    currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool
+    currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
+    stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev?.stopRequestedAt,
+    stopReceipt: asStopReceipt(payload.stop_receipt) ?? prev?.stopReceipt
   }
 }
 

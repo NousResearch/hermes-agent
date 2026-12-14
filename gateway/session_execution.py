@@ -133,7 +133,7 @@ class GatewaySessionAgentMixin:
             if not cached:
                 return out
             if cached[1] != sig:
-                _log_agent_cache_rebuild(self._runner, ctx.session_key, cached, sig, parts)
+                _log_agent_cache_rebuild(self._runner, ctx.session_key, cached, sig, parts)  # ty: ignore[missing-attribute]  # TurnRunner mixin
                 # Another route (a one-turn /moa, a refreshed credential): the fresh build replaces
                 # this entry, so release the displaced agent instead of orphaning its clients.
                 out.evicted = self._pop_cached_agent_for_eviction()

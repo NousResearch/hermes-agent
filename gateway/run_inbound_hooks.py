@@ -342,10 +342,10 @@ class GatewayInboundHooksMixin:
         shadows a plugin command of the same name and never dispatches mid-turn), then
         :func:`registered_plugin_command`, whose registered name decides the policy and, in
         :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
-        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
+        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command_async
         if not command or self._hm_quick_command(command)[1] is not None:
             return False, None
-        registered = registered_plugin_command(command)
+        registered = await registered_plugin_command_async(command)
         if not plugin_command_runs_mid_turn(registered):
             return False, None
         handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
@@ -360,9 +360,9 @@ class GatewayInboundHooksMixin:
         # form reaches a hyphen-registered plugin command).
         if command:
             try:
-                from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
-                registered = registered_plugin_command(command)
-                plugin_handler = get_plugin_command_handler(registered) if registered else None
+                from hermes_cli.plugins import get_plugin_command_handler_async, registered_plugin_command_async
+                registered = await registered_plugin_command_async(command)
+                plugin_handler = await get_plugin_command_handler_async(registered) if registered else None
                 if plugin_handler:
                     # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
                     if (denied := self._check_slash_access(source, registered)) is not None:

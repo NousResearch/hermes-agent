@@ -1,17 +1,17 @@
 name: advanced-github
 title: Advanced GitHub by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-github"
-sha: "ccb8233f6cbb1e2e6b254a5871b79ed036951cd7"
+sha: "2d8eb829e8d33dcfec5759e1a285074c6c77ac10"
 description: "Advanced plugins by catduckgnaf. Your GitHub notification inbox and open pull requests as their own page in Hermes Desktop, in the sidebar as GitHub with the unread count. Unread or All, and categories for Comments, Issues, PRs with CI failing, PRs with CI green and PRs waiting (on maintainer review, in your repositories, or on your review). Open, mark read, mark done or unsubscribe a thread; those go straight back to github.com. Optional native pop-ups (off, important, everything) and a Settings panel in the page. GitHub has no webhook for notifications, so the gateway polls the Notifications API the way GitHub asks (conditional requests, never faster than X-Poll-Interval). Needs Hermes and Hermes Desktop 1.0 and a classic GitHub token. Disclosure: network calls go only to api.github.com (GET /notifications, GET /user, read-only POST /graphql for pull request state, CI and review decision every 2 minutes, and, only when you press a button, PATCH/DELETE/PUT on notification threads). The token is the profile's GITHUB_TOKEN, a config_schema secret read with get_secret; it is never read from a file or another tool's login and never written. Writes only the mirror cache <profile home>/plugin-data/advanced-github/github.db (root home only with the opt-in shared_mirror setting). Its one hook, on_kanban_dispatch_tick, resolves settings, path and token in the hook's profile scope and polls in a background thread at most every 30 seconds per mirror. Backend routes (items, act, read-all, refresh, settings read only) run inside Hermes' authenticated dashboard mount and broadcast plugin.advanced-github.changed with no payload. The Desktop page imports only @hermes/plugin-sdk and React and talks only to its own backend. Runs no commands; no model calls or telemetry."
 maintainer: catduckgnaf
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-github#readme
-version: "0.1.2"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/ccb8233f6cbb1e2e6b254a5871b79ed036951cd7/assets/catalog-banner.png
+version: "0.1.4"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/2d8eb829e8d33dcfec5759e1a285074c6c77ac10/assets/catalog-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/ccb8233f6cbb1e2e6b254a5871b79ed036951cd7/assets/screenshot.png
+  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/2d8eb829e8d33dcfec5759e1a285074c6c77ac10/assets/screenshot.png
 readme: true
 platforms: [linux, macos]
 capabilities:

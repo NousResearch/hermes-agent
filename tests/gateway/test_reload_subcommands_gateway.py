@@ -148,6 +148,26 @@ async def test_whoami_names_an_older_reload_grant_by_its_invocation():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("grant, sub, denied", [
+    ("reload", "mcp", False), ("reload-mcp", "mcp", False), ("reload_skills", "skills", False),
+    ("reload-skills", "mcp", True)])
+async def test_the_denial_log_records_only_a_refused_reload(caplog, grant, sub, denied):
+    """One decision over every key that admits the invocation: an allowed /reload never logs a
+    denial for the other key, and a refused one logs it once."""
+    import logging
+
+    from tests.gateway.test_slash_access_dispatch import _gated, _make_event as _gated_event, _make_source
+
+    runner = _gated([grant])
+    for name in ("_handle_reload_mcp_command", "_handle_reload_skills_command"):
+        setattr(runner, name, AsyncMock(return_value=name))
+    with caplog.at_level(logging.INFO, logger="gateway.run"):
+        await runner._handle_message(_gated_event(f"/reload {sub}", _make_source(user_id="999")))
+    denials = [r for r in caplog.records if "denied for" in r.getMessage()]
+    assert len(denials) == (1 if denied else 0), [r.getMessage() for r in denials]
+
+
+@pytest.mark.asyncio
 async def test_help_names_the_profiles_own_skills_folder_for_an_older_reload_skills_grant():
     from hermes_constants import display_hermes_home
     from tests.gateway.test_slash_access_dispatch import _gated, _make_event as _gated_event, _make_source

@@ -145,3 +145,14 @@ async def test_whoami_names_an_older_reload_grant_by_its_invocation():
     whoami = str(await runner._handle_message(_gated_event("/whoami", _make_source(user_id="999"))))
     assert "/reload mcp" in whoami and "/reload skills" in whoami
     assert "/reload-mcp" not in whoami and "/reload-skills" not in whoami
+
+
+@pytest.mark.asyncio
+async def test_help_names_the_profiles_own_skills_folder_for_an_older_reload_skills_grant():
+    from hermes_constants import display_hermes_home
+    from tests.gateway.test_slash_access_dispatch import _gated, _make_event as _gated_event, _make_source
+
+    runner = _gated(["reload-skills"])
+    help_text = str(await runner._handle_message(_gated_event("/help", _make_source(user_id="999"))))
+    assert f"`/reload skills` -- Re-scan {display_hermes_home()}/skills/" in help_text
+    assert "~/.hermes/skills/" not in help_text

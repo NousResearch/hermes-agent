@@ -1744,7 +1744,7 @@ slash:
     status-egress: "Afficher l'état du proxy de sortie Docker"
     help-pages: "Parcourir toutes les commandes et skills (paginé)"
     reload-mcp: "Recharger les serveurs MCP depuis la configuration"
-    reload-skills: "Réanalyser ~/.hermes/skills/ pour détecter les skills ajoutées ou supprimées"
+    reload-skills: "Réanalyser {home}/skills/ pour détecter les skills ajoutées ou supprimées"
   rewind:
     description: "Rembobiner jusqu'à un prompt précédent pour le modifier et le renvoyer, ou bifurquer à partir de là (Esc Esc)"
   approve:

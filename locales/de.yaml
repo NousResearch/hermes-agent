@@ -1504,7 +1504,7 @@ slash:
     status-egress: "Status des Docker-Egress-Proxys anzeigen"
     help-pages: "Alle Befehle und Skills durchsuchen (seitenweise)"
     reload-mcp: "MCP-Server aus der Konfiguration neu laden"
-    reload-skills: "~/.hermes/skills/ erneut nach neuen oder entfernten Skills durchsuchen"
+    reload-skills: "{home}/skills/ erneut nach neuen oder entfernten Skills durchsuchen"
   rewind:
     description: "Zu einem früheren Prompt zurückspulen, um ihn zu bearbeiten & erneut zu senden, oder von dort abzweigen (Esc Esc)"
   approve:

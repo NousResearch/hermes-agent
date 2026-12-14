@@ -1521,7 +1521,7 @@ slash:
     status-egress: "A Docker kimenő proxy állapotának megjelenítése"
     help-pages: "Minden parancs és skill böngészése (lapozva)"
     reload-mcp: "MCP-szerverek újratöltése a konfigurációból"
-    reload-skills: "A ~/.hermes/skills/ újraolvasása új vagy törölt skillek után"
+    reload-skills: "A {home}/skills/ újraolvasása új vagy törölt skillek után"
   rewind:
     description: "Visszatekerés egy korábbi prompthoz a szerkesztéshez és újraküldéshez, vagy elágazás onnan (Esc Esc)"
   approve:

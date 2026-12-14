@@ -1504,7 +1504,7 @@ slash:
     status-egress: "Docker çıkış proxy durumunu göster"
     help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
     reload-mcp: "MCP sunucularını yapılandırmadan yeniden yükle"
-    reload-skills: "Yeni veya kaldırılmış skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+    reload-skills: "Yeni veya kaldırılmış skill'ler için {home}/skills/ dizinini yeniden tara"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:

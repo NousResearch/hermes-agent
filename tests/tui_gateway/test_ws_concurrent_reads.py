@@ -86,6 +86,27 @@ def owner(monkeypatch):
     monkeypatch.setattr(server, "_skin_home_for", lambda profile_id: None)
 
 
+@pytest.fixture
+def lanes(monkeypatch):
+    """The socket's dispatch lanes, captured as ``handle_ws`` builds them (ordering checkpoints)."""
+    built = []
+
+    class Recorded(ws_mod._WSDispatchLanes):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(ws_mod, "_WSDispatchLanes", Recorded)
+    return built
+
+
+async def serial_lane_holds(lanes, head, queued):
+    """Checkpoint: the serial lane is inside *head*'s handler with *queued* frames still waiting
+    behind it, i.e. the dispatcher has not taken them."""
+    return await settle(lambda: bool(lanes) and (lanes[0].active_serial_req or (None,))[0] == head
+                        and lanes[0].pending.qsize() == queued)
+
+
 def rpc(req_id, method="session.context_breakdown", **params):
     return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
 
@@ -225,7 +246,7 @@ async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig, o
 
 
 @pytest.mark.asyncio
-async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig):
+async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig, lanes):
     """``session.control.read`` can save the goal it loaded (an expired wait cleared on read), and its
     reply repaints a client's loop state: run beside a later ``/loop pause`` it would undo the
     persisted pause or repaint 'active' over it. It stays in arrival order with the writes."""
@@ -235,8 +256,7 @@ async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig):
     sock.inbound.put_nowait(rpc("read", "session.control.read"))
     sock.inbound.put_nowait(rpc("pause", "command.dispatch"))
     try:
-        assert await settle(lambda: "start:read" in log)
-        assert not await settle(lambda: "start:pause" in log, timeout=0.5), log
+        assert await serial_lane_holds(lanes, "read", queued=1), log
     finally:
         release.set()
     assert await settle(lambda: "done:pause" in log), log
@@ -247,7 +267,7 @@ async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", ["cold-session", "legacy"])
-async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, request, bound):
+async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, lanes, request, bound):
     """A read whose dispatch can commit state stays in order with the write after it: one naming a
     session the authority has not restored (its first dispatch adopts that session's compression
     catch-up), and any burst read on a socket with no authority (unaudited legacy handlers)."""
@@ -259,11 +279,11 @@ async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, request, bou
     sock.inbound.put_nowait(rpc("read", "commands.catalog", session_id="cold"))
     sock.inbound.put_nowait(rpc("write", "session.mutate"))
     try:
-        assert await settle(lambda: "start:read" in log)
-        assert not await settle(lambda: "start:write" in log, timeout=0.5), log
+        assert await serial_lane_holds(lanes, "read", queued=1), log
     finally:
         release.set()
     assert await settle(lambda: "done:write" in log), log
+    assert log.index("done:read") < log.index("start:write")
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
 
@@ -282,7 +302,7 @@ async def test_a_picker_usage_read_naming_a_session_is_answered_without_an_autho
 
 
 @pytest.mark.asyncio
-async def test_a_write_before_the_submit_keeps_its_place(rig, owner):
+async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
     """A setting the user changed before sending (a model pick) commits before the prompt starts,
     and a read sent after that write never observes the state from before it."""
     sock, gates, log = rig
@@ -291,8 +311,7 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner):
     for frame in (rpc("write", "session.mutate"), rpc("read", "commands.catalog"), rpc("submit", "prompt.submit")):
         sock.inbound.put_nowait(frame)
     try:
-        assert await settle(lambda: "start:write" in log)
-        assert not await settle(lambda: "start:submit" in log or "start:read" in log, timeout=0.5), log
+        assert await serial_lane_holds(lanes, "write", queued=2), log
     finally:
         release.set()
     assert await settle(lambda: "done:submit" in log and "done:read" in log), log

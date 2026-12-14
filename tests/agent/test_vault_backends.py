@@ -234,6 +234,18 @@ def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
     assert backend._env(None)["OP_CONFIG_DIR"] == "/tmp/op-config"
 
 
+def test_onepassword_backend_env_pins_a_dead_session_bus_address(monkeypatch):
+    """op (godbus) autolaunches an orphan session dbus-daemon when the session-bus
+    address is unset. This env deliberately forwards no bus address (op needs no
+    session bus), so the child always carries the dead default instead."""
+    from agent.vault_backends.onepassword import OnePasswordLoginBackend
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    backend = OnePasswordLoginBackend({"enabled": True})
+
+    assert backend._env(None)["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/nonexistent"
+
+
 # A stand-in `op` holding the real CLI's service-account rule: `item get` without a vault query exits 1
 # with op's own message (op 2.32 checks this client-side, before it even decodes the token).
 _FAKE_OP = r'''#!/usr/bin/env python3

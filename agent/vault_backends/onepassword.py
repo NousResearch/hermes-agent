@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from agent.secret_sources.base import run_cli
+from agent.secret_sources.base import apply_dbus_session_bus_default, run_cli
 from agent.secret_sources.onepassword import _OP_ENV_ALLOWLIST, _scrub, find_op
 from agent.vault_backends.base import LoginBackend, UnlockRequired, run_with_stdin_secret
 from agent.vault_backends import unlock as _unlock
@@ -61,6 +61,10 @@ class OnePasswordLoginBackend(LoginBackend):
             if v := get_secret(k, ""):
                 env[k] = v
         env["NO_COLOR"] = "1"
+        # op (godbus) autolaunches an orphan session dbus-daemon when the address
+        # is unset; this env deliberately forwards no bus address (op needs no
+        # session bus), so the child always carries the dead default instead.
+        apply_dbus_session_bus_default(env)
         account = str(self.cfg.get("account") or "")
         if account:
             env["OP_ACCOUNT"] = account

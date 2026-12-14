@@ -520,6 +520,12 @@ _EMPTY_PROVIDER_RESPONSE_PATTERNS = (
     "model returning empty responses", "empty response stream",
 )
 
+# Aggregator gateway reports ITS upstream hung (Nous Portal: "upstream idle for
+# 60000ms without data"): transport-shaped timeout, but a retry re-hangs on the
+# same lane - a different provider can serve, so the verdict adds fallback on
+# top of the retryable transport recovery.
+_UPSTREAM_IDLE_PATTERNS = ("upstream idle for", "upstream idle timeout")
+
 # Timeout wording from generic exception types the type heuristics would miss.
 _TIMEOUT_MESSAGE_PATTERNS = (
     "timed out", "turn timed out", "request timed out", "deadline exceeded", "operation timed out",
@@ -638,6 +644,8 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
+# See _UPSTREAM_IDLE_PATTERNS: timeout recovery plus provider fallback.
+_V_UPSTREAM_IDLE_TIMEOUT = _v(_R.timeout, retryable=True, should_fallback=True)
 _V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
@@ -835,6 +843,7 @@ _MESSAGE_TAIL_RULES = (
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_EMPTY_PROVIDER_RESPONSE_PATTERNS, _V_SERVER_ERROR),
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW), (_AUTH_PATTERNS, _V_AUTH_ROTATE),
     (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
+    (_UPSTREAM_IDLE_PATTERNS, _V_UPSTREAM_IDLE_TIMEOUT),
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 

@@ -368,26 +368,32 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     setFormError(null)
   }, [draft])
 
-  const openAdd = useCallback((prefill?: VaultPrefill) => {
-    draft.bump()
-    setForm({
-      ...EMPTY_FORM,
-      kind: isVaultKind(prefill?.kind) ? prefill.kind : 'login',
-      label: prefill?.label ?? '',
-      origin: prefill?.origin ?? ''
-    })
-    setFormError(null)
-    setEditing(null)
-    setAddOpen(true)
-  }, [draft])
+  const openAdd = useCallback(
+    (prefill?: VaultPrefill) => {
+      draft.bump()
+      setForm({
+        ...EMPTY_FORM,
+        kind: isVaultKind(prefill?.kind) ? prefill.kind : 'login',
+        label: prefill?.label ?? '',
+        origin: prefill?.origin ?? ''
+      })
+      setFormError(null)
+      setEditing(null)
+      setAddOpen(true)
+    },
+    [draft]
+  )
 
-  const openEdit = useCallback((item: VaultItem) => {
-    draft.bump()
-    setForm(editForm(item))
-    setFormError(null)
-    setEditing(item)
-    setAddOpen(true)
-  }, [draft])
+  const openEdit = useCallback(
+    (item: VaultItem) => {
+      draft.bump()
+      setForm(editForm(item))
+      setFormError(null)
+      setEditing(item)
+      setAddOpen(true)
+    },
+    [draft]
+  )
 
   // Deep link (`hermes://open/settings?tab=vault&kind=login&label=…&origin=…`,
   // e.g. relayed by the agent when a login is missing): open the Add dialog
@@ -476,7 +482,11 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
         return
       }
 
-      saveFailed(err, isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err), sent)
+      saveFailed(
+        err,
+        isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err),
+        sent
+      )
     }
   })
 

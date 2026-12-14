@@ -72,9 +72,8 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
       request: vi.fn(async (method: string, params: Record<string, unknown>) =>
         method === 'profiles.list' ? listNames() : method === 'profiles.configure' ? configureNames(params) : {}
       ),
-      requestProfile: vi.fn(
-        async (_route: unknown, method: string, params: Record<string, unknown>) =>
-          method === 'profiles.list' ? listNames() : method === 'profiles.configure' ? configureNames(params) : {}
+      requestProfile: vi.fn(async (_route: unknown, method: string, params: Record<string, unknown>) =>
+        method === 'profiles.list' ? listNames() : method === 'profiles.configure' ? configureNames(params) : {}
       )
     }
   }

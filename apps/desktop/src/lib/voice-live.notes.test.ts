@@ -65,7 +65,10 @@ function liveChannel() {
 
   const delegates = (id: string) =>
     listeners.message({
-      data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
+      data: JSON.stringify({
+        delegation: { id, target: 'client', type: 'delegation' },
+        type: 'session.delegation.created'
+      })
     })
 
   return { delegates, sent, userSays, voiceSays }
@@ -192,7 +195,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(2)
     expect(onDelegation.mock.calls[1][0]).toBe('d1')
-    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 })
+    expect(onDelegation.mock.calls[1][2]).toEqual({
+      action: 'aside',
+      request: 'Actually, swap Paris for Rome.',
+      utterance: 2
+    })
 
     userSays('And add Berlin.')
     delegates('d2')
@@ -226,7 +233,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
     // Said once the delegation is out, it is its own utterance, an aside to the task.
     userSays('And add Berlin.')
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(onDelegation.mock.calls[1]).toEqual(['d1', expect.any(Array), { action: 'aside', request: 'And add Berlin.', utterance: 2 }])
+    expect(onDelegation.mock.calls[1]).toEqual([
+      'd1',
+      expect.any(Array),
+      { action: 'aside', request: 'And add Berlin.', utterance: 2 }
+    ])
     vi.useRealTimers()
   })
 })
@@ -434,20 +445,28 @@ describe('GPT-Live results handed over while it is reading', () => {
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
     const onSubmit = vi.fn()
     let text = ''
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => { text = '' },
-        enabled: true,
-        onAside,
-        onSubmit,
-        pendingResponse: () => text
-          ? { bubbles: [{ correction: 0, id: 'm1', text }], corrections: 0, id: 'm1', pending: true, text }
-          : null,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } })
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            text = ''
+          },
+          enabled: true,
+          onAside,
+          onSubmit,
+          pendingResponse: () =>
+            text
+              ? { bubbles: [{ correction: 0, id: 'm1', text }], corrections: 0, id: 'm1', pending: true, text }
+              : null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
 
-    await act(async () => { await hook.result.current.start() })
+    await act(async () => {
+      await hook.result.current.start()
+    })
     await act(async () => {
       userSays('Compare Paris and Madrid for me.', 1, 400)
       delegates('d1')
@@ -463,15 +482,24 @@ describe('GPT-Live results handed over while it is reading', () => {
       userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
     })
 
-    return { append: (delta: string) => { text += delta }, onSubmit, said, userSays }
+    return {
+      append: (delta: string) => {
+        text += delta
+      },
+      onSubmit,
+      said,
+      userSays
+    }
   }
 
   it('keeps new stream chunks held when the first of two pending corrections expires', async () => {
-    const onAside = vi.fn(async () => {
-      await new Promise(resolve => window.setTimeout(resolve, 6_000))
+    const onAside = vi
+      .fn(async () => {
+        await new Promise(resolve => window.setTimeout(resolve, 6_000))
 
-      return false
-    }).mockImplementationOnce(() => new Promise<boolean>(() => {}))
+        return false
+      })
+      .mockImplementationOnce(() => new Promise<boolean>(() => {}))
     const { append, onSubmit, said, userSays } = await busyReading(onAside)
 
     await act(async () => {
@@ -485,7 +513,9 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(onAside).toHaveBeenCalledTimes(2)
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(said()).toEqual(['First up is Paris.'])
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
     expect(onSubmit).toHaveBeenCalledTimes(2)
     expect(said()).toEqual(['First up is Paris.'])
   })
@@ -507,7 +537,9 @@ describe('GPT-Live results handed over while it is reading', () => {
     })
     expect(onAside).toHaveBeenCalledOnce()
     expect(said()).toEqual(['First up is Paris.'])
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
     expect(onSubmit).toHaveBeenCalledTimes(2)
     expect(said()).toEqual(['First up is Paris.'])
   })
@@ -603,7 +635,9 @@ describe('GPT-Live results handed over while it is reading', () => {
     session.dropQueuedSpeech()
     await vi.advanceTimersByTimeAsync(3_000)
 
-    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual(['First.'])
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
+      'First.'
+    ])
   })
 
   it('nothing queued goes out after the call is closed', async () => {

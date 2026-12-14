@@ -413,9 +413,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     const plain = !options.resumeHandle && !options.model && !this.noSearch
 
     const response =
-      first && plain
-        ? await first
-        : await mintLiveGrant<GeminiSessionResponse>('gemini-live', this.owner, body)
+      first && plain ? await first : await mintLiveGrant<GeminiSessionResponse>('gemini-live', this.owner, body)
 
     if (!response?.ok || !response.token || !response.ws_url || !response.model) {
       throw new Error(response?.detail || response?.error || 'Gemini Live session creation failed')
@@ -1031,7 +1029,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         this.activeDelegationId = null
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'cancelled', scheduling: 'SILENT' } }]
+            functionResponses: [
+              { id: callId, name: call.name, response: { status: 'cancelled', scheduling: 'SILENT' } }
+            ]
           }
         })
         this.handlers.onDelegation(delegationId, this.contextWindow(), { action: 'cancel' })
@@ -1106,7 +1106,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     const chunk = content.outputTranscription?.text
-    const spoken = (chunk ? this.captions.push(chunk, audio.length > 0) : '') + (content.turnComplete ? this.captions.end() : '')
+    const spoken =
+      (chunk ? this.captions.push(chunk, audio.length > 0) : '') + (content.turnComplete ? this.captions.end() : '')
 
     if (spoken) {
       this.pushTranscript('assistant', spoken)

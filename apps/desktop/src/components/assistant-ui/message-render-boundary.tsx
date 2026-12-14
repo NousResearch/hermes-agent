@@ -122,7 +122,12 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
   }
 
   componentDidUpdate(prev: Props, prevState: { error: Error | null }) {
-    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+    // Reset only an error caught BEFORE the structural change: clearing one
+    // first caught during this very update re-renders the still-broken child
+    // and reports it twice. The transient lookup race keeps its one retry.
+    const { error } = this.state
+
+    if (error && prev.resetKey !== this.props.resetKey && (prevState.error || isTransientLookupError(error))) {
       this.setState({ error: null })
 
       return

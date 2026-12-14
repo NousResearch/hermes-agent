@@ -52,6 +52,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self._load_abandoned = True
 
     @property
+    def plugin_name(self) -> str:
+        """Return the declared name, independent of the installation path."""
+        return self.manifest.name
+
+    @property
     def plugin_id(self) -> str:
         """Return the effective registry id used for this plugin's namespaces."""
         return _facade().manifest_key(self.manifest)
@@ -80,14 +85,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def get_config(self, key: str, default: Any = None) -> Any:
         """Read plugin-relative ``plugins.entries.<plugin_id>.settings.<key>`` (falls back to the
         legacy ``config`` subtree for migration compatibility)."""
-        segments = self._segments(key)
-        entry = _facade()._plugin_settings_entry(_facade().load_config_readonly() or {}, self.plugin_id)
-        if entry is None:
-            return default
-        value = _facade()._nested_plugin_value(entry.get("settings"), segments, _facade()._UNSET)
-        if value is not _facade()._UNSET:
-            return value
-        return _facade()._nested_plugin_value(entry.get("config"), segments, default)
+        from hermes_cli.sdk_host.settings import read_setting
+
+        return read_setting(_facade(), self.plugin_id, self._segments(key), default)
 
     def set_config(self, key: str, value: Any) -> None:
         """Atomically write one value in this plugin's ``settings`` subtree."""

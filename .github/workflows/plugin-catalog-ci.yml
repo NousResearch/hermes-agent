@@ -61,6 +61,8 @@ jobs:
 
       - name: Find changed catalog entries
         id: changed
+        env:
+          INCLUDE_ADDED_FILES: "1"
         run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_changed_entries.py"
 
       - name: Prepare Hermes from the PR's own checkout
@@ -74,10 +76,11 @@ jobs:
         if: steps.changed.outputs.files != ''
         env:
           CHANGED_FILES: ${{ steps.changed.outputs.files }}
+          ADDED_FILES: ${{ steps.changed.outputs.added_files }}
           # A hostile repo URL must never block the job on a credential prompt.
           GIT_TERMINAL_PROMPT: "0"
           # `gh attestation verify` (README rule 17) reads the attestation from
           # GitHub and needs a token. Read-only default token; the step runs
           # pinned-repo code, so nothing broader is exposed here.
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py"
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py" --require-sdk-for-added

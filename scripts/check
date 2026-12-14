@@ -30,7 +30,8 @@ from pathlib import Path
 
 # Before the engine imports: they need 3.11 (tomllib), and an older python3 first on PATH would
 # otherwise die in a traceback on every hooked commit or push.
-if sys.version_info < (3, 11):
+_MIN_PYTHON = (3, 11)
+if sys.version_info < _MIN_PYTHON:
     print(f"scripts/check needs Python 3.11+, this is {'.'.join(map(str, sys.version_info[:3]))};"
           " run it with the repo's virtualenv (.venv/bin/python scripts/check)", file=sys.stderr)
     raise SystemExit(2)
@@ -38,9 +39,9 @@ if sys.version_info < (3, 11):
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from scripts.code_health import gitio  # noqa: E402
-from scripts.code_health.guard_runner import IN_PROCESS_GUARDS, run_guards  # noqa: E402
-from scripts.code_health.ruff_runner import resolve_ruff  # noqa: E402
+from scripts.code_health import gitio
+from scripts.code_health.guard_runner import IN_PROCESS_GUARDS, run_guards
+from scripts.code_health.ruff_runner import resolve_ruff
 
 _HOOK_MARK = "# hermes-agent scripts/check hook"
 # Hooks are shared by every worktree of the clone, so the checked-out branch decides nothing:
@@ -118,6 +119,7 @@ _GUARDS = {
     "profile-create-entry": ["scripts/check_profile_create_entry.py"],
     "tool-discovery": ["scripts/check_tool_discovery.py"],
     "packaged-imports": ["scripts/check_packaged_imports.py"],
+    "plugin-sdk": ["scripts/check_plugin_sdk_usage.py"],
     "os-marker-fakes": ["scripts/ci/check_os_marker_fakes.py"],
     "agents-md": ["scripts/ci/check_agents_md_size.py"],
     "shims": ["scripts/move/generate_shims.py", "--check"],
@@ -132,10 +134,12 @@ _GUARDS = {
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
 # (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
 _DIFF_GUARDS = {
+    # Also a tree guard: when refs are available, verify exceptions against the base.
+    "plugin-sdk": _GUARDS["plugin-sdk"],
     "blob-size": ["scripts/ci/check_blob_size.py"],
     "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
 }
-_CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
+_CHECKS = (*(_GUARDS | _DIFF_GUARDS), "ruff", "health")
 
 
 @dataclass
@@ -189,7 +193,7 @@ def _jobs(names: list[str], base: str | None, head: str | None,
     use_in_process = root == REPO and env is None
     jobs: dict[str, _Job] = {}
     for name in names:  # built only when selected: `--only shebangs` needs no ruff
-        if name in _GUARDS:
+        if name in _GUARDS and not (name in _DIFF_GUARDS and (base or head)):
             in_proc = name if (use_in_process and name in IN_PROCESS_GUARDS) else None
             jobs[name] = _Job([sys.executable, *_GUARDS[name]], root, env, in_process=in_proc)
         elif name in _DIFF_GUARDS:
@@ -307,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scripts/check", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", help=f"comma list of: {', '.join(_CHECKS)}")
-    parser.add_argument("--base", help="base revision for the code-health ratchet and blob-size")
+    parser.add_argument("--base", help="base revision for the code-health ratchet and diff guards")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--staged", action="store_true",
                         help="check the index (what `git commit` records), not the working tree")

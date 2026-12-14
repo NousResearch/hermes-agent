@@ -65,6 +65,8 @@ def _get_project_plugins_dir() -> Optional[Path]:
 def _is_memory_provider_dir(path: Path) -> bool:
     """Cheap text heuristic (no import): ``__init__.py`` mentions the memory provider contract.
     A miss in the first 8 KB falls back to parsing, so a long module docstring cannot hide a provider."""
+    if (match := _loader.sdk_role_match(path, "memory")) is not None:
+        return match
     init_file = path / "__init__.py"
     try:
         if not init_file.exists():

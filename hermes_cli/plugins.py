@@ -206,12 +206,11 @@ VALID_HOOKS: set[str] = {
     # hooks.md). Other event types and hook names land here only together with real fire-sites and payload
     # contracts; no inert VALID_HOOKS surface is registered ahead of implementation.
     "gateway_platform_event",
+    "on_gateway_startup",  # after adapters connect; platforms: list[str]
     # pre_command: BEFORE a recognized slash command's handler on CLI and gateway canonical dispatch;
-    # returns IGNORED in v1. Deliberately NOT fired for the gateway's running-agent intercept path
+    # the messaging gateway accepts block/deny, handled and rewrite. NOT fired for its live-agent intercept path
     # (/stop, /approve, busy_policy) — a slow/hostile plugin must not touch the operator's escape
     # hatches. Kwargs: surface, command (canonical), alias_used, args_raw, session_key, platform.
-    # Observer-first (#64204, #64182 rule 3); a directive-shaped return gets a debug log so future
-    # block/rewrite adopters are discoverable once the middleware variant ships (#64231 taxonomy).
     "pre_command",
     "post_compaction",  # once per committed compaction on every path; observer (hooks.md, #118382)
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
@@ -1256,27 +1255,41 @@ def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
     return get_plugin_manager().iter_hook_callbacks(hook_name)
 
 
+def _command_directive(results: list[Any]) -> Optional[dict[str, str]]:
+    """First terminal decision wins. Until then, merge rewrites in callback order."""
+    rewrite: dict[str, str] = {}
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        action = result.get("action")
+        if action in ("block", "deny"):
+            return {"action": "block", "message": str(result.get("message", ""))}
+        if action == "handled":
+            return {"action": "handled", "response": str(result.get("response", result.get("message", "")))}
+        if action == "rewrite":
+            for key in ("command", "args_raw"):
+                if isinstance(value := result.get(key), str):
+                    rewrite[key] = value
+    return {"action": "rewrite", **rewrite} if rewrite else None
+
+
 def fire_pre_command_hook(
     *, surface: str, command: str, alias_used: str, args_raw: str,
     session_key: Optional[str] = None, platform: Optional[str] = None,
-) -> None:
-    """Fire the observer-only ``pre_command`` hook; never raises. Directive-shaped returns are
-    logged at debug so future block/rewrite adopters are discoverable."""
+) -> Optional[dict[str, str]]:
+    """Collect gateway command decisions. Local CLI notifications remain observer-only."""
     try:
         manager = get_plugin_manager()
         if not manager.has_hook("pre_command"):
-            return
+            return None
         results = manager.invoke_hook(
             "pre_command", surface=surface, command=command, alias_used=alias_used,
             args_raw=args_raw, session_key=session_key, platform=platform,
         )
-        for result in results:
-            if isinstance(result, dict) and ("action" in result or "decision" in result):
-                logger.debug("pre_command is observer-only in v1: ignoring directive %r for /%s (surface=%s). "
-                             "Block/rewrite will arrive with the command middleware variant (#64204/#64231).",
-                             result, command, surface)
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("pre_command hook dispatch failed (non-fatal): %s", exc)
+        return _command_directive(results) if surface == "gateway" else None
+    except Exception:
+        logger.debug("pre_command hook dispatch failed (non-fatal)", exc_info=True)
+        return None
 
 
 _thread_tool_whitelist = threading.local()

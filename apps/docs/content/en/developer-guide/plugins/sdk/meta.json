@@ -1,0 +1,11 @@
+{
+  "title": "Plugin SDK",
+  "pagesIndex": "index",
+  "pages": [
+    "getting-started",
+    "hooks-reference",
+    "middleware-reference",
+    "providers-reference",
+    "migration-guide"
+  ]
+}

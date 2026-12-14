@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=70.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nous-hermes-plugin-sdk"
+version = "0.1.0"
+description = "Typed, dependency-free declarations and offline tests for Hermes plugins"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+
+[tool.setuptools.packages.find]
+include = ["hermes_sdk", "hermes_sdk.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+hermes_sdk = ["py.typed", "*.pyi"]

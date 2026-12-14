@@ -25,6 +25,8 @@ _USER_NAMESPACE = "_hermes_user_computer_use"
 
 def _is_computer_use_dir(path: Path) -> bool:
     """Cheap text heuristic: ``__init__.py`` mentions the computer-use provider contract."""
+    if (match := _loader.sdk_role_match(path, "computer_use")) is not None:
+        return match
     try:
         source = (path / "__init__.py").read_text(errors="replace", encoding="utf-8-sig")[:8192]
     except OSError:

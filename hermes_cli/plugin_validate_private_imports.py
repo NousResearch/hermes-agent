@@ -102,9 +102,21 @@ def _is_hermes_import(module: str, name: str, core: frozenset, local: set[str]) 
     return module.split(".")[0] in core and module not in local and not own
 
 
+def _is_public_sdk_import(module: str, name: str) -> bool:
+    """True when ``module`` / ``name`` names a public ``hermes_sdk`` symbol (not ``hermes_sdk._*``)."""
+    parts = module.split(".")
+    if parts[0] != "hermes_sdk":
+        return False
+    if any(part.startswith("_") for part in parts[1:]):
+        return False
+    return not name.startswith("_")
+
+
 def is_public_import(module: str, name: str, public_api: frozenset | None = None) -> bool:
     """True when ``from module import name`` (``import module`` for ``name`` "") is on the published plugin API
     (``public_api`` entries, default this checkout's ``plugin_api.json``)."""
+    if _is_public_sdk_import(module, name):
+        return True
     target = f"{module}.{name}" if name else module
     # A name is public under its old or its current spelling: a MOVES key may fold a module into a published one.
     public_api = _public_api() if public_api is None else public_api

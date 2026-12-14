@@ -123,6 +123,19 @@ def iter_plugin_dirs(root: Path) -> list[Path]:
     return dirs
 
 
+def sdk_role_match(path: Path, role: str) -> bool | None:
+    """An explicit role supersedes source heuristics. Never import the candidate."""
+    import hermes_yaml as yaml
+
+    try:
+        manifest = yaml.safe_load((path / "plugin.yaml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None  # Preserve discovery of legacy packages without a readable manifest.
+    if not isinstance(manifest, dict) or "sdk_provider_role" not in manifest:
+        return None
+    return manifest["sdk_provider_role"] == role and (path / "__init__.py").is_file()
+
+
 def read_plugin_description(plugin_dir: Path) -> str:
     """Return ``description`` from ``plugin.yaml`` (empty string if absent/unreadable)."""
     try:

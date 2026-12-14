@@ -719,6 +719,10 @@ class PluginLoaderMixin:
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
+            # Only explicit worker enrollment imports the experimental broker.
+            if "hermes_cli.sdk_host.broker" in sys.modules:
+                if sys.modules["hermes_cli.sdk_host.broker"].bind(ctx, in_host):
+                    return True
             if in_host and not self._is_manifest_only_language_pack(manifest):
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
                                          entrypoint=manifest.source not in {"user", "project"})

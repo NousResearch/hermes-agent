@@ -2,6 +2,7 @@ const zhHans = new Map([
   ['Docs', '文档'],
   ['Skills', '技能'],
   ['Plugins', '插件'],
+  ['Plugin SDK', '插件 SDK'],
   ['Download', '下载'],
   ['Browse the Marketplace', '浏览应用市场'],
   ['Compare Hermes Agent', '对比 Hermes Agent'],

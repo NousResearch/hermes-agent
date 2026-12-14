@@ -1189,6 +1189,27 @@ def _settings_cli():
     return cli
 
 
+def _action_validate(args):
+    as_json = getattr(args, "json", False)
+    require_sdk = getattr(args, "require_sdk", False)
+    if require_sdk:
+        # Reject incompatible sources before --install-deps or the registration probe.
+        import json
+        from hermes_cli.plugin_validate import ValidationReport
+        from hermes_cli.plugin_validate_sdk import check_sdk_compliance
+
+        report = ValidationReport()
+        check_sdk_compliance(report, Path(args.path), require_sdk=True)
+        if not report.ok:
+            if as_json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print("\n".join(report.failures), file=sys.stderr)
+            raise SystemExit(report.exit_code)
+    _catalog().cmd_validate(args.path, as_json=as_json, install_deps=getattr(args, "install_deps", False),
+                            catalog_entry=getattr(args, "catalog_entry", None), require_sdk=require_sdk)
+
+
 def _action_update(args):
     if args.name:
         if getattr(args, "yes", False):
@@ -1238,9 +1259,7 @@ _PLUGIN_ACTIONS = {
     "search": lambda args: _catalog().cmd_search(
         getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
     "browse": lambda args: _catalog().cmd_search(""),
-    "validate": lambda args: _catalog().cmd_validate(
-        args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False),
-        catalog_entry=getattr(args, "catalog_entry", None)),
+    "validate": _action_validate,
     "update": _action_update,
     "auto-update": _action_auto_update,
     "autoupdate": _action_auto_update,

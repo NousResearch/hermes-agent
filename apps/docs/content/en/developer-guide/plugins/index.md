@@ -2134,7 +2134,8 @@ The canonical list of kinds is `VALID_MIDDLEWARE` in `hermes_cli/middleware.py`:
 | `tool_request` | `tool_name`, `args`, `original_args`, context kwargs | Return `{"args": {...}}` to replace the effective tool arguments before hooks, guardrails, approvals, and execution see them. Return `None` to leave the call unchanged. |
 | `llm_request` | `request`, `original_request`, context kwargs | Return `{"request": {...}}` to replace the effective provider kwargs before Hermes sends them. |
 | `tool_execution` | the payload plus `next_call` | Wraps tool execution. Call `next_call(payload)` exactly once to run the downstream chain (or skip it to short-circuit) and return the result. |
-| `llm_execution` | the payload plus `next_call` | Same shape, wrapping the provider call. |
+| `llm_execution` | the payload plus `next_call` | Same shape, wrapping the provider call. Return `LocalReply(text)` instead of calling `next_call` to end the call without the provider. |
+| `auxiliary_execution` | `request`, `next_call`, `aux_task`, `streaming`, context kwargs | Wraps one physical auxiliary attempt (titles, compression, vision, MoA). `next_call()` returns a response, an unconsumed stream or an awaitable; a `LocalReply` makes the attempt fail with `AuxiliaryCallHeld`. See [Middleware](../middleware.md#ending-a-call-locally). |
 
 **Rules that matter in practice:**
 

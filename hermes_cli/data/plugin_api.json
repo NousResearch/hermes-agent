@@ -226,6 +226,12 @@
       ]
     },
     {
+      "source": "developer-guide/middleware.md § Ending a call locally",
+      "entries": [
+        "hermes_cli.middleware:LocalReply"
+      ]
+    },
+    {
       "source": "user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session",
       "entries": [
         "hermes_cli.plugin_session:session_client"

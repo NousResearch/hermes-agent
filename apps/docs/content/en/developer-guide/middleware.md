@@ -53,6 +53,7 @@ Supported middleware kinds:
 | `tool_request` | `tool_name`, `args`, `original_args` | `{"args": {...}}` | Replace effective tool args before hooks, guardrails, approvals, and execution. |
 | `llm_execution` | `request`, `original_request`, `next_call` | Any provider response | Wrap or replace the actual provider call. |
 | `tool_execution` | `tool_name`, `args`, `original_args`, `next_call` | Any tool result | Wrap or replace the actual tool call. |
+| `auxiliary_execution` | `request`, `next_call`, `aux_task`, `streaming` | What `next_call()` returned, or a `LocalReply` | Wrap one physical auxiliary attempt (titles, compression, vision, MoA, cache keep-alives). |
 
 Request middleware can return optional trace fields:
 
@@ -87,6 +88,41 @@ signature naming a field the middleware does not send) is reported **once** at
 WARNING — the message lists the fields it does provide — and identical repeats go
 to DEBUG, so a mis-declared middleware cannot flood the log; a plugin reload
 resets the report.
+
+### Ending a call locally
+
+`llm_execution` and `auxiliary_execution` middleware can end a call without
+contacting the provider by returning `hermes_cli.middleware.LocalReply(text)`
+instead of calling `next_call`:
+
+```python
+from hermes_cli.middleware import LocalReply
+
+def on_llm_execution(*, request, next_call, **kwargs):
+    if over_budget():
+        return LocalReply("Held: today's allowance is used up.", reason="budget")
+    return next_call(request)
+```
+
+- In the main loop, Hermes builds the reply in the active API's own shape
+  (chat completions, Anthropic Messages, Responses, Bedrock), so the turn ends
+  with `text` as the assistant's reply. It is never retried and never sent to a
+  fallback provider. Subagents and cron runs receive it as their result.
+- In an auxiliary task, the attempt raises
+  `agent.auxiliary_hooks.AuxiliaryCallHeld(text)`. The task fails the same way it
+  does when its provider is unreachable.
+
+### Auxiliary attempts
+
+`auxiliary_execution` runs once per physical auxiliary attempt, so retries and
+fallbacks each pass through it. It does not run for plugin session forks: their
+requests use the main loop and pass `llm_execution`. `request` is read-only here,
+and `next_call()` sends the attempt as built. What it returns depends on the call:
+
+- a response, for an ordinary call;
+- an unconsumed stream when `streaming` is true (MoA). Return a wrapper that
+  yields the same chunks to account for the stream when it ends;
+- an awaitable for async callers. Return an awaitable as well.
 
 ## Execution Order
 

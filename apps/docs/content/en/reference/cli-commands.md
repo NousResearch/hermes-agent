@@ -2008,6 +2008,14 @@ hermes insights [--days N] [--source platform]
 | `--days <n>` | Analyze the last `n` days (default: 30). |
 | `--source <platform>` | Filter by source such as `cli`, `telegram`, or `discord`. |
 
+**Charges by tool result.** Every model request records which tool results it actually carried (their call ids, tool, skill and connector names, never their content). The report joins each request's charge to those results:
+
+- **Requests** — how many requests carried at least one result of that tool, skill or connector. A result counts only while it is in context at full size: once context management clears it (or replaces it with a summary), or a compaction drops it, later requests no longer count toward it.
+- **Shared** — the charge of every request that carried it. One request can carry several results, so shared figures overlap within a list and always across the tool, skill and connector lists; never add them up.
+- **Sole** — the charge of requests whose results in that list all belong to it alone.
+
+The line above the lists (requests carrying tool results and their total charge) is the only figure that is a bill. Sessions recorded before this ledger existed have no request rows and do not appear here.
+
 ## `hermes import-agent`
 
 ```bash

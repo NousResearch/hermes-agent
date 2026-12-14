@@ -50,7 +50,9 @@ def _delta_kwargs(delta: UsageDelta) -> dict[str, Any]:
         "api_call_count": delta.api_call_count,
         "task": delta.task,
         "prompt_cache_clock": delta.prompt_cache_clock,
+        "request": delta.request.as_payload() if delta.request is not None else None,
     }
+
 
 
 class SQLiteUsageRepository:

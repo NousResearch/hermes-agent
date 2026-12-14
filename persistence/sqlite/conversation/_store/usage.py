@@ -105,6 +105,7 @@ def update_token_counts(
     pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
     billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False,
     source: Optional[str]=None, task: str = "", prompt_cache_clock: Optional[str]=None,
+    request: Optional[dict[str, Any]]=None,
 ) -> None:
     """Update totals and route attribution, ensuring the legacy missing-row backfill.
     *absolute*=False increments (per-API-call deltas, CLI path); *absolute*=True sets directly
@@ -112,7 +113,9 @@ def update_token_counts(
     real surface for the row-existence guard; callers that don't know it leave the placeholder.
     ``task`` names a per-turn route (``voice_chat``): its calls count in the session totals and
     land in ``session_model_usage`` under that task, but never become the session's recorded route.
-    ``prompt_cache_clock`` (JSON of the latest prompt-cache event) replaces the stored one when given."""
+    ``prompt_cache_clock`` (JSON of the latest prompt-cache event) replaces the stored one when given.
+    ``request`` (``{"recorded_at": epoch, "results": [[call_id, tool, skill, connector], ...]}``) appends
+    the call's request-ledger row and result spans in the same transaction (incremental path only)."""
     values = dict(locals())
     values.pop('holder')
     values.pop('session_id')
@@ -132,7 +135,7 @@ def _update_token_counts_in_transaction(
     actual_cost_usd: Optional[float]=None, cost_status: Optional[str]=None, cost_source: Optional[str]=None,
     pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
     billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False, task: str="",
-    prompt_cache_clock: Optional[str]=None,
+    prompt_cache_clock: Optional[str]=None, request: Optional[dict[str, Any]]=None,
 ) -> None:
     usage = {k: v for k, v in locals().items() if k in _MODEL_USAGE_FIELDS}
     sql = _TOKEN_UPDATE_ABSOLUTE_SQL if absolute else _TOKEN_UPDATE_DELTA_SQL
@@ -179,6 +182,8 @@ def _update_token_counts_in_transaction(
         conn.execute("UPDATE sessions SET prompt_cache_clock = ? WHERE id = ?", (prompt_cache_clock, session_id))
     if record_model_usage:
         _record_model_usage(holder, conn, session_id, task=task, **usage)
+    if request and not absolute:
+        _record_request(conn, session_id, request, task=task, **usage)
 
 
 def get_prompt_cache_clock(holder: StoreHolder, session_id: str) -> dict[str, Any]:
@@ -235,6 +240,47 @@ def _record_model_usage(
         float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now))
 
 
+_REQUEST_INSERT_SQL = """INSERT INTO request_usage (
+                   session_id, seq, recorded_at, task, model, billing_provider, api_call_count,
+                   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                   estimated_cost_usd, actual_cost_usd, cost_status
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+
+def _record_request(
+    conn, session_id: str, request: dict[str, Any], *, task: str = "", model: Optional[str] = None,
+    billing_provider: Optional[str] = None, api_call_count: int = 0, input_tokens: int = 0, output_tokens: int = 0,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0, reasoning_tokens: int = 0,
+    estimated_cost_usd: Optional[float] = None, actual_cost_usd: Optional[float] = None,
+    cost_status: Optional[str] = None, **_route: Any,
+) -> None:
+    """Append one request-ledger row and extend its carried results' spans (caller's write txn).
+
+    A main-loop row (no ``task``) takes the session's next ``seq``; a result whose open span ended at
+    the previous request extends it, any other result opens a span at this request. An auxiliary
+    row (``task`` set) has no ``seq`` and never touches a span, so it cannot break a main-loop run."""
+    seq = None
+    if not task:
+        seq = int(conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM request_usage WHERE session_id = ?",
+                               (session_id,)).fetchone()[0])
+    conn.execute(_REQUEST_INSERT_SQL, (
+        session_id, seq, float(request.get("recorded_at") or time.time()), task or "", model or "",
+        billing_provider or "", max(1, int(api_call_count or 0)), input_tokens or 0, output_tokens or 0,
+        cache_read_tokens or 0, cache_write_tokens or 0, reasoning_tokens or 0, estimated_cost_usd,
+        actual_cost_usd, cost_status))
+    if seq is None:
+        return
+    for call_id, tool_name, skill, connector in request.get("results") or ():
+        extended = conn.execute(
+            "UPDATE request_result_spans SET last_seq = ? WHERE session_id = ? AND tool_call_id = ? AND last_seq = ?",
+            (seq, session_id, call_id, seq - 1)).rowcount
+        if not extended:
+            conn.execute(
+                "INSERT OR IGNORE INTO request_result_spans (session_id, tool_call_id, tool_name, skill, connector,"
+                " first_seq, last_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, call_id, tool_name or "", skill or "", connector or "", seq, seq))
+
+
 def record_auxiliary_usage(
     holder: StoreHolder, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
     billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
@@ -268,6 +314,7 @@ def record_auxiliary_usage(
                 "UPDATE sessions SET profile_name=? WHERE id=? AND profile_name IS NULL",
                 (own_profile, session_id))
         _record_model_usage(holder, conn, session_id, task=task, **usage)
+        _record_request(conn, session_id, {"recorded_at": time.time()}, task=task, **usage)
     holder._execute_write(_write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 

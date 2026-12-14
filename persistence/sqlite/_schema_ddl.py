@@ -316,6 +316,44 @@ CREATE TABLE IF NOT EXISTS session_model_usage (
     PRIMARY KEY (session_id, model, billing_provider, billing_base_url, billing_mode, task)
 );
 
+-- Request ledger: one row per priced API call (``recorded_at`` = when its response was accounted),
+-- written by the accounting queue beside the
+-- session_model_usage delta. Main-loop rows carry the per-session ordinal ``seq``; auxiliary rows
+-- (``task`` set) carry NULL. Identifiers and counters only: never message or result content.
+CREATE TABLE IF NOT EXISTS request_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq INTEGER,
+    recorded_at REAL NOT NULL,
+    task TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    billing_provider TEXT NOT NULL DEFAULT '',
+    api_call_count INTEGER NOT NULL DEFAULT 1,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd REAL,
+    actual_cost_usd REAL,
+    cost_status TEXT,
+    UNIQUE (session_id, seq)
+);
+
+-- Which main-loop requests carried a tool result at full size: requests ``first_seq..last_seq``
+-- of the session. A result dropped or cleared from context ends its span; one that comes back
+-- opens a new span, so a later request is never counted unless it actually carried the result.
+CREATE TABLE IF NOT EXISTS request_result_spans (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL DEFAULT '',
+    skill TEXT NOT NULL DEFAULT '',
+    connector TEXT NOT NULL DEFAULT '',
+    first_seq INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL,
+    PRIMARY KEY (session_id, tool_call_id, first_seq)
+);
+
 CREATE TABLE IF NOT EXISTS runtime_epoch (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     epoch INTEGER NOT NULL CHECK (epoch > 0),
@@ -519,6 +557,8 @@ CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(ex
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
+CREATE INDEX IF NOT EXISTS idx_request_usage_recorded_at ON request_usage(recorded_at);
+CREATE INDEX IF NOT EXISTS idx_request_result_spans_open ON request_result_spans(session_id, tool_call_id, last_seq);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
 """

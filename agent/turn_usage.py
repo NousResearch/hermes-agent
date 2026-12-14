@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
+from agent.request_ledger import request_record
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
@@ -62,6 +63,8 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
     source = agent_session_source(agent) if source is None else source
     store = agent_interface(agent)
     if store is None:
+        if (request := counts.pop("request", None)) is not None:
+            counts["request"] = request.as_payload()
         agent._session_db.queue_token_counts(session_id, source=source, **counts)
         return
     from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
@@ -144,10 +147,13 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
+    request_messages: Optional[list[dict[str, Any]]] = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome."""
+    consume a pending compaction verdict. Returns the loop-visible outcome.
+    *request_messages* (the messages the request actually sent) adds the call's request-ledger
+    row with the tool results it carried (``agent/request_ledger.py``); without them none is kept."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
@@ -352,6 +358,7 @@ def record_response_usage(
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",
+                request=request_record(agent, request_messages) if request_messages is not None else None,
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

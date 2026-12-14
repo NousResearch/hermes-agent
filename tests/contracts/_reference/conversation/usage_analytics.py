@@ -284,5 +284,31 @@ class InMemoryUsageAnalytics:
         )
         return [{name: row[name] for name in columns} for row in self._calls(self._started_since(started_since, source))]
 
+    def _ledger(self, table: str, started_since: float, source: Optional[str]) -> list[dict[str, Any]]:
+        tables = self._backend.scope_store(self._backend.scope).get("usage", {})
+        ids = {session["id"] for session in self._started_since(started_since, source)}
+        return [dict(row) for row in tables.get(table, []) if row["session_id"] in ids]
+
+    def insight_requests(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
+        return self._ledger("requests", started_since, source)
+
+    def insight_request_result_spans(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
+        return self._ledger("result_spans", started_since, source)
+
+
+    def requests_between(self, *, start: float, end: float) -> list[dict[str, Any]]:
+        tables = self._backend.scope_store(self._backend.scope).get("usage", {})
+        sources = {session["id"]: session["source"] for session in self._sessions()}
+        hidden = ("session_id", "seq")
+        rows = [{**{k: v for k, v in row.items() if k not in hidden}, "source": sources.get(row["session_id"])}
+                for row in tables.get("requests", []) if start <= row["recorded_at"] < end]
+        return sorted(rows, key=lambda row: row["recorded_at"])
+
+    def unrecorded_activity_between(self, *, start: float, end: float) -> dict[str, Any]:
+        tables = self._backend.scope_store(self._backend.scope).get("usage", {})
+        recorded = {row["session_id"] for row in tables.get("requests", []) if start <= row["recorded_at"] < end}
+        replies = [session_id for session_id, stored in self._messages(self._sessions())
+                   if stored.message.role == "assistant" and start <= stored.epoch < end and session_id not in recorded]
+        return {"sessions": len(set(replies)), "replies": len(replies)}
 
 register_repository("usage_analytics", InMemoryUsageAnalytics)

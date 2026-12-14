@@ -180,8 +180,9 @@ class InMemoryUsageRepository:
             # Auxiliary rows never inherit the main-loop route: missing fields stay unknown or unset.
             route = BillingRoute(model=model or "unknown", billing_provider=billing_provider or None, billing_base_url=billing_base_url or None)
             calls = 1 if api_call_count is None else int(api_call_count)
-            delta = UsageDelta(tokens=tokens, api_call_count=calls, estimated_cost_usd=estimated_cost_usd, route=route)
+            delta = UsageDelta(tokens=tokens, api_call_count=calls, estimated_cost_usd=estimated_cost_usd, route=route, task=task)
             self._attribute(self._tables(scope), session_id, task, delta, gated=False)
+            self._record_request(self._tables(scope), session_id, delta, route, time.time())
 
     def set_billing_route(self, session_id: SessionId, *, provider: str, base_url: str, billing_mode: Optional[str] = None) -> None:
         scope = self._backend.scope
@@ -313,6 +314,9 @@ class InMemoryUsageRepository:
             session["model"] = row.route_model
             for name in ("routes", "route_usage", "route_last_write", "route_costs", "route_clock"):
                 tables[name] = staged_tables[name]
+            if delta.request is not None:
+                route = self._attribution_route(row, delta)
+                self._record_request(tables, session_id, delta, route, delta.request.recorded_at)
 
     @staticmethod
     def _attribution_route(row: _SessionRow, delta: UsageDelta) -> BillingRoute:
@@ -425,6 +429,35 @@ class InMemoryUsageRepository:
                 delta.pricing_version if delta.pricing_version is not None else usage.pricing_version
             ),
         )
+
+    @staticmethod
+    def _record_request(tables: dict, session_id: str, delta: UsageDelta, route: BillingRoute, recorded_at: float) -> None:
+        """One request-ledger row; a main-loop row takes the next ``seq`` and extends or opens its results' spans."""
+        requests = tables.setdefault("requests", [])
+        spans = tables.setdefault("result_spans", [])
+        seq = None
+        if not delta.task:
+            seq = 1 + max((r["seq"] for r in requests if r["session_id"] == session_id and r["seq"] is not None), default=0)
+        requests.append({
+            "session_id": session_id, "seq": seq, "recorded_at": float(recorded_at), "task": delta.task or "",
+            "model": route.model or "", "billing_provider": route.billing_provider or "",
+            "api_call_count": max(1, delta.api_call_count), **{name: getattr(delta.tokens, name) for name in (
+                "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")},
+            "estimated_cost_usd": delta.estimated_cost_usd, "actual_cost_usd": delta.actual_cost_usd,
+            "cost_status": delta.cost_status,
+        })
+        if seq is None or delta.request is None:
+            return
+        for result in delta.request.results:
+            open_span = next((sp for sp in spans if sp["session_id"] == session_id
+                              and sp["tool_call_id"] == result.tool_call_id and sp["last_seq"] == seq - 1), None)
+            if open_span is not None:
+                open_span["last_seq"] = seq
+            elif not any(sp["session_id"] == session_id and sp["tool_call_id"] == result.tool_call_id
+                         and sp["first_seq"] == seq for sp in spans):
+                spans.append({"session_id": session_id, "tool_call_id": result.tool_call_id,
+                              "tool_name": result.tool_name, "skill": result.skill, "connector": result.connector,
+                              "first_seq": seq, "last_seq": seq})
 
     @staticmethod
     def _attribute(tables: dict, session_id: str, task: Optional[str], delta: UsageDelta, *, gated: bool = True) -> None:

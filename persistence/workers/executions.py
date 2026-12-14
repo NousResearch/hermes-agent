@@ -131,6 +131,7 @@ class WorkerMainUsage(TypedDict, total=False):
     task: str
     source: str | None
     prompt_cache_clock: str | None
+    request: dict | None
 
 
 class WorkerAuxiliaryUsage(TypedDict, total=False):

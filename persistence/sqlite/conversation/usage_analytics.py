@@ -89,9 +89,23 @@ class _InsightQueries:
         " JOIN sessions s ON s.id = u.session_id"
         " WHERE s.started_at >= ?",
     )
+    _GET_REQUESTS_ALL, _GET_REQUESTS_WITH_SOURCE = _scoped(
+        "SELECT r.session_id, r.seq, r.recorded_at, r.task, r.model, r.billing_provider, r.api_call_count,"
+        " r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.reasoning_tokens,"
+        " r.estimated_cost_usd, r.actual_cost_usd, r.cost_status"
+        " FROM request_usage r"
+        " JOIN sessions s ON s.id = r.session_id"
+        " WHERE s.started_at >= ?",
+    )
+    _GET_RESULT_SPANS_ALL, _GET_RESULT_SPANS_WITH_SOURCE = _scoped(
+        "SELECT p.session_id, p.tool_call_id, p.tool_name, p.skill, p.connector, p.first_seq, p.last_seq"
+        " FROM request_result_spans p"
+        " JOIN sessions s ON s.id = p.session_id"
+        " WHERE s.started_at >= ?",
+    )
     _PINNED = ("_GET_TOOL_CALLS", "_GET_SKILL_CALLS")
     _SOURCE_SCOPED = ("_GET_SESSIONS", "_GET_TOOL_CALLS", "_GET_SKILL_CALLS", "_GET_TOOL_NAMES",
-                      "_GET_MESSAGE_STATS", "_GET_MODEL_USAGE")
+                      "_GET_MESSAGE_STATS", "_GET_MODEL_USAGE", "_GET_REQUESTS", "_GET_RESULT_SPANS")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         try:
@@ -315,15 +329,58 @@ class SQLiteUsageAnalytics:
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:
         return self._insight_rows("_GET_MESSAGE_STATS", started_since, source)[0]
 
-    def insight_model_usage(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+    def _optional_insight_rows(self, base: str, started_since: float, source: Optional[str]) -> list[dict[str, JsonValue]]:
+        """``_insight_rows`` over a table an older store may not have: ``[]`` there."""
         holder = self._store.holder()
         with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
             try:
-                return [dict(row) for row in self._insights(conn)._query(conn, "_GET_MODEL_USAGE", started_since, source)]
+                return [dict(row) for row in self._insights(conn)._query(conn, base, started_since, source)]
             except sqlite3.OperationalError as exc:
                 if not schema_not_built(exc):
                     raise
-                return []  # a store from before the per-call usage rows
+                return []  # a store from before the table
 
+    def insight_model_usage(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        return self._optional_insight_rows("_GET_MODEL_USAGE", started_since, source)
+
+    def insight_requests(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        return self._optional_insight_rows("_GET_REQUESTS", started_since, source)
+
+    def insight_request_result_spans(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        return self._optional_insight_rows("_GET_RESULT_SPANS", started_since, source)
+
+
+    def requests_between(self, *, start: float, end: float) -> list[dict[str, JsonValue]]:
+        holder = self._store.holder()
+        with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT r.recorded_at, r.task, r.model, r.billing_provider, r.api_call_count, r.input_tokens,"
+                    " r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.reasoning_tokens,"
+                    " r.estimated_cost_usd, r.actual_cost_usd, r.cost_status, s.source"
+                    " FROM request_usage r INDEXED BY idx_request_usage_recorded_at"
+                    " JOIN sessions s ON s.id = r.session_id"
+                    " WHERE r.recorded_at >= ? AND r.recorded_at < ? ORDER BY r.recorded_at, r.id", (start, end)).fetchall()
+            except sqlite3.OperationalError as exc:
+                if not schema_not_built(exc):
+                    raise
+                return []  # a store from before the ledger
+        return [dict(row) for row in rows]
+
+    def unrecorded_activity_between(self, *, start: float, end: float) -> dict[str, JsonValue]:
+        holder = self._store.holder()
+        replies = ("SELECT m.session_id FROM messages m WHERE m.role = 'assistant'"
+                   " AND m.timestamp >= ? AND m.timestamp < ?")
+        with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
+            try:
+                row = conn.execute(
+                    f"SELECT COUNT(DISTINCT session_id), COUNT(*) FROM ({replies}) a WHERE NOT EXISTS ("
+                    "SELECT 1 FROM request_usage r WHERE r.session_id = a.session_id"
+                    " AND r.recorded_at >= ? AND r.recorded_at < ?)", (start, end, start, end)).fetchone()
+            except sqlite3.OperationalError as exc:
+                if not schema_not_built(exc):
+                    raise
+                row = conn.execute(f"SELECT COUNT(DISTINCT session_id), COUNT(*) FROM ({replies})", (start, end)).fetchone()
+        return {"sessions": int(row[0] or 0), "replies": int(row[1] or 0)}
 
 register_repository("usage_analytics", SQLiteUsageAnalytics)

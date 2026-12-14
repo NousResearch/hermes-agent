@@ -80,17 +80,19 @@ describe('hot-hidden transcript clamp', () => {
     const view = await mountBackfilled()
     const mounted = mounts
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     view.rerender(pane(false))
-    // Well past the click commit and the following frames, inside the grace window.
+    // Past the click commit, one tick short of the trim the hide armed.
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await vi.advanceTimersByTimeAsync(HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS - 1)
     })
 
     expect(unmounts).toBe(0)
 
     view.rerender(pane(true))
+    // Past that deadline: a trim the reveal failed to cancel would fire here.
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await vi.advanceTimersByTimeAsync(HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS * 2)
     })
 
     expect(unmounts).toBe(0)

@@ -126,6 +126,8 @@ def _deny_paths(monkeypatch, obj, method, paths):
 )
 def test_status_with_hidden_cwd(tmp_path, monkeypatch, options, open_lock, reclaim):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=_GIT_ENV, check=True)
+    # A group-writable .git (umask 0002) lets unrelated foreign gits make the scan inconclusive.
+    os.chmod(tmp_path / ".git", 0o755)
     lock = tmp_path / ".git" / "index.lock"
     # Block the real status in its untracked scan. Only the child can have an
     # open fd on the lock during the scan, even in the inherited-fd control.
@@ -161,7 +163,6 @@ def test_status_with_hidden_cwd(tmp_path, monkeypatch, options, open_lock, recla
 
         wait_until(
             blocked_on_fifo,
-            timeout=3,
             what=f"pid {child.pid} running {argv!r} to block on the .gitignore FIFO",
         )
         assert cmdline() == expected
@@ -185,6 +186,8 @@ def test_status_with_hidden_cwd(tmp_path, monkeypatch, options, open_lock, recla
 @pytest.mark.parametrize("owner_live", [True, False], ids=["live", "exited"])
 def test_inherited_lock_with_hidden_fds(tmp_path, monkeypatch, owner_live):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=_GIT_ENV, check=True)
+    # A group-writable .git (umask 0002) lets unrelated foreign gits make the scan inconclusive.
+    os.chmod(tmp_path / ".git", 0o755)
     os.mkfifo(tmp_path / ".gitignore")
     (tmp_path / "untracked").touch()
     lock = tmp_path / ".git" / "index.lock"
@@ -211,9 +214,7 @@ def test_inherited_lock_with_hidden_fds(tmp_path, monkeypatch, owner_live):
                 if (child / "cmdline").read_bytes() == expected:
                     return child
 
-        child = wait_until(
-            status_ready, timeout=3, what="git status to inherit the lock"
-        )
+        child = wait_until(status_ready, what="git status to inherit the lock")
         assert (parent / "cmdline").read_bytes().split(b"\0")[:-1] == list(
             map(os.fsencode, argv)
         )

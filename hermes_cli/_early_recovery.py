@@ -727,6 +727,7 @@ def _non_locking_git(args: list[str]) -> bool:
         elif arg != "--no-pager":
             # git-status(1), BACKGROUND REFRESH: only the global option
             # disables status's optional write of the refreshed index.
+            # A submodule status child gets GIT_OPTIONAL_LOCKS=0 via env, so it still counts (lock kept).
             return arg == "status" and no_locks
     return False
 

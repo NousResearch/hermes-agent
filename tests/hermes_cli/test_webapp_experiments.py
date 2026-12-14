@@ -1,0 +1,104 @@
+"""The Webapp asks Portal about its browser viewer, never the machine owner."""
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
+from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP, _sign_in_with_oauth, gated as gated  # noqa: PLC0414
+
+PATH = "/api/webapp/experiments/evaluate"
+BODY = {"experiments": ["webapp-smoke-v1", "offer"]}
+CONTROL = {"variants": {"webapp-smoke-v1": "control", "offer": "control"}}
+
+
+@pytest.fixture
+def viewer(gated, monkeypatch):
+    browser = gated.browser()
+    browser.headers["Origin"] = WEBAPP
+    _sign_in_with_oauth(browser)
+    verify = StubAuthProvider.verify_session
+    tokens = []
+
+    def signed_in(self, *, access_token):
+        session = verify(self, access_token=access_token)
+        tokens.append(access_token)
+        return replace(session, provider="nous", issuer=DEFAULT_NOUS_PORTAL_URL)
+
+    monkeypatch.setattr(StubAuthProvider, "verify_session", signed_in)
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    return browser, tokens
+
+
+def test_forwards_only_viewer_and_requested_variants(viewer, monkeypatch):
+    browser, tokens = viewer
+    calls = []
+
+    async def send(_client, request, **kwargs):
+        calls.append(request)
+        return httpx.Response(200, json={"variants": {"webapp-smoke-v1": "b", "hidden": "extra"}, "riskScore": 20})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    response = browser.post(PATH, json=BODY)
+    assert response.status_code == 200
+    assert response.json() == {"variants": {"webapp-smoke-v1": "b", "offer": "control"}}
+    assert response.headers["cache-control"] == "no-store"
+    request, = calls
+    assert str(request.url) == DEFAULT_NOUS_PORTAL_URL + "/api/oauth/experiments/evaluate"
+    assert request.method == "POST" and json.loads(request.content) == BODY
+    assert request.headers["authorization"] == f"Bearer {tokens[-1]}"
+    assert "cookie" not in request.headers
+
+
+@pytest.mark.parametrize("status", [302, 401, 404, 503, 200, None])
+def test_refusal_old_server_malformed_or_timeout_keeps_normal_ui(viewer, monkeypatch, status):
+    browser, _ = viewer
+
+    async def send(*args, **kwargs):
+        if status is None:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(status, json={"variants": ["b"]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    assert browser.post(PATH, json=BODY).json() == CONTROL
+
+
+@pytest.mark.parametrize("change", ["host", "issuer", "provider"])
+def test_never_forwards_credentials_outside_cloud_portal(viewer, monkeypatch, change):
+    browser, _ = viewer
+    verify = StubAuthProvider.verify_session
+
+    def foreign(self, *, access_token):
+        session = verify(self, access_token=access_token)
+        if change == "issuer":
+            return replace(session, issuer="https://another.example")
+        return replace(session, provider="other") if change == "provider" else session
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("must not contact Portal")
+
+    if change == "host":
+        monkeypatch.delenv("HERMES_HOSTING", raising=False)
+        monkeypatch.delenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.setattr(StubAuthProvider, "verify_session", foreign)
+    monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
+    assert browser.post(PATH, json=BODY).json() == CONTROL
+
+
+def test_no_foreign_session_or_caller_supplied_identity(gated, monkeypatch):
+    async def unexpected(*args, **kwargs):
+        pytest.fail("must not contact Portal")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    browser = gated.browser()
+    browser.headers["Origin"] = WEBAPP
+    assert browser.post(PATH, json=BODY).status_code == 401
+    _sign_in_with_oauth(browser)
+    assert browser.post(PATH, json=BODY).json() == CONTROL
+    assert browser.post(PATH, json=BODY, headers={"Origin": "https://other.example"}).status_code == 403
+    assert browser.post(PATH, json={**BODY, "userId": "other"}).status_code == 400
+    assert browser.post(PATH, json={"experiments": ["a"] * 6}).status_code == 400
+    assert browser.post(PATH, content=b"x" * 2049).status_code == 413

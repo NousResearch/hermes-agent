@@ -37,6 +37,17 @@ export function setSessionWorktrees(sessionId: string, rows: SessionWorktree[]):
   $sessionWorktreesBySession.set({ ...current, [sessionId]: rows })
 }
 
+export function clearSessionWorktrees(sessionId: string): void {
+  const current = $sessionWorktreesBySession.get()
+
+  if (!(sessionId in current)) {
+    return
+  }
+
+  const { [sessionId]: _removed, ...rest } = current
+  $sessionWorktreesBySession.set(rest)
+}
+
 const trimSlash = (path: string): string => path.replace(/[\\/]+$/, '') || path
 
 /** The gateway whose machine holds a session's checkouts when it is not the window's: its PRs and

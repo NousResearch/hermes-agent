@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import * as gateway from '@/store/gateway'
 import { $gatewayState, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $sessionWorktreesBySession } from '@/store/session-worktrees'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
@@ -53,6 +53,7 @@ describe('F5: idle session.worktrees 10s polling', () => {
     vi.restoreAllMocks()
     $gatewayState.set('idle')
     $sessionStates.set({})
+    $sessionTiles.set([])
     $subagentsBySession.set({})
     $sessionWorktreesBySession.set({})
     _resetSessionOwnerHintsForTests()
@@ -249,5 +250,79 @@ describe('F5: idle session.worktrees 10s polling', () => {
 
     expect(worktreeCalls()).toBe(3)
     expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/post-work', path: '/repo' }])
+  })
+
+  it('does not share in-flight worktree reads across different owners and clears displayed slice on owner change', async () => {
+    const sid = 'sess-cross-owner-worktrees'
+    const route = (connectionId: string) =>
+      $sessionTiles.set([
+        {
+          ownerRoute: { connectionId, profile: 'default' },
+          runtimeId: sid,
+          storedSessionId: sid
+        } as never
+      ])
+
+    route('machine-A')
+    let resolveA!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    let resolveB!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    const calls: string[] = []
+
+    request.mockImplementation((connectionId: string, _profile: string, method: string) => {
+      if (method !== 'session.worktrees') {
+        return Promise.resolve({})
+      }
+
+      calls.push(connectionId)
+
+      if (connectionId === 'machine-A') {
+        return new Promise(resolve => {
+          resolveA = resolve as typeof resolveA
+        })
+      }
+
+      return new Promise(resolve => {
+        resolveB = resolve as typeof resolveB
+      })
+    })
+
+    const viewA = render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={sid} />
+      </PaneVisibleContext.Provider>
+    )
+    expect(calls).toEqual(['machine-A'])
+
+    // Unmount machine A while its read is still pending, then mount same session ID under machine B.
+    viewA.unmount()
+    route('machine-B')
+
+    const viewB = render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={sid} />
+      </PaneVisibleContext.Provider>
+    )
+    expect(calls).toEqual(['machine-A', 'machine-B'])
+
+    // Machine A resolves late — must NOT be accepted into B's slice.
+    await act(async () => {
+      resolveA({ worktrees: [{ branch: 'A', path: '/a' }] })
+      await Promise.resolve()
+    })
+    expect($sessionWorktreesBySession.get()[sid]).toBeUndefined()
+
+    // Machine B resolves — B's slice is published.
+    await act(async () => {
+      resolveB({ worktrees: [{ branch: 'B', path: '/b' }] })
+      await Promise.resolve()
+    })
+    expect($sessionWorktreesBySession.get()[sid]).toEqual([{ branch: 'B', path: '/b' }])
+
+    // Switching owner again clears the previous owner's displayed slice immediately.
+    act(() => {
+      route('machine-C')
+    })
+    expect($sessionWorktreesBySession.get()[sid]).toBeUndefined()
+    viewB.unmount()
   })
 })

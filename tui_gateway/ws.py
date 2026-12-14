@@ -107,15 +107,23 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # ``prompt.submit`` waited behind Desktop's post-create burst (live: acked 8.2 s after Send).
 # A read still leaves the serial queue only when it reaches the head, so it never overtakes a write
 # sent before it, and writes keep arrival order among themselves; only the frames AFTER a read stop
-# waiting for it. ``model.options`` qualifies unless ``refresh`` (which re-probes providers and busts
-# their caches; a normal open is the disk-cache read path, ``hermes_cli/inventory.py``).
+# waiting for it.
 # ``session.control.read`` is NOT one: the legacy snapshot asks the goal manager whether a loop is
 # blocked, which clears an expired wait by saving the whole goal it loaded, and a client applies the
 # reply as the loop's state. Beside a later ``/loop pause`` it could undo the persisted pause and
 # repaint "active" over the pause push, so it keeps arrival order with the control writes.
-_WS_CONCURRENT_READ_METHODS = frozenset({
-    "session.context_breakdown", "session.transcript", "session.account_usage",
+_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+# Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
+# as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,
+# session_complete_path.py, session_active_list.py); the legacy handlers are a different
+# implementation and stay in order. A frame naming a session the authority has not restored yet
+# also stays in order: its first dispatch commits that session's compression catch-up
+# (``adopt_before_restore``). ``model.options`` qualifies unless ``refresh`` (re-probes providers and
+# busts their caches); a normal open reads the disk caches, and the pricing/usage prewarm it starts
+# runs in detached threads whichever lane started it.
+_WS_OWNER_READ_METHODS = frozenset({
     "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path", "session.active_list",
+    "model.options",
 })
 # Running reads per socket (each holds at most one worker thread). Waiting ones sit on a semaphore.
 _WS_CONCURRENT_READ_LIMIT = 2
@@ -701,16 +709,26 @@ class _WSDispatchLanes:
         step.cancel()
         return self.stop
 
-    @staticmethod
-    def _concurrent_read(req, method) -> bool:
-        if method == "model.options":
-            params = req.get("params")
-            return not (isinstance(params, dict) and params.get("refresh") is True)
-        return method in _WS_CONCURRENT_READ_METHODS
+    def _concurrent_read(self, req, method) -> bool:
+        """May this frame take a read slot? Fixed per frame, so admission is taken and released once."""
+        params = req.get("params") if isinstance(req, dict) else None
+        params = params if isinstance(params, dict) else {}
+        if method in _WS_CONCURRENT_READ_METHODS or (method == "model.options" and params.get("picker_usage") is True):
+            return True
+        return (self.authority_connection is not None and method in _WS_OWNER_READ_METHODS
+                and params.get("refresh") is not True)
 
-    def _awaits_profile_start(self, req: Any) -> bool:
+    def _runs_beside(self, req: Any, method: Any) -> bool:
+        """At the queue head: an owner projection runs beside the lane only for a session already live
+        on this authority (or none): a cold one's first dispatch commits its compression catch-up
+        (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start."""
         authority = self.authority_connection
-        return authority is not None and authority.awaits_profile_start(req, self.held) is not None
+        if authority is not None and authority.awaits_profile_start(req, self.held) is not None:
+            return False
+        if method not in _WS_OWNER_READ_METHODS:
+            return True
+        sid = (req.get("params") or {}).get("session_id")
+        return not sid or sid in getattr(authority.authority, "sessions", {})
 
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
@@ -718,13 +736,13 @@ class _WSDispatchLanes:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method):
-                if not self._awaits_profile_start(req):
+                if self._runs_beside(req, req_method):
                     task = asyncio.create_task(self._dispatch_concurrent_read(req))
                     self.concurrent_reads.add(task)
                     task.add_done_callback(self._finish_concurrent_read)
                     continue
-                # A read for a profile still starting waits for that start in its held lane, like
-                # every frame naming it, instead of being refused as not served yet.
+                # In order instead: a read for a profile still starting waits in that start's held
+                # lane like every frame naming it; a cold session's first read adopts in order.
                 self.read_admission.release()
             if await self._hold_for_profile_start(req):
                 continue

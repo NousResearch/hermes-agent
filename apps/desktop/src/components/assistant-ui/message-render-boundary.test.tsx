@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Component, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -333,21 +333,45 @@ describe('MessageRenderBoundary', () => {
     // message must not unwind to the pane and blank the rest of the chat.
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
+    let broken = true
+
+    function Row({ id }: { id: string }) {
+      if (id === 'm2' && broken) {
+        throw new Error('malformed tool card')
+      }
+
+      return <div data-row={id} />
+    }
+
     const { container } = render(
       <ErrorBoundary fallback={() => <div data-pane-fallback="" />} label="contrib:workspace">
         {['m1', 'm2', 'm3'].map(id => (
           <MessageRenderBoundary key={id} resetKey="a">
-            <div data-row={id} />
-            <Boom error={id === 'm2' ? new Error('malformed tool card') : null} />
+            <Row id={id} />
           </MessageRenderBoundary>
         ))}
         <textarea data-composer="" />
       </ErrorBoundary>
     )
 
+    const composer = container.querySelector('[data-composer]')
+
     expect(container.querySelectorAll('[data-pane-fallback]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-row]')).toHaveLength(2)
-    expect(container.querySelectorAll('[data-composer]')).toHaveLength(1)
+    expect(composer).not.toBeNull()
     expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+    // Retry while the turn is still broken: it re-catches into one card.
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button'))
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(2)
+
+    // Fault cleared: Retry restores the turn in place, pane and composer untouched.
+    broken = false
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button'))
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+    expect(container.querySelector('[data-row="m2"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-pane-fallback]')).toHaveLength(0)
+    expect(container.querySelector('[data-composer]')).toBe(composer)
   })
 })

@@ -1,0 +1,304 @@
+import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
+
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { $backgroundRunningSessionIds } from '@/store/composer-status'
+import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  rosterSourceHasWork,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from '@/store/live-work-roster'
+import { $portalProjectSessions } from '@/store/portal-projects'
+import {
+  $cronSessions,
+  $gatewayState,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows
+} from '@/store/session'
+import { $delegatingSessionIds } from '@/store/session-dot-state'
+import { ambientRequestFor } from '@/store/session-gone-latch'
+import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import type { SessionInfo } from '@/types/hermes'
+
+const POLL_MS = 10_000
+// A closed socket whose last read showed work is re-dialed this often, not every tick.
+const COLD_BUSY_MS = 60_000
+// Window focus re-reads every source at most this often (alt-tab bursts).
+const FOCUS_MIN_GAP_MS = 5_000
+const MAX_BACKOFF_MS = 5 * 60_000
+// Reserved key that no profile name or registry route key can produce.
+const AMBIENT_SOURCE_KEY = '\0ambient'
+
+interface RosterResult {
+  sessions?: unknown[]
+}
+
+interface RosterSource {
+  /** Stored ids of the rows this source answers for. */
+  covers: string[]
+  open: boolean
+  owner: SessionOwnerScope
+}
+
+const routeOf = (owner: SessionOwnerScope) =>
+  isSessionOwnerRoute(owner)
+    ? gatewayRouteState(owner.connectionId, owner.profile)
+    : gatewayRouteState(null, String(owner ?? ''))
+
+function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'>): string[] {
+  const ids = new Set<string>()
+
+  if (row.id) {
+    ids.add(row.id)
+  }
+
+  if (row._lineage_root_id) {
+    ids.add(row._lineage_root_id)
+  }
+
+  for (const id of row._lineage_ids ?? []) {
+    if (id) {
+      ids.add(id)
+    }
+  }
+
+  return [...ids]
+}
+
+function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+  const connectionId = row.connection_id?.trim()
+  const profile = row.profile?.trim()
+
+  if (connectionId) {
+    return { connectionId, profile: profile || 'default' }
+  }
+
+  if (profile) {
+    return profile
+  }
+
+  return knownOwnerForSession(row.id, [row])
+}
+
+function addSourceCovers(sources: Map<string, RosterSource>, owner: SessionOwnerScope, ids: readonly string[]) {
+  if (!owner || ids.length === 0) {
+    return
+  }
+
+  const route = routeOf(owner)
+  const source = sources.get(route.key)
+
+  if (source) {
+    source.covers.push(...ids)
+  } else {
+    sources.set(route.key, { covers: [...ids], open: route.open, owner })
+  }
+}
+
+/** Every backend the sidebar shows rows for (recents, cron, messaging and
+ *  hydrated project-only rows alike), keyed by the socket a read would ride,
+ *  so one backend is asked once however many spellings its owner has (the
+ *  launch profile used to be asked three times a tick). The ambient socket
+ *  answers for the active profile; a row owned by another profile (or
+ *  connection) is asked on the route its own session RPCs take, so each
+ *  backend only reports conversations stored in that profile. */
+function rosterSources(): Map<string, RosterSource> {
+  // The ambient read carries no profile, so it shares a key only when it IS the
+  // window primary answering for its own profile.
+  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : AMBIENT_SOURCE_KEY
+  const sources = new Map<string, RosterSource>([[ambientKey, { covers: [], open: true, owner: undefined }]])
+
+  // One row list per tick, each owner resolved against its own row: resolving
+  // through the whole list per row made a tick O(rows²). Every non-local row
+  // is stamped with `connection_id` at the response boundary, while primary-pool
+  // rows carry only `profile` (`session-owner-stamp.ts`); read those explicit
+  // stamps directly so a retained bare-ID hint or tile for another connection
+  // never hijacks roster coverage.
+  for (const row of ownerLookupSessionRows()) {
+    addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+  }
+
+  // Hydrated project-only sidebar rows live in `$portalProjectSessions` rather
+  // than `$sessions`. Use only hydrated, owner-stamped rows (cache keys
+  // normalize `local` to null, so unhydrated membership entries cannot
+  // distinguish local from a remote primary).
+  for (const entry of Object.values($portalProjectSessions.get())) {
+    for (const row of entry.sessions ?? []) {
+      addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+    }
+  }
+
+  return sources
+}
+
+function syncRosterRoutes(sources: Map<string, RosterSource>) {
+  const routes: Record<string, readonly string[]> = {}
+
+  for (const [key, source] of sources) {
+    routes[key] = source.covers
+  }
+
+  setLiveWorkRosterRoutes(routes)
+}
+
+/** App-level hydration of `$liveWorkRoster` (sidebar rows not on screen, and
+ *  every row after a reload / socket reconnect): one `subagent.roster` read per
+ *  backend on connect and window focus, then every 10 s while the window is
+ *  visible. Each source reads and publishes on its own, with a one-tick request
+ *  timeout, so a hung backend never freezes the other sources' rows. Interval
+ *  ticks are passive: after a source's first read on this connection they read
+ *  only sockets already open, plus a closed one whose last read showed work once
+ *  a minute (so a finished child clears without re-dialing every tick). A backend
+ *  without the RPC stops for this connection; any other failure backs off (focus
+ *  included) and keeps retrying, so a recovered socket comes back on its own. */
+export function useLiveWorkRoster() {
+  const gatewayState = useStore($gatewayState)
+  // Route keys (`primary:<profile>`, `ambient`) name a socket, not a backend:
+  // a soft re-home of the primary must start over, even while the foreground
+  // socket (a secondary) stays open, or old buckets and stops outlive it.
+  const { connectionId: primaryConnection, mode: primaryMode } = useStore($primaryGatewayRoute)
+
+  useEffect(() => {
+    // Counts from a dropped socket or a previous primary are unverified; the
+    // (re)connect re-reads them.
+    $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
+
+    if (gatewayState !== 'open') {
+      return
+    }
+
+    let cancelled = false
+    let lastHydrate = -Infinity
+    let current = new Set<string>()
+    const inFlight = new Set<string>()
+    const unsupported = new Set<string>()
+    // When each source was last asked on this connection: rows that load after
+    // the connect (the session list, a newly shown profile) get their first read.
+    const sentAt = new Map<string, number>()
+    const backoff = new Map<string, { failures: number; until: number }>()
+
+    const readSource = async (
+      key: string,
+      { covers, owner }: RosterSource,
+      ambient: ReturnType<typeof ambientRequestFor>
+    ) => {
+      const at = Date.now()
+      sentAt.set(key, at)
+      inFlight.add(key)
+
+      try {
+        const result = await requestForSessionProfile<RosterResult>(owner, ambient, 'subagent.roster', {}, POLL_MS)
+        backoff.delete(key)
+
+        // A source whose rows left the sidebar mid-read stays pruned.
+        if (!cancelled && current.has(key)) {
+          setLiveWorkRosterSource(key, Array.isArray(result?.sessions) ? result.sessions : [], at, covers)
+        }
+      } catch (error) {
+        if (isMissingRpcMethod(error)) {
+          unsupported.add(key)
+        } else {
+          const failures = (backoff.get(key)?.failures ?? 0) + 1
+          backoff.set(key, { failures, until: Date.now() + Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS) })
+        }
+
+        if (!cancelled) {
+          setLiveWorkRosterSource(key, null)
+        }
+      } finally {
+        inFlight.delete(key)
+      }
+    }
+
+    const refresh = (hydrate: boolean) => {
+      const gateway = $gateway.get()
+
+      if (cancelled || !gateway) {
+        return
+      }
+
+      const ambient = ambientRequestFor(gateway)
+      const sources = rosterSources()
+      syncRosterRoutes(sources)
+      const roster = $liveWorkRoster.get()
+      const now = Date.now()
+      // Rows lit right now: a closed source covering one is re-read on the busy
+      // cadence even when its last read was empty, so work an event feed saw
+      // start after that read still gets its end confirmed.
+      const lit = new Set([...$backgroundRunningSessionIds.get(), ...$delegatingSessionIds.get()])
+      current = new Set(sources.keys())
+
+      // Owners whose rows left the sidebar stop contributing.
+      for (const key of Object.keys(roster)) {
+        if (!current.has(key)) {
+          setLiveWorkRosterSource(key, null)
+        }
+      }
+
+      for (const [key, source] of sources) {
+        const last = sentAt.get(key)
+        const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
+
+        const warm =
+          hydrate ||
+          source.open ||
+          last === undefined ||
+          ((rosterSourceHasWork(roster, key) || source.covers.some(id => lit.has(id))) && now - last >= COLD_BUSY_MS)
+
+        if (due && warm) {
+          void readSource(key, source, ambient)
+        }
+      }
+    }
+
+    const hydrate = () => {
+      if (Date.now() - lastHydrate >= FOCUS_MIN_GAP_MS) {
+        lastHydrate = Date.now()
+        refresh(true)
+      }
+    }
+
+    const syncCurrentRoutes = () => {
+      if (!cancelled) {
+        syncRosterRoutes(rosterSources())
+      }
+    }
+
+    const unsubscribers = [
+      $sessions.listen(syncCurrentRoutes),
+      $cronSessions.listen(syncCurrentRoutes),
+      $messagingSessions.listen(syncCurrentRoutes),
+      $unlistedSessionOwnerRows.listen(syncCurrentRoutes),
+      $portalProjectSessions.listen(syncCurrentRoutes),
+      $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
+      $sessionTiles.listen(syncCurrentRoutes)
+    ]
+
+    hydrate()
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refresh(false)
+      }
+    }, POLL_MS)
+
+    window.addEventListener('focus', hydrate)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', hydrate)
+      unsubscribers.forEach(unsubscribe => unsubscribe())
+      $liveWorkRosterRoutes.set({})
+    }
+  }, [gatewayState, primaryConnection, primaryMode])
+}

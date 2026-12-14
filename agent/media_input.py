@@ -30,10 +30,11 @@ import json
 import logging
 import subprocess
 import tempfile
+import contextlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -277,21 +278,59 @@ def _audio_part(raw: bytes, fmt: str, seconds: Optional[float] = None) -> dict[s
     return part
 
 
+_UNKNOWN_LENGTH = "could not check the clip length"
+
+
+@contextlib.contextmanager
+def _file_errors() -> Iterator[None]:
+    """A file-access failure (permissions, a vanished file) is one skipped clip, never an aborted turn."""
+    try:
+        yield
+    except OSError as exc:
+        raise MediaUnavailable("the file could not be read") from exc
+
+
+def _wav_seconds(p: Path) -> Optional[float]:
+    """A WAV file's length from its own header (``fmt`` byte rate, ``data`` chunk size); None when unparseable."""
+    with p.open("rb") as fh:
+        head = fh.read(12)
+        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return None
+        rate = 0
+        while len(chunk := fh.read(8)) == 8:
+            cid, size = chunk[:4], int.from_bytes(chunk[4:], "little")
+            if cid == b"fmt ":
+                fmt = fh.read(size)
+                rate = int.from_bytes(fmt[8:12], "little") if len(fmt) >= 12 else 0
+                size -= len(fmt)
+            elif cid == b"data":
+                data = min(size, max(p.stat().st_size - fh.tell(), 0))  # streamed WAVs write 0xFFFFFFFF
+                return data / rate if rate > 0 else None
+            fh.seek(size + (size & 1), 1)
+    return None
+
+
 def prepare_audio(path: str | Path) -> PreparedMedia:
     """One ``input_audio`` part for an audio file. WAV/MP3 under the size cap pass through untouched;
-    anything else is converted to MP3. Raises :class:`MediaUnavailable` past 20 minutes or on failure."""
+    anything else is converted to MP3. Raises :class:`MediaUnavailable` past 20 minutes, when the length
+    cannot be checked (no ffprobe and not a WAV), or on failure."""
     p = Path(path)
     _check_readable(p)
-    probe = _probe(p)
-    if probe.duration is not None and probe.duration > MAX_AUDIO_SECONDS:
-        raise MediaUnavailable(f"the clip is {_fmt_duration(probe.duration)}, over the model's 20-minute limit")
-    fmt = _PASSTHROUGH_FORMATS.get(p.suffix.lower())
-    if fmt and p.stat().st_size <= _MAX_INLINE_AUDIO_BYTES:
-        part = _audio_part(p.read_bytes(), fmt, probe.duration)
-    else:
-        with tempfile.TemporaryDirectory(prefix="hermes_audio_") as td:
-            part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)), probe.duration)
-    return PreparedMedia("audio", str(path), [part], f"[Audio attached at: {path} | {_fmt_duration(probe.duration)}]")
+    with _file_errors():
+        duration = _probe(p).duration
+        if duration is None and p.suffix.lower() == ".wav":
+            duration = _wav_seconds(p)
+        if duration is None:  # unchecked, a long clip would be refused upstream or silently cut by ``-t``
+            raise MediaUnavailable(_UNKNOWN_LENGTH)
+        if duration > MAX_AUDIO_SECONDS:
+            raise MediaUnavailable(f"the clip is {_fmt_duration(duration)}, over the model's 20-minute limit")
+        fmt = _PASSTHROUGH_FORMATS.get(p.suffix.lower())
+        if fmt and p.stat().st_size <= _MAX_INLINE_AUDIO_BYTES:
+            part = _audio_part(p.read_bytes(), fmt, duration)
+        else:
+            with tempfile.TemporaryDirectory(prefix="hermes_audio_") as td:
+                part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)), duration)
+    return PreparedMedia("audio", str(path), [part], f"[Audio attached at: {path} | {_fmt_duration(duration)}]")
 
 
 def _check_readable(p: Path) -> None:
@@ -329,6 +368,11 @@ def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
     p = Path(path)
     _check_readable(p)
     ffmpeg = _require_ffmpeg()
+    with _file_errors():
+        return _prepare_video(p, path, ffmpeg, include_audio)
+
+
+def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool) -> PreparedMedia:
     probe = _probe(p)
     with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
         frames, fps = _extract_frames(ffmpeg, p, Path(td), probe.duration)
@@ -336,7 +380,9 @@ def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
         audio: list[dict[str, Any]] = []
         if probe.has_audio and not include_audio:
             sound = "soundtrack not sent (this model does not take audio)"
-        elif probe.has_audio and probe.duration is not None and probe.duration > MAX_AUDIO_SECONDS:
+        elif probe.has_audio and probe.duration is None:  # ``-t`` would cut it silently
+            sound = f"soundtrack not sent ({_UNKNOWN_LENGTH})"
+        elif probe.has_audio and probe.duration > MAX_AUDIO_SECONDS:
             sound = "soundtrack not sent (over the model's 20-minute audio limit)"
         elif probe.has_audio:
             try:

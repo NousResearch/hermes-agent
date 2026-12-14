@@ -37,7 +37,7 @@ def test_delegate_batch_names_count_and_first_goal():
 
 
 def _payload_hash(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
+    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def test_generic_mcp_stub_keeps_issue_number():
@@ -125,3 +125,134 @@ def test_generic_argument_preview_has_a_total_budget():
     assert stub == "[custom]" + expected + " (4 chars result)"
     assert "\n" not in stub and len(stub) < 400
     assert _is_summary_stub(stub)
+
+
+def test_session_search_stub_names_the_call():
+    """A normal search keeps the shape, the query, the limit, and the session pointer (#88042)."""
+    discover = _summary("session_search", {"query": "retry semantics", "limit": 3}, "ok")
+    assert discover == "[session_search] mode=discover query='retry semantics' limit=3 (2 chars result)"
+    assert _is_summary_stub(discover)
+
+    scroll = _summary(
+        "session_search",
+        {"query": "retry", "limit": 5, "session_id": "sess-1", "around_message_id": 42},
+        "x" * 10,
+    )
+    assert scroll == (
+        "[session_search] mode=scroll query='retry' limit=5 "
+        "session_id=sess-1 around_message_id=42 (10 chars result)"
+    )
+    read = _summary("session_search", {"session_id": "sess-1"}, "body")
+    assert read.startswith("[session_search] mode=read ")
+    assert "session_id=sess-1" in read
+    assert "around_message_id" not in read
+
+
+def test_session_search_stub_defaults_missing_args():
+    stub = _summary("session_search", {}, "done")
+    assert stub == "[session_search] mode=discover query='?' limit=5 (4 chars result)"
+    assert "session_id" not in stub
+    assert "around_message_id" not in stub
+    assert _is_summary_stub(stub)
+
+
+def test_session_search_stub_keeps_the_failure_suffix():
+    body = json.dumps({"error": "index unavailable"})
+    stub = _summary("session_search", {"query": "voice"}, body)
+    assert "mode=discover" in stub
+    assert "query='voice'" in stub
+    assert "FAILED: index unavailable" in stub
+    assert _is_summary_stub(stub)
+
+
+def test_session_search_stub_stays_under_the_summary_ceiling():
+    """A pasted transcript in ``query`` must not push the stub past the 400-character recogniser."""
+    query = "HEAD\n" + ("q" * 2_000) + "\nTAIL"
+    body = "y" * 5_000
+    stub = _summary(
+        "session_search",
+        {"query": query, "session_id": "s" * 500, "around_message_id": 10**30},
+        body,
+    )
+    assert len(stub) < 400
+    assert "\n" not in stub
+    assert "TAIL" not in stub and "y" * 100 not in stub
+    assert f"({len(body):,} chars result)" in stub
+    assert _is_summary_stub(stub)
+
+    messages = [{"role": "tool", "tool_call_id": "c1", "content": body}]
+    calls = {"c1": ("session_search", json.dumps({"query": query}))}
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
+    assert messages[0]["content"] == _summary("session_search", {"query": query}, body)
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
+
+
+# Built-ins that keep the generic argument stub. ``session_search`` and the exact-name table are
+# the dedicated lines; ``mcp_*`` names take the prefix route in ``fallback_tool_result_stub``.
+# A newly registered tool fails the coverage test until it grows a summarizer or an entry here.
+_GENERIC_FALLBACK_TOOLS = frozenset({
+    "a2a_call",
+    "a2a_discover",
+    "a2a_history",
+    "a2a_list",
+    "a2a_orchestrate",
+    "annotate_preview",
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "close_terminal",
+    "computer_use",
+    "desktop_preview",
+    "desktop_project",
+    "discord",
+    "discord_admin",
+    "drive_preview",
+    "focus_pane",
+    "gui_tour",
+    "image_generate",
+    "kanban_attach",
+    "kanban_attach_url",
+    "kanban_attachments",
+    "kanban_block",
+    "kanban_comment",
+    "kanban_complete",
+    "kanban_create",
+    "kanban_heartbeat",
+    "kanban_link",
+    "kanban_list",
+    "kanban_request_changes",
+    "kanban_request_review",
+    "kanban_schedule",
+    "kanban_show",
+    "kanban_unblock",
+    "manage_catalog",
+    "manage_connections",
+    "react_to_message",
+    "read_terminal",
+    "read_window_below",
+    "set_theme",
+    "setup_beat",
+    "show_tip",
+    "video_analyze",
+    "video_generate",
+    "x_search",
+    "xai_video_edit",
+    "xai_video_extend",
+})
+
+
+def test_every_builtin_tool_has_a_summarizer_or_an_explicit_generic_fallback():
+    """Every registered built-in name is summarised, or named here as generic on purpose (#88042)."""
+    from agent.context_compressor import _TOOL_RESULT_SUMMARIZERS
+    from tools.registry import discover_builtin_tools, registry
+
+    discover_builtin_tools()
+    registered = {name for name in registry.get_all_tool_names() if not name.startswith("mcp_")}
+    summarized = set(_TOOL_RESULT_SUMMARIZERS)
+    missing = sorted(registered - summarized - _GENERIC_FALLBACK_TOOLS)
+    extra = sorted(_GENERIC_FALLBACK_TOOLS - registered)
+    overlap = sorted(_GENERIC_FALLBACK_TOOLS & summarized)
+    assert missing == [], missing
+    assert extra == [], extra
+    assert overlap == [], overlap

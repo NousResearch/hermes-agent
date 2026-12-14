@@ -34,7 +34,7 @@ from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, fallback_tool_result_stub, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, fallback_tool_result_stub, session_search_stub, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1890,6 +1890,7 @@ _TOOL_RESULT_SUMMARIZERS = {
     "text_to_speech": _sum_template("[text_to_speech] generated audio ({content_len:,} chars)"),
     "cronjob_manage": _sum_cronjob_manage,
     "process_manage": _sum_process_manage,
+    "session_search": session_search_stub,
 }
 
 

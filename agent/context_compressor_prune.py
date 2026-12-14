@@ -106,7 +106,7 @@ def fallback_tool_result_stub(tool_name: str, args: dict, content: str, content_
 def _mcp_tool_result_stub(tool_name: str, args: dict, content: str, content_len: int) -> str:
     """One-line MCP stub: arguments, payload hash, line count, stored size, outcome."""
     text, failure = _mcp_stub_parts(content)
-    digest = hashlib.md5(text.encode("utf-8", errors="replace")).hexdigest()[:_MCP_HASH_LEN]
+    digest = hashlib.md5(text.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:_MCP_HASH_LEN]
     lines = text.count("\n") + 1 if text.strip() else 0
     tail = f" hash={digest} lines={lines} ({content_len:,} chars result){failure}"
     if len(tail) >= _MCP_STUB_MAX_CHARS:
@@ -157,6 +157,63 @@ def _strip_untrusted_block(content: str) -> str:
         if split >= 0:
             body = body[split + 2:]
     return body.strip()
+
+
+# Same ceiling ``_is_summary_stub`` uses: a longer line is summarised again and the fields just
+# written are lost. Query text is collapsed to one line first so a pasted transcript cannot blow it.
+_SESSION_SEARCH_STUB_MAX = 399
+_SESSION_SEARCH_QUERY_MAX = 60
+
+
+def _one_line(value: Any, limit: int) -> str:
+    text = " ".join(str(value).split())
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _session_search_mode(args: dict) -> str:
+    """The shape ``session_search`` infers: scroll, read, or discover. There is no ``mode`` argument."""
+    session_id = args.get("session_id")
+    has_session = isinstance(session_id, str) and bool(session_id.strip())
+    anchor = args.get("around_message_id")
+    if has_session and anchor is not None and anchor != "":
+        return "scroll"
+    if has_session:
+        return "read"
+    return "discover"
+
+
+def session_search_stub(name, args, content, content_len, _line_count) -> str:
+    """One-line session_search stub: shape, query, limit, and the session pointer when the call had one.
+
+    ``mode`` is derived from the real arguments (``session_id`` / ``around_message_id`` / ``query``).
+    Missing call fields use the display defaults ``discover`` / ``?`` / ``5``. The body stays out of
+    the line; the failure suffix still marks a rejected or empty search.
+    """
+    query = args.get("query")
+    query_text = _one_line(query, _SESSION_SEARCH_QUERY_MAX) if str(query or "").strip() else "?"
+    limit = args.get("limit", 5)
+    limit_text = str(limit) if isinstance(limit, int) and not isinstance(limit, bool) else "5"
+    if len(limit_text) > 10:
+        limit_text = limit_text[:10]
+    head = f"[{name}] mode={_session_search_mode(args)} query='{query_text}' limit={limit_text}"
+    session_id = args.get("session_id")
+    if isinstance(session_id, str) and session_id.strip():
+        head += f" session_id={_one_line(session_id, 64)}"
+    anchor = args.get("around_message_id")
+    if anchor is not None and anchor != "":
+        head += f" around_message_id={_one_line(anchor, 20)}"
+    failure = _cc()._result_failure_suffix(content)
+    tail = f" ({content_len:,} chars result){failure}"
+    if len(tail) >= _SESSION_SEARCH_STUB_MAX:
+        tail = f" ({content_len:,} chars result)"
+    room = _SESSION_SEARCH_STUB_MAX - len(tail)
+    if len(head) > room:
+        head = head[:max(room, 0)]
+    return head + tail
 
 
 def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> int:

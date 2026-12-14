@@ -3464,6 +3464,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
+      testsOnly: string
+      showAllChanges: string
+      testsChanged: (count: number) => string
+      testsToCheck: (count: number) => string
+      testsUnscanned: (count: number) => string
+      /** Says the test flags are heuristics, not a run result. */
+      testsHeuristic: string
+      testSignals: {
+        assertionRemoved: (count: number) => string
+        assertionChanged: (count: number) => string
+        skipAdded: (count: number) => string
+        testRemoved: (count: number) => string
+        fileDeleted: string
+      }
     }
   }
 

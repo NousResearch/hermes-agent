@@ -3284,7 +3284,20 @@ export const ruOverrides = {
       sessionBranches: count => `Ветки: ${count}`,
       sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
       mainLane: 'Этот чат',
-      worktrees: 'Worktrees'
+      worktrees: 'Worktrees',
+      testsOnly: 'Показывать только изменения тестов',
+      showAllChanges: 'Показывать все изменения',
+      testsChanged: count => `Изменено тестовых файлов: ${count}`,
+      testsToCheck: count => `Проверить: ${count}`,
+      testsUnscanned: count => `Не проверено: ${count}`,
+      testsHeuristic: 'Эвристические подсказки, а не результат тестов. Откройте diff, чтобы оценить.',
+      testSignals: {
+        assertionRemoved: count => `Удалено проверок: ${count}`,
+        assertionChanged: count => `Изменено проверок: ${count}`,
+        skipAdded: count => `Добавлено пометок skip/only: ${count}`,
+        testRemoved: count => `Удалено тестов: ${count}`,
+        fileDeleted: 'Тестовый файл удалён'
+      }
     }
   },
   updates: {

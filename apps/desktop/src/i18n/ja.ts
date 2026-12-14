@@ -3079,7 +3079,20 @@ export const jaOverrides = {
       sessionBranches: count => `${count} 個のブランチ`,
       sessionBranchesTitle: 'このチャットが作業中のブランチ',
       mainLane: 'このチャット',
-      worktrees: 'ワークツリー'
+      worktrees: 'ワークツリー',
+      testsOnly: 'テストの変更のみ表示',
+      showAllChanges: 'すべての変更を表示',
+      testsChanged: count => `テストファイル ${count} 件を変更`,
+      testsToCheck: count => `${count} 件を要確認`,
+      testsUnscanned: count => `${count} 件は未確認`,
+      testsHeuristic: 'ヒューリスティックな指摘で、テスト結果ではありません。差分を開いて判断してください。',
+      testSignals: {
+        assertionRemoved: count => `アサーション ${count} 件を削除`,
+        assertionChanged: count => `アサーション ${count} 件を変更`,
+        skipAdded: count => `スキップ/フォーカス指定 ${count} 件を追加`,
+        testRemoved: count => `テスト ${count} 件を削除`,
+        fileDeleted: 'テストファイルを削除'
+      }
     }
   },
 

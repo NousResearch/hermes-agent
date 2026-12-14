@@ -4486,7 +4486,20 @@ export const deOverrides = {
       sessionBranches: count => (count === 1 ? '1 Branch' : `${count} Branches`),
       sessionBranchesTitle: 'Branches, an denen dieser Chat arbeitet',
       mainLane: 'Dieser Chat',
-      worktrees: 'Worktrees'
+      worktrees: 'Worktrees',
+      testsOnly: 'Nur Teständerungen anzeigen',
+      showAllChanges: 'Alle Änderungen anzeigen',
+      testsChanged: count => `${count} ${count === 1 ? 'Testdatei' : 'Testdateien'} geändert`,
+      testsToCheck: count => `${count} zu prüfen`,
+      testsUnscanned: count => `${count} nicht geprüft`,
+      testsHeuristic: 'Heuristische Hinweise, kein Testergebnis. Öffne den Diff, um zu urteilen.',
+      testSignals: {
+        assertionRemoved: count => `${count} ${count === 1 ? 'Assertion' : 'Assertions'} entfernt`,
+        assertionChanged: count => `${count} ${count === 1 ? 'Assertion' : 'Assertions'} geändert`,
+        skipAdded: count => `${count} Skip- oder Fokus-${count === 1 ? 'Markierung' : 'Markierungen'} hinzugefügt`,
+        testRemoved: count => `${count} ${count === 1 ? 'Test' : 'Tests'} entfernt`,
+        fileDeleted: 'Testdatei gelöscht'
+      }
     }
   },
   updates: {

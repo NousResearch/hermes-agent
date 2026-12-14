@@ -4494,7 +4494,20 @@ export const frOverrides = {
       sessionBranches: count => (count === 1 ? '1 branche' : `${count} branches`),
       sessionBranchesTitle: 'Branches sur lesquelles travaille ce chat',
       mainLane: 'Ce chat',
-      worktrees: 'Worktrees'
+      worktrees: 'Worktrees',
+      testsOnly: 'Afficher uniquement les changements de tests',
+      showAllChanges: 'Afficher tous les changements',
+      testsChanged: count => `${count} ${count === 1 ? 'fichier de test modifié' : 'fichiers de test modifiés'}`,
+      testsToCheck: count => `${count} à vérifier`,
+      testsUnscanned: count => `${count} non analysé(s)`,
+      testsHeuristic: 'Indices heuristiques, pas un résultat de tests. Ouvrez le diff pour juger.',
+      testSignals: {
+        assertionRemoved: count => `${count} ${count === 1 ? 'assertion supprimée' : 'assertions supprimées'}`,
+        assertionChanged: count => `${count} ${count === 1 ? 'assertion modifiée' : 'assertions modifiées'}`,
+        skipAdded: count => `${count} ${count === 1 ? 'marqueur skip ou only ajouté' : 'marqueurs skip ou only ajoutés'}`,
+        testRemoved: count => `${count} ${count === 1 ? 'test supprimé' : 'tests supprimés'}`,
+        fileDeleted: 'Fichier de test supprimé'
+      }
     }
   },
   updates: {

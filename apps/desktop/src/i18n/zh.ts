@@ -3928,7 +3928,20 @@ export const zhOverrides = {
       sessionBranches: count => `${count} 个分支`,
       sessionBranchesTitle: '此对话正在处理的分支',
       mainLane: '此对话',
-      worktrees: '工作树'
+      worktrees: '工作树',
+      testsOnly: '仅显示测试变更',
+      showAllChanges: '显示全部变更',
+      testsChanged: count => `${count} 个测试文件有变更`,
+      testsToCheck: count => `${count} 个待检查`,
+      testsUnscanned: count => `${count} 个未扫描`,
+      testsHeuristic: '启发式提示，并非测试结果。请打开差异自行判断。',
+      testSignals: {
+        assertionRemoved: count => `删除了 ${count} 个断言`,
+        assertionChanged: count => `修改了 ${count} 个断言`,
+        skipAdded: count => `新增 ${count} 个跳过/聚焦标记`,
+        testRemoved: count => `删除了 ${count} 个测试`,
+        fileDeleted: '测试文件已删除'
+      }
     }
   },
 

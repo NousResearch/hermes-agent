@@ -421,7 +421,20 @@ export const zhHantChat = {
       sessionBranches: count => `${count} 個分支`,
       sessionBranchesTitle: '此對話正在處理的分支',
       mainLane: '此對話',
-      worktrees: '工作樹'
+      worktrees: '工作樹',
+      testsOnly: '僅顯示測試變更',
+      showAllChanges: '顯示全部變更',
+      testsChanged: count => `${count} 個測試檔案有變更`,
+      testsToCheck: count => `${count} 個待檢查`,
+      testsUnscanned: count => `${count} 個未掃描`,
+      testsHeuristic: '啟發式提示，並非測試結果。請開啟差異自行判斷。',
+      testSignals: {
+        assertionRemoved: count => `刪除了 ${count} 個斷言`,
+        assertionChanged: count => `修改了 ${count} 個斷言`,
+        skipAdded: count => `新增 ${count} 個略過/聚焦標記`,
+        testRemoved: count => `刪除了 ${count} 個測試`,
+        fileDeleted: '測試檔案已刪除'
+      }
     }
   },
 

@@ -4009,7 +4009,20 @@ export const en: Translations = {
       sessionBranches: count => (count === 1 ? '1 branch' : `${count} branches`),
       sessionBranchesTitle: 'Branches this chat is working on',
       mainLane: 'This chat',
-      worktrees: 'Worktrees'
+      worktrees: 'Worktrees',
+      testsOnly: 'Show only test changes',
+      showAllChanges: 'Show all changes',
+      testsChanged: count => `${count} test ${count === 1 ? 'file' : 'files'} changed`,
+      testsToCheck: count => `${count} to check`,
+      testsUnscanned: count => `${count} not scanned`,
+      testsHeuristic: 'Heuristic flags, not a test result. Open the diff to judge.',
+      testSignals: {
+        assertionRemoved: count => `${count} ${count === 1 ? 'assertion' : 'assertions'} removed`,
+        assertionChanged: count => `${count} ${count === 1 ? 'assertion' : 'assertions'} changed`,
+        skipAdded: count => `${count} skip or focus ${count === 1 ? 'marker' : 'markers'} added`,
+        testRemoved: count => `${count} ${count === 1 ? 'test' : 'tests'} removed`,
+        fileDeleted: 'Test file deleted'
+      }
     }
   },
 

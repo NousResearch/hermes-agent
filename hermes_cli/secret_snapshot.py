@@ -164,10 +164,12 @@ def _current_inputs(home: Path, *, routed: bool) -> tuple[dict[Layer, dict[str, 
     from hermes_cli.managed_scope import get_managed_dir
 
     managed_dir = get_managed_dir()
+    elsewhere = profiles_run_elsewhere.home_runs_elsewhere(home)  # that backend's file: never opened here
     # The files' bytes, not their parsed dicts: a name assigned twice resolves an earlier template line
     # against its first value, which a last-wins dict no longer holds.
-    return layers, (routed, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE),
-                    _file_bytes(home / ".env"), _file_bytes(managed_dir / ".env") if managed_dir else None,
+    return layers, (routed, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE), elsewhere,
+                    None if elsewhere else _file_bytes(home / ".env"),
+                    _file_bytes(managed_dir / ".env") if managed_dir else None,
                     tuple(dotenv_template_lookup(home).items()))
 
 

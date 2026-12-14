@@ -2,6 +2,7 @@
 // available to the runner, the default suite (tier 'ci'), and the baseline gate.
 
 import coldStart from './cold-start.mjs'
+import firstProgress from './first-progress.mjs'
 import firstToken from './first-token.mjs'
 import idleCost from './idle-cost.mjs'
 import keystroke from './keystroke.mjs'
@@ -31,6 +32,7 @@ export const SCENARIOS = {
   [idleCost.name]: idleCost,
   [coldStart.name]: coldStart,
   [firstToken.name]: firstToken,
+  [firstProgress.name]: firstProgress,
   [submit.name]: submit,
   [sessionLoad.name]: sessionLoad,
   [sessionSwitch.name]: sessionSwitch,

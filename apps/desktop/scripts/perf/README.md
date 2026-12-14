@@ -80,6 +80,7 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
+| `first-progress` | backend | Enter → acknowledgement, first evidence of the work, complete answer, paint lag (tool-first replay) | (new) |
 | `submit` | backend | Enter → cleared → user msg painted, scroll jump | measure-submit, measure-jump |
 | `session-switch` | backend | route → first-paint → settle | profile-session-switch |
 | `session-load` | backend | how far a session's transcript moves after first paint | (new) |
@@ -93,6 +94,32 @@ backend (and `--spawn` or a real session/credits) and are report-only.
 CPU profiling is a cross-cutting `--cpuprofile` flag on any scenario (it wraps
 the run in `Profiler.start/stop` and prints a top-self-time table), replacing
 every standalone `profile-*` script.
+
+## First useful progress
+
+`first-token` stops at the first growth of an assistant row, and a "Waiting for …" placeholder
+satisfies that in ~100 ms however long the real work takes. `first-progress` replays a tool-first
+turn and reports, per fixture, durations only:
+
+- `ack` — the new turn first painted (the echo, a waiting row): the app heard the user;
+- `evidence` — first paint of text only this turn's work produces (the tool row naming the
+  replayed command, or the answer); placeholders never count;
+- `final` — the complete answer painted; `paint_lag` — how long after the model finished
+  (`--provider-log`), so a held delivery is never read as a slow model;
+- `blank_frames` — frames in which the new turn vanished again after it was acknowledged.
+
+Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's
+re-dial) and opt-in `stalled` (the re-dialled socket holds the answer's frames `--hold-ms`).
+Spend-free against a `just desktop-rig` leg, whose fake model replays `[replay:tool-first]`:
+
+```bash
+node scripts/perf/run.mjs first-progress --port <leg cdp> --dev-port <leg vite> \
+  --provider-log <rig run dir>/requests.jsonl --fixtures cold,warm,reconnect,stalled
+```
+
+The messaging twin, through the real gateway and a fake platform, is
+`tests/e2e/core/delivery/_progress_timeline.py` (same definitions; typing and generic heartbeats
+are acknowledgement, a rate-limited final send is delivery stall).
 
 ## Adding a scenario
 

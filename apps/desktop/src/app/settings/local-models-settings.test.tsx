@@ -461,6 +461,22 @@ describe('LocalModelsSettings', () => {
     confirm.mockRestore()
   })
 
+  it('lets saved bytes be cleared before the runtime is installed', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({ ...BASE_STATUS, runtime_installed: false })
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [{ ...FITTING_MODEL, saved_bytes: 6.2 * 2 ** 30, saved_label: '6.2 GB' }]
+    })
+    mocked.discardLocalDownload.mockResolvedValue({ discarded: true })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderFullPane()
+
+    await screen.findByText('6.2 GB of 17.6 GB already saved from an earlier download')
+    expect((screen.getByRole('button', { name: /resume download/i }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /start over/i }))
+    await waitFor(() => expect(mocked.discardLocalDownload).toHaveBeenCalledWith(FITTING_MODEL.id, expect.anything()))
+    confirm.mockRestore()
+  })
+
   it('surfaces a failed download with the backend message', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,

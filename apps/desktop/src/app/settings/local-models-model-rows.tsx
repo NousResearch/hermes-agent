@@ -125,7 +125,8 @@ function SavedDownloadActions({ model, disabled }: SavedDownloadActionsProps): R
 
   return (
     <div className="flex items-center justify-end gap-2">
-      <Button disabled={disabled || clearing} onClick={() => void handleStartOver()} size="sm" variant="ghost">
+      {/* Clearing saved bytes needs no runtime or free memory; only Resume does. */}
+      <Button disabled={clearing} onClick={() => void handleStartOver()} size="sm" variant="ghost">
         {clearing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
         {scope.copy.startOverAction}
       </Button>

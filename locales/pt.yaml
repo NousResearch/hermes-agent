@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Objetivo pausado: {goal}"
     no_resume: "Nenhum objetivo para retomar."
     resumed: "▶ Objetivo retomado: {goal}\nContinuando agora — darei o próximo passo imediatamente."
+    round_budget: "Mais {turns} turnos antes de pausar novamente."
+    continue_range: "/goal continue: N deve estar entre 1 e {max} turnos."
     invalid: "Objetivo inválido: {error}"
     set: "⊙ Objetivo definido (orçamento de {budget} turnos): {goal}\nVou continuar a trabalhar até o objetivo estar concluído, pausares/limpares ou o orçamento esgotar.\nControlos: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add exige um administrador do gateway configurado explicitamente (allow_admin_from para DMs, group_allow_admin_from para grupos)."
@@ -2545,7 +2547,6 @@ cli:
     provider_setup_incomplete: "A configuração do fornecedor não foi concluída. Execute 'hermes model' para tentar novamente."
     unknown_toolsets: "Aviso: conjuntos de ferramentas desconhecidos: {names}"
     stdin_unusable: "\nErro: stdin não é utilizável ({error}).\nIsso pode acontecer com certas instalações do Python (ex.: cPython gerenciado pelo uv no macOS)\nem que o kqueue não consegue registrar o fd 0.\nTente reinstalar o Python via pyenv ou Homebrew e depois execute novamente: hermes setup"
-    warning: "Aviso: {warning}"
   chat:
     initializing_agent: "Inicializando agente..."
     context_refs: "[@ contexto: {count} ref(s), {tokens} tokens]"

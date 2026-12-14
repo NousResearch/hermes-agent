@@ -578,6 +578,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
 
     for row in rows:
         slug = row.get("slug") or ""
+        if slug == "moa":
+            # MoA presets take reasoning effort from their own slots (agent/moa_loop.py), never the
+            # session dial, and have no speed tier: no effort or speed controls on their rows.
+            row["capabilities"] = {m: {"fast": False, "reasoning": False} for m in row.get("models") or []}
+            continue
         caps: dict[str, dict[str, Any]] = {}
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
         for model in row.get("models") or []:

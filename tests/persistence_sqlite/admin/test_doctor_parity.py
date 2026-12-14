@@ -348,15 +348,15 @@ def test_repair_schema_on_a_read_only_handle_refuses(store_pair):
 
 def test_integrity_check_claims_and_renews_the_startup_lease_as_the_legacy_check(store_pair, monkeypatch):
     import hermes_startup_watchdog
-    from persistence.sqlite.admin import _doctor
+    from persistence.sqlite._state import repair
 
     calls: list[tuple[float, str]] = []
     monkeypatch.setattr(
         hermes_startup_watchdog, "report_startup_progress",
         lambda seconds, *, phase: calls.append((seconds, phase)),
     )
-    monkeypatch.setattr(_doctor, "_INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
-    monkeypatch.setattr(_doctor, "_INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
+    monkeypatch.setattr(repair, "_INTEGRITY_CHECK_LEASE_RENEW_S", 0.0)
+    monkeypatch.setattr(repair, "_INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
     legacy, admin = store_pair
     expected = check_state_db_integrity(home=legacy.parent)
     legacy_calls, calls[:] = list(calls), []

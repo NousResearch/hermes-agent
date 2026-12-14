@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Ціль призупинено: {goal}"
     no_resume: "Немає цілі для продовження."
     resumed: "▶ Ціль відновлено: {goal}\nПродовжую зараз — негайно зроблю наступний крок."
+    round_budget: "Ще {turns} ходів до наступної паузи."
+    continue_range: "/goal continue: N має бути від 1 до {max} ходів."
     invalid: "Неприпустима ціль: {error}"
     set: "⊙ Ціль встановлено (бюджет {budget} ходів): {goal}\nЯ продовжуватиму працювати, доки ціль не буде досягнута, ви її не призупините/очистите, або бюджет не вичерпається.\nКерування: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add потребує явно налаштованого адміністратора шлюзу (allow_admin_from для приватних чатів, group_allow_admin_from для груп)."
@@ -2545,7 +2547,6 @@ cli:
     provider_setup_incomplete: "Налаштування провайдера не завершено. Виконайте 'hermes model', щоб повторити."
     unknown_toolsets: "Попередження: невідомі набори інструментів: {names}"
     stdin_unusable: "\nПомилка: stdin непридатний для використання ({error}).\nТаке трапляється з деякими інсталяціями Python (напр. cPython від uv на macOS),\nде kqueue не може зареєструвати fd 0.\nСпробуйте перевстановити Python через pyenv або Homebrew, а потім виконайте знову: hermes setup"
-    warning: "Попередження: {warning}"
   chat:
     initializing_agent: "Ініціалізація агента..."
     context_refs: "[@ контекст: {count} посил., {tokens} токенів]"

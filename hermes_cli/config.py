@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
 
@@ -400,8 +400,8 @@ def get_container_exec_info() -> Optional[dict]:
     which decides for the module's own home, is read by ``main_container.container_exec_info``).
     Written by the NixOS module when container.enable = true; tells the host CLI to
     exec into the container instead of running locally. None when container mode is off, when
-    already inside the container, or when HERMES_DEV=1 is set at launch. Only FileNotFoundError is
-    swallowed; other errors (permissions, malformed data) propagate."""
+    already inside the container, or when HERMES_DEV=1 is set at launch. A missing file, or a home path
+    through a regular file, means no container mode; other errors propagate."""
     from hermes_cli.main_container import parse_container_mode, routing_off_at_launch
 
     if routing_off_at_launch():
@@ -409,15 +409,17 @@ def get_container_exec_info() -> Optional[dict]:
     try:
         with open(get_hermes_home() / ".container-mode", "r", encoding="utf-8-sig") as f:
             return parse_container_mode(f)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
 # ---- Config paths / HERMES_HOME skeleton ----
+from hermes_cli.home_layout import HomeLayout
+
 
 def get_config_path() -> Path:
     """Get the main config file path."""
-    return get_hermes_home() / "config.yaml"
+    return HomeLayout.for_home(get_hermes_home()).config_file
 
 
 def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
@@ -457,7 +459,7 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
 
 def get_env_path() -> Path:
     """Get the .env file path (for API keys)."""
-    return get_hermes_home() / ".env"
+    return HomeLayout.for_home(get_hermes_home()).env_file
 
 
 def get_project_root() -> Path:
@@ -546,26 +548,14 @@ def _ensure_default_soul_md(home: Path) -> None:
 # Home paths whose directory skeleton was created this process. Only successful passes are
 # recorded, so a raised managed-mode/missing-profile error keeps re-checking on later loads.
 _HERMES_HOME_ENSURED: set = set()
-_HERMES_HOME_SUBDIRS = (
-    "cron", "sessions", "logs", "logs/curator", "memories",
-    "pairing", "hooks", "image_cache", "audio_cache", "skills")
+_HERMES_HOME_SUBDIRS = HomeLayout.REQUIRED_SUBDIRS
 
 
 def ensure_hermes_home():
     """Ensure the ~/.hermes directory skeleton exists with secure permissions.
     Memoized per home path: this runs on EVERY ``load_config()`` and the ~14 mkdir/chmod syscalls
     made repeated loads the dominant cost of hot read paths."""
-    home = get_hermes_home()
-    key = str(home)
-
-    # Named profiles must be created explicitly. Check tombstones BEFORE the memo so a stale
-    # empty shell cannot skip the deleted-profile guard.
-    from hermes_constants import assert_named_profile_home_live
-    assert_named_profile_home_live(home)
-    if key in _HERMES_HOME_ENSURED and home.is_dir():
-        return
-    from hermes_cli.config_home import initialize_home
-    initialize_home(home, _HERMES_HOME_SUBDIRS, _HERMES_HOME_ENSURED)
+    HomeLayout.for_home(get_hermes_home()).initialize(_HERMES_HOME_ENSURED)
 
 
 # ---- Config loading/saving ----
@@ -1046,11 +1036,13 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
             from hermes_cli.config_home import config_load_issue
             return [config_load_issue(exc)]
 
+    from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
         _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
     _validate_voice(config, issues)
     _validate_timezone(config, issues)
+    issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")
     for value, validator in ((cp, _validate_custom_providers), (fb, _validate_fallback_model)):
@@ -1815,13 +1807,12 @@ def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
 
 def write_platform_config_field(
     platform_key: str, field_key: str, value: Any, *, raw: bool = False) -> None:
-    """Persist one scalar field under ``platforms.<platform_key>``.
-    ``raw=True`` (CLI setup flows) edits only the user's raw file; dashboard routes use the
-    default loaded-config path to keep their profile-scoped ``load_config`` behavior."""
-    config = read_raw_config() if raw else load_config()
-    platforms = _ensure_dict(config, "platforms")
-    _ensure_dict(platforms, platform_key)[field_key] = value
-    save_config(config)
+    """Persist one scalar field under ``platforms.<platform_key>`` via key-level write."""
+    del raw  # kept for caller compatibility; key-level write edits only the target field in place
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"platforms.{platform_key}.{field_key}", value)
 
 
 # Canonical terminal.* -> TERMINAL_* surface lives in hermes_cli.terminal_env.
@@ -2117,35 +2108,37 @@ def save_config(
             return
 
         config_path, source_config = get_config_path(), config
-        _refuse_failed_read(config_path, config)
-        config = _strip_managed_keys_for_save(config)
+        file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
+        with file_lock:
+            _refuse_failed_read(config_path, config)
+            config = _strip_managed_keys_for_save(config)
 
-        ensure_hermes_home()
-        # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
-        from hermes_cli.config_backend import keeping_read_base
-        _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
-        config = rebase_for_save(config, _raw_for_paths, merge_existing)
-        normalized = current_normalized = _canonicalize_config(config)
-        canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-        if _raw_for_paths:
-            normalized = _preserve_env_ref_templates(
-                normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+            ensure_hermes_home()
+            # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
+            from hermes_cli.config_backend import keeping_read_base
+            _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+            from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
+            config = rebase_for_save(config, _raw_for_paths, merge_existing)
+            normalized = current_normalized = _canonicalize_config(config)
+            canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
+            if _raw_for_paths:
+                normalized = _preserve_env_ref_templates(
+                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
-        if strip_defaults:
-            effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
-            normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
+            if strip_defaults:
+                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
-        _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
-        note_first_stamp(config_path.parent, _raw_for_paths, normalized)
-        from hermes_cli.config_backups import backup_before_shrink
-        backup_before_shrink(config_path, canonical_raw, normalized)
-        normalized = EmptyConfigRead.carry(source_config, normalized)
-        atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
-        _mark_empty_read_saved(source_config)
-        _secure_file(config_path)
-        _RAW_CONFIG_CACHE.pop(str(config_path), None)
-        _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
+            _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+            from hermes_cli.config_backups import backup_before_shrink
+            backup_before_shrink(config_path, canonical_raw, normalized)
+            normalized = EmptyConfigRead.carry(source_config, normalized)
+            atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
+            _mark_empty_read_saved(source_config)
+            _secure_file(config_path)
+            _RAW_CONFIG_CACHE.pop(str(config_path), None)
+            _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)
 
@@ -2231,41 +2224,35 @@ _ENV_WRITE_LOCK_HOLDERS: dict[str, Any] = {}
 _ENV_WRITE_LOCK_HOLDERS_GUARD = threading.Lock()
 
 
-def _env_write_lock_holder(env_path: Path) -> Any:
-    """Reentrancy tracker for one canonical ``.env`` path (mirrors auth's
+def _path_write_lock_holder(lock_path: Path) -> Any:
+    """Reentrancy tracker for one canonical sibling lock file (mirrors auth's
     ``_auth_lock_holder_for``): multiplexed profiles each get their own tracker."""
-    key = str(env_path)
+    from hermes_cli.auth_store_paths import _resolved_key
+
+    key = _resolved_key(lock_path)
     with _ENV_WRITE_LOCK_HOLDERS_GUARD:
         return _ENV_WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
 
 
 @contextmanager
-def _env_write_lock(env_path: Path):
-    """Serialize a whole ``.env`` read-modify-write cycle (#77187).
-
-    ``save_env_value`` / ``remove_env_value`` / ``sanitize_env_file`` read the file,
-    rewrite it in memory, then atomically replace it. Without a lock, two
-    concurrent writers (setup wizard + dashboard save, gateway + CLI) both
-    snapshot the pre-write file and the loser's replace silently drops the
-    winner's key. ``_CONFIG_LOCK`` cannot help: it guards in-memory config only.
-
-    Reuses ``hermes_cli.auth._file_lock`` (fcntl flock / msvcrt byte lock,
-    cross-process, reentrant per thread) rather than growing a second kernel-lock
-    implementation. The import is call-time: ``hermes_cli.auth`` imports this
-    module at import time, so a module-level import would be circular. Nothing
-    under this lock takes other locks, and the only nesting direction that exists
-    (credential_lifecycle takes ``_auth_store_lock`` around its own auth-store
-    writes, NOT around ``save_env_value``) keeps a single ordering — no cycle.
-    Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
-    """
+def _path_write_lock(target_path: Path, label: str = "environment"):
+    """Cross-process lock for *target_path* (``.env``/``config.yaml``) via ``store_lock_path`` +
+    ``auth._file_lock``. Order: ``CONFIG_MUTATION_LOCK`` → ``_CONFIG_LOCK`` → ``_path_write_lock``."""
     from hermes_cli.auth import _file_lock
+    from hermes_cli.auth_store_paths import store_lock_path
 
+    lock_path = store_lock_path(target_path, append_suffix=True)
     with _file_lock(
-        env_path.with_name(env_path.name + ".lock"),
-        _env_write_lock_holder(env_path),
-        15.0,
-        f"Timed out waiting for the environment file lock ({env_path})",
+        lock_path, _path_write_lock_holder(lock_path), 15.0,
+        f"Timed out waiting for the {label} file lock ({target_path})",
     ):
+        yield
+
+
+@contextmanager
+def _env_write_lock(env_path: Path):
+    """Serialize a whole ``.env`` read-modify-write cycle (#77187)."""
+    with _path_write_lock(env_path, "environment"):
         yield
 
 
@@ -2923,15 +2910,16 @@ def _exit_if_key_managed(key: str, action: str) -> None:
     """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
     hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
     .env writers, which carry their own guard."""
-    if managed_scope.is_key_managed(key):
-        print(
-            f"Cannot {action} '{key}': it is managed by your administrator ({_managed_source('config.yaml')}) "
-            f"and cannot be changed. Contact your administrator to modify it.", file=sys.stderr)
-        sys.exit(1)
-    level = get_config_backend().locked(get_config_path().parent, key)  # remote locks, prefix-aware (D7)
-    if level:
-        print(f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config and cannot be "
-              "changed from this agent.", file=sys.stderr)
+    from hermes_cli.config_backend import ConfigLockedError
+    from hermes_cli.config_store import check_key_write_locks
+
+    try:
+        if action == "unset":
+            check_key_write_locks(get_config_path().parent, unsets=(key,))
+        else:
+            check_key_write_locks(get_config_path().parent, sets=(key,))
+    except ConfigLockedError as exc:
+        print(str(exc), file=sys.stderr)
         sys.exit(1)
 
 
@@ -2998,12 +2986,10 @@ def set_config_value(key: str, value: str, force: bool = False):
         managed_error("set configuration values")
         return
     # Empty segments (``"agent."``) would write config["agent"][""] into a live schema section.
-    if key != key.strip() or not key.strip():
-        _exit_invalid(f"✗ Invalid config key: {key!r} (empty or surrounding whitespace).")
-    if "" in _split_key_path(key):
-        _exit_invalid(
-            f"✗ Invalid config key: {key!r} — contains an empty path segment "
-            "(leading, trailing, or doubled '.').")
+    from hermes_cli.config_store import invalid_config_key_reason
+
+    if reason := invalid_config_key_reason(key):
+        _exit_invalid(f"✗ {reason}")
     _exit_if_key_managed(key, "set")
     if _is_env_config_key(key):
         from hermes_cli.credential_lifecycle import save_provider_env_credential

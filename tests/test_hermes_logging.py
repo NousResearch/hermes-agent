@@ -1,4 +1,5 @@
 """Tests for hermes_logging — centralized logging setup."""
+import errno
 import importlib.util
 import io
 import logging
@@ -896,16 +897,18 @@ def test_eio_from_file_handler_names_the_path_once_then_recovers(tmp_path, capsy
         handler.close()
 
 
-def test_eio_after_successful_reopen_still_names_the_path_once(tmp_path, capsys):
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSPC])
+def test_eio_after_successful_reopen_still_names_the_path_once(code, tmp_path, capsys):
     """The reported case: open() succeeds but every write/seek/flush raises EIO. Reopening must
-    not re-arm the notice, or a stuck device prints the path once per record."""
+    not re-arm the notice, or a stuck device prints the path once per record. A full disk is the
+    same condition: a traceback per record buried the one line that named the cause."""
 
     class _SickStream(io.TextIOBase):
         def writable(self):
             return True
 
         def write(self, *_a):
-            raise OSError(5, "Input/output error")
+            raise OSError(code, os.strerror(code))
 
         seek = tell = flush = write
 

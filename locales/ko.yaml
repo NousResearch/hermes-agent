@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ 목표 일시정지: {goal}"
     no_resume: "재개할 목표가 없습니다."
     resumed: "▶ 목표 재개: {goal}\n바로 계속합니다 — 즉시 다음 단계를 진행하겠습니다."
+    round_budget: "다시 일시 중지되기 전까지 {turns}턴 더 진행합니다."
+    continue_range: "/goal continue: N은 1-{max}턴이어야 합니다."
     invalid: "잘못된 목표: {error}"
     set: "⊙ 목표 설정됨 ({budget}회 예산): {goal}\n목표가 완료되거나, 일시정지/삭제하거나, 예산이 소진될 때까지 계속 작업하겠습니다.\n제어: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add는 명시적으로 설정된 게이트웨이 관리자가 필요해요(DM은 allow_admin_from, 그룹은 group_allow_admin_from)."
@@ -2545,7 +2547,6 @@ cli:
     provider_setup_incomplete: "제공자 설정이 완료되지 않았어요. 다시 시도하려면 'hermes model'을 실행해 주세요."
     unknown_toolsets: "경고: 알 수 없는 도구 세트: {names}"
     stdin_unusable: "\n오류: stdin을 사용할 수 없어요 ({error}).\n특정 Python 설치(예: macOS의 uv 관리 cPython)에서 kqueue가 fd 0을\n등록할 수 없을 때 발생할 수 있어요.\npyenv나 Homebrew로 Python을 다시 설치한 뒤 다시 실행해 주세요: hermes setup"
-    warning: "경고: {warning}"
   chat:
     initializing_agent: "에이전트를 초기화하는 중..."
     context_refs: "[@ 컨텍스트: 참조 {count}개, 토큰 {tokens}개]"

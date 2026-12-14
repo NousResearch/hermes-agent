@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 
 from tui_gateway import user_device_sidecar
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -96,9 +97,9 @@ def _active_goal_manager(session: dict, *, judging: bool = False):
     whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
     except Exception:
-        max_turns = 20
+        max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
     return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
@@ -938,6 +939,14 @@ def _absorb_turn_result(
     return status_note
 
 
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
+
+
 def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     """Committed row addresses of this turn (``agent.persisted_turn_receipt``); the pre-turn
     prefix is unchanged when every history row kept its committed row id."""
@@ -1013,6 +1022,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
+    payload.update(_unsaved_marks(result))
     # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
     # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)

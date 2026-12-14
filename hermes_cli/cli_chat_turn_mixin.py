@@ -49,10 +49,13 @@ def _program_outcome(result):
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
 
+    session_id: str
+
     # Last completed turn's raw agent result. chat() returns only the rendered
     # response string, so one-shot callers that must map an outcome onto a
     # process exit code (see cli._run_single_query_mode) read this instead.
     _last_turn_result = None
+    _unsaved_reply = None  # (session_id, storage cause) once a reply of that session was not saved
     # Interrupted turn whose worker outlived the post-interrupt wait (hermes_cli/cli_abandoned_turn.py).
     _abandoned_turn = None
 
@@ -755,8 +758,7 @@ class CLIChatTurnMixin:
         if _show_interrupt_marker:
             with _suspend_output_history():
                 _cprint(f"\n{_DIM}{t('cli.chat.interrupted_marker')}{_RST}")
-        if turn.result and turn.result.get("storage_warning"):
-            _cprint(f"\n⚠ {turn.result['storage_warning']}")
+        self._chat_note_unsaved(turn)
         # Focus view: "⋯ N tool lines hidden" after the answer; resets the counter.
         try:
             self._emit_focus_recovery_line()
@@ -821,6 +823,19 @@ class CLIChatTurnMixin:
         deliver_leftover_steer(self, turn)  # a /steer the agent finished before absorbing
 
         return response
+
+    def _chat_note_unsaved(self, turn):
+        """The owner could not save this turn's reply: say so under it, and remember it for the exit
+        summary. Sticky for the session: the next turn reloads history from the store, so a later
+        save never brings the lost reply back."""
+        from cli import _cprint
+        result = turn.result or {}
+        warning = result.get("storage_warning")
+        if result.get("unsaved"):
+            self._unsaved_reply = (self.session_id, result["unsaved"])
+            warning = warning or result.get("warning")
+        if warning:
+            _cprint(f"\n⚠ {warning}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.

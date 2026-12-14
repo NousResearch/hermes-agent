@@ -24,8 +24,6 @@ export const arDiagnostics = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'تستخدم نسخة أخرى من Hermes هذا الملف الشخصي. تتشارك النسختان إعداداته وبياناته، لذا قد تتعارض التغييرات. يمكنك المتابعة أو إغلاق النسخة الأخرى قبل إجراء تغييرات.',
     region: 'الإشعارات',
     hide: 'إخفاء',
     show: 'إظهار',
@@ -110,6 +108,7 @@ export const arDiagnostics = {
       speechFailed: p => `تعذّر نطق الردود: فشل ${p}. تبقى الردود في المحادثة؛ راجع الإعدادات > الصوت.`,
       speechKeyRejected: p => `تعذّر نطق الردود: رفض ${p} المفتاح. أصلحه من الإعدادات > الصوت.`,
       speechProviderUnknown: 'مزوّد الصوت',
+      speechUnavailable: 'تعذّر نطق الردود: لم يُعدّ صوت لهذا الوكيل. تبقى الردود في المحادثة.',
       recordingFailed: 'فشل التسجيل',
       sayStopToEnd: phrase => `قل "${phrase}" لإنهاء المحادثة الصوتية.`,
       transcriptionFailed: 'فشل التفريغ النصي',

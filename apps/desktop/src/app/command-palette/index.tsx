@@ -99,6 +99,7 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
@@ -707,6 +708,20 @@ function usePaletteInputs() {
   }
 }
 
+function useArchivedPaletteSessions() {
+  const archivedQuery = useQuery({
+    queryKey: ['command-palette', 'archived'],
+    queryFn: () => listAllProfileSessions(200, 0, 'only'),
+    staleTime: 0
+  })
+
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  return useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
@@ -775,11 +790,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     staleTime: 0
   })
 
-  const archivedQuery = useQuery({
-    queryKey: ['command-palette', 'archived'],
-    queryFn: () => listAllProfileSessions(200, 0, 'only'),
-    staleTime: 0
-  })
+  const archivedSessions = useArchivedPaletteSessions()
 
   const liveSessions = useStore($sessions)
   const liveCronSessions = useStore($cronSessions)
@@ -823,8 +834,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
-
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -941,7 +950,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
           return {
           comboHint: 'mod+enter',
-          icon: codiconIcon(project.icon || (project.isNoProject ? 'home' : 'folder-library')),
+          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
           id: `project-${project.id}`,
           keywords: ['project', 'workspace', 'go to', label, project.label, ...(project.path ? [project.path] : [])],
           label,

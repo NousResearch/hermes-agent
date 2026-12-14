@@ -629,7 +629,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
   },
   onPreviewNav: callback => {
-    const listener = (_event, command) => callback(command)
+    const listener = (_event, command, requestId?: unknown) => {
+      const claimed = callback(command) === true
+
+      if (typeof requestId === 'number') {
+        ipcRenderer.send('hermes:preview-nav-result', requestId, claimed)
+      }
+    }
+
     ipcRenderer.on('hermes:preview-nav', listener)
 
     return () => ipcRenderer.removeListener('hermes:preview-nav', listener)

@@ -215,6 +215,8 @@ gateway:
     paused: "⏸ Goal paused: {goal}"
     no_resume: "No goal to resume."
     resumed: "▶ Goal resumed: {goal}\nContinuing now — I'll take the next step right away."
+    round_budget: "{turns} more turns before it pauses again."
+    continue_range: "/goal continue: N must be 1-{max} turns."
     invalid: "Invalid goal: {error}"
     set: "⊙ Goal set ({budget}-turn budget): {goal}\nI'll keep working until the goal is done, you pause/clear it, or the budget is exhausted.\nControls: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add requires an explicitly configured gateway admin (allow_admin_from for DMs, group_allow_admin_from for groups)."
@@ -2641,7 +2643,6 @@ cli:
     provider_setup_incomplete: "Provider setup didn't complete. Run 'hermes model' to retry."
     unknown_toolsets: "Warning: Unknown toolsets: {names}"
     stdin_unusable: "\nError: stdin is not usable ({error}).\nThis can happen with certain Python installations (e.g. uv-managed cPython on macOS)\nwhere kqueue cannot register fd 0.\nTry reinstalling Python via pyenv or Homebrew, then re-run: hermes setup"
-    warning: "Warning: {warning}"
   chat:
     initializing_agent: "Initializing agent..."
     context_refs: "[@ context: {count} ref(s), {tokens} tokens]"

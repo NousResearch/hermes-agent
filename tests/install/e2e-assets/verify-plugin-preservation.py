@@ -279,6 +279,17 @@ def _is_skipped_root_file(abs_path: str, name: str) -> bool:
         return True
 
 
+# CPython writes bytecode atomically: ``__pycache__/<mod>.cpython-XY.pyc.<id>`` is created, then
+# renamed over the ``.pyc``. A plugin imported while the snapshot walks its tree can list that temp
+# and remove it before it is hashed (Windows install-E2E: WinError 2 on
+# ``privacy.cpython-314.pyc.2236826384656``). It is never user state, so it is not recorded.
+_BYTECODE_TEMP_RE = re.compile(r"^[^/\\]+\.pyc\.\d+$")
+
+
+def _is_bytecode_temp(dirpath: str, name: str) -> bool:
+    return os.path.basename(dirpath) == "__pycache__" and bool(_BYTECODE_TEMP_RE.match(name))
+
+
 def _walk_plugin_root(
     home: str,
     root_rel: str,
@@ -325,6 +336,8 @@ def _walk_plugin_root(
         for name in sorted(filenames):
             abs_path = os.path.join(dirpath, name)
             if at_root and _is_skipped_root_file(abs_path, name):
+                continue
+            if _is_bytecode_temp(dirpath, name):
                 continue
             rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
             entries[rel] = _entry_record(abs_path, rel, root_rel, metadata_in_flight)

@@ -231,7 +231,7 @@ def launch_terminal_env() -> dict[str, str]:
 
 
 def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[str, str]] = None,
-                        process_home: Optional[bool] = None):
+                        process_home: Optional[bool] = None) -> dict[str, str]:
     """The launch profile's secret mapping: its ``.env`` + external sources over the launch env
     (systemd / ``op run`` injection survives the fail-closed flip; a secondary never sees it because
     its scope is built from its own files only). Bound for EVERY launch-profile body, multiplexing or
@@ -256,21 +256,15 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     """
     from gateway.bridged_env import follow_bridged_env
     from hermes_cli.secret_snapshot import build_profile_secret_snapshot
-    from hermes_secret_port.routing import published_env_names, routed_provider_for
-    provider = routed_provider_for(Path(launch_home))
-
-    def build(home):
-        # A frozen process mirror must not resurrect a name revoked from the store.
-        published = published_env_names(home) if provider else ()
-        scope = {k: v for k, v in _launch_env().items() if not is_global_env(k) and k not in published}
-        follow_bridged_env(scope)
+    from hermes_secret_port.routing import profile_snapshot, published_env_names
+    home = Path(launch_home)
+    # Never resurrect a revoked mirror from the frozen process environment.
+    published = published_env_names(home)
+    scope = {k: v for k, v in _launch_env().items() if not is_global_env(k) and k not in published}
+    follow_bridged_env(scope)
+    with profile_snapshot(home):
         return build_profile_secret_snapshot(home, process_home=process_home, template_env=template_env,
                                              launch_env=scope).as_env()
-
-    if provider is None:
-        return build(Path(launch_home))
-    from agent.secret_scope import LiveSecretScope
-    return LiveSecretScope.for_profile(launch_home, provider, build)
 
 
 def follow_launch_bridged_env() -> None:
@@ -290,7 +284,7 @@ def follow_launch_bridged_env() -> None:
         scope.update(build_profile_secret_scope(get_hermes_home()))  # .env / sources still win, as at build
 
 
-def owner_secret_scope(home: str | Path):
+def owner_secret_scope(home: str | Path) -> dict[str, str]:
     """THE secret mapping for a body owned by *home*: ``launch_secret_scope`` when *home* is this
     process's own (its env-only keys from docker ``-e`` / systemd ``Environment=`` / ``op run`` have
     no file to rebuild from), else the profile's own files (``build_profile_secret_scope``). Every

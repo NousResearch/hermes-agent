@@ -12,6 +12,7 @@ falling back to ``os.environ``. Design: ``apps/docs/content/en/developer-guide/m
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -256,7 +257,7 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
     but falls through to ``os.environ`` otherwise — single-profile deployments
     inject credentials via the process env (systemd, ``op run``), so the scope
     must stay a ``.env`` overlay, not a blindfold (otherwise cron 401s). With no
-    scope: multiplex INACTIVE reads ``os.environ``; ACTIVE raises (fail closed).
+    scope: multiplex INACTIVE checks the selected store before ``os.environ``; ACTIVE raises.
     """
     if profile_env.is_global_env(name):
         return _environ_or(name, default)
@@ -279,9 +280,21 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
             f"profile's value. See apps/docs/content/en/developer-guide/multiplexing-gateway.md "
             f"(Workstream A).",
         )
-    if _store_published(name):
-        from hermes_constants import get_hermes_home
-        return build_profile_secret_scope(get_hermes_home()).get(name, default)
+    return _unbound_secret(name, default)
+
+
+def _unbound_secret(name, default):
+    from hermes_constants import get_hermes_home
+    from hermes_secret_port import routing
+    provider = routing.routed_provider()
+    if provider is not None and not routing.stays_local(provider, name):
+        home = get_hermes_home()
+        if routing.store_serves_home(home):
+            value = routing.current_profile_snapshot(home, provider).env.get(name)
+            if value is not None:
+                return value
+        if _store_published(name, home):
+            return default
     return _environ_or(name, default)
 
 
@@ -319,7 +332,7 @@ def _parse_env_value(raw_value: str) -> str:
 
 
 class LiveSecretScope(Mapping[str, str]):
-    """Cache a composed profile by generation, never a provider's individual keys."""
+    """A worker publishes complete images. Mapping operations only read the last image."""
 
     def __init__(self, read, refresh, home, overlay=None):
         self._read = read
@@ -329,31 +342,24 @@ class LiveSecretScope(Mapping[str, str]):
 
     @classmethod
     def for_profile(cls, home, provider, builder):
-        from hermes_secret_port import routing
+        from hermes_secret_port import SecretSnapshotCell, routing
         home = Path(home)
-        cache = None
+        lock = threading.Lock()
+        image = (-1, {})
 
-        def refresh():
-            nonlocal cache
-            cache = None
-
-        def read():
-            nonlocal cache
-            if not routing.store_serves_home(home):
-                refresh()
-                return builder(home)
-            snapshot = provider.current_snapshot(home)
-            version = (snapshot.version, routing.bootstrap_generation(home))
-            prior = cache
-            if prior and prior[0] == version:
-                return prior[1]
-            # Template expansion reads the profile again. Pin both reads to this generation.
+        def install(snapshot):
+            nonlocal image
             with routing.profile_snapshot(home, snapshot):
                 values = builder(home)
-            cache = (version, values)
-            return values
+            with lock:  # don't hold the publication lock over file reads
+                if snapshot.version >= image[0]:
+                    image = snapshot.version, values
 
-        return cls(read, refresh, home)
+        def refresh():
+            install(SecretSnapshotCell.observe(provider, home, install))
+
+        refresh()
+        return cls(lambda: image[1], refresh, home)
 
     def __getitem__(self, name):
         return self._overlay[name] if name in self._overlay else self._read()[name]
@@ -386,6 +392,14 @@ class LiveSecretScope(Mapping[str, str]):
         return self.copy().values()
 
 
+def live_profile_secret_scope(home, builder=None):
+    """Opt into publisher-driven refresh for long-lived consumers, not turn snapshots."""
+    from hermes_secret_port.routing import routed_provider_for
+    builder = builder or build_profile_secret_scope
+    provider = routed_provider_for(Path(home))
+    return LiveSecretScope.for_profile(home, provider, builder) if provider else builder(home)
+
+
 def overlay_secret_scope(base, overlay):
     if isinstance(base, LiveSecretScope):
         return LiveSecretScope(base.copy, base.refresh, base.profile_home, overlay)
@@ -393,7 +407,7 @@ def overlay_secret_scope(base, overlay):
 
 
 def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
-                               template_env: Optional[dict[str, str]] = None):
+                               template_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """A profile's secret mapping: its ``.env``, external secret sources and the managed ``.env``, in
     ``hermes_cli.secret_snapshot.PROFILE_SECRET_PRECEDENCE``. Process-global names enter only through the
     profile's own ``.env`` (sources and the managed layer add none; ``get_secret`` reads them from
@@ -401,16 +415,13 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     the launch body's ``launch_secret_scope``) is built by ``build_profile_secret_snapshot``, so managed
     authority is composed once, not restored by each consumer (#111187 review).
 
-    Local profiles return a dict; a routed store returns a LiveSecretScope. *process_home*
-    and *template_env* are ``build_profile_secret_snapshot``'s."""
+    This is an eager, detached image: gateway preparation and reload comparisons must finish
+    reading all layers here, not on the caller's first lookup."""
     from hermes_cli.secret_snapshot import build_profile_secret_snapshot
-    from hermes_secret_port.routing import routed_provider_for
-
-    def build(home):
-        return build_profile_secret_snapshot(home, process_home=process_home, template_env=template_env).as_env()
-
-    provider = routed_provider_for(Path(hermes_home))
-    return LiveSecretScope.for_profile(hermes_home, provider, build) if provider else build(Path(hermes_home))
+    from hermes_secret_port.routing import profile_snapshot
+    with profile_snapshot(hermes_home):
+        return build_profile_secret_snapshot(Path(hermes_home), process_home=process_home,
+                                             template_env=template_env).as_env()
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

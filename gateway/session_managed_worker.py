@@ -441,6 +441,12 @@ def _worker_env(authority):
     routed = _is_routed_home(home)
     if not routed and not is_multiplex_active():
         return None
+    from hermes_secret_port.routing import profile_snapshot
+    with profile_snapshot(home):
+        return _profile_worker_env(home, routed)
+
+
+def _profile_worker_env(home, routed):
     from agent.secret_scope import build_profile_secret_scope
     from terminal_backends.local import _materialize_secret_scope, _scrub_credentials, build_subprocess_env, strip_launch_profile_env
     # The scrub removes credentials, not settings: the launch profile's TERMINAL_* policy and

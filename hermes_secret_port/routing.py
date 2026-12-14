@@ -106,7 +106,6 @@ def reset_selection_for_tests():
 def reset_for_tests():
     reset_selection_for_tests()
     _PROVIDERS.clear()
-    _GENERATIONS.clear()
     _PUBLICATIONS.clear()
     _PUBLISHED_NAMES.clear()
 
@@ -150,26 +149,30 @@ def _env_provider(path):
     return None if managed and hermes_home_key(managed) == hermes_home_key(path.parent) else provider
 
 
-_GENERATIONS = {}
 _PIN: contextvars.ContextVar[tuple[Path, base.SecretSnapshot] | None] = contextvars.ContextVar(
     "profile_secret_snapshot", default=None)
 
 
+def current_profile_snapshot(home, provider):
+    pin = _PIN.get()
+    return pin[1] if pin and pin[0] == home else provider.current_snapshot(home)
+
+
 @contextmanager
-def profile_snapshot(home, snapshot):
-    token = _PIN.set((Path(home), snapshot))
+def profile_snapshot(home, snapshot=None):
+    """Pin all profile and template reads in one operation to a single generation."""
+    home = Path(home)
+    if snapshot is None:
+        provider = routed_provider_for(home)
+        if provider is None:
+            yield
+            return
+        snapshot = current_profile_snapshot(home, provider)
+    token = _PIN.set((home, snapshot))
     try:
         yield
     finally:
         _PIN.reset(token)
-
-
-def bootstrap_generation(home):
-    return _GENERATIONS.get(hermes_home_key(home), 0)
-
-
-def live_bootstrap_env(home, provider):
-    _GENERATIONS[hermes_home_key(home)] = bootstrap_generation(home) + 1
 
 
 class ProfileRead(NamedTuple):
@@ -187,8 +190,8 @@ def routed_profile_read(env_path) -> ProfileRead | None:
     provider = _env_provider(path)
     if provider is None:
         return None
-    home, pin = path.parent, _PIN.get()
-    snapshot = pin[1] if pin and pin[0] == home else provider.current_snapshot(home)
+    home = path.parent
+    snapshot = current_profile_snapshot(home, provider)
     local = {k: v for k, v in _load_env_file_raw(path).items() if stays_local(provider, k)}
     remote = {k: v for k, v in snapshot.env.items() if not stays_local(provider, k)}
     return ProfileRead(local | remote, provider, home, snapshot.version, frozenset(remote), hermes_home_key(home))

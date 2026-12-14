@@ -1126,8 +1126,11 @@ def profiles_to_serve(multiplex: bool, *, include_standalone: bool = False, incl
 
 
 def _resolve_clone_source(clone_from: Optional[str]) -> Path:
-    """Directory to clone from: the named profile, or the active profile when ``None``."""
-    require_profile_file_tooling("Profile clone")
+    from hermes_secret_port.routing import SecretStoreUnavailable
+    try:
+        require_profile_file_tooling("Profile clone")
+    except SecretStoreUnavailable as exc:
+        raise ValueError(str(exc)) from None  # pre-create refusal (RPC 4062), not a process exit
     if clone_from is None:
         from hermes_constants import get_hermes_home
         source_dir = get_hermes_home()
@@ -1345,12 +1348,9 @@ def create_profile(
 ) -> Path:
     """Create a new profile directory and return its path.
 
-    ``clone_from`` defaults to the active profile when cloning. ``clone_all`` copies all state;
-    ``clone_config`` copies config.yaml/.env/SOUL.md, installed skills, and identity files.
-    Either clone strips the source's messaging channels — bot tokens, allowlists, platform
-    sections, pairing/session state — unless ``clone_channels`` opts in: a copied bot credential
-    makes two gateways fight over one bot (``hermes_cli.profile_channels``; callers list what
-    was left behind with ``channel_platforms_configured(source_dir)``).
+    ``clone_from`` defaults to the active profile. ``clone_all`` copies all state; ``clone_config``
+    copies config.yaml/.env/SOUL.md, installed skills and identity files. Both strip messaging
+    channels unless ``clone_channels`` opts in, so two gateways never fight over one bot.
     ``no_skills`` creates an empty profile and writes a marker so ``hermes update`` skips
     re-seeding its skills; it is mutually exclusive with the clone options, which copy skills.
     ``sync_imports`` (``--clone`` only; ``--clone-all`` copies the file anyway) also copies the

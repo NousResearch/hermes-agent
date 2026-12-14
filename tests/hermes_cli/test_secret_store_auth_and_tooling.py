@@ -8,7 +8,7 @@ import pytest
 
 from hermes_cli import auth, config_backend, profile_provision, profiles_run_elsewhere
 from hermes_scope import BoundSecrets
-from tests.agent.test_secret_store_routing import memory as memory  # noqa: PLC0414 -- shared pytest fixture
+from tests.hermes_secret_port.test_secret_store_routing import memory as memory  # noqa: PLC0414 -- shared pytest fixture
 
 
 def test_auth_changes_are_per_record_and_bootstrap_is_local(tmp_path, memory):
@@ -76,6 +76,43 @@ def test_direct_readers_and_photon_round_trip(tmp_path, memory, monkeypatch):
     photon.clear_photon_token()
     assert photon.load_photon_token() is None
     assert has_codex_credentials()
+
+
+def test_clone_refusal_replies_4062_and_exits_cleanly(tmp_path, memory, monkeypatch, capsys):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from hermes_cli import profile_cmd, profile_provision_gateway
+    from tui_gateway import server
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(profile_provision_gateway, "create_through_gateway", lambda request: None)
+    reply = server._methods["profiles.create"](1, {"name": "copy", "clone_all": True, "no_alias": True})
+    assert reply["error"]["code"] == 4062 and "memory" in reply["error"]["message"]
+    assert isinstance(profile_provision.refusal_from(reply["error"]["data"]), ValueError)
+    with pytest.raises(SystemExit) as exc:
+        profile_cmd._profile_create(SimpleNamespace(profile_name="copy", clone_all=True, no_alias=True))
+    assert exc.value.code == 1 and "memory" in "".join(capsys.readouterr())
+    assert not (tmp_path / ".hermes/profiles/copy").exists()
+
+
+def test_codex_catalog_ignores_unrelated_store_writes(tmp_path, memory, monkeypatch):
+    from hermes_cli import codex_models, models
+    monkeypatch.setattr(codex_models, "codex_catalog_credential_identity", lambda: "account-a/route")
+    before = models._credential_fingerprint("openai-codex")
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "changed"})
+    assert models._credential_fingerprint("openai-codex") == before
+    monkeypatch.setattr(codex_models, "codex_catalog_credential_identity", lambda: "account-b/route")
+    assert models._credential_fingerprint("openai-codex") != before
+
+
+def test_catalog_with_direct_key_tracks_that_key_not_the_store(tmp_path, memory, monkeypatch):
+    from hermes_cli import models
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "first")
+    before = models._credential_fingerprint("deepseek")
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "changed"})
+    assert models._credential_fingerprint("deepseek") == before
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "second")
+    assert models._credential_fingerprint("deepseek") != before
 
 
 def test_file_only_tools_refuse_but_voice_is_preserved(tmp_path, memory, monkeypatch):

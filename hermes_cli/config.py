@@ -2312,8 +2312,8 @@ def _publish_env_value(key: str, value: Optional[str]) -> None:
     targets = [scope] if isinstance(scope, dict) else []
     provider = _secrets.routed_provider_for(get_hermes_home())
     bootstrap = provider and _secrets.stays_local(provider, key)
-    if bootstrap:
-        _secrets.live_bootstrap_env(get_hermes_home(), provider)
+    if bootstrap and isinstance(scope, LiveSecretScope):
+        scope.refresh()
     if (not serves_routed_profile() and not is_launch_only_env_key(key)
             and (scope is None or isinstance(scope, (dict, LiveSecretScope)))):
         disown_launch_value(key)

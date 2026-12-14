@@ -94,9 +94,9 @@ def _unscoped_profile_secrets() -> Mapping[str, str]:
     global _UNSCOPED_PROFILE_SECRETS
     if _UNSCOPED_PROFILE_SECRETS is None:
         try:
-            from agent.secret_scope import build_profile_secret_scope
+            from agent.secret_scope import live_profile_secret_scope
             from hermes_constants import get_hermes_home
-            _UNSCOPED_PROFILE_SECRETS = build_profile_secret_scope(get_hermes_home())
+            _UNSCOPED_PROFILE_SECRETS = live_profile_secret_scope(get_hermes_home())
         except Exception:
             logger.warning(
                 "Could not build the profile secret scope; externally managed credentials will not be "

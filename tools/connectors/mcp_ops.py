@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from agent.runtime_scope import bind_state, scope_for_profile
-from agent.secret_scope import build_profile_secret_scope, overlay_secret_scope
+from agent.secret_scope import build_profile_secret_scope, live_profile_secret_scope, overlay_secret_scope
 from approval import gate as approval_gate
 from approval.context import (
     _get_session_platform,
@@ -168,7 +168,7 @@ def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submit
 
     cleaned_env = validate_env_writable(submitted_env)
     home = Path(get_hermes_home()).expanduser().resolve(strict=False)
-    ephemeral = overlay_secret_scope(build_profile_secret_scope(home), cleaned_env)
+    ephemeral = overlay_secret_scope(live_profile_secret_scope(home), cleaned_env)
     with bind_state(scope_for_profile(home), secrets=ephemeral, terminal=False), suppress_interactive_oauth():
         probed = tuple(t for t, _ in _probe_single_server(server_name, cfg, connect_timeout=login_connect_timeout(cfg)))
 

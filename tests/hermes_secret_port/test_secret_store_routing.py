@@ -1,5 +1,6 @@
 """Profile reads, dotenv publication and child environments with an in-memory store."""
 
+import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -130,7 +131,7 @@ def test_profile_funnel_and_writes(tmp_path, memory):
     memory.write_view(tmp_path, env_set={"STORE_ADDRESS": "ignored", "HERMES_SECRET_STORE": "ignored"})
     assert config.load_env() == {"STORE_ADDRESS": "local"}
     assert profile_env.load_env_file(path, for_overwrite_check=True)["TEST_STORE_KEY"] == "ignored"
-    scope = scopes.build_profile_secret_scope(tmp_path)
+    scope = scopes.live_profile_secret_scope(tmp_path)
     token = scopes.set_secret_scope(scope)
     try:
         config.save_env_value("TEST_STORE_KEY", "saved")
@@ -161,7 +162,7 @@ def test_project_is_a_separate_layer_and_revocations_reach_launch(tmp_path, monk
     assert os.environ["PROJECT_ONLY"] == "project" and os.environ["PROJECT_REF"] == "one"
     assert project.read_text() == text
     monkeypatch.setattr(launch, "_launch_env", dict(os.environ).copy)
-    live = launch.launch_secret_scope(tmp_path)
+    live = scopes.live_profile_secret_scope(tmp_path, launch.launch_secret_scope)
     assert live["TEST_STORE_KEY"] == "one"
     token = scopes.set_secret_scope(live)
     try:
@@ -184,6 +185,87 @@ def test_unbound_reader_does_not_use_a_revoked_mirror(tmp_path, memory):
     assert scopes.get_secret("TEST_STORE_KEY") is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("launch_home", [False, True])
+async def test_prepared_scope_is_an_eager_worker_snapshot(tmp_path, memory, monkeypatch, launch_home):
+    from gateway.profile_scope_prefetch import prepare_profile_scope
+    home = tmp_path if launch_home else tmp_path / "secondary"
+    home.mkdir(exist_ok=True)
+    memory.write_view(home, env_set={"TEST_STORE_KEY": "before"})
+    prepared, _, _ = await prepare_profile_scope(home, fresh=True)
+    reads = []
+    monkeypatch.setattr(profile_env, "_load_env_file_raw", lambda path: reads.append(path) or {})
+    monkeypatch.setattr(env_loader, "get_secret_source_values", lambda path: reads.append(path) or {})
+    first = prepared.get("TEST_STORE_KEY")
+    memory.write_view(home, env_set={"TEST_STORE_KEY": "after"})
+    second = prepared.get("TEST_STORE_KEY")
+    assert not reads
+    assert first == second == "before"
+
+
+@pytest.mark.asyncio
+async def test_live_platform_fallback_is_published_by_its_own_worker(tmp_path, memory, monkeypatch):
+    from gateway.platforms import _shared
+    from hermes_secret_port import SecretSnapshot, SecretSnapshotCell
+    other = SecretSnapshotCell()
+    monkeypatch.setattr(_shared, "_UNSCOPED_PROFILE_SECRETS", None)
+
+    def select(home):
+        # A provider may consult another home while selecting this one.
+        return (other.current, memory.cell.current)[1]
+
+    monkeypatch.setattr(memory, "current_snapshot", select)
+    live = await asyncio.to_thread(_shared._unscoped_profile_secrets)
+    await asyncio.to_thread(memory.write_view, tmp_path, env_set={"TEST_STORE_KEY": "ours"})
+    await asyncio.to_thread(other.install, SecretSnapshot(9, {"TEST_STORE_KEY": "other"}, {}))
+    monkeypatch.setattr(profile_env, "_load_env_file_raw", lambda path: pytest.fail("read on loop"))
+    assert live["TEST_STORE_KEY"] == "ours"
+
+
+@pytest.mark.asyncio
+async def test_reload_counts_a_changed_external_source(tmp_path, memory, monkeypatch):
+    from gateway import session_tui_ops as ops
+    sources = {"TEST_STORE_KEY": "before"}
+    monkeypatch.setattr(ops, "_live_ref", lambda *args: None)
+    monkeypatch.setattr(ops, "_multiplexed", lambda authority: True)
+    monkeypatch.setattr(env_loader, "get_secret_source_values", lambda home: sources.copy())
+    monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", lambda home: sources.update(TEST_STORE_KEY="after"))
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=tmp_path))
+    assert await ops.reload_env(connection, None, {}) == {"updated": 1}
+
+
+def test_unbound_reader_finds_new_store_names_before_process_fallback(tmp_path, memory, monkeypatch):
+    monkeypatch.setenv("PROJECT_ONLY", "systemd")
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    assert scopes.get_secret("TEST_STORE_KEY") is None
+    memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "added"})
+    assert scopes.get_secret("TEST_STORE_KEY") == "added"
+    assert scopes.get_secret("PROJECT_ONLY") == "systemd"
+    memory.write_view(tmp_path, env_set={"PROJECT_ONLY": "store"})
+    assert scopes.get_secret("PROJECT_ONLY") == "store"
+
+
+def test_launch_worker_cannot_mix_store_generations(tmp_path, memory, monkeypatch):
+    from gateway import session_managed_worker as worker
+    monkeypatch.setattr(launch, "_launch_env", lambda: {"FIRECRAWL_API_KEY": "systemd"})
+    memory.write_view(tmp_path, env_set={"GH_TOKEN": "first"})
+    launch_only = worker._launch_env_only_credentials
+
+    def rotate(home, env):
+        memory.write_view(home, env_unset=("GH_TOKEN",), env_set={"GITHUB_TOKEN": "second"})
+        return launch_only(home, env)
+
+    monkeypatch.setattr(worker, "_launch_env_only_credentials", rotate)
+    scopes.set_multiplex_active(True)
+    try:
+        env = worker._worker_env(SimpleNamespace(profile_id=tmp_path))
+    finally:
+        scopes.set_multiplex_active(False)
+    assert env["FIRECRAWL_API_KEY"] == "systemd"
+    assert env["GH_TOKEN"] == "first" and "GITHUB_TOKEN" not in env
+    assert memory.cell.current.version == 2
+
+
 def test_project_alias_cannot_restore_stale_file(tmp_path, memory):
     path = tmp_path / ".env"
     path.write_text("TEST_STORE_KEY=ignored\nHERMES_SECRET_STORE=memory\nSTORE_ADDRESS=local\n")
@@ -194,11 +276,12 @@ def test_project_alias_cannot_restore_stale_file(tmp_path, memory):
 
 
 def test_live_overlay_tracks_rotation_and_home_ownership(tmp_path, memory, monkeypatch):
-    base = scopes.build_profile_secret_scope(tmp_path)
+    base = scopes.live_profile_secret_scope(tmp_path)
     overlay = scopes.overlay_secret_scope(base, {"FIXED": "caller"})
     memory.write_view(tmp_path, env_set={"TEST_STORE_KEY": "new", "FIXED": "store"})
     assert overlay["FIXED"] == "caller" and overlay["TEST_STORE_KEY"] == "new"
     monkeypatch.setattr(profiles_run_elsewhere, "home_runs_elsewhere", lambda home: True)
+    base.refresh()  # ownership is checked by the publisher; lookups never stat a marker
     assert "TEST_STORE_KEY" not in base
     assert not profile_env.load_env_file(tmp_path / ".env")
     assert not isinstance(scopes.build_profile_secret_scope(tmp_path), scopes.LiveSecretScope)
@@ -212,22 +295,21 @@ def test_one_generation_per_materialization(tmp_path, memory, monkeypatch, metho
     home = tmp_path / "other"
     home.mkdir()
     memory.write_view(home, env_set={"GH_TOKEN": "first", "GITHUB_TOKEN": "second"})
-    live = scopes.build_profile_secret_scope(home)
+    live = scopes.live_profile_secret_scope(home)
     monkeypatch.setattr(scopes, "build_profile_secret_scope", lambda *a, **kw: live)
     calls = []
 
-    def revoke_after_read(requested):
-        if requested != home:  # the launch residue scrub reads a different profile
-            from hermes_secret_port import SecretSnapshot
-            return SecretSnapshot(0, {}, {})
-        prior = memory.cell.current
-        calls.append(prior.version)
+    read = live._read
+
+    def revoke_after_read():
+        prior = read()
+        calls.append(memory.cell.current.version)
         # Force a real concurrent revocation between acquiring and consuming the snapshot.
         with ThreadPoolExecutor(max_workers=1) as executor:
             executor.submit(memory.write_view, home, env_unset=("GH_TOKEN", "GITHUB_TOKEN")).result(timeout=5)
         return prior
 
-    monkeypatch.setattr(memory, "current_snapshot", revoke_after_read)
+    monkeypatch.setattr(live, "_read", revoke_after_read)
     readers = {"copy": live.copy, "items": lambda: dict(live.items()),
                "values": lambda: dict(enumerate(live.values())),
                "child": lambda: local._materialize_secret_scope(live),

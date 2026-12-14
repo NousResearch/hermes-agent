@@ -8,8 +8,10 @@ Provider auth records belong to the agent only. There is no participant level.
 from __future__ import annotations
 
 import threading
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -47,18 +49,48 @@ class SecretSnapshot:
 
 
 class SecretSnapshotCell:
-    """Readers take one immutable reference. Late refreshes cannot undo a revocation."""
+    """One immutable reference. An opt-in observer follows the provider's actual home cell."""
+
+    _reads: ContextVar[list | None] = ContextVar("secret_cell_reads", default=None)
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.current = SecretSnapshot(0, {}, {})
+        self._current = SecretSnapshot(0, {}, {})
+        self._listeners = weakref.WeakSet()
+
+    @classmethod
+    def observe(cls, provider, home, listener):
+        """Subscribe during selection, without exposing a provider's internal home index."""
+        reads = []
+        token = cls._reads.set(reads)
+        try:
+            snapshot = provider.current_snapshot(home)
+        finally:
+            cls._reads.reset(token)
+        # The provider can consult several cells. Follow only the exact image it returned.
+        for cell, value in reversed(reads):
+            if value is snapshot:
+                with cell.lock:
+                    cell._listeners.add(listener)
+                    return cell._current  # includes a refresh racing the subscription
+        return snapshot
+
+    @property
+    def current(self):
+        snapshot = self._current
+        if (reads := self._reads.get()) is not None:
+            reads.append((self, snapshot))
+        return snapshot
 
     def install(self, snapshot: SecretSnapshot) -> bool:
         with self.lock:
-            if self.current.version >= snapshot.version:
+            if self._current.version >= snapshot.version:
                 return False
-            self.current = snapshot
-            return True
+            self._current = snapshot
+            listeners = list(self._listeners)
+        for listener in listeners:  # compose in the publisher, never under the cell lock
+            listener(snapshot)
+        return True
 
 
 class SecretPinRefused(PermissionError):

@@ -1914,13 +1914,6 @@ def __getattr__(name):
     return value
 
 
-def cmd_verify(args):
-    """Detect a project's run recipe and smoke-test it."""
-    from hermes_cli.verify_cmd import run_verify_command
-
-    sys.exit(run_verify_command(args))
-
-
 def cmd_security(args):
     """Dispatch `hermes security <subcmd>`."""
     sub = getattr(args, "security_command", None)
@@ -3057,7 +3050,7 @@ def _build_cli_parser():
 
     build_hooks_parser(subparsers, cmd_hooks=cmd_hooks)
     build_doctor_parser(subparsers, cmd_doctor=cmd_doctor)
-    build_verify_parser(subparsers, cmd_verify=cmd_verify)
+    build_verify_parser(subparsers)
     build_security_parser(subparsers, cmd_security=cmd_security)
     build_approvals_parser(subparsers, cmd_approvals=cmd_approvals)
     build_dump_parser(subparsers, cmd_dump=cmd_dump)

@@ -345,6 +345,41 @@ delegation:
 
 A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task.
 
+#### Worker roles (`role` on a route)
+
+A route can also name a **role**: a markdown file holding a specialist's brief, kept beside your other files instead of inside `config.yaml`. The route still decides the model, provider and key; the role adds instructions and can narrow the tools further.
+
+```markdown
+---
+description: Checks every factual claim against a source
+toolsets: [web, file]     # optional; intersected with the route's toolsets
+---
+Check every claim. Answer with claim, verdict, source URL.
+```
+
+A strategy plugin passes the role with the route it answers, for example a model-map option (the `default` strategy never does: roles belong to named routes):
+
+```yaml
+        - name: checker
+          description: Fact-checks one claim per task.
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          role: project:fact-checker      # or profile:<name>, or a bare <name>
+```
+
+Roles come from two places:
+
+| Where | Trust |
+|---|---|
+| `~/.hermes/roles/<name>.md` (this agent's home) | Yours: used as soon as a route names it. |
+| `<project>/.hermes/roles/<name>.md` (ships with a repository) | Untrusted until you run `hermes roles approve <name>` in that project. The approval records the file's exact content in this agent's home, never in the repository. Editing the file revokes it until you approve again, and another agent opening the same repository has to approve it separately. |
+
+`hermes roles list` shows every role, its tools and whether it is approved, changed or invalid; `hermes roles show <name>` prints it in full; `hermes roles revoke <name>` withdraws an approval.
+
+A role never chooses where or as whom a subagent runs. A role file that sets `model`, `provider`, `base_url`, `api_key`, `profile`, `reasoning_effort` or any key other than `name`, `description` and `toolsets` is refused (a repository cannot ask for a bigger model, a key or hooks). A name that exists in both places must be written `profile:<name>` or `project:<name>` on the route. A route that runs as an agent (`profile`) and names a role is refused. Every refusal applies to that task alone; its siblings still run. Roles are read when a subagent starts, so adding, approving or editing one never changes the running chat's prompt or tool list.
+
+Roles keep a specialist's brief separate from everything that belongs to an agent: credentials, connectors, memory, sessions and `SOUL.md` stay with the agent (profile) running the chat. Two agents can share one repository's roles (for example two companies on one playbook) without sharing anything else; give each its own agent when the work needs its own keys, connectors, memory or history, and a role when it only needs its own instructions and tools.
+
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or agent name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 
 **Failures are explicit, never a silent switch.** If the selected backend is missing (plugin not installed or disabled) or reports it cannot run, `delegate_task` returns a tool error naming the backend and the fix, and no subagent starts; it never quietly runs the children on the default route. Within a batch, a task its backend cannot route (an unknown option, a parameter the selected backend does not take, an agent that does not exist, a `service_tier` the route does not offer, an unknown `reasoning_effort`, missing credentials) is refused alone: its result entry has `status: "error"`, the reason, and `route.refused: true`, while the other tasks run. A model route without its own `fallback_providers` uses `delegation.fallback_providers`; `fallback_providers: []` on the route disables fallback for it. An agent route uses that agent's own fallback chain.

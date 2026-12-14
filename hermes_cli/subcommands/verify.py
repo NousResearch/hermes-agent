@@ -1,12 +1,10 @@
 """``hermes verify`` subcommand parser.
 
-Follows the pattern of ``hermes_cli/subcommands/doctor.py``: parser built
-here, handler injected to avoid importing ``main``.
+Follows the pattern of ``hermes_cli/subcommands/fallback.py``: the parser and
+its handler module, never ``main``.
 """
 
 from __future__ import annotations
-
-from typing import Callable
 
 from hermes_cli.subcommands._shared import add_json_flag
 
@@ -16,8 +14,10 @@ DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
 
 
-def build_verify_parser(subparsers, *, cmd_verify: Callable) -> None:
+def build_verify_parser(subparsers) -> None:
     """Attach the ``verify`` subcommand to ``subparsers``."""
+    from hermes_cli.verify_cmd import cmd_verify
+
     verify_parser = subparsers.add_parser(
         "verify", help="Detect a project's run recipe and smoke-test it",
         description="Detect how the current project is built, tested, and started "

@@ -50,6 +50,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes model` | Interactively choose the default provider and model. |
 | `hermes moa` | Configure named Mixture of Agents presets selectable from the model picker. |
 | `hermes fallback` | Manage fallback providers tried when the primary model errors. |
+| `hermes roles` | Review and approve worker roles that delegation routes give subagents. |
 | `hermes gateway` | Run or manage the messaging gateway service. |
 | `hermes proxy` | Local OpenAI-compatible proxy that attaches OAuth provider credentials. See [Subscription Proxy](../user-guide/features/subscription-proxy.md). |
 | `hermes egress` | Outbound credential-injection firewall for remote terminal sandboxes (iron-proxy). Disabled by default. See [Egress proxy](../user-guide/egress/iron-proxy.md). |
@@ -1650,6 +1651,23 @@ Manage the fallback provider chain. Fallback providers are tried in order when t
 | `check [--live] [--json]` | Check each entry resolves with usable credentials (`--live`: one minimal request per statically ready fixed-route entry, on that entry's own provider/model, never another). Exits 1 when any entry is not ready. No agent session is created |
 
 See [Fallback Providers](../user-guide/features/fallback-providers.md).
+
+## `hermes roles`
+
+```bash
+hermes roles [--dir <project>] <subcommand>
+```
+
+Review the worker roles a delegation route can give subagents with its `role` key: `<HERMES_HOME>/roles/<name>.md` (this agent's own) and `<project>/.hermes/roles/<name>.md` (shipped with a repository, used only once approved). `--dir` picks the project (default: the current directory).
+
+| Subcommand | Description |
+|------------|-------------|
+| `list [--json]` (alias: `ls`) | List roles with their tools and state: profile role, approved, changed since approval, not approved, or invalid (default when no subcommand) |
+| `show <ref>` | Print a role in full (`<name>`, `profile:<name>` or `project:<name>`) with its SHA-256 and tool cap |
+| `approve <name>` | Approve a project role's current content in this agent; an edit revokes it |
+| `revoke <name>` | Withdraw a project role's approval |
+
+See [Worker roles](../user-guide/features/delegation.md#worker-roles-role-on-a-route).
 
 ## `hermes hooks`
 

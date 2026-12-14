@@ -132,9 +132,16 @@ A route is a dict with any of:
   child no tool (every listed toolset is missing from or disabled on the parent) refuses that task alone,
   like any other route refusal. The parent's MCP toolsets stay unless
   `delegation.inherit_mcp_toolsets: false` (the same rule as any narrowed child). A malformed
-  `instructions` or `toolsets` value refuses the task rather than running it uncapped.
+  `instructions` or `toolsets` value refuses the task rather than running it uncapped. A capped
+  route spawns a leaf unless its list names `delegation`.
+- `role`: a worker role file (`<name>`, `profile:<name>` or `project:<name>`; see
+  [Worker roles](../user-guide/features/delegation.md#worker-roles-role-on-a-route)). Core compiles it when
+  the child is built: its text follows the route's `instructions`, and its `toolsets` are intersected
+  with the route's. A missing, ambiguous, unapproved, edited or escalating role (one that names a
+  model, provider, key, profile or any unknown key) refuses that task alone. Return the user's
+  configured value unchanged; never read or approve role files in the provider.
 
-Unknown keys are dropped. On an agent route, `service_tier`, `reasoning_effort`, `instructions` and `toolsets` are ignored too (the agent's own `SOUL.md` and toolset config decide them).
+Unknown keys are dropped. On an agent route, `service_tier`, `reasoning_effort`, `instructions` and `toolsets` are ignored too (the agent's own `SOUL.md` and toolset config decide them), and a `role` refuses the task. The `default` backend never forwards `service_tier`, `instructions`, `toolsets` or `role` from the `delegation` section: those belong to named routes.
 
 A non-agent route without `fallback_providers` of its own gets `delegation.fallback_providers`; return
 `"fallback_providers": []` to disable fallback for a route. An agent route keeps its agent's chain.

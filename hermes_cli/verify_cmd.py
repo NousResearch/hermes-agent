@@ -8,6 +8,11 @@ import sys
 from pathlib import Path
 
 
+def cmd_verify(args) -> None:
+    """Detect a project's run recipe and smoke-test it."""
+    sys.exit(run_verify_command(args))
+
+
 def run_verify_command(args) -> int:
     from agent.verify import load_or_detect, manifest_path, run_verify, save_manifest
 

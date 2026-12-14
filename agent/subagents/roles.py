@@ -75,7 +75,7 @@ def _project_key(workspace: str) -> str:
 
 def _load_approvals() -> dict[str, dict[str, str]]:
     try:
-        data = json.loads(_approvals_path().read_text(encoding="utf-8"))
+        data = json.loads(_approvals_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

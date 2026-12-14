@@ -121,3 +121,42 @@ def test_an_unreadable_clip_is_skipped_not_fatal(tmp_path, monkeypatch):
     assert skipped == [(str(locked), "the file could not be read")]
     assert [p["type"] for p in parts] == ["text", "input_audio"]
 
+
+def _wav_b64(seconds: int, byte_rate: int = 32_000) -> str:
+    import base64
+    import struct
+
+    data = b"\1" * (seconds * byte_rate)
+    head = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack(
+        "<IHHIIHH", 16, 1, 1, byte_rate // 2, byte_rate, 2, 16) + b"data" + struct.pack("<I", len(data))
+    return base64.b64encode(head + data).decode("ascii")
+
+
+def test_tool_result_audio_is_counted_in_responses_output_and_tool_envelopes():
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    clip = {"type": "input_audio", "audio_url": "data:audio/wav;base64," + _wav_b64(60)}
+    output_item = {"type": "function_call_output", "call_id": "c1", "output": [clip]}
+    envelope = {"role": "tool", "tool_call_id": "c1", "content": {
+        "_multimodal": True, "text_summary": "[video_read 0-60s]", "content": [{"type": "text", "text": "x"}, clip]}}
+
+    # A minute of audio is ~600 context tokens wherever the clip rides, never 0.
+    assert mi.audio_context_tokens(output_item) == mi.audio_context_tokens(envelope) == 600
+    assert estimate_messages_tokens_rough([output_item]) >= 600
+
+
+def test_context_estimate_and_audio_budget_share_one_duration():
+    import base64
+
+    from agent.audio_eviction_policy import _clips
+
+    # No recorded probe (another process), no readable MP3 frame header: the size alone says 2 minutes.
+    raw = b"\1" * (2 * 60 * 8_000)
+    msg = {"role": "user", "content": [
+        {"type": "text", "text": "listen\n\n[Audio attached at: /c/talk.mp3 | 8m00s]"},
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(raw).decode("ascii"), "format": "mp3"}}]}
+
+    (clip,) = _clips([msg])
+    # The turn's hint states the probed 8 minutes; the budget and the token estimate both use it.
+    assert clip.known and clip.seconds == 480
+    assert mi.audio_context_tokens(msg) == 480 * 10

@@ -28,6 +28,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import subprocess
 import tempfile
 import contextlib
@@ -459,11 +460,82 @@ def build_native_media_parts(
 
 
 def audio_context_tokens(msg: Any) -> int:
-    """Context cost of the audio parts in one message's ``content`` (see :func:`audio_part_context_tokens`)."""
-    content = msg.get("content") if isinstance(msg, dict) else None
-    if not isinstance(content, list):
+    """Context cost of every audio part one message sends: chat ``content`` (a ``_multimodal`` tool
+    envelope included) and a Responses item's ``output`` (converted tool results). Each clip is priced
+    by :func:`audio_parts_seconds`, the same durations the request audio budget retires by."""
+    if not isinstance(msg, dict):
         return 0
-    return sum(audio_part_context_tokens(p) for p in content if isinstance(p, dict) and p.get("type") in AUDIO_PART_TYPES)
+    content = msg.get("content")
+    if isinstance(content, dict) and content.get("_multimodal"):
+        content = content.get("content")
+    return sum(int(seconds) * _AUDIO_CONTEXT_TOKENS_PER_SECOND
+               for parts in (content, msg.get("output")) if isinstance(parts, list)
+               for _, seconds, _ in audio_parts_seconds(parts))
+
+
+# ── Clip durations (one source for the audio budget and the context estimate) ──
+
+_AUDIO_HINT_RE = re.compile(r"\[Audio attached at: (.+?) \| ([^\]\n]*)\]")
+_MEDIA_HINT_RE = re.compile(r"\[(?:Audio|Video) attached at: (.+?) \| ([^\]\n]*)\]")
+_DURATION_RE = re.compile(r"^(?:(\d+)m)?(\d+(?:\.\d+)?)s$")
+
+
+def _part_text(part: Any) -> Optional[str]:
+    if isinstance(part, str):
+        return part
+    if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+        return str(part.get("text") or "")
+    return None
+
+
+def _is_audio_part(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in AUDIO_PART_TYPES
+
+
+def video_group_path(part: Any) -> Optional[str]:
+    """The video path a group label part names, None for any other part."""
+    text = _part_text(part)
+    if text is None or not text.startswith(VIDEO_GROUP_LABEL_PREFIX):
+        return None
+    return text[len(VIDEO_GROUP_LABEL_PREFIX):].split(" | ", 1)[0].rstrip("]")
+
+
+def audio_part_paths(parts: list) -> list[Optional[str]]:
+    """Source path of each audio part, in order: a video's soundtrack names the video (its group
+    label), a clip takes the next ``[Audio attached at: …]`` hint, anything else is None."""
+    hints = [m.group(1) for p in parts if (t := _part_text(p)) for m in _AUDIO_HINT_RE.finditer(t)]
+    paths: list[Optional[str]] = []
+    group: Optional[str] = None
+    for part in parts:
+        if _part_text(part) is not None:
+            group = video_group_path(part)
+        elif _is_audio_part(part):
+            paths.append(group if group else (hints.pop(0) if hints else None))
+    return paths
+
+
+def _hint_seconds(label: str) -> Optional[float]:
+    """``3.1s`` / ``8m00s`` (the hint's duration label) in seconds; None for ``length unknown``."""
+    m = _DURATION_RE.match(label.strip())
+    return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
+
+
+def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
+    """``(part index, seconds, known)`` for each audio part of one message, oldest first. ``known``
+    means a probed duration: recorded when this process prepared the clip, else stated by the turn's
+    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate."""
+    hinted = {m.group(1): _hint_seconds(m.group(2)) for p in parts if (t := _part_text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
+    paths = iter(audio_part_paths(parts))
+    out: list[tuple[int, float, bool]] = []
+    for j, part in enumerate(parts):
+        if not _is_audio_part(part):
+            continue
+        path = next(paths)
+        seconds = known_audio_part_seconds(part)
+        if seconds is None and path is not None:
+            seconds = hinted.get(path)
+        out.append((j, seconds, True) if seconds is not None else (j, audio_part_seconds_estimate(part), False))
+    return out
 
 
 def _audio_payload(part: Any) -> tuple[str, str]:
@@ -575,7 +647,9 @@ __all__ = [
     "PreparedMedia",
     "audio_context_tokens",
     "audio_part_context_tokens",
+    "audio_part_paths",
     "audio_part_seconds_estimate",
+    "audio_parts_seconds",
     "audio_payload_digest",
     "build_native_media_parts",
     "decide_media_input_mode",
@@ -587,4 +661,5 @@ __all__ = [
     "prepare_audio",
     "prepare_video",
     "split_media_paths",
+    "video_group_path",
 ]

@@ -26,13 +26,12 @@ hand it to a tool. Nothing here mutates the caller's messages or their nested pa
 from __future__ import annotations
 
 import logging
-import re
 from collections import Counter
 from typing import Any, Iterable, NamedTuple, Optional
 
 from agent.media_input import (
-    AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX, audio_part_context_tokens, audio_part_seconds_estimate,
-    audio_payload_digest, known_audio_part_seconds,
+    AUDIO_PART_TYPES, audio_part_context_tokens, audio_part_paths, audio_part_seconds_estimate, audio_parts_seconds,
+    audio_payload_digest, video_group_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,9 +46,6 @@ RETIRED = "an earlier clip was removed to stay under the request's audio limit"
 UNSUPPORTED = "this model does not take audio input"
 COMPACTED = "removed at context compaction"
 
-_AUDIO_HINT_RE = re.compile(r"\[Audio attached at: (.+?) \| ([^\]\n]*)\]")
-_MEDIA_HINT_RE = re.compile(r"\[(?:Audio|Video) attached at: (.+?) \| ([^\]\n]*)\]")
-_DURATION_RE = re.compile(r"^(?:(\d+)m)?(\d+(?:\.\d+)?)s$")
 _TEXT_TYPES = frozenset({"text", "input_text"})
 _IMAGE_TYPES = frozenset({"image_url", "input_image", "image"})
 
@@ -93,33 +89,6 @@ def _with_parts(msg: dict, parts: list) -> dict:
     return new
 
 
-def video_group_path(part: Any) -> Optional[str]:
-    text = _text(part)
-    if text is None or not text.startswith(VIDEO_GROUP_LABEL_PREFIX):
-        return None
-    return text[len(VIDEO_GROUP_LABEL_PREFIX):].split(" | ", 1)[0].rstrip("]")
-
-
-def audio_part_paths(parts: list) -> list[Optional[str]]:
-    """Source path of each audio part, in order: a video's soundtrack names the video (its group
-    label), a clip takes the next ``[Audio attached at: …]`` hint, anything else is None."""
-    hints = [m.group(1) for p in parts if (t := _text(p)) for m in _AUDIO_HINT_RE.finditer(t)]
-    paths: list[Optional[str]] = []
-    group: Optional[str] = None
-    for part in parts:
-        if _text(part) is not None:
-            group = video_group_path(part)
-        elif _is_audio(part):
-            paths.append(group if group else (hints.pop(0) if hints else None))
-    return paths
-
-
-def _hint_seconds(label: str) -> Optional[float]:
-    """``3.1s`` / ``8m00s`` (the hint's duration label) in seconds; None for ``length unknown``."""
-    m = _DURATION_RE.match(label.strip())
-    return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
-
-
 class _Clip(NamedTuple):
     msg: int
     part: int
@@ -129,28 +98,19 @@ class _Clip(NamedTuple):
 
 
 def _clips(api_messages: list) -> list[_Clip]:
-    """Every audio part, oldest first. The key is the whole-payload digest plus its occurrence
-    number, so a re-sent identical clip is its own occurrence and distinct clips never collide."""
+    """Every audio part, oldest first, timed by ``media_input.audio_parts_seconds`` (the context
+    estimate's source too). The key is the whole-payload digest plus its occurrence number, so a
+    re-sent identical clip is its own occurrence and distinct clips never collide."""
     seen: Counter[str] = Counter()
     clips: list[_Clip] = []
     for i, msg in enumerate(api_messages):
         parts = _parts(msg)
-        if not parts or not any(_is_audio(p) for p in parts):
+        if not parts:
             continue
-        hinted = {m.group(1): _hint_seconds(m.group(2))
-                  for p in parts if (t := _text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
-        paths = iter(audio_part_paths(parts))
-        for j, part in enumerate(parts):
-            if not _is_audio(part):
-                continue
-            path = next(paths)
-            digest = audio_payload_digest(part)
+        for j, seconds, known in audio_parts_seconds(parts):
+            digest = audio_payload_digest(parts[j])
             seen[digest] += 1
-            seconds = known_audio_part_seconds(part)
-            if seconds is None and path is not None:
-                seconds = hinted.get(path)
-            known = seconds is not None
-            clips.append(_Clip(i, j, f"{digest}#{seen[digest]}", seconds if known else audio_part_seconds_estimate(part), known))
+            clips.append(_Clip(i, j, f"{digest}#{seen[digest]}", seconds, known))
     return clips
 
 

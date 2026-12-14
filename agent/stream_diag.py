@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import logging
 import time
+import weakref
 from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
@@ -132,11 +133,12 @@ _PARKED_MAX = 512
 class TurnTrace:
     """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
 
-    __slots__ = ("logged", "marks", "notes", "session_id", "t0")
+    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
 
     def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
+        self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
         self.marks.setdefault(hop, time.monotonic())
@@ -192,6 +194,22 @@ def turn_trace_mark(hop: str, **notes: Any) -> None:
 def turn_trace_span(name: str, started: float, **notes: Any) -> None:
     if (trace := TURN_TRACE.get()) is not None:
         trace.span(name, started, **notes)
+
+
+@_best_effort()
+def bind_turn_trace(agent: Any) -> Optional[TurnTrace]:
+    """The turn's trace as ``agent`` may use it: the first agent to call the model in the turn owns it.
+    Child conversations (``delegate_task`` subagents copy the turn's context) get None, so a child's
+    first output can never log or rewrite the parent's line; their own API timing is unaffected."""
+    trace = TURN_TRACE.get()
+    if trace is None:
+        return None
+    if trace.owner is None:
+        try:
+            trace.owner = weakref.ref(agent)
+        except TypeError:  # not weak-referenceable: the trace is turn-scoped anyway
+            trace.owner = lambda: agent
+    return trace if trace.owner() is agent else None
 
 
 async def turn_trace_await(span: str, hop: str, awaitable: Any) -> Any:

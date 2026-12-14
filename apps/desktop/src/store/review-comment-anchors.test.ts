@@ -19,6 +19,7 @@ import {
   startReviewComment,
   verifyReviewComments
 } from './review'
+import { anchorFor, reanchor } from './review-comment-anchors'
 import { $currentCwd } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
@@ -158,6 +159,38 @@ describe('review comments are bound to the diff revision they were written on', 
     diffs['notes.md'] = NOTES_V1
     await verifyReviewComments()
     expect($reviewComments.get()[0].stale).toBe(false)
+  })
+
+  it('follows the commented row, not its neighbour, when a hunk edge clips both to the same rows', () => {
+    // Two added rows at the end of a hunk share one clipped context window.
+    const before = ['diff --git a/x b/x', 'index 1111111..2222222 100644', '@@ -1,1 +1,3 @@', ' x', '+A', '+B'].join(
+      '\n'
+    )
+
+    // One line inserted above: A and B move from 2-3 to 3-4.
+    const after = ['diff --git a/x b/x', 'index 1111111..3333333 100644', '@@ -1,1 +2,3 @@', ' x', '+A', '+B'].join(
+      '\n'
+    )
+
+    const onB = anchorFor(before, 'new', 3)!
+
+    expect(reanchor(onB, after)).toMatchObject({ line: 4 })
+
+    // The same rows twice: the note cannot tell which one it was on.
+    const twice = [
+      'diff --git a/x b/x',
+      'index 1111111..4444444 100644',
+      '@@ -1,1 +1,3 @@',
+      ' x',
+      '+A',
+      '+B',
+      '@@ -9,1 +11,3 @@',
+      ' x',
+      '+A',
+      '+B'
+    ].join('\n')
+
+    expect(reanchor(onB, twice)).toBeNull()
   })
 
   it('anchors a shift-extended selection as one range and quotes every row', async () => {

@@ -98,11 +98,14 @@ function contextAt(rows: DiffLine[], first: number, last: number): string {
     end += 1
   }
 
+  // The selection's offset inside the window is part of the hash: near a
+  // hunk edge two neighbouring rows share the same clipped window, and
+  // without it a note on one would match the other.
   return fnv1a(
-    rows
-      .slice(start, end + 1)
-      .map(row => `${row.kind}\t${row.text}`)
-      .join('\n')
+    [
+      `${first - start}:${last - start}`,
+      ...rows.slice(start, end + 1).map(row => `${row.kind}\t${row.text}`)
+    ].join('\n')
   )
 }
 
@@ -129,8 +132,9 @@ export function selectionDiffRows(diff: string, side: ReviewSide, line: number, 
 
 /** Re-read an anchor against the file's current diff. Same revision → as is.
  *  Otherwise the anchor survives only where its rows AND their surroundings
- *  read exactly as when it was written: at the same line, or at exactly one
- *  other place (lines inserted/removed above it). Anything else is stale. */
+ *  read exactly as when it was written, at exactly one place (its own line,
+ *  or another when lines were inserted/removed above it). Anything else,
+ *  ambiguous matches included, is stale. */
 export function reanchor(anchor: ReviewAnchor, diff: string): null | ReviewAnchor {
   const revision = diffRevision(diff)
 
@@ -145,15 +149,12 @@ export function reanchor(anchor: ReviewAnchor, diff: string): null | ReviewAncho
   const rows = parseDiff(diff)
   const index = sideIndex(rows, anchor.side)
   const height = anchor.endLine - anchor.line
-  const here = selectionRows(index, anchor.line, anchor.endLine)
-
-  if (here && contextAt(rows, here[0], here[1]) === anchor.contextHash) {
-    return { ...anchor, revision }
-  }
-
   let found: null | number = null
   let scanned = 0
 
+  // Every place whose rows and surroundings read the same counts, the old
+  // line included: two identical candidates are ambiguous, so the note is
+  // stale rather than guessed onto one of them.
   for (const no of index.keys()) {
     scanned += 1
 
@@ -161,7 +162,7 @@ export function reanchor(anchor: ReviewAnchor, diff: string): null | ReviewAncho
       return null
     }
 
-    const span = no === anchor.line ? null : selectionRows(index, no, no + height)
+    const span = selectionRows(index, no, no + height)
 
     if (span && contextAt(rows, span[0], span[1]) === anchor.contextHash) {
       if (found != null) {

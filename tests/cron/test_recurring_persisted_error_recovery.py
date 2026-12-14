@@ -58,7 +58,7 @@ def cron_env(tmp_path, monkeypatch):
         prompt="probe",
         schedule="every 10m",
         no_agent=True,
-        script="probe.py",
+        target="scheduler", script="probe.py",
     )
     script = hermes_home / "scripts" / "probe.py"
     script.write_text("print('ok')\n")

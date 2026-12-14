@@ -353,10 +353,13 @@ hermes cron cancel <job_id_or_name> --reason "wedged on the staging API"
 The schedule is untouched: the job stays enabled and its next fire happens as planned. What
 changes is the current run.
 
-- **Script jobs** (`--script`, including [no-agent mode](#no-agent-mode-script-only-jobs)) get the
+- **Scheduler-target script jobs** (`--script`, including [no-agent mode](#no-agent-mode-script-only-jobs)) get the
   whole process tree terminated — `SIGTERM` to the script's process group, escalating to
   `SIGKILL` after a grace period, and backgrounded grandchildren included. This is the same
   teardown a script timeout already performs, so nothing new is left running behind the job.
+- **Backend-target scripts** request termination through the terminal backend's tracked-process
+  mechanism. A transport failure or detached descendant may leave cleanup unconfirmed; cancellation
+  cannot undo side effects, and retrying an uncertain launch may execute it twice.
 - **Agent jobs** have the in-flight turn interrupted at its next checkpoint.
 
 The cancel is a *request*, not a kill: it is recorded against that run's execution id and picked
@@ -1117,12 +1120,37 @@ A timed-out send is recorded in `last_delivery_error` as `standalone send to <ta
 
 ## No-agent mode (script-only jobs)
 
+### Choosing where the script runs
+
+New jobs with a `script` default to the configured terminal **backend** and save that choice.
+Use an absolute path visible to the backend:
+
+```bash
+hermes cron create "every 5m" --no-agent \
+  --script /storage/automation/watchdog.py --deliver local
+```
+
+For host maintenance, explicitly choose `--target scheduler` and use a path relative to the
+profile's `scripts/` directory. Existing jobs keep their saved target; older jobs without one
+continue running on the scheduler. The script default does not apply to prompt-only jobs or
+scheduler-local `monitor_script` jobs.
+
+The script must remain available to the scheduled execution, not just the interactive session that
+created the job. A separate ephemeral container does not inherit another container's writable layer;
+use storage already shared with the scheduled backend. Backend jobs use `bash` for `.sh`/`.bash`
+and the backend's `python3` for other scripts. Explicit interpreter overrides and scheduler-local
+`monitor_script` cannot be combined with a backend target. The scheduler's script timeout still
+applies; cancellation and cleanup across a remote transport are best-effort, not a guarantee that
+all descendants stopped. Successful runs deliver stdout, not stderr; redacted stderr is logged as a
+warning on success and included in failure diagnostics. Output exceeding the tracked-process buffer or read limit fails with a truncation message
+rather than being treated as a complete report. Cron doctor does not verify backend paths on the host.
+
 For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/memory alerts, heartbeats, CI pings — pass `no_agent=True` at creation time. The scheduler runs your script on schedule and delivers its stdout directly, skipping the agent entirely:
 
 ```bash
 hermes cron create "every 5m" \
   --no-agent \
-  --script memory-watchdog.sh \
+  --target scheduler --script memory-watchdog.sh \
   --deliver telegram \
   --name "memory-watchdog"
 ```
@@ -1135,7 +1163,7 @@ Semantics:
 - `{"wakeAgent": false}` on the last line → silent tick (same gate LLM jobs use).
 - No tokens, no model, no provider fallback — the job never touches the inference layer.
 
-`.sh` / `.bash` files run under `bash` from `PATH` when available, otherwise `/bin/bash` (important on Windows Git Bash). Anything else runs under the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation (write the command into `~/.hermes/scripts/hi.sh` and pass `hi.sh`). Scripts must resolve inside `$HERMES_HOME/scripts/` — relative names, absolute paths, and `~`-prefixed paths are accepted when the resolved target stays in that directory; paths that escape it are rejected. A Python `script` or `monitor_script` can also pin a user-managed venv (for packages the Hermes runtime doesn't carry) by passing `--interpreter ~/venvs/.../bin/python` at create/edit time — see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The Hermes-managed venv stays Hermes-owned; nothing is installed or restored automatically. The subprocess environment is sanitized (`_sanitize_subprocess_env`), so provider API credentials and other Hermes-managed secrets are **not** inherited by cron scripts.
+For the scheduler target, `.sh` / `.bash` files run under `bash` and other scripts use the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation. Place scheduler scripts in `$HERMES_HOME/scripts/` and supply a relative path. A scheduler-target Python `script` or `monitor_script` can pin a user-managed venv with `--interpreter`; see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The scheduler subprocess environment is sanitized; backend-target scripts instead receive the configured terminal backend's environment and its own security policy.
 
 #### Giving a script a credential
 
@@ -1161,7 +1189,7 @@ Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, the
 
 ```python
 cronjob(action="create", schedule="every 5m",
-        script="memory-watchdog.sh", no_agent=True,
+        script="memory-watchdog.sh", target="scheduler", no_agent=True,
         deliver="telegram", name="memory-watchdog")
 ```
 
@@ -1524,7 +1552,7 @@ fi
 ```text
 cronjob(action="create", name="process-feed",
         schedule="every 30m",
-        script="feed-changed.sh",
+        script="feed-changed.sh", target="scheduler",
         prompt="A new ~/data/feed.json has landed. Summarize what changed.")
 ```
 
@@ -1544,7 +1572,7 @@ fi
 ```text
 cronjob(action="create", name="nightly-analysis",
         schedule="0 9 * * *",
-        script="flag-ready.sh",
+        script="flag-ready.sh", target="scheduler",
         prompt="Run the nightly analysis over today's batch.")
 ```
 
@@ -1567,7 +1595,7 @@ else:
 ```text
 cronjob(action="create", name="summarize-new-msgs",
         schedule="every 2h",
-        script="new-rows.py",
+        script="new-rows.py", target="scheduler",
         prompt="Summarize the new messages from the last 2 hours.")
 ```
 

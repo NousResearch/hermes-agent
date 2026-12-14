@@ -758,10 +758,10 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     script = str(job.get("script") or "").strip()
     if job.get("no_agent") and not script:
         issues.append("no-agent job has no script")
-    if script and (script_issue := _script_health_issue(script)):
+    if script and job.get("target") != "backend" and (script_issue := _script_health_issue(script)):
         issues.append(script_issue)
     workdir = str(job.get("workdir") or "").strip()
-    if workdir and not Path(workdir).expanduser().exists():
+    if workdir and job.get("target") != "backend" and not Path(workdir).expanduser().exists():
         issues.append(f"workdir not found: {workdir}")
     if job.get("timezone"):
         from cron.jobs_time import zone_for_job
@@ -803,7 +803,7 @@ def cron_doctor() -> int:
 
 
 _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver", "failure_deliver"),
-                   ("repeat", "repeat"), ("script", "script"), ("workdir", "workdir"),
+                   ("repeat", "repeat"), ("script", "script"), ("target", "target"), ("workdir", "workdir"),
                    ("model", "model"), ("provider", "model_provider"), ("pinned", "pinned"),
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
@@ -819,6 +819,7 @@ def _job_api_kwargs(args) -> dict[str, Any]:
 
 _JOB_DETAIL_LINES = (
     ("script", "  Script: {}"),
+    ("target", "  Script target: {}"),
     ("monitor_script", "  Monitor: {} (agent runs only on output change)"),
     ("monitor_url", "  Monitor: {} (agent runs only on output change)"),
     ("no_agent", "  Mode: no-agent (script stdout delivered directly)"),

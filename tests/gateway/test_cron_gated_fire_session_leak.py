@@ -99,10 +99,10 @@ def _jobs(home):
     common = dict(schedule='every 1h', deliver='local', model='fake-model')
     return {
         'monitor': jobs.create_job(prompt='summarise the change', name='monitor', monitor_script='monitor.py', **common),
-        'gate': jobs.create_job(prompt='only when woken', name='gate', script='gate.py', **common),
-        'wake': jobs.create_job(prompt='report when woken', name='wake', script='wake.py', **common),
+        'gate': jobs.create_job(prompt='only when woken', name='gate', script='gate.py', target='scheduler', **common),
+        'wake': jobs.create_job(prompt='report when woken', name='wake', script='wake.py', target='scheduler', **common),
         'real': jobs.create_job(prompt='write the report', name='real', **common),
-        'no_agent': jobs.create_job(prompt=None, name='plain script', script='report.py', no_agent=True, **common),
+        'no_agent': jobs.create_job(prompt=None, name='plain script', script='report.py', target='scheduler', no_agent=True, **common),
     }
 
 

@@ -54,10 +54,10 @@ def test_script_must_be_a_file_under_scripts_dir_not_a_shell_command(hermes_env)
     from cron.jobs import create_job, update_job
 
     with pytest.raises(ValueError, match="scripts"):
-        create_job(prompt=None, schedule="every 5m", script="echo CRON_PAYLOAD", no_agent=True, deliver="local")
+        create_job(prompt=None, schedule="every 5m", target="scheduler", script="echo CRON_PAYLOAD", no_agent=True, deliver="local")
 
     (hermes_env / "scripts" / "my watchdog.sh").write_text("echo hi\n", encoding="utf-8")
-    job = create_job(prompt=None, schedule="every 5m", script="my watchdog.sh", no_agent=True, deliver="local")
+    job = create_job(prompt=None, schedule="every 5m", target="scheduler", script="my watchdog.sh", no_agent=True, deliver="local")
     with pytest.raises(ValueError, match="scripts"):
         update_job(job["id"], {"script": "echo CRON_PAYLOAD"})
 
@@ -67,7 +67,7 @@ def test_update_job_roundtrips_no_agent_flag(hermes_env):
 
     script_path = hermes_env / "scripts" / "w.sh"
     script_path.write_text("echo hi\n")
-    job = create_job(prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local")
+    job = create_job(prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local")
 
     update_job(job["id"], {"no_agent": False})
     reloaded = get_job(job["id"])
@@ -99,7 +99,7 @@ def test_run_job_no_agent_success_returns_script_stdout(hermes_env):
     script_path.write_text("#!/usr/bin/env bash\necho 'RAM 92% on host'\n")
 
     job = create_job(
-        prompt=None, schedule="every 5m", script="alert.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="alert.sh", no_agent=True, deliver="local"
     )
     success, doc, final_response, error = run_job(job)
     assert success is True
@@ -129,7 +129,7 @@ def test_run_job_no_agent_reloads_dotenv_before_script(hermes_env, monkeypatch):
     script_path.write_text('#!/usr/bin/env bash\necho "ok"\n')
 
     job = create_job(
-        prompt=None, schedule="every 5m", script="probe.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="probe.sh", no_agent=True, deliver="local"
     )
     success, _doc, _final_response, error = run_job(job)
     assert success is True
@@ -322,7 +322,7 @@ def test_run_job_no_agent_uses_configured_interpreter(hermes_env):
     job = create_job(
         prompt=None,
         schedule="every 5m",
-        script="marker.py",
+        target="scheduler", script="marker.py",
         no_agent=True,
         deliver="local",
         interpreter=str(wrapper),

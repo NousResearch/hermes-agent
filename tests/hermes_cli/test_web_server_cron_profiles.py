@@ -876,6 +876,7 @@ async def test_update_cron_job_no_agent_reuses_existing_script(isolated_profiles
 
     assert updated["no_agent"] is True
     assert updated["script"] == "collect.py"
+    assert job["target"] == updated["target"] == "scheduler"
 
 
 @pytest.mark.asyncio

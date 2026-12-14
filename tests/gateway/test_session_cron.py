@@ -8,6 +8,36 @@ from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
+def test_backend_cron_admission_accepts_backend_only_workdir(tmp_path, monkeypatch):
+    from cron import jobs
+    from gateway import run, session_cron
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_contract import SessionActor
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(jobs, 'get_job', lambda jid: {
+        'id': jid, 'prompt': 'summarize', 'target': 'backend', 'model': 'test-model',
+        'script': '/only/in/container/task.py', 'workdir': '/only/in/container'})
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {}, 'platform_toolsets': {'cli': []}})
+    db = storage_handle(tmp_path)
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(_draining=False, session_store=store, adapters={})
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='test',
+                                 persistence=storage_handle(tmp_path), epoch=db.runtime.begin_epoch(instance_id='test'))
+    runner.session_authority = authority
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    actor = SessionActor('owner', str(tmp_path), frozenset({'session:create', 'session:submit', 'session:control'}), 'viewer')
+    try:
+        receipt = asyncio.run(session_cron.operation(authority, 'submit', {'job_id': 'job', 'request_id': 'fire', 'extra_prompt': None}, actor))
+        policy = runner.adapters[next(iter(runner.adapters))].policies[receipt['session_id']]
+        assert policy.source == 'cron'
+        assert policy.cwd != '/only/in/container'
+    finally:
+        db.close()
+
+
 def test_cron_admission_uses_job_model_and_exact_retry(tmp_path, monkeypatch):
     from cron import jobs
     from gateway import run, session_cron

@@ -729,7 +729,8 @@ def _due_watch(monkeypatch, home: Path, witness: Path) -> None:
     _write(home, "scripts/probe.sh", f"printf 'fired\\n' >> '{witness}'\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
     with cron_jobs.use_cron_store(home):
-        cron_jobs.create_job("Watch.", "every 1h", name="Watch", no_agent=True, script="probe.sh")
+        cron_jobs.create_job("Watch.", "every 1h", name="Watch", no_agent=True,
+                             script="probe.sh", target="scheduler")
         rows = cron_jobs.load_jobs()
         for row in rows:
             row["next_run_at"] = (datetime.now(UTC) - timedelta(seconds=4)).isoformat()

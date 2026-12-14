@@ -92,7 +92,7 @@ class TestCronRearmRespectsScheduleLegality:
     def test_interval_job_still_rearms_to_now(self, cron_store):
         """Interval jobs (the 2026-08-14 incident class) keep the immediate
         catch-up: re-armed to now, due on this same scan."""
-        job = J.create_job(prompt="probe", schedule="every 10m", no_agent=True, script="p.py")
+        job = J.create_job(prompt="probe", schedule="every 10m", no_agent=True, target="scheduler", script="p.py")
         now = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
         _wedge(
             job["id"],

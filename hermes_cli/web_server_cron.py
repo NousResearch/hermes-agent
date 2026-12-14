@@ -333,6 +333,8 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             provider=_cron_optional_text(body.provider),
             base_url=_cron_optional_text(body.base_url, strip_trailing_slash=True),
             script=script,
+            # The dashboard picker selects a validated profile host script.
+            target="scheduler" if script else None,
             context_from=context_from,
             # [] is an explicit zero-tool allowlist, not "unrestricted" (#82010/#148886).
             enabled_toolsets=_cron_string_list(body.enabled_toolsets, keep_empty=True),

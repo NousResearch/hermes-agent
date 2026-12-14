@@ -31,6 +31,7 @@ import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
+import { resendableRefs } from './resend-refs'
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
@@ -449,9 +450,9 @@ export async function runRewindSubmit(
   // `attachments`; legacy stages into its pending-image queue and references it
   // inline. `legacyWire` also flips if a real legacy peer rejects the canonical
   // fields at admission (version skew), so the retry matches its contract.
-  const allRefs = attachmentRefs ?? []
+  const allRefs = resendableRefs(attachmentRefs)
   const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:'))
-  const imagePaths = retryImagePaths(attachmentRefs)
+  const imagePaths = retryImagePaths(allRefs)
   const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
   let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
   let canonicalImagesStaged = false
@@ -942,6 +943,8 @@ export interface RestoreTarget {
 }
 
 export interface RestorePlan {
+  /** The turn's `@file:` / `@image:` refs, resent with its text (an image is staged again). */
+  attachmentRefs?: string[]
   sourceIndex: number
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
@@ -950,6 +953,10 @@ export interface RestorePlan {
   truncateMessageId?: string
   truncateRowId?: number
 }
+
+/** A re-run user turn's attachment refs, carried so the resend includes them. */
+const sourceAttachmentRefs = ({ attachmentRefs }: ChatMessage): { attachmentRefs?: string[] } =>
+  attachmentRefs?.length ? { attachmentRefs: [...attachmentRefs] } : {}
 
 /** Resolve the user turn to rewind to; throws with a user-facing reason. */
 export function planRestore(messages: ChatMessage[], messageId: string, target?: RestoreTarget): RestorePlan {
@@ -984,6 +991,7 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
       : target.userOrdinal
 
   return {
+    ...sourceAttachmentRefs(source),
     sourceIndex,
     sourceText: sourceText || text,
     text,
@@ -998,6 +1006,8 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
 // ---------------------------------------------------------------------------
 
 export interface EditPlan {
+  /** The edited turn's `@file:` / `@image:` refs: an edit changes the text, not the attachments. */
+  attachmentRefs?: string[]
   editedMessage: ChatMessage
   isFailedTurn: boolean
   sourceIndex: number
@@ -1030,6 +1040,7 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
 
   return {
+    ...sourceAttachmentRefs(source),
     editedMessage: { ...source, parts: [textPart(text)] },
     isFailedTurn,
     sourceIndex,

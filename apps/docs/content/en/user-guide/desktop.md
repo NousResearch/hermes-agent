@@ -182,6 +182,15 @@ and only that app can change it: a browser signed in over the network cannot.
   forwards to `http://127.0.0.1:<port>`. It is saved as `webapp.public_url`. Never forward that port
   from your router directly.
 
+**Continue a chat on your phone.** Once the Webapp is served to other devices, a chat's menu (its
+sidebar row, its tab, or the chat header) in the native app offers **Continue on another device**. It
+shows a QR code and a link to that chat. Scan it with your phone or open the link on another computer,
+sign in to the Webapp as usual, and the same chat opens there, including a reply that is still being
+written; both devices stay attached. The link is not a sign-in: it only says which chat to open, works
+for 10 minutes, and stops working early when you run `hermes webapp --sign-out` or the gateway
+restarts. An account the Webapp's sign-in refuses opens nothing. When the Webapp is off, or served to
+this computer only, the dialog says so and opens **Settings → Web Access** instead.
+
 **Start** builds the Webapp if it is missing or out of date (the same build `hermes webapp` runs, which
 can take a few minutes the first time), registers its sign-in address with your Nous account when that
 address changed, saves the `webapp:` settings and restarts the gateway, which reads them when it

@@ -102,18 +102,17 @@ export function ContinueOnDeviceDialog({ onOpenChange, open, profile, sessionId 
       <DialogContent className="max-w-md" data-testid="continue-on-device-dialog">
         <DialogHeader>
           <DialogTitle>{h.title}</DialogTitle>
-          <DialogDescription>{h.description}</DialogDescription>
+          <DialogDescription>
+            {state.phase === 'unavailable' ? h.reasons[state.reason] : h.description}
+          </DialogDescription>
         </DialogHeader>
         {state.phase === 'loading' && <p className="text-sm text-muted-foreground">{h.loading}</p>}
         {state.phase === 'error' && <ErrorBanner>{h.failed}</ErrorBanner>}
         {state.phase === 'unavailable' && (
-          <div className="grid gap-3">
-            <p className="text-sm">{h.reasons[state.reason]}</p>
-            <div>
-              <Button onClick={openWebAccess} type="button" variant="outline">
-                {h.openSettings}
-              </Button>
-            </div>
+          <div>
+            <Button onClick={openWebAccess} type="button" variant="outline">
+              {h.openSettings}
+            </Button>
           </div>
         )}
         {state.phase === 'ready' && (

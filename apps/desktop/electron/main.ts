@@ -15620,7 +15620,7 @@ ipcMain.handle('hermes:saveClipboardImage', async () => {
   // Linux clipboard Electron reads, so a host screenshot looks empty above.
   // Pull it straight off the Windows clipboard via PowerShell as a fallback.
   if (IS_WSL) {
-    const png = readWslWindowsClipboardImage()
+    const png = await readWslWindowsClipboardImage()
 
     if (png) {
       return writeComposerImage(png, '.png')

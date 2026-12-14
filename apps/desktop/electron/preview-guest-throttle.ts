@@ -94,7 +94,29 @@ export function applyPreviewGuestAttachPrefs(
     const session = resolveSession(partition)
     installPreviewGuestPermissionPolicy(session)
     previewGuestSessions.add(session)
+    applyPreviewGuestUserAgent(session, partition)
   }
+}
+
+/**
+ * Present external browser checks with the preview's actual Chromium engine
+ * and unchanged platform version, rather than Electron/application wrappers.
+ */
+export function applyPreviewGuestUserAgent(
+  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'>,
+  partition: string | undefined
+): void {
+  if (!isPreviewPartition(partition)) {
+    return
+  }
+
+  const current = previewSession.getUserAgent()
+
+  if (!/\sChrome\/\d+(?:\.\d+)+\s/.test(current) || !/\s(?:Hermes|Electron)\/[^\s]+/.test(current)) {
+    return
+  }
+
+  previewSession.setUserAgent(current.replace(/\s+(?:Hermes|Electron)\/[^\s]+/g, ''))
 }
 
 let nextLease = 0

@@ -87,11 +87,17 @@ class TestSessionStatePersistence(unittest.TestCase):
             second_dir.mkdir()
             (first_dir / "value.txt").write_text("first", encoding="utf-8")
             (second_dir / "value.txt").write_text("second", encoding="utf-8")
+            for directory in (first_dir, second_dir):  # a relative PYTHONPATH entry follows the cd
+                (directory / "lib").mkdir()
+                (directory / "lib" / "where.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
             try:
-                with _kernel_config(mode="project"):
+                with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": "lib"}):
                     record_session_cwd("kernel-test", str(first_dir))
                     first = _run("import os\nx = 41\nprint(os.getpid())")
                     self.assertEqual(first["status"], "success", first)
+                    record_session_cwd("kernel-test", str(second_dir))
+                    imported = _run("import where\nprint(where.VALUE)")
+                    self.assertEqual(imported["output"].strip(), "second", imported)
                     for directory, expected in ((second_dir, "second"), (first_dir, "first")):
                         record_session_cwd("kernel-test", str(directory))
                         result = _run("print(x + 1, os.getpid(), open('value.txt').read())")
@@ -102,6 +108,8 @@ class TestSessionStatePersistence(unittest.TestCase):
                         self.assertFalse(result["kernel"]["state_reset"])
                         self.assertEqual(len(_KERNELS), 1)
             finally:
+                # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
                 clear_session_cwd("kernel-test")
 
     def test_python_cwd_persists_until_terminal_cwd_changes(self):

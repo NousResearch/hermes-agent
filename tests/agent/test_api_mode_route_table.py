@@ -18,11 +18,13 @@ Asserted relationships (never snapshots):
 """
 
 import sys
+from pathlib import Path
+
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, "/scratch/build/hermes-pr-apimode")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from agent.agent_init import _API_MODE_ROUTE_RULES, _resolve_api_mode  # noqa: E402
 
@@ -60,6 +62,8 @@ TABLE_CASES = [
      "https://api.anthropic.com/v1", "anthropic_messages", "anthropic"),
     ("anthropic suffix no rewrite", "custom", "", "custom",
      "https://api.minimax.io/v1/anthropic", "anthropic_messages", "custom"),
+    ("anthropic suffix case-insensitive (review R5)", "custom", "", "custom",
+     "https://api.minimax.io/v1/Anthropic", "anthropic_messages", "custom"),
     ("bedrock provider", "bedrock", "", "bedrock",
      "", "bedrock_converse", "bedrock"),
     ("bedrock host", "", "", None,

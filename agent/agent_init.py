@@ -453,7 +453,7 @@ _API_MODE_ROUTE_RULES = [
      or (provider_name is None and agent._base_url_hostname == "api.anthropic.com"),
      _route_rule_anthropic),
     (lambda agent, api_mode, provider_name, base_url:
-     (base_url or "").rstrip("/").endswith("/anthropic"),
+     (base_url or "").rstrip("/").lower().endswith("/anthropic"),
      _route_rule_anthropic_compat_suffix),
     (lambda agent, api_mode, provider_name, base_url:
      agent.provider == "bedrock"

@@ -27,6 +27,7 @@ from gateway.session import (
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
+from gateway.turn_runtime_memo import discard_turn_runtime, resolve_turn_runtime_off_loop
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -126,7 +127,6 @@ class GatewayTurnHygieneMixin:
 
             with suppress(Exception):
                 # Off the event loop, and the turn's worker reuses it (one resolution per turn).
-                from gateway.turn_runtime_memo import resolve_turn_runtime_off_loop
                 hs.model, _hyg_runtime = await resolve_turn_runtime_off_loop(
                     self, source=source, session_key=session_key, turn=run_generation,
                     user_config=hs.data if isinstance(hs.data, dict) else None,
@@ -813,7 +813,6 @@ class GatewayTurnHygieneMixin:
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
             # Compression resolves on its own: the parked resolution must not outlive it.
-            from gateway.turn_runtime_memo import discard_turn_runtime
             discard_turn_runtime()
             _hyg_model, _hyg_runtime = await asyncio.to_thread(
                 self._resolve_session_agent_runtime, source=source, session_key=session_key,

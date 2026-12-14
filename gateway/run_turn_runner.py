@@ -28,6 +28,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
+from gateway.turn_runtime_memo import resolve_turn_runtime
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
 from terminal_backends.terminal_scope import bind_terminal_task
@@ -1522,7 +1523,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             max_iterations = room.max_iterations
             ctx.enabled_toolsets = list(room.enabled_toolsets)
         try:
-            from gateway.turn_runtime_memo import resolve_turn_runtime
             model, runtime_kwargs = resolve_turn_runtime(  # the hygiene check's resolution, when it made one
                 runner, source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
                 turn=getattr(ctx, "run_generation", None),  # unknown turn: never reuses

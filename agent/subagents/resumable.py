@@ -334,6 +334,10 @@ def record_start(run: Any) -> None:
                     return started.cancelled
                 if started.written:
                     return True
+            elif origin == "continue" and isinstance(cancel := prev.get("auto_cancel"), dict):
+                # A stop recorded on the claim while the child was built: the parent's later decision wins over
+                # its own continue. The claim stays on the child, so its hand-back applies that decision.
+                return f"Not continued: {cancel.get('note') or 'its parent stopped it'}"
             elif _upsert(ledger, sid, record, **columns, expected=stored):
                 return True
         return None
@@ -341,7 +345,8 @@ def record_start(run: Any) -> None:
     outcome = _write(path, _do)
     if isinstance(outcome, str):  # cancelled by the parent before it ran: no run record, the child does not start
         child._delegate_auto_cancelled = outcome
-        child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
+        if origin == "auto":
+            child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
         return
     if origin == "auto" and not outcome:
         # Fail closed: without its run record the parent's last word could not be checked, and a later retry would

@@ -1,0 +1,112 @@
+"""A stop wins over the parent's own continue of a stopped child, wherever it lands.
+
+``delegate_task(action='continue')`` claims the child's durable row, rebuilds the child and dispatches it.
+A stop between the claim and the child's registration finds nothing live to interrupt: it is recorded on
+the claimed row, and the run-start write must honour it (the child never runs, the row ends ``stopped``).
+A stop whose registry lookup missed while the child was attaching must reach the child once it is
+registered, instead of reporting "no live subagent".
+"""
+import json
+import threading
+from unittest.mock import patch
+
+from tests.tools.test_delegate_auto_resume import _enable, _settled
+from tests.tools.test_delegate_auto_resume_parent_wins import _limited_child
+from tests.tools.test_delegate_continue import _parent, _ScriptedModel
+from tests.tools.test_delegate_resumable import _db_rows
+
+
+def _continue(parent, sid):
+    from agent.subagents.spawn import delegate_task
+    return json.loads(delegate_task(action='continue', subagent_id=sid, message='finish the parser',
+                                    background=True, parent_agent=parent))
+
+
+def test_a_stop_during_the_continue_claim_keeps_the_child_from_running(tmp_path):
+    import agent.subagents.resumable as dr
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent = _parent()
+    sid, _first = _limited_child(tmp_path, parent)
+    real_hold, stops = dr.hold_claim, []
+
+    def hold_then_stop(child, parent_agent, s, record):
+        real_hold(child, parent_agent, s, record)
+        stops.append(json.loads(delegate_task(action='stop', subagent_id=s, parent_agent=parent)))
+
+    model = _ScriptedModel()
+    with patch.object(dr, 'hold_claim', hold_then_stop), patch('run_agent.AIAgent', side_effect=model):
+        out = _continue(parent, sid)
+        assert out.get('status') == 'dispatched', out
+        done = _settled(out['delegation_id'])
+    assert model.turns == [], "the recorded stop was lost: the continued child ran"
+    assert stops and stops[0]['status'] == 'stop_recorded', stops
+    assert 'stop it again' not in stops[0]['note']
+    state, pinned, record = _db_rows(parent)[sid]
+    assert state == 'stopped' and not pinned, (state, record.get('auto_note'))
+    assert 'auto_cancel' not in record and 'auto_claim' not in record
+    assert [r['status'] for r in done['results']] == ['interrupted']  # one terminal outcome for the continue
+
+
+def test_a_stop_that_missed_the_attaching_child_reaches_it(tmp_path):
+    import agent.subagents.auto_resume as ar
+    import agent.subagents.resumable as dr
+    from agent.subagents import registry
+    from agent.subagents.spawn import delegate_task
+    from tests.waiting import wait_until
+    _enable()
+    parent = _parent()
+    sid, _first = _limited_child(tmp_path, parent)
+    real_hold, real_dismiss, stops = dr.hold_claim, ar.dismiss, []
+
+    def attached():
+        with registry._active_subagents_lock:
+            live = sid in registry._active_subagents
+        return live and _db_rows(parent)[sid][0] == 'running'
+
+    def dismiss_after_attach(parent_agent, s):
+        # The registry lookup already missed; the row is read only once the child has attached and
+        # written its run record, so the row no longer answers for it.
+        wait_until(attached, timeout=10, what='the continued child attaching')
+        return real_dismiss(parent_agent, s)
+
+    def hold_then_stop(child, parent_agent, s, record):
+        real_hold(child, parent_agent, s, record)
+        stopper = threading.Thread(target=lambda: stops.append(json.loads(
+            delegate_task(action='stop', subagent_id=s, parent_agent=parent))), daemon=True)
+        stopper.start()
+        threads.append(stopper)
+
+    threads = []
+    model = _UntilStopped()
+    with patch.object(dr, 'hold_claim', hold_then_stop), patch.object(ar, 'dismiss', dismiss_after_attach), \
+            patch('run_agent.AIAgent', side_effect=model):
+        out = _continue(parent, sid)
+        assert out.get('status') == 'dispatched', out
+        _settled(out['delegation_id'])
+        threads[0].join(10)
+    assert stops and stops[0].get('status') == 'interrupt_requested', stops
+    assert model.stopped_before_finishing
+
+
+class _UntilStopped(_ScriptedModel):
+    """The continued child runs until the parent's stop reaches it (or a bounded wait passes)."""
+
+    stopped_before_finishing = False
+
+    def __call__(self, **kw):
+        from tests.waiting import wait_until
+        child = super().__call__(**kw)
+        finish = child.run_conversation.side_effect
+
+        def run_conversation(user_message, conversation_history=None, **rest):
+            if conversation_history:  # the continued run, not the first spawn
+                try:
+                    wait_until(lambda: child._delegate_stop_requested is True, timeout=5)
+                    self.stopped_before_finishing = True
+                except AssertionError:
+                    pass
+            return finish(user_message, conversation_history=conversation_history, **rest)
+
+        child.run_conversation.side_effect = run_conversation
+        return child

@@ -46,6 +46,36 @@ def _call(name: str, args: dict[str, Any] | None = None) -> Any:
     return json.loads(raw)
 
 
+def test_overlapping_cold_probes_keep_loop_until_last_exit(hermes_home, monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hermes_cli.mcp_config import _probe_single_server
+    from tools.mcp import manager
+
+    entered = threading.Event()
+    release = threading.Event()
+    connect = manager._connect_server
+
+    async def gated_connect(name, config):
+        if name == "slow":
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 15)
+        return await connect(name, config)
+
+    monkeypatch.setattr(manager, "_connect_server", gated_connect)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        slow = pool.submit(_probe_single_server, "slow", stdio_server_config())
+        try:
+            assert entered.wait(5)
+            fast = _probe_single_server("fast", stdio_server_config())
+        finally:
+            release.set()
+        assert fast and slow.result(timeout=15) == fast
+    assert get_runtime_store().loop is None
+
+
 def test_stdio_boot_discovery_execution_and_shutdown(hermes_home, tmp_path: Path) -> None:
     ledger = tmp_path / "mutations.json"
     boot_marker = tmp_path / "boot.pid"

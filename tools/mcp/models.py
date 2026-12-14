@@ -33,6 +33,7 @@ class MCPRuntimeStore:
     tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
     adopted_identities: dict[ServerKey, dict[Optional[str], Optional[str]]] = field(default_factory=dict)
     connecting: set[ServerKey] = field(default_factory=set)
+    active_probes: int = 0
     connect_errors: dict[ServerKey, str] = field(default_factory=dict)
     orphaned_adopters: dict[str, set[str]] = field(default_factory=dict)
     lazy_configs: dict[ServerKey, dict[str, Any]] = field(default_factory=dict)

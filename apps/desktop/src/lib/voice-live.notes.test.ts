@@ -428,13 +428,13 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
   })
 
-  it('keeps a streaming reply queued until a refused aside replaces the busy turn', async () => {
+  it.each([false, true])('holds the busy reply until aside refusal (intervening status: %s)', async status => {
     vi.useFakeTimers()
     const { delegates, sent, userSays, voiceSays } = liveChannel()
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
     const onSubmit = vi.fn()
     const onAside = vi.fn(async () => {
-      await new Promise(resolve => window.setTimeout(resolve, 800))
+      await new Promise(resolve => window.setTimeout(resolve, status ? 4_000 : 800))
 
       return false
     })
@@ -467,6 +467,10 @@ describe('GPT-Live results handed over while it is reading', () => {
       await vi.advanceTimersByTimeAsync(250)
       userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
       await vi.advanceTimersByTimeAsync(2_000)
+      if (status) {
+        userSays('How is it going?', 5_000, 5_500)
+        await vi.advanceTimersByTimeAsync(3_000)
+      }
     })
     expect(onAside).toHaveBeenCalledOnce()
     expect(said()).toEqual(['First up is Paris.'])
@@ -503,7 +507,7 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toEqual(['Starting with Paris.', 'Rome reaches 15 degrees.'])
   })
 
-  it.each(['timeout', 'delegation', 'utterance'])('retires a stuck aside on %s', async reason => {
+  it.each(['timeout', 'delegation', 'utterance', 'replacement'])('bounds a stuck aside: %s', async reason => {
     vi.useFakeTimers()
     const { delegates, sent, session, userSays, voiceSays } = await connected({
       onDelegation: (_id, _context, options) => {
@@ -523,15 +527,18 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toEqual(['First.'])
 
     if (reason === 'utterance') {
-      session.dropQueuedSpeech()
       userSays("How's it going?")
-    } else if (reason === 'timeout') {
-      await vi.advanceTimersByTimeAsync(8_000)
-    } else {
+    }
+    if (reason === 'delegation') {
       delegates('d2')
+    } else if (reason === 'replacement') {
+      // A replacement can reuse d1. Its speech must not be held by the old decision.
+      session.dropQueuedSpeech()
+    } else {
+      await vi.advanceTimersByTimeAsync(8_000)
     }
     session.speak(reason === 'delegation' ? 'd2' : 'd1', 'Fresh.')
-    await vi.advanceTimersByTimeAsync(reason === 'utterance' ? 1_700 : 200)
+    await vi.advanceTimersByTimeAsync(200)
     expect(said()).toEqual(['First.', 'Fresh.'])
   })
 

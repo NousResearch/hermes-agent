@@ -973,6 +973,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   }
 
   dropQueuedSpeech(): void {
+    this.utterances.releaseAsides()
     this.commentary.clear()
   }
 

@@ -485,6 +485,16 @@ def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
     return f"{portal_base_url or ''}:{identity}"
 
 
+def nous_token_account(access_token: str) -> Optional[str]:
+    """The account a Nous access token belongs to (its user and org claims, which a refresh keeps),
+    or None for a token that does not say (opaque, or no user claim). Read from the token alone."""
+    from hermes_cli.auth_constants import _decode_jwt_claims
+
+    claims = _decode_jwt_claims(access_token)
+    sub, org = claims.get("sub"), claims.get("org_id")
+    return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
+
+
 def _current_account_identity() -> Optional[str]:
     """``_account_identity`` for the persisted Nous login, without a refresh or network call. None
     when logged out."""

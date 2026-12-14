@@ -632,3 +632,32 @@ def test_a_session_start_fits_every_fallback_inside_one_budget_below_desktops_wa
                      ("key", live_auth.STARTUP_BUDGET_S - live.SESSION_REQUEST_TIMEOUT_S)]
     assert sum(timeout for _where, timeout in tried) <= live_auth.STARTUP_BUDGET_S < 45
     assert str(err.value).startswith("GPT-Live: could not reach OpenAI")
+
+
+@pytest.mark.parametrize("now_signed_in_as, closes_with", [
+    ("same account, refreshed", "refreshed"),  # the opening token expired during the call
+    ("another account", "opening"),            # pinned to the opening account
+    ("an opaque token", "opening"),            # nothing names its account
+])
+def test_a_long_call_closes_with_a_fresh_token_for_the_account_that_opened_it(creds, gateway, monkeypatch,
+                                                                              now_signed_in_as, closes_with):
+    """A call can outlive its opening token: the close uses the current login's token when it is
+    the same Nous account (user + org, which a refresh keeps), else the opening token."""
+    import base64
+
+    def jwt(sub, jti):
+        def part(payload):
+            return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+        return f"{part({'alg': 'none'})}.{part({'sub': sub, 'org_id': 'org_a', 'jti': jti})}.sig"
+
+    opening = jwt("user_a", "t1")
+    current = {"same account, refreshed": jwt("user_a", "t2"), "another account": jwt("user_b", "t3"),
+               "an opaque token": "opaque-token"}[now_signed_in_as]
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", lambda: opening)
+    release_id = _open_nous_call(creds, monkeypatch)
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", lambda: current)
+
+    assert release_live_session("gpt-live", release_id)["outcome"] == "confirmed"
+    expected = current if closes_with == "refreshed" else opening
+    assert _closes(gateway)[0]["headers"]["authorization"] == f"Bearer {expected}"

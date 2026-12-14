@@ -15,7 +15,7 @@ docs_url: https://github.com/officesdk/officesdk-plugin/blob/565c0bfd4f47afac920
 screenshots:
   - https://raw.githubusercontent.com/officesdk/officesdk-plugin/565c0bfd4f47afac92096013380e5b735edeae74/catalog/hermes/docs/presentation-editor.png
 known_issues:
-  - "Requires an Apple silicon Mac and Node.js 22.19 or later. First use needs access to GitHub Releases and npm for OfficeSDK Core 0.3.0-rc.1. The background editor service may continue running between conversations. Its credentials, cached resources and recovery state are stored under the Hermes profile's officesdk-data directory."
+  - "Requires an Apple silicon Mac and Node.js 22.19 or later. First use needs access to GitHub Releases and npm for OfficeSDK Core 0.3.0-rc.33. The background editor service may continue running between conversations. Its credentials, cached resources and recovery state are stored under the Hermes profile's officesdk-data directory."
 capabilities:
   provides_tools:
     - document_create

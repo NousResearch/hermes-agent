@@ -13,9 +13,10 @@ import { modelPickerCopy, type ModelPickerCopy } from './copy'
 import {
   $recentModels,
   applyModelPickerFilters,
-  DEFAULT_MODEL_PICKER_FILTER_STATE,
   type ModelPickerFilterState,
-  recordRecentModel
+  readModelPickerFilterState,
+  recordRecentModel,
+  writeModelPickerFilterState
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -56,7 +57,7 @@ export function useModelPickerFilterState(
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
   const hadSearchRef = useRef(false)
-  const [filterState, setFilterState] = useState<ModelPickerFilterState>(DEFAULT_MODEL_PICKER_FILTER_STATE)
+  const [filterState, setFilterState] = useState<ModelPickerFilterState>(() => readModelPickerFilterState())
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState
@@ -74,6 +75,7 @@ export function useModelPickerFilterState(
 
       filterStateRef.current = next
       setFilterState(next)
+      writeModelPickerFilterState(next)
       trackModelPickerFilterChanged({ inputMethod, next, pickerOpenId, previous })
     },
     [pickerOpenId]

@@ -130,13 +130,16 @@ def test_unknown_details_kind_from_newer_gateway_renders_without_details():
         "message": "future failure",
         "connector": "gmail",
         "family": "backend",
+        "outcome": "failed",
     }
 
 
 def test_an_unknown_code_with_a_family_still_renders():
     body = {"code": "SOMETHING_NEW", "family": "backend", "message": "new failure"}
     entry = model_entry(FakeTransport(FakeResponse(500, body)))
-    assert entry["error"] == {"code": "SOMETHING_NEW", "message": "new failure", "family": "backend"}
+    error = entry["error"]
+    assert {k: error[k] for k in ("code", "message", "family", "outcome")} == {
+        "code": "SOMETHING_NEW", "message": "new failure", "family": "backend", "outcome": "unknown"}
 
 
 def test_a_failed_call_logs_its_code_and_the_gateways_request_id(caplog):

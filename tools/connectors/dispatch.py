@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from tools.registry import tool_error
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
-from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
+from tools.connectors.gateway.merge import NOT_SENT, assemble_results, fill_remote_failure, partition_calls
 
 
 def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
@@ -41,7 +41,7 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
             # Check before every entry so /stop prevents unstarted remote side effects.
             entries.extend(fill_remote_failure(
                 partition.remote[offset:], "Stopped by the user before this call was made.",
-                code="INTERRUPTED"))
+                code="INTERRUPTED", outcome=NOT_SENT))
             break
         # Each entry is its own call: its own policy, middleware, hooks and call id (``<id>#<position>``),
         # so observers never fold an entry into the wrapper or into a sibling entry.

@@ -176,7 +176,7 @@ def test_fill_remote_failure_marks_all_planned_slots():
             {"name": "connectors__slack__POST_MESSAGE"},
         ]
     )
-    entries = fill_remote_failure(planned, "gateway unreachable")
+    entries = fill_remote_failure(planned, "gateway unreachable", outcome="unknown")
     assert [e["index"] for e in entries] == [0, 1]
     assert all(e["error"]["code"] == "PROVIDER_ERROR" for e in entries)
 

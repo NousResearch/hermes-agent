@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional, Sequence
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.files import execute_with_files, model_parameters
-from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
+from tools.connectors.gateway.merge import NOT_SENT, UNKNOWN, fill_remote_failure, splice_remote_results
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
 
@@ -50,6 +50,14 @@ def _leg_failure(exc: Exception) -> Optional[str]:
             return SIGN_IN_EXPIRED
         return None
     return UNREACHABLE
+
+
+def _route_outcome(exc: Exception) -> str:
+    """A request the gateway refused (or that never left) changed nothing; one with no answer may have."""
+    if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+        return NOT_SENT
+    status = getattr(exc, "status", None)
+    return NOT_SENT if isinstance(status, int) and 400 <= status < 500 else UNKNOWN
 
 
 def _default_client_factory(call: Optional[CallRef] = None):
@@ -152,6 +160,7 @@ def run_remote(
             planned,
             "Unknown tool: connectors are not available in this session.",
             code="TOOL_NOT_FOUND",
+            outcome=NOT_SENT,
         )
 
     # Try the conventional prefix first; only confirmed misses get a literal retry.
@@ -174,7 +183,7 @@ def run_remote(
             exc,
         )
         return fill_remote_failure(
-            planned, f"The connector gateway request failed: {exc}"
+            planned, f"The connector gateway request failed: {exc}", outcome=_route_outcome(exc)
         )
     except Exception as exc:
         logger.warning(
@@ -183,7 +192,7 @@ def run_remote(
             exc,
         )
         return fill_remote_failure(
-            planned, "The connector gateway request failed unexpectedly."
+            planned, "The connector gateway request failed unexpectedly.", outcome=UNKNOWN
         )
 
     fallback_slots: list[int] = []
@@ -213,7 +222,7 @@ def run_remote(
             exc,
         )
         fallback_entries = fill_remote_failure(
-            fallback_planned, f"The connector gateway request failed: {exc}"
+            fallback_planned, f"The connector gateway request failed: {exc}", outcome=_route_outcome(exc)
         )
     except Exception as exc:
         logger.warning(
@@ -222,7 +231,7 @@ def run_remote(
             exc,
         )
         fallback_entries = fill_remote_failure(
-            fallback_planned, "The connector gateway request failed unexpectedly."
+            fallback_planned, "The connector gateway request failed unexpectedly.", outcome=UNKNOWN
         )
     for slot, fallback_entry in zip(fallback_slots, fallback_entries):
         entries[slot] = fallback_entry

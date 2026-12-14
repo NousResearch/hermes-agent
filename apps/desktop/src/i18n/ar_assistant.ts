@@ -463,7 +463,10 @@ export const arAssistant = {
       connectorOutcome: {
         notSent: 'لم يُرسل',
         unknown: 'النتيجة غير معروفة',
-        confirmed: 'تم التنفيذ، ولم يُحفظ الناتج'
+        confirmed: 'تم التنفيذ، ولم يُحفظ الناتج',
+        notSentDetail: 'لم يتغير شيء في التطبيق.',
+        unknownDetail: 'لم يصل أي رد، لذا ربما حدث هذا بالفعل في التطبيق. تحقّق من ذلك قبل المحاولة مرة أخرى.',
+        confirmedDetail: 'نفّذ التطبيق هذا بالفعل؛ فشل فقط حفظ ناتجه على هذا الكمبيوتر.'
       },
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
       previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,

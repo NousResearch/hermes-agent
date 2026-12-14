@@ -648,6 +648,8 @@ describe('connector call outcomes', () => {
 
     expect([notSent.status, notSent.outcomeLabel]).toEqual(['error', 'Not sent'])
     expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
+    expect(notSent.detail).toMatch(/^Nothing was changed in the app\./)
+    expect(unknown.detail).toMatch(/^No answer came back, so this may already have happened/)
     expect(buildToolView(failure('failed'), '').outcomeLabel).toBeUndefined()
     expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
   })

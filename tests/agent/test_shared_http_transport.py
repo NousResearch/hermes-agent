@@ -175,3 +175,23 @@ def test_shared_transport_cache_is_bounded(no_proxy_env, monkeypatch):
     for c in clients + [extra]:
         c.close()
     assert process_bootstrap.close_shared_transports() == 2
+
+
+def _pool_expiry(client):
+    return client._transport._inner._pool._keepalive_expiry
+
+
+def test_nous_inference_pool_outlives_a_reading_pause_other_hosts_keep_20s(no_proxy_env):
+    """The Nous inference API keeps an idle connection open for minutes, so its pool keeps one for
+    120 s: a turn sent after the user read the last reply reuses the warm TLS connection instead of
+    paying a fresh TCP+TLS handshake (~50 ms). Every other host keeps the 20 s reap that stays below
+    reverse proxies' idle timeouts, and the two never share a pool."""
+    nous = build_keepalive_http_client("https://inference-api.nousresearch.com/v1")
+    other = build_keepalive_http_client("https://openrouter.ai/api/v1")
+    try:
+        assert _pool_expiry(nous) == 120.0
+        assert _pool_expiry(other) == 20.0
+        assert nous._transport._inner is not other._transport._inner
+    finally:
+        nous.close()
+        other.close()

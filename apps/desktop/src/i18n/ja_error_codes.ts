@@ -80,7 +80,7 @@ export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   },
   free_tier_rate_limited: {
     title: '無料枠を使い切りました',
-    body: 'まもなくリセットされます。Nous アカウントでサインインすると、より多くの利用枠を無料で使えます。'
+    body: '続けるには Nous Portal にサインインまたは登録するか、別のプロバイダーを接続してください。'
   },
   free_tier_at_capacity: {
     title: '無料枠が混み合っています',
@@ -105,5 +105,16 @@ export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   launch_credentials_unavailable: {
     title: 'このチャットの API キーが変更されました',
     body: 'このチャットの開始時の API キーがその後変更または削除されたため、メッセージは送信されませんでした。開いているチャットが自動で別のキーに切り替わることはありません。「新しいセッションを開始」で現在のキーを使ってください。'
+  },
+  local_runtime_unavailable: {
+    title: 'ローカルモデルサーバーに接続できません',
+    body: 'ローカルモデルサーバーはまだ動作していません。起動中の可能性があります。少し待ってから再試行するか、別のモデルに切り替えてください。',
+    bodyNoRetry:
+      'ローカルモデルサーバーはオフになっています。Hermes デスクトップアプリか、ターミナルの `hermes model` から起動するか、別のモデルに切り替えてください。'
+  },
+  data_policy_denied: {
+    title: 'このチャットには、あなたのデータで学習しないモデルが必要です',
+    body: (provider, model) =>
+      `このチャットには接続済みアプリの結果が含まれています。${provider} の ${model || 'このモデル'} はあなたのデータで学習する可能性があるため、Hermes は送信しませんでした。学習しないモデルを選ぶか、新しいチャットを開始してください。`
   }
 }

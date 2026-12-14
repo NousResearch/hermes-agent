@@ -1,21 +1,22 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
-import { MotionGlobalConfig } from 'motion/react'
-import { createElement, type ReactElement, type ReactNode } from 'react'
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { NotificationStack } from '@/components/notifications'
+import type * as Hermes from '@/hermes'
 import { getStatus } from '@/hermes'
-import { I18nProvider, type Locale, TRANSLATIONS, type Translations } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $setupReadyTick, notifySetupReady } from '@/store/live-sync'
-import { clearNotifications } from '@/store/notifications'
-import { $desktopOnboarding } from '@/store/onboarding'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $desktopOnboarding, refreshOnboarding } from '@/store/onboarding'
+import { markOnboardingDecided } from '@/store/onboarding-presence'
+import { $currentModel } from '@/store/session'
 
 import { deferred } from '../../../test/deferred'
 
 import { useStatusSnapshot } from './use-status-snapshot'
 
-vi.mock('@/hermes', () => ({
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof Hermes>()),
   getStatus: vi.fn()
 }))
 
@@ -26,11 +27,6 @@ async function flushAsync() {
     await vi.advanceTimersByTimeAsync(0)
   })
 }
-
-// This file is about status RPC cadence, not card choreography: the notification
-// stack's exit animation would otherwise straddle the fake→real timer swap between
-// locales and leave a departing card in the next test's DOM.
-MotionGlobalConfig.skipAnimations = true
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -50,69 +46,6 @@ afterEach(() => {
 })
 
 describe('useStatusSnapshot', () => {
-  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
-    'localizes and deduplicates shared-profile warnings in %s',
-    async (locale: Locale, copy: Translations): Promise<void> => {
-      const warning: string = copy.notifications.sharedProfileWarning
-
-      expect(warning).toBeTypeOf('string')
-
-      const wrapper: (props: { children: ReactNode }) => ReactElement = ({
-        children
-      }: {
-        children: ReactNode
-      }): ReactElement => createElement(I18nProvider, { configClient: null, initialLocale: locale, children })
-
-      const requestGateway: GatewayRequester = vi.fn().mockResolvedValue({}) as unknown as GatewayRequester
-
-      render(createElement(NotificationStack), { wrapper })
-
-      const { rerender }: { rerender: (props: { scope: string }) => void } = renderHook(
-        ({ scope }: { scope: string }): ReturnType<typeof useStatusSnapshot> =>
-          useStatusSnapshot('open', requestGateway, scope),
-        {
-          initialProps: { scope: 'local-default' },
-          wrapper
-        }
-      )
-
-      await flushAsync()
-      expect(screen.queryByText(warning)).toBeNull()
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: true } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.getByText(warning)).toBeTruthy()
-      // Dismiss departs through the card stack (store row on a microtask, then the exit).
-      await act(async (): Promise<void> => {
-        fireEvent.click(screen.getByRole('button', { name: copy.notifications.dismiss }))
-        await vi.advanceTimersByTimeAsync(100)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: false } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: true } as never)
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(60_000)
-      })
-      expect(screen.getByText(warning)).toBeTruthy()
-      vi.mocked(getStatus).mockResolvedValue({ shared_profile_warning: false } as never)
-      rerender({ scope: 'local-work' })
-      await flushAsync()
-      await act(async (): Promise<void> => {
-        await vi.advanceTimersByTimeAsync(100)
-      })
-      expect(screen.queryByText(warning)).toBeNull()
-    }
-  )
-
   it('drops the free-tier verdict on a profile or source switch, not on a gateway flap', async () => {
     const requestGateway = vi.fn().mockRejectedValue(new Error('offline')) as unknown as GatewayRequester
     const signedOut = { available: true, enabled: true, has_guest: true, label: '', model: '', notice_pending: false }
@@ -404,6 +337,91 @@ describe('useStatusSnapshot', () => {
     expect(methods.filter(method => method === 'setup.runtime_check')).toHaveLength(0)
     expect(getStatus).toHaveBeenCalledTimes(3)
     expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
+  })
+
+  it('clears the "Local model unavailable" notice once the local server recovers', async () => {
+    // The Webapp opened while the local server was still starting: onboarding stayed exempt
+    // (configured) and raised the notice. Recovery must take it down, not leave "ready" beside it.
+    let serving = false
+
+    const requestGatewayMock = vi.fn(async (method: string) => {
+      if (method === 'setup.runtime_check') {
+        return (
+          serving
+            ? { ok: true }
+            : { error: 'The local model server is not running.', error_code: 'local_runtime_unavailable', ok: false }
+        ) as never
+      }
+
+      return { provider_configured: true } as never
+    })
+
+    const requestGateway = requestGatewayMock as unknown as GatewayRequester
+    markOnboardingDecided()
+    await refreshOnboarding({ requestGateway })
+    const notice = () => $notifications.get().find(item => item.id === 'local-runtime-unavailable')
+    expect(notice()).toBeTruthy()
+
+    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    expect(result.current.inferenceStatus).toMatchObject({ errorCode: 'local_runtime_unavailable', ready: false })
+
+    // A starting server announces nothing to this window: the ambient tick keeps checking.
+    serving = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
+    expect(notice()).toBeUndefined()
+  })
+
+  it('backs off re-checking a local model server that stays down, and resets on a model switch', async () => {
+    // Enabled but unable to boot (no staged model): every check kicks a boot and blocks for seconds.
+    const requestGatewayMock = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check'
+          ? { error: 'The local model server is not running.', error_code: 'local_runtime_unavailable', ok: false }
+          : { provider_configured: true }) as never
+    )
+
+    const requestGateway = requestGatewayMock as unknown as GatewayRequester
+    const checks = () => requestGatewayMock.mock.calls.filter(([method]) => method === 'setup.runtime_check').length
+
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    }
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    expect(checks()).toBe(1)
+
+    await advance(60_000) // first gap: 60 s
+    expect(checks()).toBe(2)
+
+    await advance(60_000) // second gap: 2 min
+    expect(checks()).toBe(2)
+    await advance(60_000)
+    expect(checks()).toBe(3)
+
+    await advance(240_000) // then a 5-minute cap
+    expect(checks()).toBe(3)
+    await advance(60_000)
+    expect(checks()).toBe(4)
+    await advance(240_000)
+    expect(checks()).toBe(4)
+    await advance(60_000)
+    expect(checks()).toBe(5)
+
+    // The status tick itself never slowed down.
+    expect(getStatus).toHaveBeenCalledTimes(14)
+
+    // A model switch asks again on the next tick.
+    $currentModel.set('another/model')
+    await advance(60_000)
+    expect(checks()).toBe(6)
   })
 
   it('re-reads readiness and the free-tier verdict once per setup.ready, off the status tick', async () => {

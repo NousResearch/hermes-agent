@@ -4,7 +4,7 @@ import subprocess
 from unittest.mock import Mock
 
 from cron import scheduler_delivery as delivery
-from tools import bot_live_delivery as mailbox
+from bots import live_delivery as mailbox
 
 
 class _FakeAuthority:

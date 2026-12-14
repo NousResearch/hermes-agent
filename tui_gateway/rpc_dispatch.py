@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .method_ctx import bind_module
+from .methods_projects import _TREE_RPC_METHODS, _tree_pool
 
 
 def handle_request(req: dict) -> dict | None:
@@ -28,17 +29,21 @@ def _handle_admitted_request(req: dict) -> dict | None:
         params, problem = _contracts.validate_params(contract, params)
         if problem is not None:
             return _err(rid, 4000, problem)
-    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_backend import ConfigBackendUnavailable, ConfigIgnoredError
 
     token = _current_rpc_method.set(method)
     try:
         response = fn(rid, params)
     except ProfileUnavailableError as exc:
         return _err(rid, 4064, str(exc))
+    except SessionNotOwned as exc:  # an off-turn transcript writer lost its idle-released chat: nothing written
+        return _session_not_owned_err(rid, exc)
     except ConfigBackendUnavailable as exc:
         # A SystemExit on purpose (readers must not fall back to defaults), so no ``except
         # Exception`` below catches it: this request still owes its caller one answer.
         return _err(rid, 4064, str(exc.code))
+    except ConfigIgnoredError as exc:
+        return _err(rid, 4001, str(exc))
     finally:
         _current_rpc_method.reset(token)
     if contract is not None and isinstance(response, dict) and isinstance(response.get("result"), dict):
@@ -81,10 +86,13 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
                 try:
                     resp = _handle_admitted_request(req)
                 except Exception as exc:
+                    logger.exception("pool RPC handler failed for method=%r id=%r", normalized[1], req.get("id"))
                     resp = _err(req.get("id"), -32000, f"handler error: {exc}")
                 if resp is not None:
                     t.write(resp)
-            future = _pool.submit(lambda: ctx.run(run))
+            # `_pool` is server.py's, bound onto this module by bind_module.
+            pool = _tree_pool if normalized[1] in _TREE_RPC_METHODS else _pool  # ty: ignore[unresolved-reference]
+            future = pool.submit(lambda: ctx.run(run))
         except BaseException:
             retirement.release()
             raise

@@ -63,7 +63,14 @@ function mount() {
       const [file, ...rest] = path.split(' ')
       const kind = /\.(?:mp4|mov|webm)$/.test(file!) ? 'video' : 'audio'
 
-      return Promise.resolve({ attached: true, count: 1, kind, name: file!.split('/').pop(), path: file, remainder: rest.join(' ') })
+      return Promise.resolve({
+        attached: true,
+        count: 1,
+        kind,
+        name: file!.split('/').pop(),
+        path: file,
+        remainder: rest.join(' ')
+      })
     }
 
     if (method === 'image.attach') {

@@ -157,11 +157,12 @@ def _selection_note(uri: str, selection: str, line_range: tuple[int, int]) -> st
     try:
         if path.stat().st_size > _MAX_ACP_RESOURCE_BYTES:
             return _range_label(start, end)
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError):
         return _range_label(start, end)
     note = f"{_range_label(start, end)} of {len(lines)}"
-    if lines[start - 1:end] != selection.splitlines():
+    # A selection may start or end mid-line, so it matches when it lies within the saved lines.
+    if "\n".join(selection.splitlines()).strip() not in "\n".join(lines[start - 1:end]):
         note += "; differs from the saved file (unsaved edits)"
     return note
 

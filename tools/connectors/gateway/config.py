@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from hermes_cli.config_store import ConfigLayer, ConfigStore
+from hermes_cli.config_store import ConfigStore
 
 logger = logging.getLogger(__name__)
 
@@ -59,22 +59,34 @@ def connector_allowed(connector: Any) -> bool:
 
 def set_connector_allowed(connector: str, allowed: bool) -> None:
     """Turn one hosted app on or off for the active profile only. The read and the write share the
-    config mutation lock, so two switches at once cannot drop each other's entry. A bare
-    ``tools.connectors: false`` is kept as ``enabled: false``, never widened to the enabled default."""
-    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK  # health: allow PLC0415 -- config backend stays off this module's import path
+    config mutation lock, and on a local file the write is checked against the version read, retried
+    on a conflict, so two switches at once (in this process or the CLI beside it) keep both entries.
+    A bare ``tools.connectors: false`` is kept as ``enabled: false``, never widened to the enabled default."""
+    from hermes_cli.config_backend import (  # health: allow PLC0415 -- config backend stays off this module's import path
+        CONFIG_MUTATION_LOCK, ConfigVersionConflictError, supports_file_tooling)
 
     slug = connector.strip().lower()
-    with CONFIG_MUTATION_LOCK:
-        config = load_config()
-        off = set(config.disabled_connectors)
-        off.discard(slug) if allowed else off.add(slug)
-        store = ConfigStore.active()
-        tools = store.read(ConfigLayer.RAW, readonly=True).get("tools")
-        raw = tools.get("connectors") if isinstance(tools, dict) else None
-        if isinstance(raw, dict):
-            store.set_key("tools.connectors.disabled_connectors", sorted(off))
-        else:
-            store.set_key("tools.connectors", {"enabled": config.enabled, "disabled_connectors": sorted(off)})
+    store = ConfigStore.active()
+    for _attempt in range(5):
+        with CONFIG_MUTATION_LOCK:
+            cas = supports_file_tooling()
+            version = store.cas_version() if cas else None
+            tools = store.read_unbuffered().get("tools")
+            raw = tools.get("connectors") if isinstance(tools, dict) else None
+            config = ConnectorConfig.from_raw(raw)
+            off = set(config.disabled_connectors)
+            off.discard(slug) if allowed else off.add(slug)
+            change = ({"tools.connectors.disabled_connectors": sorted(off)} if isinstance(raw, dict)
+                      else {"tools.connectors": {"enabled": config.enabled, "disabled_connectors": sorted(off)}})
+            try:
+                if cas:
+                    store.patch_keys(set_keys=change, expected_version=version)
+                else:
+                    store.patch_keys(set_keys=change)
+                return
+            except ConfigVersionConflictError:
+                continue
+    raise ConfigVersionConflictError()
 
 
 def _coerce_bool(value: Any, fallback: bool) -> bool:

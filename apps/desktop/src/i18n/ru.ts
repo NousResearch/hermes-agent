@@ -198,7 +198,7 @@ export const ruOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} не запустился с вашим аккаунтом ${vendor}, поэтому Auto использует для этого звонка ${next}.`,
       authFallbackQuota: (engine, account, vendor) => `Голосовой лимит ${account} исчерпан, поэтому этот звонок ${engine} идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
       authFallbackRefused: (engine, account, vendor) => `План ${account} отклонил ${engine}, поэтому этот звонок идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous не смог принять этот звонок ${engine} (нет кредитов, нет платного доступа или слишком много живых звонков), поэтому он идёт через ваш API-ключ ${vendor} (поминутная оплата).` : `Nous не смог принять этот звонок ${engine} (нет кредитов, нет платного доступа или слишком много живых звонков), поэтому он идёт через ваш план ${account}.`),
+      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous не смог принять этот звонок ${engine}, поэтому он идёт через ваш API-ключ ${vendor} (поминутная оплата).` : `Nous не смог принять этот звонок ${engine}, поэтому он идёт через ваш план ${account}.`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Переключите ${engine} на API-ключ ${vendor}, чтобы продолжить.` : `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Добавьте API-ключ ${vendor}, чтобы продолжить.`,
       useApiKey: vendor => `Использовать API-ключ ${vendor}`,
       microphoneAccessDenied: 'Доступ к микрофону запрещён.',

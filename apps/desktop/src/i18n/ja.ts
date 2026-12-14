@@ -219,7 +219,7 @@ export const jaOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} はお使いの ${vendor} アカウントで開始できなかったため、この通話では自動で${next}を使います。`,
       authFallbackQuota: (engine, account, vendor) => `${account} の音声枠を使い切ったため、この ${engine} 通話は ${vendor} API キーで行います（分単位で課金）。`,
       authFallbackRefused: (engine, account, vendor) => `${account} プランで ${engine} が拒否されたため、この通話は ${vendor} API キーで行います（分単位で課金）。`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous ではこの ${engine} 通話を受けられなかったため（クレジット不足、有料アクセスなし、またはライブ通話が多すぎます）、${vendor} API キーで通話します（分単位で課金）。` : `Nous ではこの ${engine} 通話を受けられなかったため（クレジット不足、有料アクセスなし、またはライブ通話が多すぎます）、${account} プランで通話します。`),
+      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous ではこの ${engine} 通話を受けられなかったため、${vendor} API キーで通話します（分単位で課金）。` : `Nous ではこの ${engine} 通話を受けられなかったため、${account} プランで通話します。`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${engine} を ${vendor} API キーに切り替えてください。` : `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${vendor} API キーを追加してください。`,
       useApiKey: vendor => `${vendor} API キーを使う`,
       microphoneAccessDenied: 'マイクへのアクセスが拒否されました。',

@@ -43,6 +43,15 @@ class _Resp:
         return False
 
 
+class _SdpAnswer(_Resp):
+    """The ChatGPT call's answer: the SDP as the body, the call id in ``Location``."""
+
+    def __init__(self):
+        super().__init__({})
+        self._raw = b"v=0 chatgpt answer"
+        self.headers = {"Location": "/v1/live/rtc_chatgpt"}
+
+
 @pytest.fixture
 def creds(monkeypatch):
     """Which GPT-Live credentials the profile holds: the ChatGPT sign-in, an OpenAI key, and a Nous
@@ -100,8 +109,12 @@ def gateway(monkeypatch):
         seen.append({"url": url, "headers": {k.lower(): v for k, v in req.header_items()},
                      "body": json.loads(req.data) if req.data else None})
         for fragment, (status, body) in refuse.items():
+            if fragment in url and status == 0:
+                raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
             if fragment in url:
                 raise urllib.error.HTTPError(url, status, "Refused", {}, io.BytesIO(body.encode()))
+        if "/realtime/calls" in url:
+            return _SdpAnswer()
         if url.endswith("/close"):
             for hook in on_close:
                 hook()
@@ -275,6 +288,58 @@ def test_a_nous_refusal_under_auto_moves_the_call_to_the_users_key(creds, gatewa
     assert {k: result["auth_fallback"][k] for k in ("reason", "from", "to")} == {
         "reason": reason, "from": "nous", "to": "api_key"}
     assert "release_id" not in result
+
+
+# A Nous route that cannot take the call: a refused (expired) login, a missing route, a server
+# error, or no answer at all (0: the connection is refused).
+_BROKEN_NOUS = [401, 404, 500, 503, 0]
+
+
+@pytest.mark.parametrize("status", _BROKEN_NOUS)
+@pytest.mark.parametrize("signed_in, next_url, to", [
+    (True, f"{_CODEX_BASE}/realtime/calls", "subscription"),
+    (False, "https://api.openai.com/v1/live/sessions", "api_key"),
+])
+def test_auto_moves_a_call_off_a_broken_nous_route_to_the_next_credential(creds, gateway, monkeypatch, status,
+                                                                         signed_in, next_url, to):
+    creds.signed_in, creds.api_key, creds.nous = signed_in, "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"code": "x", "message": "route down"}}')
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"].split("?")[0] for r in gateway.seen] == [f"{GATEWAY}/v1/live/sessions", next_url]
+    fallback = result["auth_fallback"]
+    assert (fallback["from"], fallback["to"], fallback["status"]) == ("nous", to, status or None)
+    assert fallback["detail"] and NOUS_TOKEN not in json.dumps(result)
+    assert "release_id" not in result
+
+
+@pytest.mark.parametrize("status", _BROKEN_NOUS)
+def test_an_explicit_nous_pick_stays_on_nous_and_fails_with_a_readable_error(creds, gateway, monkeypatch, status):
+    """``auth: nous`` never moves billing to the user's key; a dead route or no connection is a
+    readable live-session error, never a raw ``URLError``."""
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "nous"}})
+    gateway.refuse["/api/passthrough/openai-live/"] = (status, '{"error": {"code": "x", "message": "route down"}}')
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert [r["url"] for r in gateway.seen] == [f"{GATEWAY}/v1/live/sessions"]
+    assert str(err.value).startswith("GPT-Live: ") and NOUS_TOKEN not in str(err.value)
+
+
+def test_a_nous_only_user_whose_gateway_is_unreachable_reads_a_live_session_error(creds, gateway, monkeypatch):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "auto"})
+    gateway.refuse["/api/passthrough/openai-live/"] = (0, "")
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert not isinstance(err.value, OSError)
+    assert "could not reach the Nous tool gateway" in str(err.value)
 
 
 @pytest.mark.parametrize("nous, notice", [("unknown", True), ("free", False)])

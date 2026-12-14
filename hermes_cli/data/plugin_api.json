@@ -228,6 +228,7 @@
     {
       "source": "developer-guide/middleware.md § Ending a call locally",
       "entries": [
+        "agent.auxiliary_hooks:AuxiliaryCallHeld",
         "hermes_cli.middleware:LocalReply"
       ]
     },

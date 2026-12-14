@@ -63,10 +63,7 @@ def required_entries(plugin_dir: Any) -> list[dict[str, Any]]:
     from hermes_cli.plugins_manifest import _dependency_entry
     if not plugin_dir or not Path(str(plugin_dir)).is_dir():
         return []
-    try:
-        raw = _pc()._read_manifest(Path(str(plugin_dir))).get("requires_plugins")
-    except Exception:  # an unreadable manifest declares nothing; the loader reports it
-        return []
+    raw = _pc()._read_manifest(Path(str(plugin_dir))).get("requires_plugins")  # {} when unreadable
     return [dep for item in (raw if isinstance(raw, list) else []) if (dep := _dependency_entry(item))]
 
 

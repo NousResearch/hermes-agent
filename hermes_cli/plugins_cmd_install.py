@@ -854,29 +854,7 @@ def cmd_install(
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)
     elif should_enable:
-        from hermes_cli.plugin_prerequisites import PrerequisitesRefused, settle_prerequisites
-        from hermes_cli.plugins_admission import AdmissionRefused
-
-        try:
-            prerequisites = settle_prerequisites(console, installed_name, interactive=_pc()._is_tty())
-            _pc()._set_plugin_enabled(installed_name, enable=True, console=console, with_keys=prerequisites)
-        except PrerequisitesRefused as exc:
-            console.print(f"[red]✗[/red] Cannot enable [bold]{escape(installed_name)}[/bold]: {escape(str(exc))}")
-            console.print("[dim]The plugin stays installed but disabled.[/dim]")
-        except AdmissionRefused:
-            console.print(
-                "[dim]The plugin stays installed but disabled; re-enable "
-                "after resolving the conflict.[/dim]"
-            )
-        else:
-            activate = True
-            for each in prerequisites:  # consent + toolset as `hermes plugins enable <each>` would
-                console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
-                _pc()._enable_consent(console, each, None)
-                _pc()._toggle_plugin_toolset(each, enable=True)
-            console.print(
-                f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.",
-            )
+        activate = _enable_after_install(console, installed_name)
     else:
         console.print(_not_enabled_notice(target, installed_name))
 
@@ -895,6 +873,35 @@ def cmd_install(
         report_activation(console, installed_name)
     _pc()._settings_cli().offer_settings_after_install(console, installed_name, target, brief=brief)
     console.print()
+
+
+def _enable_after_install(console, installed_name: str) -> bool:
+    """Enable a freshly installed plugin together with the prerequisites the user approves; True once
+    enabled. A refusal (prerequisites or PM admission) leaves it installed but disabled."""
+    from rich.markup import escape
+
+    from hermes_cli.plugin_prerequisites import PrerequisitesRefused, settle_prerequisites
+    from hermes_cli.plugins_admission import AdmissionRefused
+
+    try:
+        prerequisites = settle_prerequisites(console, installed_name, interactive=_pc()._is_tty())
+        _pc()._set_plugin_enabled(installed_name, enable=True, console=console, with_keys=prerequisites)
+    except PrerequisitesRefused as exc:
+        console.print(f"[red]✗[/red] Cannot enable [bold]{escape(installed_name)}[/bold]: {escape(str(exc))}")
+        console.print("[dim]The plugin stays installed but disabled.[/dim]")
+        return False
+    except AdmissionRefused:
+        console.print(
+            "[dim]The plugin stays installed but disabled; re-enable "
+            "after resolving the conflict.[/dim]"
+        )
+        return False
+    for each in prerequisites:  # consent + toolset as `hermes plugins enable <each>` would
+        console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
+        _pc()._enable_consent(console, each, None)
+        _pc()._toggle_plugin_toolset(each, enable=True)
+    console.print(f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.")
+    return True
 
 
 def _select_memory_provider(name: str, console, *, select: bool) -> None:

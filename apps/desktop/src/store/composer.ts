@@ -252,6 +252,13 @@ export function createComposerAttachmentScope($attachments = atom<ComposerAttach
 
 /** The main chat's scope — the module-level atom, so every existing
  *  `$composerAttachments` reader/writer IS this scope. */
+// The main attachment store survives draft switches. Invalidate pending
+// clipboard reads on both mount and cleanup, including A → B → A.
+export let mainDraftGeneration = 0
+export function advanceMainDraftGeneration() {
+  mainDraftGeneration++
+}
+
 export const mainComposerScope = createComposerAttachmentScope($composerAttachments)
 
 // Per-thread draft stash for the decoupled composer. Session lifecycle never

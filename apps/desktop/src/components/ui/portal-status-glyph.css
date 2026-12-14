@@ -17,12 +17,12 @@
 
 .portal-indicator-spin {
   transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-spin) linear infinite;
+  animation: portal-indicator-spin var(--portal-motion-spin) var(--portal-ease-indicator-spin) infinite;
 }
 
 .portal-indicator-orbit {
   transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-orbit) linear infinite;
+  animation: portal-indicator-spin var(--portal-motion-orbit) var(--portal-ease-indicator-orbit) infinite;
 }
 
 .portal-indicator-done {

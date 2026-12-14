@@ -41,8 +41,6 @@ describe('Remote execution for an SSH alias', () => {
   }))
 
   beforeEach(() => {
-    // Radix Select scrolls its options into view; jsdom has no layout.
-    HTMLElement.prototype.scrollIntoView ??= () => undefined
     setMode.mockClear()
     $fleetRoster.set({ agents: [], sources: [] } as never)
     $userDevice.set({ agents: {}, descriptor })
@@ -65,11 +63,10 @@ describe('Remote execution for an SSH alias', () => {
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
+    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('true')
+
     await act(async () => {
-      fireEvent.click(screen.getByRole('combobox', { name: 'Remote execution' }))
-    })
-    await act(async () => {
-      fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+      fireEvent.click(screen.getByRole('switch', { name: 'Remote execution' }))
     })
 
     expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'off')
@@ -80,6 +77,6 @@ describe('Remote execution for an SSH alias', () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
 
-    expect(screen.getByRole('combobox', { name: 'Remote execution' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('switch', { name: 'Remote execution' })).toHaveProperty('disabled', true)
   })
 })

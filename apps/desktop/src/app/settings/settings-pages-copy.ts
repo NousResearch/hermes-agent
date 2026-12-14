@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -7,7 +8,6 @@ import { hostHas } from '@/lib/host-capabilities'
 export interface SettingsPagesCopy {
   archive: string
   newSessions: string
-  version: string
   intro: { account: string; gateways: string; sessions: string; about: string }
   /** Device-scoped pages, worded for where this renderer runs (Figma web note 832:2953). */
   hostIntro: { notifications: HostWording; keybinds: HostWording }
@@ -33,9 +33,6 @@ export interface SettingsPagesCopy {
     agents: (count: number) => string
   }
   about: {
-    app: string
-    agentThisComputer: string
-    connectedMachine: string
     whatsNew: string
     checkForUpdates: string
     detailsDesc: string
@@ -76,7 +73,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alerts from this browser when Hermes needs you while the tab is in the background.',
@@ -114,9 +110,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count === 1 ? '1 agent' : `${count} agents`)
     },
     about: {
-      app: 'Desktop app',
-      agentThisComputer: 'Hermes agent (this computer)',
-      connectedMachine: 'Connected machine',
       whatsNew: 'What’s new',
       checkForUpdates: 'Check for updates',
       detailsDesc: 'Build, runtime and install details'
@@ -166,7 +159,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   fr: {
     archive: 'Archives',
     newSessions: 'Nouvelles discussions',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alertes de ce navigateur quand Hermes a besoin de vous et que l’onglet est en arrière-plan.',
@@ -205,9 +197,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count < 2 ? `${count} agent` : `${count} agents`)
     },
     about: {
-      app: 'Application de bureau',
-      agentThisComputer: 'Agent Hermes (cet ordinateur)',
-      connectedMachine: 'Machine connectée',
       whatsNew: 'Nouveautés',
       checkForUpdates: 'Rechercher des mises à jour',
       detailsDesc: 'Détails de build, d’exécution et d’installation'
@@ -257,7 +246,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   de: {
     archive: 'Archiv',
     newSessions: 'Neue Chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Hinweise von diesem Browser, wenn Hermes dich braucht und der Tab im Hintergrund ist.',
@@ -295,9 +283,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${count === 1 ? 'Agent' : 'Agents'}`
     },
     about: {
-      app: 'Desktop-App',
-      agentThisComputer: 'Hermes-Agent (dieser Computer)',
-      connectedMachine: 'Verbundener Rechner',
       whatsNew: 'Neuigkeiten',
       checkForUpdates: 'Nach Updates suchen',
       detailsDesc: 'Build-, Laufzeit- und Installationsdetails'
@@ -344,7 +329,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   es: {
     archive: 'Archivo',
     newSessions: 'Chats nuevos',
-    version: 'Versión',
     hostIntro: {
       notifications: {
         browser: 'Avisos de este navegador cuando Hermes te necesita y la pestaña está en segundo plano.',
@@ -382,9 +366,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count === 1 ? '1 agente' : `${count} agentes`)
     },
     about: {
-      app: 'Aplicación de escritorio',
-      agentThisComputer: 'Agente Hermes (este equipo)',
-      connectedMachine: 'Máquina conectada',
       whatsNew: 'Novedades',
       checkForUpdates: 'Buscar actualizaciones',
       detailsDesc: 'Detalles de compilación, ejecución e instalación'
@@ -431,7 +412,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ja: {
     archive: 'アーカイブ',
     newSessions: '新しいチャット',
-    version: 'バージョン',
     hostIntro: {
       notifications: {
         browser: 'タブがバックグラウンドのときに Hermes が呼びかける、このブラウザーの通知です。',
@@ -469,9 +449,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} エージェント`
     },
     about: {
-      app: 'デスクトップアプリ',
-      agentThisComputer: 'Hermes エージェント（このコンピューター）',
-      connectedMachine: '接続先マシン',
       whatsNew: '新機能',
       checkForUpdates: 'アップデートを確認',
       detailsDesc: 'ビルド、ランタイム、インストールの詳細'
@@ -514,7 +491,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   zh: {
     archive: '归档',
     newSessions: '新对话',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '标签页在后台、Hermes 需要你时，由此浏览器发出的提醒。',
@@ -551,9 +527,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} 个代理`
     },
     about: {
-      app: '桌面应用',
-      agentThisComputer: 'Hermes 智能体（本机）',
-      connectedMachine: '已连接的机器',
       whatsNew: '新功能',
       checkForUpdates: '检查更新',
       detailsDesc: '构建、运行时和安装详情'
@@ -596,7 +569,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   'zh-hant': {
     archive: '封存',
     newSessions: '新對話',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '分頁在背景、Hermes 需要你時，由此瀏覽器發出的提醒。',
@@ -633,9 +605,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} 個代理`
     },
     about: {
-      app: '桌面應用程式',
-      agentThisComputer: 'Hermes 代理程式（本機）',
-      connectedMachine: '已連線的機器',
       whatsNew: '新功能',
       checkForUpdates: '檢查更新',
       detailsDesc: '建置、執行環境與安裝詳細資料'
@@ -678,7 +647,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ru: {
     archive: 'Архив',
     newSessions: 'Новые чаты',
-    version: 'Версия',
     hostIntro: {
       notifications: {
         browser: 'Оповещения этого браузера, когда Hermes нужен ваш ответ, а вкладка в фоне.',
@@ -715,9 +683,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${RU_PLURAL(count, 'агент', 'агента', 'агентов')}`
     },
     about: {
-      app: 'Настольное приложение',
-      agentThisComputer: 'Агент Hermes (этот компьютер)',
-      connectedMachine: 'Подключённый компьютер',
       whatsNew: 'Что нового',
       checkForUpdates: 'Проверить обновления',
       detailsDesc: 'Сборка, среда выполнения и установка'
@@ -767,7 +732,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ar: {
     archive: 'الأرشيف',
     newSessions: 'المحادثات الجديدة',
-    version: 'الإصدار',
     hostIntro: {
       notifications: {
         browser: 'تنبيهات من هذا المتصفح عندما يحتاجك Hermes والتبويب في الخلفية.',
@@ -804,9 +768,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${count === 1 ? 'وكيل' : 'وكلاء'}`
     },
     about: {
-      app: 'تطبيق سطح المكتب',
-      agentThisComputer: 'وكيل Hermes (هذا الكمبيوتر)',
-      connectedMachine: 'الجهاز المتصل',
       whatsNew: 'الجديد',
       checkForUpdates: 'التحقق من التحديثات',
       detailsDesc: 'تفاصيل البناء وبيئة التشغيل والتثبيت'
@@ -852,9 +813,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
-export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {
   return settingsPagesCopy(useI18n().locale)

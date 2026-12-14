@@ -4039,13 +4039,13 @@ def _housekeeping_curator(idle_fence=None) -> None:
 
 
 def _housekeeping_plugin_update_check() -> None:
-    """Plugin update-check cadence (plugins_cadence): due-gated by
-    plugins.auto_update_check_hours, read-only, receipt-surfaced; the
-    opt-in auto-apply rides the manual update pipeline. A network error
-    costs one warning and a stamped marker — never an apply."""
+    """Plugin update-check cadence (plugins_cadence): due-gated, receipt-surfaced, auto-apply via the
+    manual update pipeline. Skipped (stays due) while the checkout moved under this gateway: an
+    applied update would hot-load new plugin code into the pre-update process (#168534)."""
+    from gateway.code_skew import detect_code_skew
     from hermes_cli.plugins_cadence import maybe_run_gateway_check
-
-    maybe_run_gateway_check(log=logger)
+    if detect_code_skew() is None:
+        maybe_run_gateway_check(log=logger)
 
 
 def _launch_sessions_dir(config) -> Optional[tuple[Path, Path]]:
@@ -4174,7 +4174,7 @@ def _start_gateway_housekeeping(
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
-        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt, tend_reserve)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4189,7 +4189,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:

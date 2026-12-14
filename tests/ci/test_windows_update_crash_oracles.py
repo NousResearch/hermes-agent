@@ -19,6 +19,7 @@ from _pytest.mark.expression import Expression
 
 import tests.e2e.core.windows_update.test_crash_cells as crash
 from hermes_cli import update_lock
+from tests.ci import _gha_expr as gha
 
 _REPO = Path(__file__).resolve().parents[2]
 _SUITE = "tests/e2e/core/windows_update"
@@ -30,8 +31,8 @@ def _workflow_selection() -> str:
     wf = yaml.safe_load((_REPO / ".github/workflows/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
     step = next(s for s in wf["jobs"]["install-update"]["steps"] if s.get("name") == "Run Windows install + update E2E")
     argv = shlex.split(step["run"].replace("\\\n", " "))
-    # One job per journey file: the suite directory plus the planned file of the matrix cell.
-    assert f"{_SUITE}/$SHARD" in argv, f"the workflow no longer runs a {_SUITE}/ journey per job: {argv}"
+    # One job per journey: the suite directory plus the planned file of the matrix cell.
+    assert f"{_SUITE}/$FILE" in argv, f"the workflow no longer runs a {_SUITE}/ journey per job: {argv}"
     return argv[argv.index("-m") + 1]
 
 
@@ -238,12 +239,16 @@ def test_workflow_requires_the_crash_journey_manifest(tmp_path, monkeypatch):
     names = [s.get("name") for s in steps]
     run, check = steps[names.index("Run Windows install + update E2E")], steps[names.index("Every crash cell ran")]
     assert names.index("Every crash cell ran") > names.index("Run Windows install + update E2E")
-    # Each journey file runs in its own matrix job: the plan must give the crash file a job, and
-    # the check is required in that job.
+    # Each crash journey runs in its own matrix job: the plan must give every crash fixture a
+    # job, and the check is required in each of them and names that job's journeys.
     plan = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "plan")
     shards = json.loads(workflow_steps.outputs(plan, {"inputs": {}}, _REPO)["shards"])
-    assert Path(crash.__file__).name in shards, f"no job runs the crash journey: {shards}"
-    workflow_steps.required(check, {"inputs": {}, "matrix": {"shard": Path(crash.__file__).name}})
+    crash_jobs = [s for s in shards if s["file"] == Path(crash.__file__).name]
+    journeys = {"cli_kills", "handoff_kills", "git_hold_kills"}
+    assert {f for s in crash_jobs for f in s["fixtures"].split()} == journeys, shards
+    for shard in crash_jobs:
+        workflow_steps.required(check, {"inputs": {}, "matrix": {"shard": shard}})
+        assert gha.render(check["env"]["JOURNEYS"], {"matrix": {"shard": shard}}) == shard["fixtures"]
     assert check["env"]["HERMES_E2E_ARTIFACTS"] == run["env"]["HERMES_E2E_ARTIFACTS"]
     assert f"'{crash.CELLS_RAN_MANIFEST}'" in check["run"] and "throw" in check["run"]
 
@@ -251,11 +256,11 @@ def test_workflow_requires_the_crash_journey_manifest(tmp_path, monkeypatch):
     j.step("install", lambda: "ok")
     j.step("mid_fetch", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.delenv("HERMES_E2E_ARTIFACTS", raising=False)
-    crash._record_cells_ran(j)
-    assert not list(tmp_path.rglob(crash.CELLS_RAN_MANIFEST))
+    crash._record_cells_ran(j, "cli_kills")
+    assert not list(tmp_path.rglob("crash-cells-ran*"))
     monkeypatch.setenv("HERMES_E2E_ARTIFACTS", str(tmp_path / "artifacts"))
-    crash._record_cells_ran(j)
-    assert (tmp_path / "artifacts" / crash.CELLS_RAN_MANIFEST).read_text(encoding="utf-8") == (
+    crash._record_cells_ran(j, "cli_kills")
+    assert (tmp_path / "artifacts" / "crash-cells-ran-cli_kills.txt").read_text(encoding="utf-8") == (
         "install: ok\nmid_fetch: failed\n")
 
 

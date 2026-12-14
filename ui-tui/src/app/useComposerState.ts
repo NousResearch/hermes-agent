@@ -13,7 +13,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
-import { droppedTokens, imageToken, nextImageIndex } from '../domain/attachments.js'
+import { droppedTokens, imageToken, mediaToken, nextImageIndex } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 import { useInputHistory } from '../hooks/useInputHistory.js'
@@ -22,6 +22,7 @@ import { t } from '../i18n/runtime.js'
 import { isUsableClipboardText, readClipboardText } from '../lib/clipboard.js'
 import { resolveEditor } from '../lib/editor.js'
 import { stageClipboardImage, stageImagePath } from '../lib/imageAttachments.js'
+import { type AttachedMediaResult, mediaBasename, mediaKindOfDrop, stageMediaPath } from '../lib/mediaAttachments.js'
 import { readOsc52Clipboard } from '../lib/osc52.js'
 import { isRemoteShellSession } from '../lib/terminalSetup.js'
 import { pasteTokenLabel, stripTrailingPasteNewlines } from '../lib/text.js'
@@ -331,7 +332,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       }
 
       for (const token of gone) {
-        if (token.kind === 'image' && !gw.isCanonical) {
+        // `image.detach` drops the path from the standalone queue of images AND clips.
+        if ((token.kind === 'image' || token.kind === 'media') && !gw.isCanonical) {
           void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
         }
       }
@@ -345,9 +347,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   const discardToken = useCallback(
     (token: ComposerToken) => {
       setComposerTokens(prev => prev.filter(t => t !== token))
-      const shared = tokensRef.current.some(t => t.kind === 'image' && t.path === token.path)
+      const queued = (t: ComposerToken) => t.kind === 'image' || t.kind === 'media'
+      const shared = tokensRef.current.some(t => t !== token && queued(t) && t.path === token.path)
 
-      if (token.kind === 'image' && !shared && !gw.isCanonical) {
+      if (queued(token) && !shared && !gw.isCanonical) {
         void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
       }
     },
@@ -450,6 +453,36 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     [insertLanding, setComposerTokens]
   )
 
+  /** Attach an audio file or video `media.attach` queued: an `[[ Audio: name ]]` chip, then any caption. */
+  const attachMediaToken = useCallback(
+    (draft: DraftMark, attached: AttachedMediaResult, value: string, cursor: number): ComposerPasteResult | null => {
+      if (!attached.attached || !attached.kind || !attached.path) {
+        return null
+      }
+
+      // One label per chip, like `[[ Image N ]]`: two `clip.mp4`s read `clip.mp4` and `clip.mp4 (2)`,
+      // so deleting one chip drops exactly that clip.
+      const name = attached.name || mediaBasename(attached.path)
+      const taken = new Set(tokensRef.current.map(token => token.label))
+      let label = mediaToken(attached.kind, name)
+
+      for (let n = 2; taken.has(label); n++) {
+        label = mediaToken(attached.kind, `${name} (${n})`)
+      }
+
+      const token: ComposerToken = {
+        kind: 'media', label, media: attached.kind, path: attached.path, ...(attached.mime ? { mime: attached.mime } : {})
+      }
+
+      setComposerTokens(prev => trimTokens([...prev, token]))
+
+      const remainder = attached.remainder?.trim() ?? ''
+
+      return insertLanding(draft, value, cursor, remainder ? `${label} ${remainder}` : label, true, token)
+    },
+    [insertLanding, setComposerTokens]
+  )
+
   const attachmentFlights = useRef(0)
   const staleAttachments = useRef<Array<{ destination: SubmissionDestination; path: string }>>([])
 
@@ -484,7 +517,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
           for (const stale of staleAttachments.current.splice(0)) {
             if (
               isCurrentDestination(stale.destination) &&
-              tokensRef.current.some(token => token.kind === 'image' && token.path === stale.path)
+              tokensRef.current.some(token => (token.kind === 'image' || token.kind === 'media') && token.path === stale.path)
             ) {
               continue
             }
@@ -560,7 +593,18 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
       if (sid && looksLikeDroppedPath(cleanedText)) {
         try {
-          const next = await resolveAttachment<ImageAttachResponse & { path?: string; mime?: string }>(
+          const media = mediaKindOfDrop(cleanedText)
+
+          const next = media
+            ? await resolveAttachment<AttachedMediaResult & { path?: string }>(
+                destination,
+                draft,
+                gw.isCanonical
+                  ? stageMediaPath(cleanedText, gw, destination)
+                  : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path: cleanedText, session_id: sid }),
+                attached => (attached ? attachMediaToken(draft, attached, value, cursor) : null)
+              )
+            : await resolveAttachment<ImageAttachResponse & { path?: string; mime?: string }>(
             destination,
             draft,
             gw.isCanonical
@@ -633,7 +677,17 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
       return inserted
     },
-    [attachImageToken, captureDraft, gw, insertLanding, isFresh, pasteClipboardImage, resolveAttachment, setComposerTokens]
+    [
+      attachImageToken,
+      attachMediaToken,
+      captureDraft,
+      gw,
+      insertLanding,
+      isFresh,
+      pasteClipboardImage,
+      resolveAttachment,
+      setComposerTokens
+    ]
   )
 
   const handleTextPaste = useCallback(
@@ -737,7 +791,29 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
           return void dropped(paths.length - done)
         }
 
-        const next = await resolveAttachment<ImageAttachResponse & { path?: string; mime?: string }>(
+        const media = mediaKindOfDrop(path)
+
+        const next = media
+          ? await resolveAttachment<AttachedMediaResult & { path?: string }>(
+              destination,
+              draft,
+              (gw.isCanonical
+                ? stageMediaPath(path, gw, destination)
+                : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path, session_id: destination.sid })
+              ).catch((e: Error) => {
+                  if (current()) {
+                    sys(`error: ${e.message}`)
+                  }
+
+                  return null
+                }),
+              attached =>
+                attached
+                  ? attachMediaToken(captureDraft(inputRef.current), attached, inputRef.current, inputRef.current.length)
+                  : null,
+              current
+            )
+          : await resolveAttachment<ImageAttachResponse & { path?: string; mime?: string }>(
           destination,
           draft,
           (gw.isCanonical
@@ -773,7 +849,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         draft = captureDraft(inputRef.current)
       }
     },
-    [attachImageToken, captureDraft, gw, isFresh, resolveAttachment, setInput, sys]
+    [attachImageToken, attachMediaToken, captureDraft, gw, isFresh, resolveAttachment, setInput, sys]
   )
 
   // Text from outside the composer (backtrack browse) lands in arrival order: keys typed behind a

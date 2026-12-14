@@ -1,7 +1,7 @@
 /**
  * The Bots pane with only its gateway transport mocked. The bot list
  * (`profiles.list` / `host.agents`) failing must not hide gateway Group Chats
- * that `groups.list` returned: rooms are part of the list, so the pane shows
+ * that `groups.list_all` returned: rooms are part of the list, so the pane shows
  * them instead of the bot-list error, with no Refresh button.
  */
 
@@ -13,7 +13,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { translateBotsIn } from './i18n-test-helper'
 
-const { request, requestProfile } = vi.hoisted(() => ({ request: vi.fn(), requestProfile: vi.fn() }))
+const { request, requestProfile, shell } = vi.hoisted(() => ({ request: vi.fn(), requestProfile: vi.fn(), shell: { portal: true } }))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => {
   const sdk = await importOriginal<typeof HermesSdk>()
@@ -27,7 +27,8 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
       requestProfile,
       state: { ...sdk.host.state, connectionId: atom<null | string>('local'), gateway: atom('open'), profile: atom('default') }
     },
-    usePluginI18n: () => translateBotsIn('en')
+    usePluginI18n: () => translateBotsIn('en'),
+    usePortalShell: () => shell.portal
   }
 })
 
@@ -36,9 +37,18 @@ import { BotsPane } from './roster-pane'
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  shell.portal = true
 })
 
-it('shows gateway Group Chats when the bot list fails', async () => {
+const renderPane = () =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <BotsPane />
+    </QueryClientProvider>
+  )
+
+it("lists only the active profile's rooms in the classic shell (HADESK-777)", async () => {
+  shell.portal = false
   request.mockRejectedValue(new Error('profiles.list exploded'))
   requestProfile.mockImplementation(async (_route: unknown, method: string) => {
     if (method === 'groups.list') {
@@ -48,11 +58,26 @@ it('shows gateway Group Chats when the bot list fails', async () => {
     throw new Error(`unexpected ${method}`)
   })
 
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <BotsPane />
-    </QueryClientProvider>
-  )
+  renderPane()
+
+  expect(await screen.findByRole('button', { name: 'Launch crew' })).toBeTruthy()
+  // Classic reads the one profile's list, as before the redesign's host-wide read existed.
+  const methods = requestProfile.mock.calls.map(([, method]) => method)
+  expect(methods).toContain('groups.list')
+  expect(methods).not.toContain('groups.list_all')
+})
+
+it('shows gateway Group Chats when the bot list fails', async () => {
+  request.mockRejectedValue(new Error('profiles.list exploded'))
+  requestProfile.mockImplementation(async (_route: unknown, method: string) => {
+    if (method === 'groups.list_all') {
+      return { rooms: [{ room_id: 'room-1', name: 'Launch crew', members: [], updated_at: Date.now() / 1000 }], next_offset: null }
+    }
+
+    throw new Error(`unexpected ${method}`)
+  })
+
+  renderPane()
 
   expect(await screen.findByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(screen.queryByText(/exploded/)).toBeNull()

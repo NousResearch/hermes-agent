@@ -79,6 +79,41 @@ def _confirm_cli_migration(
     return True
 
 
+def _repair_dangling_shims_cli(args, *, explicit_src: Path | None, keep_checkout: bool, as_json: bool) -> int:
+    """Run ONLY the stale-launcher retry; refuse any combination that could reach the full migration."""
+    problems = []
+    if not getattr(args, "yes", False):
+        problems.append("--yes")
+    if not keep_checkout:
+        problems.append("--keep-checkout")
+    if explicit_src is not None:
+        problems.append("no explicit source checkout")
+    if getattr(args, "force_stop", False):
+        problems.append("no --force-stop")
+    if getattr(args, "dry_run", False):
+        problems.append("no --dry-run")
+    if problems:
+        result = MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=None,
+            deleted_checkout=False,
+            error="--repair-dangling-shims requires " + ", ".join(problems) + "; nothing was changed.",
+        )
+        print(json.dumps(result.to_dict()) if as_json else f"Error: {result.error}", file=sys.stdout if as_json else sys.stderr)
+        return 2
+    from hermes_cli.bundle_migration.shim_repair import repair_dangling_source_shims
+
+    result = repair_dangling_source_shims()
+    if as_json:
+        print(json.dumps(result.to_dict()))
+    elif result.ok:
+        print(f"Stale CLI launcher repair complete ({result.status}).")
+    else:
+        print(f"Stale CLI launcher repair did not complete: {result.error or ''}", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
 def cleanup_source_install_cli(args) -> int:
     """Handler shared by ``hermes uninstall --migrate-from-source`` and ``python -m hermes_cli.bundle_migration``."""
     as_json = bool(getattr(args, "json", False))
@@ -119,6 +154,9 @@ def cleanup_source_install_cli(args) -> int:
             bundle_commit=bundle_commit,
             bundle_commit_date=commit_date,
         )
+
+    if getattr(args, "repair_dangling_shims", False):
+        return _repair_dangling_shims_cli(args, explicit_src=explicit_src, keep_checkout=keep_checkout, as_json=as_json)
 
     if getattr(args, "inspect_source_migration", False) or getattr(args, "command", None) == "inspect":
         inspection = _run_inspect()

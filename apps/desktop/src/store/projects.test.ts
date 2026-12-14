@@ -8,8 +8,9 @@ import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
 import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaultProjectDir } from '@/store/session'
 import { deferred } from '@/test/deferred'
-import type { ProjectInfo } from '@/types/hermes'
+import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
+import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
 import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
 import {
   $activeProjectId,
@@ -440,6 +441,38 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
   })
 })
 
+describe('startWorkInRepo on a nearly full disk', () => {
+  it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
+    const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }
+
+    const refusals = [
+      `Error invoking remote method 'hermes:git:worktreeAdd': Error: worktree_low_disk: ${JSON.stringify(detail)}`,
+      `Error invoking remote method 'hermes:api': Error: 507: ${JSON.stringify({ detail: { ...detail, message: 'low' } })}`
+    ]
+
+    for (const refusal of refusals) {
+      const worktreeAdd = vi.fn(async (_repo: string, options?: { ignoreDiskSpace?: boolean }) => {
+        if (!options?.ignoreDiskSpace) {
+          throw new Error(refusal)
+        }
+
+        return { branch: 'x', path: '/srv/repo/.worktrees/x', repoRoot: '/srv/repo' }
+      })
+
+      desktopGit.mockReturnValue({ worktreeAdd } as never)
+      const pending = startWorkInRepo('/srv/repo', { branch: 'x', name: 'x' })
+      await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.lowDiskTitle'))
+      const request = $confirmRequest.get()!
+      expect(request.details?.map(row => row.value)).toEqual(['1.0 GB', '3.0 GB', '/srv/repo'])
+      await runConfirm(request)
+      settleConfirm(true, request)
+
+      await expect(pending).resolves.toEqual({ branch: 'x', path: '/srv/repo/.worktrees/x' })
+      expect(worktreeAdd).toHaveBeenLastCalledWith('/srv/repo', { branch: 'x', ignoreDiskSpace: true, name: 'x' })
+    }
+  })
+})
+
 describe('pickProjectFolder', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -463,6 +496,32 @@ describe('pickProjectFolder', () => {
     selectDesktopPaths.mockResolvedValue([])
 
     await expect(pickProjectFolder()).resolves.toBeNull()
+  })
+
+  it("a superseded pick's late starting folder settles it empty instead of opening over the newer pick", async () => {
+    const slow = deferred<{ branch: string; cwd: string }>()
+    const b = { connectionId: 'box-b', profile: 'default' }
+    const c = { connectionId: 'box-c', profile: 'default' }
+    desktopDefaultCwd.mockImplementation(async scope =>
+      scope?.owner?.connectionId === 'box-b' ? slow.promise : { branch: 'main', cwd: '/c/home' }
+    )
+    const pickC = deferred<string[]>()
+    selectDesktopPaths.mockImplementation(() => pickC.promise)
+
+    const first = pickProjectFolder(b)
+    const second = pickProjectFolder(c)
+    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledTimes(1))
+
+    slow.resolve({ branch: 'main', cwd: '/b/home' })
+    await expect(first).resolves.toBeNull()
+    expect(selectDesktopPaths).toHaveBeenCalledTimes(1)
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      { defaultPath: '/c/home', directories: true, multiple: false },
+      { owner: { connectionId: 'box-c', profile: 'default' } }
+    )
+
+    pickC.resolve(['/c/home/repo'])
+    await expect(second).resolves.toBe('/c/home/repo')
   })
 })
 
@@ -1533,6 +1592,49 @@ describe('tombstone pruning', () => {
     await refreshProjectTree()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
+  })
+
+  it('drops a removed chat from its own agent’s cached Portal pages when the tombstone is pruned, so it never flashes back (HADESK-744)', async () => {
+    const { $portalProjectSessions, portalProjectCacheKey } = await import('./portal-projects')
+    const key = portalProjectCacheKey({ connectionId: null, profile: 'default' }, 'p_atlas')
+    const twinKey = portalProjectCacheKey({ connectionId: 'lab', profile: 'default' }, 'p_lab')
+    const workKey = portalProjectCacheKey({ connectionId: null, profile: 'work' }, 'p_work')
+    const row = (id: string, connection_id?: string) =>
+      ({ connection_id, id, profile: 'default', started_at: 1, title: id }) as SessionInfo
+    const page = (rows: SessionInfo[]) => ({
+      failed: false,
+      loading: false,
+      sessionCount: rows.length,
+      sessionIds: rows.map(item => item.id),
+      sessions: rows
+    })
+
+    // An expanded project page cached the chat before the user archived it; another machine's agent
+    // holds a different chat under the same id.
+    $portalProjectSessions.set({
+      [key]: page([row('sess-1'), row('sess-2')]),
+      [workKey]: page([{ ...row('sess-3'), profile: 'work' }]),
+      [twinKey]: page([row('sess-1', 'lab')])
+    })
+    tombstoneSessions(['sess-1'], row('sess-1'))
+    // A tab archives a chat by bare id: the owner is the profile the archive was routed to.
+    tombstoneSessions(['sess-3'], 'work')
+    beginSessionMutation(['sess-1', 'sess-3'])
+    endSessionMutation(['sess-1', 'sess-3'])
+
+    // The backend already dropped it: this refresh prunes the tombstone that was hiding the cached copy.
+    openGatewayReturning([])
+    await refreshProjectTree()
+
+    const cache = $portalProjectSessions.get()
+
+    expect($removedSessionIds.get().has('sess-1')).toBe(false)
+    expect($removedSessionIds.get().has('sess-3')).toBe(false)
+    expect(cache[key]?.sessions?.map(session => session.id)).toEqual(['sess-2'])
+    expect(cache[key]?.sessionIds).toEqual(['sess-2'])
+    expect(cache[twinKey]?.sessions?.map(session => session.id)).toEqual(['sess-1'])
+    expect(cache[workKey]?.sessions).toEqual([])
+    $portalProjectSessions.set({})
   })
 
   it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {

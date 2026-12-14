@@ -351,7 +351,15 @@
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop {
+  width: auto;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
   color: var(--portal-text-brand);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop > svg {
@@ -648,6 +656,22 @@
   width: fit-content;
   max-width: min(100%, max(23.75rem, 60%));
   align-self: flex-end;
+}
+
+/* Sent attachments (pasted images, media, mixed file+image rows) align to the same far edge as
+   the user's bubble above them, including wrapped rows of multiple thumbnails (HADESK-842). */
+:root[data-shell='portal'] [data-slot='aui_user-message-attachments'] {
+  width: fit-content;
+  max-width: min(100%, max(23.75rem, 60%));
+  align-self: flex-end;
+  justify-content: flex-end;
+  text-align: end;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_user-message-attachments'], [data-slot='aui_user-bubble-actions'], [data-room-message='user'])
+  [data-slot='aui_embedded-images'] {
+  justify-content: flex-end;
 }
 
 :root[data-shell='portal'] [data-slot='aui_edit-composer-root'] .composer-human-message-container {

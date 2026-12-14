@@ -514,13 +514,32 @@
   --portal-status-chip-fill: var(--portal-surface-chrome);
 }
 
-/* Window Glass (macOS default): the native material shows only on the canvas — the rails and the
-   band — tinted with the portal canvas at the user's Glass intensity (0 = solid). styles.css clears
-   the shell's own canvas paint for Glass; <body> is the canvas's one painter. Panels, cards and the
-   artwork above it render exactly as without Glass. These rules are unlayered on purpose: they hold
-   under Glass too (styles.css `@layer base`). */
+/* Window Glass (macOS default): <body> is the canvas's one painter, tinted with the portal canvas at
+   the user's Glass intensity (0 = solid), and portal-artwork.css takes the art off the canvas so the
+   native material shows. Scope 'sidebar' (the default) is classic's Finder shape (styles.css): the
+   material left of the sidebar's edge (--glass-rail-edge, store/translucency.ts), the opaque canvas
+   right of it, so the content column keeps opaque layers under its text. These rules are unlayered on
+   purpose: they hold under Glass too (styles.css `@layer base`). */
 :root[data-shell='portal'][data-hermes-glass] body {
   background: color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent);
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'] body {
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent)
+      var(--glass-rail-edge, 0px),
+    var(--portal-surface-canvas) var(--glass-rail-edge, 0px)
+  );
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'][dir='rtl'] body {
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--portal-surface-canvas) var(--translucency-glass-keep, 100%), transparent)
+      var(--glass-rail-edge, 0px),
+    var(--portal-surface-canvas) var(--glass-rail-edge, 0px)
+  );
 }
 
 /* A page's band is canvas like every other screen's: under Glass it shows the material (a route

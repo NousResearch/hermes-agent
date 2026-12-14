@@ -1,7 +1,7 @@
 import './chat-identity-chip.css'
 
 import { useStore } from '@nanostores/react'
-import { useLayoutEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
@@ -20,7 +20,8 @@ import { useI18n } from '@/i18n'
 import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
-import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -76,18 +77,19 @@ function useChatIdentityChipInput({
   }
 }
 
-/** Simple mode portalled the chip into its zone's 44px top band. */
+/** Simple mode portalled the chip into its zone's 44px top band.
+ *
+ *  The band is not always on screen when the chip mounts: it stands down on a full page (Library,
+ *  Market) and comes back with the chat, after the chip is already up. A one-shot lookup kept
+ *  that chip inline in the transcript (#168433), so follow the slot the band publishes while it is
+ *  mounted. (Watching the document for it ran this hook on every DOM change in the app.) */
 function useChatChipBandHost() {
   const simple = !useStore($showsAdvancedChrome)
   const paneVisible = usePaneVisible()
   const hostId = simpleChatChipHostId(usePaneGroup())
-  const [host, setHost] = useState<HTMLElement | null>(() =>
-    simple && paneVisible ? document.getElementById(hostId) : null
+  const host = useStoreSelector($simpleChatChipHosts, hosts =>
+    simple && paneVisible ? (hosts[hostId] ?? null) : null
   )
-
-  useLayoutEffect(() => {
-    setHost(simple && paneVisible ? document.getElementById(hostId) : null)
-  }, [hostId, paneVisible, simple])
 
   return { host, paneVisible, simple }
 }

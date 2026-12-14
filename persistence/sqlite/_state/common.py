@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
 from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
 
@@ -21,7 +22,7 @@ TITLE_SOURCE_LLM = "llm"
 TITLE_SOURCE_USER = "user"
 
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 
 
 def escape_like(text: str) -> str:

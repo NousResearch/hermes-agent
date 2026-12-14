@@ -65,6 +65,8 @@ export const esModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: 'Agregador',
   moaAggregatorBilled: 'modelo que actúa · se factura por la ejecución',
   moaReferenceHint: 'asesora una vez por turno por defecto',
+  moaNotConnected: 'No conectado',
+  moaOpenProviders: 'Abrir proveedores',
   tasks: esAuxTasks,
   subagents: {
     inherit: 'Heredar del agente principal',

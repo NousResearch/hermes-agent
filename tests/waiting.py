@@ -18,10 +18,14 @@ Prefer an Event the code under test sets (``threading.Event`` / ``asyncio.Event`
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
+
+if TYPE_CHECKING:
+    import psutil
 
 T = TypeVar("T")
 
@@ -63,14 +67,42 @@ def wait_for_ctime_tick(directory: Path, after_ns: int, timeout: float = DEFAULT
     wait_until(_ticked, timeout=timeout, what="filesystem ctime clock to advance")
 
 
-async def async_wait_until(predicate: Callable[[], T], timeout: float = DEFAULT_TIMEOUT,
+async def async_wait_until(predicate: Callable[[], T | Awaitable[T]], timeout: float = DEFAULT_TIMEOUT,
                            interval: float = DEFAULT_INTERVAL, what: str | None = None) -> T:
-    """``wait_until`` for a coroutine: yields to the event loop between polls."""
+    """``wait_until`` for a coroutine: yields to the event loop between polls. ``predicate`` may be
+    async (e.g. an RPC asking the code under test for its own view of the condition)."""
     deadline = time.monotonic() + timeout
     while True:
         value = predicate()
+        if inspect.isawaitable(value):
+            value = await value
         if value:
             return value
         if time.monotonic() >= deadline:
             raise _timed_out(what, timeout)
         await asyncio.sleep(interval)
+
+
+def pid_gone(target: int | psutil.Process) -> bool:
+    """True once ``target`` (a pid or a ``psutil.Process``) has exited: gone, or a zombie nobody reaped yet.
+
+    ``is_running() and status()`` / ``pid_exists(pid) and Process(pid)...`` are check-then-act races: an
+    exited child's zombie can be reaped between the two calls, and the second raises ``NoSuchProcess``.
+    """
+    import psutil
+
+    try:
+        proc = target if isinstance(target, psutil.Process) else psutil.Process(target)
+        return not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def kill_if_alive(pid: int) -> None:
+    """SIGKILL ``pid`` for test cleanup; a process that exited (or was reaped) meanwhile is fine."""
+    import psutil
+
+    try:
+        psutil.Process(pid).kill()
+    except psutil.NoSuchProcess:
+        pass

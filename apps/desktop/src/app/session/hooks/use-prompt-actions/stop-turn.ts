@@ -1,0 +1,173 @@
+import type { ClientSessionState } from '@/app/types'
+import { clearClarifyRequest } from '@/store/clarify'
+import { setSessionCompacting } from '@/store/compaction'
+import { isQueueParked, ownerHoldsQueueOf } from '@/store/composer-queue'
+import { clearAllPrompts } from '@/store/prompts'
+import { $sessions, resolveComposerSessionKey } from '@/store/session'
+import { pruneFinishedSessionSubagents } from '@/store/subagents'
+import { clearSessionTodos } from '@/store/todos'
+import { setSessionDraftingTool } from '@/store/tool-drafting'
+
+import { finalizeStoppedMessages } from './rewind'
+
+/**
+ * Stop, shared by the main chat and every split-pane tile so the two can never drift apart again.
+ *
+ * Stop ends the TURN. Background work is not the turn: terminal(background=true) processes keep running
+ * (the gateway's session.interrupt leaves them alone, tools/AGENTS.md "Stop fan-out") and background
+ * subagents keep their rows. Only an explicit `/stop`, a rewind or a session close/reset ends them.
+ *
+ * The turn reads stopped at once (the gateway's wind-down can lag, #83855), and reads running again if
+ * the interrupt fails: the agent is still working, so the chat must not claim otherwise.
+ */
+export function stoppedTurnState(state: ClientSessionState): ClientSessionState {
+  return {
+    ...state,
+    messages: finalizeStoppedMessages(state.messages, state.streamId),
+    busy: false,
+    awaitingResponse: false,
+    streamId: null,
+    pendingBranchGroup: null,
+    needsInput: false,
+    interrupted: true,
+    turnStartedAt: null,
+    turnLive: false
+  }
+}
+
+/** One Stop of one session: the state it replaced and the state it wrote. */
+export interface StopAttempt {
+  sessionId: string
+  before?: ClientSessionState
+  stopped?: ClientSessionState
+}
+
+// The Stop that still owns each session's optimistic stopped state, by runtime id. The turn's own
+// settlement retires it, so a Stop refused after the turn finished cannot read it running again.
+const pendingStops = new Map<string, StopAttempt>()
+
+// The refused Stop whose Retry is still on offer, by runtime id: the turn it rolled back. The Retry
+// names that turn, never the chat: the turn settling or a newer Stop withdraws it, so a later click
+// cannot reach the next turn (the gateway's interrupt targets whichever generation runs then).
+const retryableStops = new Map<string, StopAttempt>()
+
+/** Write the stopped state through `update` and own it until the gateway answers or the turn settles. */
+export function beginStop(
+  sessionId: string,
+  update: (updater: (state: ClientSessionState) => ClientSessionState) => unknown
+): StopAttempt {
+  const attempt: StopAttempt = { sessionId }
+
+  update(state => {
+    attempt.before = state
+    attempt.stopped = stoppedTurnState(state)
+
+    return attempt.stopped
+  })
+  pendingStops.set(sessionId, attempt)
+  retryableStops.delete(sessionId)
+
+  return attempt
+}
+
+/** The session's turn settled (`message.complete`): no Stop still in flight may roll it back, and no
+ *  refused Stop's Retry may stop the turn that follows. */
+export function retireStop(sessionId: string): void {
+  pendingStops.delete(sessionId)
+  retryableStops.delete(sessionId)
+}
+
+/** A refusal rolled `attempt`'s turn back to `current`: whether its Retry is on offer. Only for a
+ *  turn that still runs; the Retry then stays bound to that turn ({@link claimStopRetry}). */
+export function offerStopRetry(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+  if (!current?.busy) {
+    return false
+  }
+
+  retryableStops.set(attempt.sessionId, attempt)
+
+  return true
+}
+
+/** The Retry of `attempt` was clicked: true, once, while the turn it was offered for still runs (not
+ *  settled, not superseded by another Stop, and `current` is still that turn). A no-op otherwise. */
+export function claimStopRetry(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+  if (retryableStops.get(attempt.sessionId) !== attempt) {
+    return false
+  }
+
+  retryableStops.delete(attempt.sessionId)
+
+  // A turn that ended by a path with no `message.complete` (a settling `session.info`) cleared its
+  // start; the next turn stamps its own.
+  return Boolean(current?.busy) && current?.turnStartedAt === attempt.before?.turnStartedAt
+}
+
+/** The gateway answered `attempt`. True when it still owns the session's stopped state: no settle,
+ *  no newer Stop, and no new turn since (`current` is not busy). Only then may a refusal roll that
+ *  state back, or an acceptance clear the turn's panels: either would otherwise hit newer work. */
+export function finishStop(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+  if (pendingStops.get(attempt.sessionId) !== attempt) {
+    return false
+  }
+
+  pendingStops.delete(attempt.sessionId)
+
+  return !current?.busy
+}
+
+/**
+ * Undo {@link stoppedTurnState} after a failed interrupt. `before` is the state Stop replaced and
+ * `stopped` what it wrote. Anything that moved the session on since (a new send) wins: the session
+ * is returned untouched. Callers roll back only a Stop {@link finishStop} says still owns the state,
+ * since a settled turn reads exactly like a stopped one here.
+ */
+export function revertStoppedTurn(
+  current: ClientSessionState,
+  before: ClientSessionState,
+  stopped: ClientSessionState
+): ClientSessionState {
+  if (current.busy || current.interrupted !== true || current.streamId !== null) {
+    return current
+  }
+
+  return {
+    ...current,
+    messages: current.messages === stopped.messages ? before.messages : current.messages,
+    busy: before.busy,
+    awaitingResponse: before.awaitingResponse,
+    streamId: before.streamId,
+    pendingBranchGroup: before.pendingBranchGroup,
+    needsInput: before.needsInput,
+    interrupted: before.interrupted,
+    turnStartedAt: before.turnStartedAt,
+    turnLive: before.turnLive
+  }
+}
+
+/** The per-session panels a stopped turn leaves behind, cleared once the gateway took the Stop. */
+export function clearStoppedTurnPanels(sessionId: string): void {
+  clearSessionTodos(sessionId)
+  // The stopped turn's own finished children drop out; running background subagents stay.
+  pruneFinishedSessionSubagents(sessionId)
+  setSessionDraftingTool(sessionId, '')
+  // A hung auto-compaction emits no settle event, so Stop must dismiss its "Summarizing" panel.
+  setSessionCompacting(sessionId, false)
+  // The gateway no longer waits on any prompt the turn raised: drop its cards and "needs input" dot.
+  clearAllPrompts(sessionId)
+  clearClarifyRequest(undefined, sessionId)
+}
+
+/**
+ * `session.interrupt` params for a Stop. A Stop / Esc halt parks the session's queue first (send-now
+ * unparks it, since that interrupt exists to reach the queue); an owner that holds its own queue is
+ * asked to (`hold_queue`) so it does not run the next queued message the panel shows paused.
+ */
+export function stopInterruptParams(liveId: string, queueKeys: (null | string | undefined)[]): Record<string, unknown> {
+  // The composer parks a queue under its lineage root: after compression the selected id is the tip.
+  const sessions = $sessions.get()
+  const keys = queueKeys.flatMap(key => [key, resolveComposerSessionKey(key, sessions)])
+  const hold = keys.some(key => isQueueParked(key) && ownerHoldsQueueOf(key))
+
+  return hold ? { session_id: liveId, hold_queue: true } : { session_id: liveId }
+}

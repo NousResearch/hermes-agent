@@ -62,7 +62,7 @@ def matrix_env(tmp_path, monkeypatch):
     def _submit(endpoint, arguments=None, headers=None):
         fal_calls.append({"endpoint": endpoint, "arguments": arguments})
         return _FalHandle({"video": {"url": f"https://fake-fal/{endpoint.replace('/','_')}.mp4"}})
-    fake_fal.submit = _submit  # type: ignore
+    fake_fal.SyncClient = lambda key=None: types.SimpleNamespace(submit=_submit)  # type: ignore
 
     monkeypatch.setitem(__import__("sys").modules, "fal_client", fake_fal)
 
@@ -244,7 +244,7 @@ def test_model_is_never_an_agent_choice(matrix_env):
     """No generation tool advertises a ``model`` parameter, and a ``model`` smuggled into the call
     is ignored: the configured ``video_gen.model`` is what reaches the provider request."""
     import tools.video_generation_tool as vt
-    import tools.xai_video_tools as xt
+    import plugins.video_gen.xai as xt
     home, fal_calls, _ = matrix_env
 
     result = _invoke_tool(

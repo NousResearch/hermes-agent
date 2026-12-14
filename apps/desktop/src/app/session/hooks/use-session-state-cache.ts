@@ -7,7 +7,8 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
-import { $backgroundStatusBySession } from '@/store/composer-status'
+import { $backgroundRunningSessionIds, $backgroundStatusBySession } from '@/store/composer-status'
+import { $liveWorkRoster } from '@/store/live-work-roster'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -43,7 +44,8 @@ import {
   releaseSessionTranscript,
   sessionStateEvictable
 } from '@/store/session-states'
-import { $subagentsBySession, activeSubagentCount } from '@/store/subagents'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $subagentsBySession, activeSubagentCount, clearSessionSubagents } from '@/store/subagents'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
 import type { ClientSessionState } from '../../types'
@@ -59,6 +61,16 @@ import { chatMessageArraysEquivalent } from './use-session-actions/utils'
 const runtimeHasRunningWork = (runtimeId: string) =>
   activeSubagentCount($subagentsBySession.get()[runtimeId] ?? []) > 0 ||
   Boolean($backgroundStatusBySession.get()[runtimeId]?.some(item => item.state === 'running'))
+
+/** Running work the sidebar still shows for this runtime's stored chat. The
+ *  projections drop an event-fed entry once a newer roster read covers the row
+ *  as idle, so a leftover "running" row no longer counts. */
+const runtimeShowsRunningWork = (runtimeId: string, storedSessionId: null | string) =>
+  runtimeHasRunningWork(runtimeId) &&
+  (!storedSessionId ||
+    !Object.values($liveWorkRoster.get()).some(bucket => bucket.covers.has(storedSessionId)) ||
+    storedSessionId in $sessionSubagentSummaryById.get() ||
+    $backgroundRunningSessionIds.get().includes(storedSessionId))
 
 // A held transcript gate hides only the unproven CACHED prefix (the ids
 // captured when the hold was armed) — rows that arrive live during the hold
@@ -204,6 +216,8 @@ export function useSessionStateCache({
   }
 
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
+  // Runtimes eviction kept only because a subagent or process still ran.
+  const deferredEvictionsRef = useRef(new Set<string>())
   const sessionStateByRuntimeIdRef = useRef<SessionStateCache>(null!)
 
   if (sessionStateByRuntimeIdRef.current === null) {
@@ -242,18 +256,56 @@ export function useSessionStateCache({
         // clone, and each computed scan walk, all of them. Live or on-screen
         // runtimes keep the lightweight projection. So does a runtime whose
         // subagent or background process still runs: its stored binding is what
-        // keys that work to the stored chat's sidebar row.
+        // keys that work to the stored chat's sidebar row. No later LRU pass
+        // sees it again, so it is rechecked when that work settles.
         releaseSessionTranscript(runtimeId, state)
-        const live = $sessionStates.get()[runtimeId]
-
-        if (!live || (!live.turnLive && sessionStateEvictable(runtimeId, live) && !runtimeHasRunningWork(runtimeId))) {
-          dropSessionState(runtimeId)
-        }
+        deferredEvictionsRef.current.add(runtimeId)
+        retireDeferredEvictions()
       }
     })
   }
 
   const sessionStateCache = sessionStateByRuntimeIdRef.current
+
+  // Settlement of the last child/process (or a roster read covering the row as
+  // idle) re-runs the eviction decision against the current binding, presence
+  // and turn. A runtime the cache holds again (reopened) is no longer deferred.
+  function retireDeferredEvictions() {
+    for (const runtimeId of deferredEvictionsRef.current) {
+      const live = $sessionStates.get()[runtimeId]
+
+      if (sessionStateByRuntimeIdRef.current.has(runtimeId)) {
+        deferredEvictionsRef.current.delete(runtimeId)
+      } else if (
+        !live ||
+        (!live.turnLive &&
+          sessionStateEvictable(runtimeId, live) &&
+          !runtimeShowsRunningWork(runtimeId, live.storedSessionId))
+      ) {
+        deferredEvictionsRef.current.delete(runtimeId)
+
+        // Rows a roster read retired would otherwise resurface keyed by the
+        // bare runtime id once the binding is gone.
+        if (live && runtimeHasRunningWork(runtimeId)) {
+          clearSessionSubagents(runtimeId)
+          const { [runtimeId]: _retired, ...background } = $backgroundStatusBySession.get()
+          $backgroundStatusBySession.set(background)
+        }
+
+        dropSessionState(runtimeId)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const recheck = () => deferredEvictionsRef.current.size > 0 && retireDeferredEvictions()
+    const stops = [$subagentsBySession, $backgroundStatusBySession, $liveWorkRoster, $sessionStates, $sessionTiles].map(
+      store => store.listen(recheck)
+    )
+
+    return () => stops.forEach(stop => stop())
+  }, [])
+
   const pendingViewStateRef = useRef<{ live: boolean; sessionId: string; state: ClientSessionState } | null>(null)
   const viewSyncRafRef = useRef<number | null>(null)
   const transcriptViewGateByRuntimeIdRef = useRef(new Map<string, TranscriptViewGate>())

@@ -11,6 +11,7 @@ import {
   $backgroundStatusBySession,
   reconcileBackgroundProcesses
 } from '@/store/composer-status'
+import { setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionStoredIdRotation,
@@ -1648,6 +1649,100 @@ describe('useSessionStateCache — cold runtime eviction', () => {
     expect(Object.keys($sessionSubagentSummaryById.get())).toEqual(['live-stored'])
     expect($backgroundRunningSessionIds.get()).toEqual(['live-stored'])
     expect($sessionStates.get()['live-runtime']?.messages).toEqual([])
+  })
+
+  const settleInto = (cache: Cache, runtimeId: string, storedId: string) =>
+    cache.updateSessionState(
+      runtimeId,
+      s => ({
+        ...s,
+        messages: [{ id: `${runtimeId}-a`, parts: [{ text: runtimeId, type: 'text' }], role: 'assistant' }]
+      }),
+      storedId
+    )
+
+  it('drops a runtime kept for running work once that work settles, wave after wave', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+    const kept = () => Object.keys($sessionStates.get()).filter(id => id.startsWith('worker-')).length
+    const counts: number[] = []
+
+    for (let wave = 0; wave < 3; wave++) {
+      act(() => {
+        for (let i = 0; i < 32; i++) {
+          settleInto(cache, `worker-${wave}-${i}`, `worker-stored-${wave}-${i}`)
+          upsertSubagent(`worker-${wave}-${i}`, { goal: 'goal', status: 'running', subagent_id: 'sub' })
+        }
+
+        for (let i = 0; i < 32; i++) {
+          settleInto(cache, `filler-${wave}-${i}`, `filler-stored-${wave}-${i}`)
+        }
+      })
+      // Evicted while its child ran: the binding stays so the row keeps its work.
+      expect(kept()).toBe(32)
+
+      act(() => {
+        for (let i = 0; i < 32; i++) {
+          upsertSubagent(`worker-${wave}-${i}`, { goal: 'goal', status: 'completed', subagent_id: 'sub' })
+        }
+      })
+      counts.push(kept())
+    }
+
+    // Before the fix nothing revisited them: 32 → 64 → 96.
+    expect(counts).toEqual([0, 0, 0])
+  })
+
+  it('drops a deferred runtime when an authoritative roster read covers it as idle', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      settleInto(cache, 'quiet-runtime', 'quiet-stored')
+      upsertSubagent('quiet-runtime', { goal: 'goal', status: 'running', subagent_id: 'sub' })
+
+      for (let i = 0; i < 24; i++) {
+        settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
+      }
+    })
+    expect($sessionStates.get()['quiet-runtime']).toBeDefined()
+
+    // A newer read that answers for the row and lists no work: the event-fed
+    // "running" row is a leftover (its pane stopped listening).
+    act(() => setLiveWorkRosterSource('local', [], Date.now() + 60_000, ['quiet-stored']))
+
+    expect($sessionStates.get()['quiet-runtime']).toBeUndefined()
+    // The leftover row is retired with the binding instead of lighting a
+    // bare-runtime-id summary nothing displays.
+    expect($subagentsBySession.get()['quiet-runtime']).toBeUndefined()
+    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual([])
+    setLiveWorkRosterSource('local', null)
+  })
+
+  it('keeps a deferred runtime reopened before its work settles', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      settleInto(cache, 'back-runtime', 'back-stored')
+      reconcileBackgroundProcesses('back-runtime', [{ session_id: 'proc', status: 'running' } as never])
+
+      for (let i = 0; i < 24; i++) {
+        settleInto(cache, `filler-${i}`, `filler-stored-${i}`)
+      }
+    })
+    expect(cache.sessionStateByRuntimeIdRef.current.has('back-runtime')).toBe(false)
+
+    // The user reopens the chat on the same runtime, then the process exits.
+    act(() => {
+      setActiveSessionId('back-runtime')
+      settleInto(cache, 'back-runtime', 'back-stored')
+    })
+    act(() => reconcileBackgroundProcesses('back-runtime', []))
+    act(() => setActiveSessionId(null))
+
+    expect($sessionStates.get()['back-runtime']?.storedSessionId).toBe('back-stored')
+    expect(cache.sessionStateByRuntimeIdRef.current.has('back-runtime')).toBe(true)
   })
 
   it('drops evicted cold runtimes from the store and owner ledgers, keeping live ones', () => {

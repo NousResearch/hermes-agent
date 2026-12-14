@@ -26,6 +26,7 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Renombrar',
   menuAppearance: 'Apariencia',
   noColor: 'Sin color',
+  defaultIcon: 'Icono predeterminado',
   menuAddFolder: 'Agregar carpeta',
   menuSetActive: 'Establecer activo',
   menuClearActive: 'Quitar como activo',

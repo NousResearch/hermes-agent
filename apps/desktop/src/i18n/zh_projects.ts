@@ -26,6 +26,7 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: '重命名…',
   menuAppearance: '外观',
   noColor: '无颜色',
+  defaultIcon: '默认图标',
   menuAddFolder: '添加文件夹',
   menuSetActive: '设为活动',
   menuClearActive: '取消活动',

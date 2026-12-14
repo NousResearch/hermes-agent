@@ -25,6 +25,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Переименовать',
   menuAppearance: 'Внешний вид',
   noColor: 'Без цвета',
+  defaultIcon: 'Значок по умолчанию',
   menuAddFolder: 'Добавить папку',
   menuSetActive: 'Сделать активным',
   menuClearActive: 'Сделать неактивным',

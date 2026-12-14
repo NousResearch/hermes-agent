@@ -148,6 +148,7 @@ export const zhHantChrome = {
       menuRename: '重新命名…',
       menuAppearance: '外觀',
       noColor: '無顏色',
+      defaultIcon: '預設圖示',
       menuAddFolder: '新增資料夾',
       menuSetActive: '設為使用中',
       menuClearActive: '取消使用中',

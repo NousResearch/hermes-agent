@@ -353,6 +353,17 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
   })
 
+  it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' }
+    ])
+
+    renderProjectList({})
+
+    const glyph = screen.getByRole('button', { name: /^Target/ }).querySelector('.portal-project-icon')
+    expect(glyph?.classList.contains('codicon-folder')).toBe(true)
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!

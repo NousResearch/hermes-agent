@@ -14,7 +14,7 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, roomHostedOn } from './group-chat-scope'
+import { gatewayHosting, isForeignMirroredRoom, roomHostedOn, stampMemberHosts } from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -1048,6 +1048,13 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
+/** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
+function groupChatRoomsFor(hosting: GatewayHosting) {
+  return Object.fromEntries(Object.entries($groupChats.get())
+    .filter(([, room]) => roomHostedOn(room, hosting))
+    .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
+}
+
 async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId'>) {
   const readStarted = disbandVersion
 
@@ -1055,7 +1062,7 @@ async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId
     include_sessions: false
   })
 
-  const hosting = gatewayHosting(result)
+  const hosting = gatewayHosting(result, job.connectionId || groupChatSyncConnectionId())
   const profile = (Array.isArray(result?.profiles) ? result.profiles : []).find(row => row?.name === 'default')
   const stored = profile?.ui_meta?.[GROUP_CHAT_SYNC_META_KEY] as GroupChatSyncSnapshot | undefined
   const supportsCas = Boolean(profile && Object.prototype.hasOwnProperty.call(profile, 'ui_meta_revisions'))
@@ -1226,7 +1233,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const remoteState = await groupChatRemoteSnapshot(job)
     // The local snapshot carries the durable disband memory, so every publish
     // re-tombstones a mirror whose original tombstone push was lost.
-    const local = scopeGroupChatSnapshot(groupChatSyncSnapshot($groupChats.get(), groupChatTombstones), remoteState.hosting)
+    const local = groupChatSyncSnapshot(groupChatRoomsFor(remoteState.hosting), groupChatTombstones)
     const writeRevision = remoteState.revision + 1
 
     const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {

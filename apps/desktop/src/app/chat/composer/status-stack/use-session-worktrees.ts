@@ -3,14 +3,15 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
+import { useSessionSlice, useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { refreshPullRequests } from '@/store/pull-requests'
 import { $gatewayState } from '@/store/session'
-import { $sessionStates, $sessionTiles, requestForOwnedSession } from '@/store/session-states'
+import { $sessionStates, requestForOwnedSession } from '@/store/session-states'
 import {
   $sessionWorktreesBySession,
   clearSessionWorktrees,
   readSessionWorktrees,
+  SESSION_WORKTREE_OWNER_STORES,
   sessionBranchLookups,
   sessionGitOwner,
   sessionWorktreeOwnerKey,
@@ -40,7 +41,7 @@ const rejectUnowned = async <T>(): Promise<T> => {
 export function useSessionWorktrees(sessionId: null | string | undefined): SessionWorktree[] {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
-  const ownerKey = useStoreSelector($sessionTiles, () => sessionWorktreeOwnerKey(sessionId))
+  const ownerKey = useStoresSelector(SESSION_WORKTREE_OWNER_STORES, () => sessionWorktreeOwnerKey(sessionId))
   const rawRows = useSessionSlice($sessionWorktreesBySession, sessionId ?? null)
   const busy = useStoreSelector($sessionStates, map => Boolean(sessionId && map[sessionId]?.busy))
   const hasLiveSubagents = useStoreSelector($subagentsBySession, map =>

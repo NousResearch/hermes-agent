@@ -144,6 +144,12 @@ const sessionScopeByRuntimeId = new Map<string, string>()
 // (approval.respond) when every durable binding (tile / hint / row) is absent
 // — while durable stored identity keeps outranking it (#97511).
 const sessionOwnerByRuntimeId = new Map<string, SessionOwnerScope>()
+/** Monotonic revision bumped whenever runtime-event owner bindings change. */
+export const $runtimeSessionOwnersVersion = atom(0)
+
+function bumpRuntimeSessionOwnersVersion(): void {
+  $runtimeSessionOwnersVersion.set($runtimeSessionOwnersVersion.get() + 1)
+}
 
 export function recordSessionEventScope(event: { connectionId?: string; profile?: string; session_id?: string }): void {
   if (!event.session_id) {
@@ -156,6 +162,7 @@ export function recordSessionEventScope(event: { connectionId?: string; profile?
       connectionId: event.connectionId,
       profile: String(event.profile ?? '').trim() || 'default'
     })
+    bumpRuntimeSessionOwnersVersion()
 
     // An owner resolved after the focus moved must still re-home the rail.
     syncPreviewScope()
@@ -172,6 +179,7 @@ export function recordSessionEventScope(event: { connectionId?: string; profile?
     const profileKey = normalizeProfileKey(profile)
     sessionOwnerByRuntimeId.set(event.session_id, profileKey)
     sessionScopeByRuntimeId.set(event.session_id, profileKey)
+    bumpRuntimeSessionOwnersVersion()
   }
 
   syncPreviewScope()
@@ -207,12 +215,18 @@ export function sessionEventScopeFor(runtimeId: null | string | undefined): stri
  * profile's local delete/rename. */
 export function forgetProfileOnlyRuntimeOwners(profile: string): void {
   const retired = normalizeProfileKey(profile)
+  let changed = false
 
   for (const [runtimeId, owner] of sessionOwnerByRuntimeId) {
     if (typeof owner === 'string' && normalizeProfileKey(owner) === retired) {
       sessionOwnerByRuntimeId.delete(runtimeId)
       sessionScopeByRuntimeId.delete(runtimeId)
+      changed = true
     }
+  }
+
+  if (changed) {
+    bumpRuntimeSessionOwnersVersion()
   }
 }
 
@@ -993,7 +1007,10 @@ export function dropSessionState(runtimeId: string) {
   clearEventSilence(runtimeId)
   clearSessionProviderWait(runtimeId)
   sessionScopeByRuntimeId.delete(runtimeId)
-  sessionOwnerByRuntimeId.delete(runtimeId)
+
+  if (sessionOwnerByRuntimeId.delete(runtimeId)) {
+    bumpRuntimeSessionOwnersVersion()
+  }
   // A runtime that never bound a stored id never will now (#73890).
   forgetPendingRuntimeTabs(runtimeId)
 
@@ -1030,7 +1047,11 @@ export function clearAllSessionStates() {
   unconfirmedReconnectSettles.clear()
   clearAllProviderWaits()
   sessionScopeByRuntimeId.clear()
-  sessionOwnerByRuntimeId.clear()
+
+  if (sessionOwnerByRuntimeId.size > 0) {
+    sessionOwnerByRuntimeId.clear()
+    bumpRuntimeSessionOwnersVersion()
+  }
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
@@ -1099,8 +1120,17 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
       sessionTileDelegate()?.retireBusyClaim?.(runtimeId)
       const published = $sessionStates.get()[runtimeId]
 
-      if (published && (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)) {
-        publishSessionState(runtimeId, { ...published, awaitingResponse: false, busy: false, turnLive: false, turnStartedAt: null })
+      if (
+        published &&
+        (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)
+      ) {
+        publishSessionState(runtimeId, {
+          ...published,
+          awaitingResponse: false,
+          busy: false,
+          turnLive: false,
+          turnStartedAt: null
+        })
       }
     }
   } finally {

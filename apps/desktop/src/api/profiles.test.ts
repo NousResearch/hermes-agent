@@ -5,7 +5,7 @@ import type * as AgentTransfer from '@/lib/agent-transfer'
 import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
-import { setApiRequestConnection } from './client'
+import { setApiRequestConnection, setApiRequestLocalMode } from './client'
 import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile } from './profiles'
 
 vi.mock('@/store/user-device', () => ({ forgetUserDeviceAgent: vi.fn() }))
@@ -30,7 +30,33 @@ describe('profile transfer ownership', () => {
   afterEach(() => {
     window.hermesDesktop = original
     setApiRequestConnection(null)
+    setApiRequestLocalMode(false)
     $agentTransfers.set({})
+  })
+
+  it.each(['rename', 'delete', 'unqualified remote'])('matches explicit local ownership on %s', async action => {
+    window.hermesDesktop = { api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    const local = { connectionId: 'local', profile: 'work' }
+    const ambient = { connectionId: null, profile: 'work' }
+    setApiRequestLocalMode(action !== 'unqualified remote')
+    vi.mocked(transferAgent).mockResolvedValueOnce(result)
+    startTransfer(ambient, agent)
+    const [oldKey] = Object.keys($agentTransfers.get())
+    await vi.waitFor(() => expect($agentTransfers.get()[oldKey]?.status.kind).toBe('done'))
+    if (action === 'rename') {
+      await renameProfile('work', 'renamed', local)
+      const moved = $agentTransfers.get()[transferKey({ ...local, profile: 'renamed' })]
+      expect(moved?.points.get(agent.id)?.archive).toBe('/one.zip')
+      expect(moved.source).toEqual({ ...ambient, profile: 'renamed' })
+    } else {
+      await deleteProfile('work', local)
+      await createProfile({ name: 'work' }, local)
+    }
+    if (action === 'unqualified remote') {
+      expect($agentTransfers.get()[oldKey]?.points.get(agent.id)?.archive).toBe('/one.zip')
+    } else {
+      expect($agentTransfers.get()[oldKey]).toBeUndefined()
+    }
   })
 
   it.each(['rename', 'delete'])('keeps the target reserved during Undo across %s', async action => {

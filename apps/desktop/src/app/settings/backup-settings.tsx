@@ -25,6 +25,7 @@ import {
   retryTransfer,
   startTransfer,
   transferKey,
+  transferOwner,
   type TransferStatus,
   undoAgentTransfer
 } from '@/store/agent-transfer'
@@ -270,7 +271,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale, t } = useI18n()
   const redesign = usePortalShell()
-  const key = transferKey(owner)
+  const key = transferKey(transferOwner(owner))
   const operation = useStore($agentTransfers, { keys: [key] })[key]
   const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
   const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])

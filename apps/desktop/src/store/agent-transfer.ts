@@ -1,6 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import { computed, map } from 'nanostores'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import type { DesktopCloudAgent } from '@/global'
 import {
   cloudDashboardKey,
@@ -17,11 +18,17 @@ import {
 } from '@/lib/agent-transfer'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
-// One selected target per source; recovery belongs to the latest flow to replace it.
+// Capture identity separately: sending a 'local' pin would bypass per-profile routing.
+export const transferOwner = (source: TransferEndpoint): TransferEndpoint => ({
+  connectionId: source.connectionId ?? ambientOwnerConnectionId() ?? null,
+  profile: source.profile
+})
+
 export const transferKey = (source: TransferEndpoint) => JSON.stringify([source.connectionId, source.profile])
 
 interface Flow {
   agent: DesktopCloudAgent
+  owner: TransferEndpoint
   org?: string
   source: TransferEndpoint
   target?: TransferEndpoint
@@ -87,7 +94,7 @@ export function updateTransferOwner(source: TransferEndpoint, renamed?: string) 
   }
   if (renamed) {
     const owner = { ...source, profile: renamed }
-    remaining[transferKey(owner)] = { ...operation, source: owner }
+    remaining[transferKey(owner)] = { ...operation, owner, source: { ...operation.source, profile: renamed } }
   } else {
     const { status } = operation
     if (status.kind === 'undoing' || (status.kind === 'working' && status.progress.phase === 'restore')) {
@@ -110,9 +117,12 @@ function publish(operation: Operation, status: TransferStatus) {
   if (!attempt || attempt[1].status.kind !== operation.status.kind) {
     return
   }
-  const [key, { source }] = attempt
+  const [key, { owner, source }] = attempt
   const finished = status.kind !== 'working' && status.kind !== 'undoing'
-  $agentTransfers.setKey(key, finished && key !== transferKey(source) ? undefined : { ...operation, source, status })
+  $agentTransfers.setKey(
+    key,
+    finished && key !== transferKey(owner) ? undefined : { ...operation, owner, source, status }
+  )
 }
 
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
@@ -143,7 +153,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
     status: { kind: 'working', progress: { phase: 'backup' } }
   }
   const { agent, org, source, points } = flow
-  $agentTransfers.setKey(transferKey(source), operation)
+  $agentTransfers.setKey(transferKey(flow.owner), operation)
 
   try {
     const target = flow.target ?? cloudEndpoint(await connectCloudAgent(agent, org))
@@ -190,14 +200,15 @@ async function run(flow: Flow, previous?: TransferStatus) {
 }
 
 export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, org?: string) {
-  if (!$agentTransfers.get()[transferKey(source)]) {
-    void run({ agent, org, points: createUndoLedger(), source })
+  const owner = transferOwner(source)
+  if (!$agentTransfers.get()[transferKey(owner)]) {
+    void run({ agent, org, owner, points: createUndoLedger(), source })
   }
 }
 
 export function retryTransfer(operation: Operation) {
   if (
-    $agentTransfers.get()[transferKey(operation.source)] === operation &&
+    $agentTransfers.get()[transferKey(operation.owner)] === operation &&
     (operation.status.kind === 'failed' || operation.status.kind === 'confirm')
   ) {
     void run(operation, operation.points.get(operation.agent.id) ? operation.status : undefined)
@@ -205,7 +216,7 @@ export function retryTransfer(operation: Operation) {
 }
 
 export function dismissTransfer(selected: Operation) {
-  const key = transferKey(selected.source)
+  const key = transferKey(selected.owner)
   const operation = $agentTransfers.get()[key]
   if (operation?.controller !== selected.controller || operation.status.kind !== selected.status.kind) {
     return
@@ -224,9 +235,9 @@ export function dismissTransfer(selected: Operation) {
 }
 
 export async function undoAgentTransfer(operation: Operation) {
-  const { agent, points, source } = operation
+  const { agent, points, owner } = operation
   const point = points.get(agent.id)
-  const key = transferKey(source)
+  const key = transferKey(owner)
   if (!point || $agentTransfers.get()[key] !== operation || $busyTransferTargets.get().activity(agent, point.target)) {
     return
   }

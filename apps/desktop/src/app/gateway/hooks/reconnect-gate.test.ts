@@ -25,6 +25,26 @@ it('re-reads the config when the redial never advertises its process', async () 
   expect(await configReads(0, undefined)).toBe(1)
 })
 
+it('a same-process blip still re-reads the config once, after the redial, coalescing repeats', async () => {
+  vi.useFakeTimers()
+  const gate = createReconnectGate(() => 0)
+  const refresh = vi.fn(async () => undefined)
+  gate.noteReady('proc-1')
+
+  // Two short blips back to back: replay_epoch names the stream, not the config revision.
+  for (let i = 0; i < 2; i += 1) {
+    gate.noteLost()
+    const refreshIfStale = gate.beginDial()
+    gate.noteReady('proc-1')
+    await refreshIfStale(1_000, refresh)
+  }
+
+  expect(refresh).not.toHaveBeenCalled()
+  await vi.runAllTimersAsync()
+  expect(refresh).toHaveBeenCalledOnce()
+  vi.useRealTimers()
+})
+
 it('skips the re-probe once after a server 1011, never when forced', async () => {
   const gate = createReconnectGate()
   const probe = vi.fn(async () => undefined)

@@ -9,6 +9,7 @@ import { $connection, $gatewayState } from '@/store/session'
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { DEFERRED_CONFIG_REFRESH_MS } from './reconnect-gate'
 import { useGatewayBoot } from './use-gateway-boot'
 
 // Round trips a remote gateway costs Desktop: the REST reads that fill the
@@ -176,12 +177,22 @@ async function bootThenBlip(nextEpoch: string) {
   expect($gatewayState.get()).toBe('open')
   expect(FakeWebSocket.instances).toHaveLength(2)
 
+  configReadsAfterBoot = () => calls.config.length - 1
+
   return { config: calls.config.length - 1, sessions: calls.sessions.length - 1 }
 }
 
-it('a reconnect to the same server process keeps its config and still refreshes the session list', async () => {
+let configReadsAfterBoot = () => 0
+
+it('a reconnect to the same server process defers its config read past the redial, and still does it', async () => {
   // Session-list changes broadcast during the gap are not replayed, so that read stays.
   expect(await bootThenBlip('proc-1')).toEqual({ config: 0, sessions: 1 })
+
+  // An edit made during the gap is not named by replay_epoch: the read still lands, once.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(DEFERRED_CONFIG_REFRESH_MS)
+  })
+  expect(configReadsAfterBoot()).toBe(1)
 })
 
 it('a reconnect to a restarted server process re-reads its config', async () => {

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it } from 'vitest'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
@@ -46,7 +46,8 @@ afterEach(() => {
 
 describe('sent user image attachment alignment (HADESK-842)', () => {
   it('mounts user image attachments in aui_user-message-attachments alongside aui_embedded-images', async () => {
-    const base = userMessage('check this screenshot')
+    const base = userMessage('with-image', 'check this screenshot')
+    assert(base.role === 'user')
     const withImage: ThreadMessage = {
       ...base,
       metadata: {
@@ -71,7 +72,8 @@ describe('sent user image attachment alignment (HADESK-842)', () => {
   })
 
   it('keeps image-only user turns in the same aui_user-message-attachments slot', async () => {
-    const base = userMessage('')
+    const base = userMessage('image-only', '')
+    assert(base.role === 'user')
     const imageOnly: ThreadMessage = {
       ...base,
       metadata: {

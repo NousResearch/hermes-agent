@@ -458,12 +458,12 @@ describe('ConnectionSheet', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: 'Gmail' })).toBeTruthy()
     expect(screen.getByText('Connected')).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 3, name: 'Available to agents' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Review all 4' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Available to this agent' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
   })
 

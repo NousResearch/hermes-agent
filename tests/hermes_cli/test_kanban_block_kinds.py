@@ -86,6 +86,61 @@ def test_block_loop_detected_event_emitted(kanban_home: Path) -> None:
         assert payload.get("kind") == "capability"
 
 
+def test_primed_counter_without_a_cycle_stays_in_the_owner_bucket(kanban_home: Path) -> None:
+    """A stored counter is not evidence of a loop.
+
+    ``block_recurrences`` survives ``unblock_task`` on purpose and is written by
+    earlier blocks of the same kind, so a card whose *first* stop is an owner
+    question can arrive with the column already at the limit. Only an
+    ``unblocked`` event after a block proves a cycle; without one the hand-off
+    must stay in ``blocked`` where the owner will see it, not be routed to the
+    dispatch-less ``triage`` sink.
+    """
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        # Legacy/prime: the column says "blocked twice for this cause", the
+        # ledger holds no block at all.
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET block_kind='needs_input', block_recurrences=1 WHERE id=?",
+                (tid,),
+            )
+        assert kb.block_task(conn, tid, reason="pick a channel", kind="needs_input")
+        parked = kb.get_task(conn, tid)
+        assert parked is not None
+        assert (parked.status, parked.block_kind) == ("blocked", "needs_input")
+        assert parked.block_recurrences == 1
+        assert not [e for e in kb.list_events(conn, tid) if e.kind == "block_loop_detected"]
+
+
+def test_owner_gated_cycle_escalates_in_place_with_evidence(kanban_home: Path) -> None:
+    """A genuine ``needs_input`` loop is still reported — in ``blocked``.
+
+    ``triage`` means "this card is malformed" and no verb moves a card out of
+    it, so escalating an owner question there hides it from the only actor who
+    can answer. The escalation therefore stays in the human bucket and carries
+    the ledger evidence that produced it.
+    """
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        assert kb.block_task(conn, tid, reason="which key?", kind="needs_input")
+        assert kb.unblock_task(conn, tid)
+        _make_running_again(conn, tid)
+        assert kb.block_task(conn, tid, reason="which key?", kind="needs_input")
+
+        parked = kb.get_task(conn, tid)
+        assert parked is not None
+        assert (parked.status, parked.block_kind) == ("blocked", "needs_input")
+        assert parked.block_recurrences == kb.BLOCK_RECURRENCE_LIMIT
+        events = [e for e in kb.list_events(conn, tid) if e.kind == "block_loop_detected"]
+        payload = events[-1].payload or {}
+        assert payload.get("escalation_target") == "blocked"
+        assert payload.get("trigger") == "unblock_cycle"
+        assert payload.get("matched_block_event_id") is not None
+        assert payload.get("matched_unblock_event_ids")
+        assert payload.get("cycles") == 1
+
+
 # ---------------------------------------------------------------------------
 # Dependency routing
 # ---------------------------------------------------------------------------

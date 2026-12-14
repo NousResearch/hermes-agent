@@ -9,7 +9,7 @@ board-enumerating machine flows (gateway notifier/watcher/dispatcher, ``pin_firs
 always resolve through the pin, so workers physically cannot see other boards.
 Concurrency: WAL + ``BEGIN IMMEDIATE`` + compare-and-swap on ``tasks.status``/``claim_lock`` —
 SQLite serializes writers so one claimer wins, losers see zero rows (no retries, no distributed
-locks). Schema: tasks, task_links, task_comments, task_events, task_runs, attachments, notify subs.
+locks). Schema: tasks, task_links, task_comments, task_events, task_runs, attachments, notify subs, repo leases.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import subprocess
 import sys
 import logging
 import time
+import unicodedata
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,16 +105,349 @@ def _git_out(cwd: Path, *args: str, timeout: int = 30) -> Optional[str]:
     return (result.stdout or "").strip() or None
 
 
+# --- Repo leases: one shared checkout, one writer ---------------------------
+#
+# max_in_progress caps WORKERS; it does not serialise a working tree. Two cards
+# can write the same root (a checkout, the vault, the Hermes config dir) and one
+# can be running while the other's uncommitted residue sits in the tree — every
+# verification then reports a fact about a tree no reviewer can reconstruct from
+# the commit the card names. So dispatch admits ONE live card per write scope:
+#
+#   * a card that declares ``write_scope`` (``kanban create --scope``, the
+#     ``kanban_create`` tool's ``write_scope``) keys on that root;
+#   * otherwise the scope is derived from the declared ``dir`` workspace (its git
+#     toplevel, else the directory itself);
+#   * otherwise the card is scratch-only and takes a SYNTHETIC key, so it never
+#     queues behind anybody — a research card must not wait on a build;
+#   * ``kanban.write_scopes`` maps a short label to a root, so a card may say
+#     ``repos/RomAudit`` and still collide with one that names the same root by
+#     path, and so a non-repo root (the vault) has an identity at all.
+#
+# The lease below is the mechanism: same DB, same TTL/reclaim model as the task
+# claim, live only while the holder's run is. ``max_in_progress`` remains the
+# overall ceiling on top of it.
+
+def _clean_write_scope(value: Optional[str]) -> Optional[str]:
+    """Trim a declared scope; empty is stored as NULL ("not declared")."""
+    text = str(value or "").strip()
+    return text or None
+
+
+def _scope_key(path: Path | str | None) -> Optional[str]:
+    """Identity for a shared root: resolved, NFC-normalised, case-folded on Windows."""
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+    try:
+        resolved = Path(raw).expanduser().resolve(strict=False)
+    except Exception:
+        resolved = Path(os.path.abspath(raw))
+    return os.path.normcase(unicodedata.normalize("NFC", str(resolved)))
+
+
+def _scope_display(path: Path | str | None) -> Optional[str]:
+    """Human-facing form of a scope root (resolved absolute path)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(Path(raw).expanduser().resolve(strict=False))
+    except Exception:
+        return raw
+
+
+def registered_write_scopes() -> list[tuple[str, str]]:
+    """``[(label, root_key)]`` from ``kanban.write_scopes``, longest root first.
+
+    A registry entry is what makes two differently-worded declarations collide:
+    a card saying ``repos/RomAudit`` and one saying
+    ``C:\\Users\\picke\\repos\\RomAudit`` are one scope, and a path *inside* a
+    registered root resolves to that root (``...\\src\\RomAudit.Cli`` still means
+    the checkout). It is also the only way a non-git shared root — the vault, the
+    Hermes config dir — gets an identity, since no git toplevel exists for it.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly() or {}).get("kanban", {}).get("write_scopes")
+    except Exception:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    entries: list[tuple[str, str]] = []
+    for label, root in raw.items():
+        key = _scope_key(root)
+        if key:
+            entries.append((str(label), key))
+    entries.sort(key=lambda item: len(item[1]), reverse=True)
+    return entries
+
+
+def _registered_scope_for(
+    path: Optional[str], registry: Optional[list[tuple[str, str]]] = None,
+) -> Optional[tuple[str, str]]:
+    """The registered ``(label, root_key)`` that contains ``path``, or None."""
+    key = _scope_key(path)
+    if key is None:
+        return None
+    entries = registered_write_scopes() if registry is None else registry
+    for label, root_key in entries:
+        if key == root_key or key.startswith(root_key.rstrip(os.sep) + os.sep):
+            return label, root_key
+    return None
+
+
+def task_write_scope(task: Optional[Task]) -> Optional[dict]:
+    """The shared root ``task`` writes to, or None when it shares nothing.
+
+    ``{"key", "display", "source"}`` — ``source`` is ``declared`` (the card named
+    it), ``workspace`` (derived from its ``dir`` workspace) or ``registered`` (a
+    named path resolved to a registry root). None means scratch-only, so dispatch
+    never queues the card behind a scope; nothing else can be blocked by it.
+    """
+    if task is None:
+        return None
+    registry = registered_write_scopes()
+
+    declared = _clean_write_scope(getattr(task, "write_scope", None))
+    if declared:
+        for label, root_key in registry:
+            if declared.casefold() == label.casefold():
+                return {"key": root_key, "display": label, "source": "declared"}
+        hit = _registered_scope_for(declared, registry)
+        if hit is not None:
+            return {"key": hit[1], "display": hit[0], "source": "declared"}
+        absolute = Path(declared).expanduser()
+        if absolute.is_absolute():
+            return {
+                "key": _scope_key(declared),
+                "display": _scope_display(declared),
+                "source": "declared",
+            }
+        # An opaque label the registry does not know: still one identity, so two
+        # cards that spell it the same way contend and nothing else does.
+        return {
+            "key": "label:" + os.path.normcase(unicodedata.normalize("NFC", declared)),
+            "display": declared,
+            "source": "declared",
+        }
+
+    kind = (task.workspace_kind or "scratch")
+    if kind == "worktree":
+        # An isolated checkout on its own branch: it cannot contend with the main
+        # tree or with a sibling worktree.
+        return None
+    if kind != "dir":
+        return None
+    raw = (task.workspace_path or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        return None
+    hit = _registered_scope_for(raw, registry)
+    if hit is not None:
+        return {"key": hit[1], "display": hit[0], "source": "registered"}
+    top = _task_git_toplevel(task)
+    if top:
+        return {"key": _scope_key(top), "display": _scope_display(top), "source": "workspace"}
+    # A plain shared directory (the vault, a config dir): the directory itself is
+    # the scope, whether or not anything under it is a git repo.
+    return {"key": _scope_key(raw), "display": _scope_display(raw), "source": "workspace"}
+
+
+def synthetic_scope_key(task_id: str) -> str:
+    """The scope a card with nothing shared takes: unique, so nothing waits on it."""
+    return f"task:{task_id}"
+
+
+def task_scope_key(task: Optional[Task]) -> str:
+    """``task_write_scope`` as a bare key; synthetic when the card shares nothing."""
+    scope = task_write_scope(task)
+    if scope is None:
+        return synthetic_scope_key(getattr(task, "id", "") or "")
+    return scope["key"] if isinstance(scope, dict) else str(scope)
+
+
+def _task_git_toplevel(task: Optional[Task]) -> Optional[str]:
+    """Git toplevel of the card's declared workspace, or None.
+
+    Only a card that DECLARES a checkout is gated: ``dir`` (shared directory) or
+    ``worktree`` (the card's own isolated checkout). A ``scratch`` workspace is
+    an implementation detail of the dispatcher, never a repo identity — leasing
+    it could pin the whole repo containing the Hermes home.
+    """
+    if task is None:
+        return None
+    if (task.workspace_kind or "scratch") not in {"dir", "worktree"}:
+        return None
+    raw = (task.workspace_path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    if not p.is_absolute() or not p.exists():
+        return None
+    return _git_out(p, "rev-parse", "--show-toplevel")
+
+
+def repo_checkout_path(task: Optional[Task]) -> Optional[str]:
+    """Lease key for the card's *checkout*; None when nothing is shared.
+
+    Repo-specific: the dirty-tree completion gate needs the git toplevel, not a
+    write scope. Isolated ``worktree`` workspaces are separate checkouts by
+    construction, so they never contend with the main tree or with each other.
+    """
+    if task is None or (task.workspace_kind or "scratch") == "worktree":
+        return None
+    top = _task_git_toplevel(task)
+    return _scope_key(top) if top else None
+
+
+def repo_checkout_display(task: Optional[Task]) -> Optional[str]:
+    """Human-facing path for the card's checkout (the raw git toplevel)."""
+    top = _task_git_toplevel(task)
+    return _scope_display(top) if top else None
+
+
+def uncommitted_checkout_files(task: Optional[Task]) -> Optional[dict]:
+    """``{"path": ..., "files": [...]}`` when the card's checkout is dirty.
+
+    None when there is no declared checkout, ``git status`` fails (an
+    unresolvable repo cannot be proven dirty), or the tree is clean. Porcelain
+    lines are trimmed to the path they name; a rename keeps its ``old -> new``
+    form so the handoff can be replayed.
+    """
+    top = _task_git_toplevel(task)
+    if not top:
+        return None
+    out = _git_out(Path(top), "status", "--porcelain")
+    if not out:
+        return None
+    files: list[str] = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        # ``XY <path>``: ``_git_out`` strips the whole block, which eats the
+        # leading space of the FIRST line's status pair — so take the path after
+        # the status token(s) instead of a fixed offset.
+        match = re.match(r"^\s*[ MARCUT?!]{1,2}\s+(.*)$", line)
+        files.append((match.group(1) if match else line).strip())
+    return {"path": top, "files": files}
+
+
+def _scope_lease_row(conn: sqlite3.Connection, key: str):
+    return conn.execute(
+        "SELECT path, display_path, task_id, run_id, acquired_at, expires_at "
+        "FROM repo_leases WHERE path = ?",
+        (key,),
+    ).fetchone()
+
+
+def _scope_lease_live(conn: sqlite3.Connection, row, now: int) -> bool:
+    """A row counts only while its holder is still ``running`` and unexpired."""
+    if row is None or int(row["expires_at"] or 0) < now:
+        return False
+    holder = conn.execute("SELECT status FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
+    return bool(holder and holder["status"] == "running")
+
+
+def active_scope_lease(conn: sqlite3.Connection, key: str) -> Optional[dict]:
+    """The live lease on ``key`` as ``{key, scope, task_id, title, expires_at}``, or None."""
+    now = int(time.time())
+    row = _scope_lease_row(conn, key)
+    if not _scope_lease_live(conn, row, now):
+        return None
+    holder = conn.execute(
+        "SELECT title FROM tasks WHERE id = ?", (row["task_id"],)
+    ).fetchone()
+    return {
+        "key": row["path"],
+        "scope": row["display_path"] or row["path"],
+        "task_id": row["task_id"],
+        "title": holder["title"] if holder else None,
+        "expires_at": int(row["expires_at"] or 0),
+    }
+
+
+def write_scope_blocker(conn: sqlite3.Connection, task_id: str) -> Optional[dict]:
+    """The live lease that stops ``task_id`` from starting, or None.
+
+    ``None`` for a card with no scope (scratch-only work): its synthetic key is
+    unique, so it never queues behind another card and never blocks one.
+    """
+    task = get_task(conn, task_id)
+    scope = task_write_scope(task)
+    if scope is None:
+        return None
+    lease = active_scope_lease(conn, scope["key"])
+    if lease is None or lease["task_id"] == task_id:
+        return None
+    # Report the scope as THIS card spells it when the registry did not name it,
+    # so the wait reads in the same words as the card that is waiting.
+    lease = dict(lease)
+    if lease["scope"] == scope["key"] and scope.get("display"):
+        lease["scope"] = scope["display"]
+    return lease
+
+
+def _acquire_scope_lease(conn: sqlite3.Connection, task_id: str, key: str,
+                         expires: int, *, display_path: Optional[str] = None,
+                         run_id: Optional[int] = None) -> Optional[dict]:
+    """Take ``key`` for ``task_id``; return the blocking live lease when refused."""
+    now = int(time.time())
+    row = _scope_lease_row(conn, key)
+    if row is not None and row["task_id"] != task_id and _scope_lease_live(conn, row, now):
+        return active_scope_lease(conn, key)
+    conn.execute(
+        "INSERT INTO repo_leases (path, display_path, task_id, run_id, acquired_at, expires_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(path) DO UPDATE SET display_path = excluded.display_path, "
+        "task_id = excluded.task_id, run_id = excluded.run_id, "
+        "acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
+        (key, (display_path or key)[:1000], task_id, run_id, now, int(expires)),
+    )
+    return None
+
+
+def release_scope_lease(conn: sqlite3.Connection, task_id: str) -> int:
+    """Drop every scope lease held by ``task_id`` (idempotent)."""
+    return conn.execute("DELETE FROM repo_leases WHERE task_id = ?", (task_id,)).rowcount
+
+
+def extend_scope_lease(conn: sqlite3.Connection, task_id: str, expires: int) -> None:
+    """Mirror a claim heartbeat onto the card's lease (never shortens one)."""
+    conn.execute(
+        "UPDATE repo_leases SET expires_at = ? WHERE task_id = ? AND expires_at < ?",
+        (int(expires), task_id, int(expires)),
+    )
+
+
+def _append_scope_wait(conn: sqlite3.Connection, task_id: str, lease: dict) -> None:
+    """Record why the card is waiting, once per (holder, scope) episode.
+
+    The dispatcher re-checks every tick; an event per tick would bury the
+    history, so a repeat identical to the previous event is skipped (same rule
+    as ``skipped_nonspawnable``).
+    """
+    payload = {
+        "scope": lease["scope"], "holder": lease["task_id"],
+        "holder_title": lease.get("title"), "holder_claim_expires": lease.get("expires_at"),
+    }
+    last = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if last is not None and last["kind"] == "scope_wait" and last["payload"] == _json_or_null(payload):
+        return
+    _append_event(conn, task_id, "scope_wait", payload)
+
+
 # --- Constants ---
 
 VALID_INITIAL_STATUSES = {"running", "blocked"}
 
-# Typed block reasons (routing in ``_route_block``); ``None`` = legacy un-typed.
+# Typed block reasons (routing in ``kanban_db_block_routing._route_block``); ``None`` = legacy un-typed.
 VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
 
-# Same-reason block -> unblock -> re-block cycles before routing to ``triage``.
-# Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
-BLOCK_RECURRENCE_LIMIT = 2
 VALID_WORKSPACE_KINDS = {"scratch", "worktree", "dir"}
 
 
@@ -611,6 +945,11 @@ class Task:
     claim_lock: Optional[str]
     claim_expires: Optional[int]
     tenant: Optional[str]
+    # Declared write scope (``kanban create --scope`` / ``kanban_create``'s
+    # ``write_scope``): the shared root this card writes to. NULL = derive from
+    # the declared workspace (git toplevel), else the card is scratch-only and
+    # never blocks another card. See ``task_write_scope``.
+    write_scope: Optional[str] = None
     branch_name: Optional[str] = None
     project_id: Optional[str] = None
     result: Optional[str] = None
@@ -672,6 +1011,7 @@ _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
     "current_step_key", "max_retries", "session_id", "completion_contract",
+    "write_scope",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -789,6 +1129,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     completed_at         INTEGER,
     workspace_kind       TEXT NOT NULL DEFAULT 'scratch',
     workspace_path       TEXT,
+    -- Declared write scope: the shared root this card WRITES to (a checkout, a
+    -- vault, the Hermes config dir). Dispatch admits one live card per scope, so
+    -- two cards that share a working tree never build beside each other's
+    -- half-finished edits. A registered label (``kanban.write_scopes``) or a
+    -- path; NULL = derive from the declared workspace (git toplevel), else the
+    -- card is scratch-only and never blocks another card. See
+    -- ``task_write_scope``.
+    write_scope          TEXT,
     branch_name          TEXT,
     -- Optional link to a first-class Project (hermes_cli/projects_db). When set,
     -- the task's worktree is anchored under the project's primary repo with a
@@ -872,10 +1220,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     block_kind           TEXT,
     -- Unblock-loop counter. Incremented each time a task is re-blocked for the
     -- same truly-blocked reason after having been unblocked. When it reaches
-    -- BLOCK_RECURRENCE_LIMIT the task is routed to ``triage`` instead of
-    -- ``blocked`` so a cron can't spin it forever. Reset to 0 only on a
-    -- successful completion — NOT on unblock (resetting on unblock is exactly
-    -- the amnesia that let the loop run unbounded).
+    -- BLOCK_RECURRENCE_LIMIT the task is escalated: ``block_loop_detected``,
+    -- with owner-gated kinds (``needs_input``) staying in ``blocked`` and the
+    -- rest routed to ``triage`` so a cron can't spin them forever. Reset to 0
+    -- only on a successful completion -- NOT on unblock (resetting on unblock
+    -- is exactly the amnesia that let the loop run unbounded). The value is
+    -- derived from the ``task_events`` ledger by ``_block_loop_evidence``, so a
+    -- card blocked once for an owner decision reads 1 even if an earlier,
+    -- unrelated block of the same kind was stored on the row.
     block_recurrences    INTEGER NOT NULL DEFAULT 0,
     -- Wake deadline (epoch) set by ``schedule_task`` from ``--until`` / a
     -- SCHEDULED_UNTIL marker; the dispatcher tick wakes due parks. NULL =
@@ -954,6 +1306,31 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     size         INTEGER NOT NULL DEFAULT 0,
     uploaded_by  TEXT,
     created_at   INTEGER NOT NULL
+);
+
+-- One live card per WRITE SCOPE. Two cards that share a working root (a
+-- checkout, the vault, the Hermes config dir) must not run beside each other:
+-- one's build then reads the other's half-finished edits and the failure looks
+-- like a broken repo rather than a scheduling collision. The holder keeps this
+-- row for its run, keyed by the resolved scope root (``kanban_db.task_write_scope``
+-- derives it from ``tasks.write_scope`` / a ``dir`` workspace / a
+-- ``kanban.write_scopes`` entry; a scratch-only card gets a synthetic key and
+-- no row at all), so a second card on the same scope waits with a stated reason
+-- instead of starting. ``display_path`` is what the wait message shows (a
+-- registry label like ``repos/RomAudit``, or the root path). The row is
+-- advisory: live only while its holder is still ``running`` and ``expires_at``
+-- (the holder's claim TTL) has not passed, and deleted when the holder's run
+-- ends (``_end_run``), so every reclaim path frees it without knowing this
+-- table exists. Isolated ``worktree`` workspaces never take a lease — they are
+-- separate checkouts by construction. (The table keeps the historical name
+-- ``repo_leases``; its rows are scope-keyed.)
+CREATE TABLE IF NOT EXISTS repo_leases (
+    path        TEXT PRIMARY KEY,
+    display_path TEXT,
+    task_id     TEXT NOT NULL,
+    run_id      INTEGER,
+    acquired_at INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
 );
 
 -- Subscription from a gateway source (platform + chat + thread) to a
@@ -1128,6 +1505,7 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
+    write_scope: Optional[str] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1226,8 +1604,9 @@ def create_task(
                         max_runtime_seconds,
                         skills, max_retries, model_override, provider_override,
                         reasoning_effort,
-                        goal_mode, goal_max_turns, session_id, completion_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        goal_mode, goal_max_turns, session_id, completion_contract,
+                        write_scope
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
@@ -1237,6 +1616,7 @@ def create_task(
                         json.dumps(skills_list) if skills_list is not None else None,
                         _opt_int(max_retries), model_override, provider_override, reasoning_effort,
                         1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract,
+                        _clean_write_scope(write_scope),
                     ),
                 )
                 for pid in parents:
@@ -1844,6 +2224,11 @@ def _end_run(
         (status or outcome, outcome, summary, error, _json_or_null(metadata), now, run_id),
     )
     conn.execute("UPDATE tasks SET current_run_id = NULL WHERE id = ?", (task_id,))
+    # The card no longer writes in its scope, so the next card on the same
+    # scope may start. Every terminal path funnels through here (complete,
+    # review handoff, block, archive, crash/timeout/stale reclaim), which is
+    # why the lease needs no release call of its own anywhere else.
+    release_scope_lease(conn, task_id)
     return run_id
 
 
@@ -2157,9 +2542,28 @@ def claim_task(
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
         )
+        # One writer per WRITE SCOPE: take the lease BEFORE the claim state
+        # exists, so no run is ever live beside another card's residue in the
+        # same tree. A refused lease leaves the card exactly where it was, with
+        # the reason in its event log (``_append_scope_wait`` dedupes per tick).
+        task_row = get_task(conn, task_id)
+        scope = task_write_scope(task_row)
+        if scope is not None:
+            blocker = _acquire_scope_lease(
+                conn, task_id, scope["key"], expires,
+                display_path=scope["display"],
+            )
+            if blocker is not None:
+                _append_scope_wait(conn, task_id, blocker)
+                return None
         run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
         if run_id is None:
+            if scope is not None:
+                release_scope_lease(conn, task_id)
             return None
+        if scope is not None:
+            conn.execute("UPDATE repo_leases SET run_id = ? WHERE task_id = ? AND path = ?",
+                         (run_id, task_id, scope["key"]))
         claimed = get_task(conn, task_id)
     _fire_task_hook("kanban_task_claimed", claimed, task_id, run_id)
     return claimed
@@ -2187,11 +2591,29 @@ def claim_review_task(
                     {"reason": "parent_reopened", "source_status": "review"},
                 )
             return None
+        # A reviewer works in the same tree the implementer did; it queues on
+        # the same scope lease (and must not inherit a dirty tree — the
+        # completion gate keeps the tree clean at handoff).
+        review_row = get_task(conn, task_id)
+        scope = task_write_scope(review_row)
+        if scope is not None:
+            blocker = _acquire_scope_lease(
+                conn, task_id, scope["key"], expires,
+                display_path=scope["display"],
+            )
+            if blocker is not None:
+                _append_scope_wait(conn, task_id, blocker)
+                return None
         run_id = _claim_and_open_run(
             conn, task_id, "review", lock, expires, now, event_extra={"source_status": "review"},
             expect_assignee=expect_assignee)
         if run_id is None:
+            if scope is not None:
+                release_scope_lease(conn, task_id)
             return None
+        if scope is not None:
+            conn.execute("UPDATE repo_leases SET run_id = ? WHERE task_id = ? AND path = ?",
+                         (run_id, task_id, scope["key"]))
         return get_task(conn, task_id)
 
 
@@ -2265,6 +2687,7 @@ def heartbeat_claim(
         if cur.rowcount != 1:
             return False
         _extend_run_claim(conn, task_id, expires)
+        extend_scope_lease(conn, task_id, expires)
         return True
 
 
@@ -2585,6 +3008,27 @@ class LiveClaimError(ValueError):
         )
 
 
+class DirtyCheckoutError(ValueError):
+    """``complete_task`` refused: the card's declared checkout has uncommitted
+    changes. A commit is the unit of handoff — a dirty tree is a state no
+    reviewer can reconstruct from the commit the card names. ``files`` carries
+    the porcelain paths so the refusal names what is undelivered; the worker
+    commits, or the operator accepts the residue with ``leave_dirty_reason``.
+    A ``ValueError`` so tool error handlers treat it as recoverable."""
+
+    def __init__(self, task_id: str, path: str, files: list[str]):
+        self.task_id = task_id
+        self.path = path
+        self.files = list(files)
+        listed = ", ".join(self.files[:12]) + (" …" if len(self.files) > 12 else "")
+        super().__init__(
+            f"completion blocked: checkout {path} has uncommitted changes "
+            f"({len(self.files)} path{'s' if len(self.files) != 1 else ''}: {listed}). "
+            "Commit them (a commit is the unit of handoff), or pass "
+            "leave_dirty_reason <why> to record the residue on the run."
+        )
+
+
 def _claim_is_live(trow) -> bool:
     """True when a ``running`` task's claim still protects a run: the worker process
     it spawned exists (PID + start-time fingerprint). A claim whose worker is gone,
@@ -2604,6 +3048,7 @@ def complete_task(
     summary: Optional[str] = None, metadata: Optional[dict] = None,
     created_cards: Optional[Iterable[str]] = None, expected_run_id: Optional[int] = None,
     fire_lifecycle_hook: bool = True, force: bool = False,
+    leave_dirty_reason: Optional[str] = None,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
 
@@ -2626,12 +3071,36 @@ def complete_task(
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False
+    # A commit is the unit of handoff; a working tree is not. Closing a card
+    # whose declared checkout still carries uncommitted changes hands a
+    # reviewer a state no commit reproduces — the exact contamination this
+    # lease/dirty gate exists to stop. The gate runs before any write gate so a
+    # refusal changes nothing; the escape is explicit and recorded on the run.
+    dirty = uncommitted_checkout_files(get_task(conn, task_id))
+    if dirty is not None and not leave_dirty_reason:
+        with write_txn(conn):
+            _append_event(conn, task_id, "completion_refused_dirty_checkout", dirty)
+        raise DirtyCheckoutError(task_id, dirty["path"], dirty["files"])
+    if dirty is not None:
+        with write_txn(conn):
+            _append_event(conn, task_id, "completed_with_dirty_checkout", {
+                **dirty, "reason": str(leave_dirty_reason)[:500],
+            })
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
+    if dirty is not None:
+        metadata = {
+            **(metadata or {}),
+            "leave_dirty": {
+                "reason": str(leave_dirty_reason)[:500],
+                "path": dirty["path"],
+                "files": dirty["files"],
+            },
+        }
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
@@ -3143,8 +3612,7 @@ def block_task(
             kind = "needs_input"
             rekind_reason = "no_open_parent"
         new_status, event_kind, set_sql, params, payload = _route_block(
-            kind, reason, source_status, prev_kind=_row_get(cur_row, "block_kind"),
-            prev_recurrences=int(_row_get(cur_row, "block_recurrences") or 0),
+            conn, task_id, kind, reason, source_status, requested_kind=requested_kind,
         )
         if rekind_reason:
             payload["requested_kind"] = requested_kind
@@ -3172,35 +3640,6 @@ def block_task(
         blocked_task = get_task(conn, task_id)
     _fire_task_hook("kanban_task_blocked", blocked_task, task_id, run_id, reason=reason)
     return True
-
-
-def _route_block(
-    kind: Optional[str], reason: Optional[str], source_status: str, *,
-    prev_kind: Optional[str], prev_recurrences: int,
-) -> tuple[str, str, str, tuple, dict]:
-    """``(new_status, event_kind, set_sql, params, payload)`` for :func:`block_task`.
-
-    ``dependency`` never enters the human ``blocked`` bucket: it waits in
-    ``todo`` for ``recompute_ready``, so a cron never sees a dependency-wait
-    as something to "unblock". Callers that pass ``dependency`` with no
-    incomplete parent are re-kinded to ``needs_input`` before this runs
-    (see :func:`block_task`). Every other kind counts unblock-loop
-    recurrences: block_task only fires from running/ready (AFTER an unblock
-    returned the task to the pool), so a stored ``block_kind`` equal to the
-    incoming one means blocked -> unblocked -> re-block for the same cause
-    (un-typed None compares equal to a prior un-typed block). At
-    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human.
-    """
-    payload = {"reason": reason, "kind": kind, "source_status": source_status}
-    if kind == "dependency":
-        return "todo", "dependency_wait", "block_kind    = ?", (kind,), payload
-    recurrences = prev_recurrences + 1 if prev_kind == kind else 1
-    set_sql = "block_kind    = ?,\n                       block_recurrences = ?"
-    payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
-    if recurrences >= BLOCK_RECURRENCE_LIMIT:
-        payload["limit"] = BLOCK_RECURRENCE_LIMIT
-        return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
-    return "blocked", "blocked", set_sql, (kind, recurrences), payload
 
 
 def redact_review_value(value: Any) -> Any:
@@ -4128,6 +4567,11 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
+from hermes_cli.kanban_db_block_routing import (
+    BLOCK_RECURRENCE_LIMIT,
+    _block_loop_evidence,
+    _route_block,
+)
 from hermes_cli.kanban_db_boards import (
     _default_board_display_name,
     _dir_holds_board,

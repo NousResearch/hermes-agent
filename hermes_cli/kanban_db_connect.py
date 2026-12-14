@@ -913,6 +913,9 @@ _LATER_TASK_COLUMNS = (
     ("worker_started_at", "worker_started_at INTEGER"),
     # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # Declared write scope (one live card per scope); NULL = derive, see
+    # ``kanban_db.task_write_scope``.
+    ("write_scope", "write_scope TEXT"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

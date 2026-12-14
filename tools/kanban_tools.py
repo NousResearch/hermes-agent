@@ -777,7 +777,16 @@ def _handle_complete(args: dict, **kw) -> str:
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
-                created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+                created_cards=created_cards, expected_run_id=_worker_run_id(tid),
+                leave_dirty_reason=_redact_opt(args.get("leave_dirty_reason")))
+        except kb.DirtyCheckoutError as dirty_err:
+            # Nothing was written: the dirty-tree gate runs before every write
+            # gate. Name the paths and the two ways forward so the worker does
+            # not stall thinking the refusal is terminal.
+            return tool_error(
+                f"kanban_complete refused: {dirty_err} Your task is still in-flight "
+                f"(no state change). Commit the listed paths and retry, or retry "
+                f"with leave_dirty_reason=<why the residue must stay>.")
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the
@@ -1183,6 +1192,8 @@ def _handle_create(args: dict, **kw) -> str:
             model_override=model_override, provider_override=provider_override,
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
             completion_contract=args.get("completion_contract"),
+            write_scope=(str(args.get("write_scope")).strip() or None
+                         if args.get("write_scope") is not None else None),
             initial_status=str(args.get("initial_status") or "running"),
             created_by=_persisted_identity(), session_id=session_id)
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)

@@ -96,6 +96,11 @@ class DispatchResult:
     """``(task_id, assignee, current_running_count)`` deferred because the
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
     tick; separate bucket so dashboards show "profile busy" vs "stuck"."""
+    skipped_scope_wait: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(task_id, scope_display, holder_task_id)`` deferred because another
+    card holds the write scope the two of them share. The card stays ``ready``
+    with a ``scope_wait`` event naming the holder; it starts on the next tick
+    after the holder's run ends or its lease expires."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -119,6 +124,25 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    held_back: Optional[str] = None
+    """Why this tick had NO spawn budget at all: ``"max_in_progress"``,
+    ``"max_spawn"`` or ``"memory_pressure_critical"``; ``None`` when the tick
+    had a budget. A held tick still enumerates both lanes, so the skip buckets
+    below say what it *would* have done — which is exactly what the operator
+    needs from `hermes kanban dispatch --dry-run` at a realistic cap."""
+    held_back_detail: Optional[str] = None
+    """Human sentence behind :attr:`held_back`, e.g. ``"cap 1 with 2 running"``."""
+    deferred_budget: list[str] = field(default_factory=list)
+    """Task ids that were ready, assigned, unguarded — spawnable — but had no
+    budget this tick. These are the cards to raise the cap for."""
+    spawn_failed: list[tuple[str, str]] = field(default_factory=list)
+    """``(task_id, error)`` rows that WERE claimed and then released because the
+    spawn itself failed (missing interpreter, unplaceable workspace, host
+    refusal). Each consumed one slot of this tick's spawn budget: the cap bounds
+    claims, not just live workers, so a broken environment cannot claim-and-drop
+    the whole ready lane inside one tick (5 cards at ``max_in_progress: 1``,
+    2026-12-13 11:14:03). Named in :func:`describe_suppression` so the
+    "dispatcher stuck" warning says why nothing spawned instead of a bare zero."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -133,20 +157,35 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     """
     counts: dict[str, int] = {}
     pressure: Optional[str] = None
+    held: Optional[str] = None
     for res in results:
         if res is None:
             continue
         for _task_id, reason in res.respawn_guarded:
             counts[reason] = counts.get(reason, 0) + 1
+        if res.spawn_failed:
+            counts["spawn_failed"] = counts.get("spawn_failed", 0) + len(res.spawn_failed)
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        if res.skipped_scope_wait:
+            counts["scope_wait"] = counts.get("scope_wait", 0) + len(res.skipped_scope_wait)
+        if res.skipped_per_profile_capped:
+            counts["per_profile_capped"] = (
+                counts.get("per_profile_capped", 0) + len(res.skipped_per_profile_capped))
+        if res.deferred_budget:
+            counts["deferred_budget"] = counts.get("deferred_budget", 0) + len(res.deferred_budget)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
             pressure = res.memory_pressure
+        if res.held_back:
+            held = res.held_back if res.held_back_detail is None else (
+                f"{res.held_back}({res.held_back_detail})")
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
     if pressure:
         parts.append(f"memory_pressure={pressure}")
+    if held:
+        parts.append(f"held_back={held}")
     return ", ".join(parts)
 
 
@@ -1620,17 +1659,26 @@ def dispatch_profile_allowlist_summary() -> str:
 
 def _has_spawnable(conn: sqlite3.Connection, status: str) -> bool:
     rows = conn.execute(
-        "SELECT DISTINCT assignee FROM tasks "
+        "SELECT id, assignee FROM tasks "
         "WHERE status = ? AND assignee IS NOT NULL AND claim_lock IS NULL",
         (status,),
     ).fetchall()
     if not rows:
         return False
     profile_exists = _profile_exists_fn()
-    if profile_exists is None:
-        # Can't introspect — assume spawnable, preserve legacy behavior.
+    for row in rows:
+        assignee = row["assignee"]
+        if profile_exists is not None and not profile_exists(assignee):
+            continue
+        # A respawn-guarded card is *correctly* not spawned — an open PR would
+        # produce a duplicate, a recent success or a quota wall would just burn a
+        # slot. Counting it here made "dispatcher stuck" fire on a healthy board
+        # and trained the operator to ignore the one signal that flags a real
+        # jam (#t_f26aa862). Ready-queue depth alone is not spawnability.
+        if check_respawn_guard(conn, row["id"], lane=status) is not None:
+            continue
         return True
-    return any(profile_exists(row["assignee"]) for row in rows)
+    return False
 
 
 def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
@@ -1879,24 +1927,24 @@ def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -
         return spawn_fn(task, workspace)
 
 
-def _dispatch_lane_task(
+def _classify_lane_row(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
     assignee: str,
     result: DispatchResult,
     *,
     lane: str,
-    dry_run: bool,
-    ttl_seconds: Optional[int],
-    board: Optional[str],
-    failure_limit: int,
-    spawn_fn,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
+    dry_run: bool,
 ) -> bool:
-    """Guard, claim, resolve the workspace and spawn one ready/review row.
-    Returns True when a spawn slot was consumed (real or ``dry_run``); every
-    skip is recorded on ``result``.
+    """Bucket one ready/review row; ``True`` when it is spawnable this tick.
+
+    The three pre-claim gates (non-profile assignee, per-profile cap, respawn
+    guard) live here rather than inside :func:`_dispatch_lane_task` so a
+    budget-held tick can classify exactly the rows the spawn loop would and
+    report every skip reason. Two copies of this logic would drift; one is the
+    point of the split (#t_f26aa862).
     """
     task_id = row["id"]
     # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
@@ -1931,15 +1979,54 @@ def _dispatch_lane_task(
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
+        return False
+    return True
+
+
+def _dispatch_lane_task(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    assignee: str,
+    result: DispatchResult,
+    *,
+    lane: str,
+    dry_run: bool,
+    ttl_seconds: Optional[int],
+    board: Optional[str],
+    failure_limit: int,
+    spawn_fn,
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+) -> bool:
+    """Guard, claim, resolve the workspace and spawn one ready/review row.
+    Returns True when a spawn slot was consumed (real or ``dry_run``); every
+    skip is recorded on ``result``.
+    """
+    if not _classify_lane_row(
+        conn, row, assignee, result, lane=lane,
+        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        dry_run=dry_run,
+    ):
+        return False
+    task_id = row["id"]
+
+    # One live card per write scope. The worker's own claim then re-checks this
+    # atomically (``claim_task``/``claim_review_task``); this read-only probe is
+    # what lets the tick SAY why the card is waiting instead of silently
+    # leaving it in ``ready``. The card is not failed or capped — it is queued
+    # behind a live lease on the same scope, and it starts on the first tick
+    # after the holder's run ends (no unblock, no manual step).
+    lease_block = _kb.write_scope_blocker(conn, task_id)
+    if lease_block is not None:
+        result.skipped_scope_wait.append(
+            (task_id, lease_block["scope"], lease_block["task_id"])
+        )
+        if not dry_run:
+            with _kb.write_txn(conn):
+                _kb._append_scope_wait(conn, task_id, lease_block)
         return False
 
     def _count_spawn(name: str) -> None:
@@ -1963,12 +2050,13 @@ def _dispatch_lane_task(
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board)
     except Exception as exc:
+        result.spawn_failed.append((claimed.id, f"workspace: {exc}"))
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
         ):
             result.auto_blocked.append(claimed.id)
-        return False
+        return True  # the claim happened; it spent this tick's slot
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
@@ -1998,13 +2086,14 @@ def _dispatch_lane_task(
         infrastructure = isinstance(exc, (RestartSafeScopeUnavailable, ProfileConfigUnavailable))
         if infrastructure:
             _kb._log.warning("kanban dispatcher: spawn of %s deferred, host cannot place the worker: %s", claimed.id, exc)
+        result.spawn_failed.append((claimed.id, str(exc)))
         if _record_task_failure(
             conn, claimed.id, str(exc),
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
             infrastructure=infrastructure,
         ):
             result.auto_blocked.append(claimed.id)
-        return False
+        return True  # the claim happened; it spent this tick's slot
 
 
 def _run_reclaim_phase(
@@ -2039,8 +2128,13 @@ def _tick_spawn_budget(
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     board: Optional[str],
-) -> tuple[bool, Optional[int]]:
-    """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
+) -> tuple[bool, Optional[int], Optional[str], Optional[str]]:
+    """``(may_spawn, spawn_budget, hold, detail)`` for this tick.
+
+    ``budget None`` = uncapped; ``hold``/``detail`` name why ``may_spawn`` is
+    False (``"max_in_progress"``, ``"max_spawn"``,
+    ``"memory_pressure_critical"``) so the caller can report it instead of
+    returning a tick that looks like an empty board.
 
     ``max_spawn`` is a live per-board concurrency cap (running + this tick's
     spawns), not a per-tick budget — a per-tick reading would grow concurrency
@@ -2059,13 +2153,17 @@ def _tick_spawn_budget(
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
         if running_count >= max_spawn:
-            return False, None
+            return False, None, "max_spawn", f"cap {max_spawn} with {running_count} running"
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
-        total_running = running_count + count_running_tasks_other_boards(board)
+        other_running = count_running_tasks_other_boards(board)
+        total_running = running_count + other_running
         if total_running >= max_in_progress:
-            return False, None
+            detail = f"cap {max_in_progress} with {running_count} running"
+            if other_running:
+                detail += f" (+{other_running} on other boards)"
+            return False, None, "max_in_progress", detail
         remaining = max_in_progress - total_running
         if spawn_budget is None or spawn_budget > remaining:
             spawn_budget = remaining
@@ -2081,7 +2179,7 @@ def _tick_spawn_budget(
             "kanban dispatch: system memory pressure is critical; "
             "spawning no new workers this tick (deferred, not dropped)"
         )
-        return False, None
+        return False, None, "memory_pressure_critical", "system memory pressure"
     if pressure == "elevated":
         result.memory_pressure = pressure
         if spawn_budget is None or spawn_budget > 1:
@@ -2090,7 +2188,7 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
-    return True, spawn_budget
+    return True, spawn_budget, None, None
 
 
 def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
@@ -2100,6 +2198,72 @@ def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
         f"WHERE status = '{status}' AND claim_lock IS NULL "
         "ORDER BY priority DESC, created_at ASC"
     ).fetchall()
+
+
+def _record_held_tick_skips(
+    conn: sqlite3.Connection,
+    result: DispatchResult,
+    *,
+    ready_rows: list[sqlite3.Row],
+    review_rows: list[sqlite3.Row],
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+    default_assignee: Optional[str],
+) -> None:
+    """Bucket both lanes for a tick that had NO spawn budget.
+
+    A held tick claims nothing, but "why did nothing spawn" is the question the
+    dry run exists to answer — and at a realistic cap the tick is held almost
+    every time, so returning an empty result hides every reason exactly when it
+    matters (#t_f26aa862). Every row goes through the same
+    :func:`_classify_lane_row` gates the spawn loop uses, and the spawnable ones
+    are named in ``result.deferred_budget``. Nothing is written: the classifier
+    runs dry, and ``kanban.default_assignee`` is only *assumed*, never persisted,
+    because this tick will not spawn the card it would have assigned.
+    """
+    for lane, rows in (("ready", ready_rows), ("review", review_rows)):
+        for row in rows:
+            assignee = row["assignee"]
+            if not assignee:
+                if lane != "ready" or not default_assignee:
+                    result.skipped_unassigned.append(row["id"])
+                    continue
+                assignee = default_assignee
+            if _classify_lane_row(
+                conn, row, assignee, result, lane=lane,
+                per_profile_cap=per_profile_cap,
+                per_profile_running=per_profile_running, dry_run=True,
+            ):
+                result.deferred_budget.append(row["id"])
+
+
+def _note_row_without_budget(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    result: DispatchResult,
+    *,
+    lane: str,
+    default_assignee: Optional[str],
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+) -> None:
+    """Dry run only: bucket a row the tick had no budget left to reach.
+
+    Without this the loop breaks at the budget and the remaining cards vanish
+    from the report — the same blindness as returning early, just later. Nothing
+    is written and nothing is claimed; ``kanban.default_assignee`` is assumed,
+    not persisted.
+    """
+    assignee = row["assignee"] or (default_assignee if lane == "ready" else None)
+    if not assignee:
+        result.skipped_unassigned.append(row["id"])
+        return
+    if _classify_lane_row(
+        conn, row, assignee, result, lane=lane,
+        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        dry_run=True,
+    ):
+        result.deferred_budget.append(row["id"])
 
 
 def _any_spawnable_review(
@@ -2177,11 +2341,9 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
-    may_spawn, spawn_budget = _tick_spawn_budget(
+    may_spawn, spawn_budget, held_back, held_detail = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
-    if not may_spawn:
-        return result
 
     ready_rows = _lane_rows(conn, "ready")
     # Review rows are enumerated up front so the budget split can see whether
@@ -2207,6 +2369,21 @@ def _dispatch_once_locked(
             "GROUP BY assignee"
         ):
             per_profile_running[prow["assignee"]] = int(prow["n"])
+    default_assignee = _resolve_default_assignee(default_assignee)
+    if not may_spawn:
+        # No budget this tick — but never return an empty result: classify both
+        # lanes so the operator (and `--dry-run --json`) still sees which cards
+        # are unassigned, respawn-guarded, behind a capped profile, or simply
+        # waiting for capacity. Nothing is claimed and nothing is written.
+        result.held_back = held_back
+        result.held_back_detail = held_detail
+        _record_held_tick_skips(
+            conn, result, ready_rows=ready_rows, review_rows=review_rows,
+            per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+            default_assignee=default_assignee,
+        )
+        return result
+
     # Review-lane reservation: the ready loop runs first and would otherwise
     # consume the ENTIRE shared budget, starving reviews under a sustained ready
     # backlog. When spawnable review work exists and there is any budget, hold
@@ -2222,31 +2399,49 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     )
-    default_assignee = _resolve_default_assignee(default_assignee)
-    spawned = 0
+    # One slot = one CLAIM, not one live worker: a claim writes a run row, a
+    # `claimed` event and a retry tick even when its spawn then fails, so a tick
+    # that could not spawn anything must still stop at the cap. Charging only
+    # successful spawns let one broken tick claim-and-drop the ENTIRE ready lane
+    # (5 cards at max_in_progress: 1, 2026-12-13 11:14:03).
+    slots_used = 0
     for row in ready_rows:
-        if ready_budget is not None and spawned >= ready_budget:
-            break
+        if ready_budget is not None and slots_used >= ready_budget:
+            if not dry_run:
+                break
+            # The budget is spent; keep naming the rest for the dry run instead
+            # of dropping them from the report.
+            _note_row_without_budget(
+                conn, row, result, lane="ready", default_assignee=default_assignee,
+                per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+            )
+            continue
         row_assignee = row["assignee"]
         if not row_assignee:
             row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
             if not row_assignee:
                 continue
         if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
-            spawned += 1
+            slots_used += 1
 
     # A review agent (sdlc-review) approves (→ done) or requests changes
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
     # checks the FULL shared ``spawn_budget`` — the reservation above caps the
     # ready lane, it grants no extra capacity here.
     for row in review_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
-            break
+        if spawn_budget is not None and slots_used >= spawn_budget:
+            if not dry_run:
+                break
+            _note_row_without_budget(
+                conn, row, result, lane="review", default_assignee=default_assignee,
+                per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+            )
+            continue
         if not row["assignee"]:
             result.skipped_unassigned.append(row["id"])
             continue
         if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
-            spawned += 1
+            slots_used += 1
     return result
 
 
@@ -2648,9 +2843,20 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
         )
     except FileNotFoundError:
         log_f.close()
+        # Popen raises FileNotFoundError when argv[0] is gone. ``cwd`` is only
+        # passed when the workspace exists, so the missing path is the program:
+        # normally this process's own interpreter (sys.executable). Reporting
+        # that as "`hermes` not on PATH" sent a real incident (2026-12-13
+        # 11:14:03, an MSIX update replacing the payload under a running
+        # gateway) hunting a PATH problem that did not exist.
+        missing = cmd[0] if not os.path.exists(str(cmd[0])) else "(argv[0] exists; exec failed)"
         raise RuntimeError(
-            "`hermes` executable not found on PATH. "
-            "Install Hermes Agent or activate its venv before running the kanban dispatcher."
+            f"cannot exec the kanban worker: {missing!r} does not exist. "
+            "The dispatcher runs workers with this process's own interpreter "
+            "(sys.executable), so a payload update that removes or replaces the "
+            "files under a running gateway breaks every spawn until it restarts. "
+            "Verify `hermes --version` and a bare `bash -lc true`, then restart "
+            "the gateway (the next tick re-resolves the interpreter)."
         )
     # Intentionally NOT closing log_f: the child keeps writing after return;
     # the OS-level FD stays open in the child until it exits.

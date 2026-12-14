@@ -676,6 +676,23 @@ def test_block_loop_owner_input_keeps_decision_wording():
     assert "Which API key should this use?" in msg
 
 
+def test_block_loop_owner_gated_escalation_says_it_stayed_blocked():
+    """An owner-gated escalation stays in ``blocked`` (payload
+    ``escalation_target="blocked"``), so the ping must not claim the card was
+    routed to ``triage`` — that would send the owner to an empty column."""
+    payload = {
+        "reason": "Which API key should this use?",
+        "kind": "needs_input",
+        "recurrences": 2,
+        "limit": kb.BLOCK_RECURRENCE_LIMIT,
+        "escalation_target": "blocked",
+    }
+    msg = _fmt_block_loop(payload)
+    assert "left in the human queue" in msg
+    assert "TRIAGE" not in msg
+    assert "Which API key should this use?" in msg
+
+
 # ---------------------------------------------------------------------------
 # Handoffs that hand a decision back to the origin must wake it, not only ping
 # it: `review_requested` (implementation done, waiting for a reviewer) and

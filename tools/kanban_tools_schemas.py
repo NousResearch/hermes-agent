@@ -164,6 +164,13 @@ KANBAN_COMPLETE_SCHEMA = _schema(
                 "task in-flight so you can fix the path and retry."
             ),
         },
+        "leave_dirty_reason": _prop("string", (
+                "Only when the card's declared checkout still has uncommitted "
+                "changes and they must stay: a commit is the unit of handoff, "
+                "so completion refuses a dirty tree and lists the paths. "
+                "Passing a reason records the accepted residue on the run. "
+                "Prefer committing."
+        )),
     },
     [],
 )
@@ -447,7 +454,19 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "Absolute path for 'dir' or 'worktree' workspace. "
                 "Relative paths are rejected at dispatch."
         )),
-        "project": _prop("string", (
+        "write_scope": _prop("string", (
+                "The shared root this card WRITES to — a checkout path, "
+                "the vault root, the Hermes config dir — or a "
+                "kanban.write_scopes label (e.g. 'repos/RomAudit'). "
+                "Dispatch admits ONE live card per scope: a second card "
+                "on the same root waits (its scope_wait event names the "
+                "holder) and starts when the first finishes, so two cards "
+                "never build in one tree at the same time. Omit for "
+                "scratch-only work (research, analysis) — such a card "
+                "never blocks another. Set it whenever the card will run "
+                "builds or write files in a repo/vault another card could "
+                "also touch."
+        )),        "project": _prop("string", (
                 "Optional project id or slug to link the task to. When "
                 "set, the task becomes a git worktree under the project's "
                 "primary repo with a deterministic branch (project slug + "

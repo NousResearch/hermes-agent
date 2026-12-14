@@ -448,23 +448,30 @@ def _fmt_changes_requested(ev, n) -> tuple:
 
 
 def _fmt_block_loop_detected(ev, n) -> tuple:
-    """Re-blocked for the same cause past the limit and routed to `triage`.
+    """Re-blocked for the same cause past the limit.
 
     It emits no blocked/status event, so ping loudly here. A repeated-block
     circuit breaker establishes that orchestration attention is needed; it
     does NOT establish that a human decision or owner input exists. Use
     neutral orchestration wording unless the block was typed as a genuine
     owner-input request (`needs_input`, the only kind that carries a concrete
-    question for the owner).
+    question for the owner). An owner-gated card is escalated *in place*
+    (payload ``escalation_target="blocked"``), so say it stayed blocked rather
+    than claiming it was routed to triage.
     """
     kind = _payload(ev, "kind")
     decision = kind == "needs_input"
-    msg = t(
-        "gateway.kanban.ping.triage", head=n.head,
-        why=t("gateway.kanban.ping.triage_decision" if decision else "gateway.kanban.ping.triage_attention"),
-        recurrences=_clip(ev, "recurrences", "gateway.kanban.ping.triage_recurrences", 200),
-        reason=_clip(ev, "reason", "gateway.kanban.ping.reason_suffix", 160),
+    why = t(
+        "gateway.kanban.ping.triage_decision" if decision else "gateway.kanban.ping.triage_attention"
     )
+    recurrences = _clip(ev, "recurrences", "gateway.kanban.ping.triage_recurrences", 200)
+    reason = _clip(ev, "reason", "gateway.kanban.ping.reason_suffix", 160)
+    key = (
+        "gateway.kanban.ping.block_loop_blocked"
+        if _payload(ev, "escalation_target") == "blocked"
+        else "gateway.kanban.ping.triage"
+    )
+    msg = t(key, head=n.head, why=why, recurrences=recurrences, reason=reason)
     return msg, None, None
 
 

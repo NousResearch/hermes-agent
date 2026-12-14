@@ -10,7 +10,6 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
-from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
 from agent.interrupt_compat import request_hard_interrupt
@@ -29,6 +28,11 @@ from agent.subagents.results import (
 from tools.terminal_tool import set_approval_callback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
+
+
+class _ChildWaitTimeout(Exception):
+    """The parent stopped waiting; distinct from an exception raised by the worker."""
+
 
 _HEARTBEAT_INTERVAL = 30  # seconds between parent activity heartbeats during delegation
 # Stale-heartbeat thresholds (cycles of _HEARTBEAT_INTERVAL with no progress). Progress = iteration, current_tool OR
@@ -1098,7 +1102,7 @@ class _ChildRun:
                 if stale_after is None:
                     # A configured inactivity cap elapsing keeps its teeth: the user armed a
                     # budget, the fingerprint never moved, abandon now (#116001 contract).
-                    raise FuturesTimeoutError()
+                    raise _ChildWaitTimeout()
                 # Grace collection (#113222): the heartbeat's stale verdict ended the wait
                 # while the worker was still pending — a child that already wrote its final
                 # answer often lands its result moments later, and that real result must be
@@ -1114,7 +1118,7 @@ class _ChildRun:
                 grace_done = threading.Event()
                 future.add_done_callback(lambda _f: grace_done.set())
                 if not grace_done.wait(timeout=grace) or not future.done():
-                    raise FuturesTimeoutError()
+                    raise _ChildWaitTimeout()
                 logger.info(
                     "Subagent %d settled inside the %.1fs stale-result grace window — collecting its real result",
                     task_index, grace,
@@ -1133,7 +1137,7 @@ class _ChildRun:
 
         _late_pending_steer = self.close_steering()
         _signal_child_stop(child)
-        is_timeout = isinstance(exc, (FuturesTimeoutError, TimeoutError))
+        is_timeout = isinstance(exc, _ChildWaitTimeout)
         # What actually ended the wait: the stale threshold pre-empts a longer configured cap.
         timeout_cause = stale_after if stale_after is not None else child_timeout
         duration = self.elapsed()

@@ -57,16 +57,23 @@ export interface ReportExportSummary {
 }
 
 /** Fold the gateway's per-format answer into what the user is told: every requested format, plus
- *  any this host could not write at all (so a missing converter is named again in the result). */
-export function summarizeReportExport(requested: ReportFormat[], result: ReportExportResult): ReportExportSummary {
+ *  any the menu showed as unavailable (so a missing converter is named again in the result). The
+ *  gateway answers only for the formats it was asked to write, so the menu's own preflight table
+ *  supplies the reason for the rest. */
+export function summarizeReportExport(
+  requested: ReportFormat[],
+  result: ReportExportResult,
+  offered?: Partial<ReportFormatTable>
+): ReportExportSummary {
   const summary: ReportExportSummary = { skipped: [], unverified: [], written: [] }
-  const relevant = REPORT_FORMATS.filter(format => requested.includes(format) || !result.formats[format]?.available)
+  const stateOf = (format: ReportFormat) => result.formats?.[format] ?? offered?.[format]
+  const relevant = REPORT_FORMATS.filter(format => requested.includes(format) || stateOf(format)?.available === false)
 
   for (const format of relevant) {
     const output = result.outputs?.[format]
 
     if (!output) {
-      summary.skipped.push({ format, reason: result.formats[format]?.reason || result.error || 'unknown' })
+      summary.skipped.push({ format, reason: stateOf(format)?.reason || result.error || 'not_written' })
     } else if (output.verified) {
       summary.written.push(format)
     } else {

@@ -13,7 +13,8 @@ export const enReportExport: Translations['preview']['reportExport'] = {
     python_docx_missing: 'python-docx is not installed',
     needs_word: 'Needs Word export, which is unavailable',
     libreoffice_missing: 'LibreOffice is not installed',
-    remote_workspace: 'This file is on an SSH workspace; export runs on the computer running Hermes'
+    remote_workspace: 'This file is on an SSH workspace; export runs on the computer running Hermes',
+    not_written: 'The export did not write this format'
   },
   unsupported: 'This backend cannot export reports. Update Hermes to enable it.',
   preflightFailed: 'Could not check which formats are available',

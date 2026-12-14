@@ -4164,6 +4164,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         needs_word: string
         libreoffice_missing: string
         remote_workspace: string
+        not_written: string
       }
       unsupported: string
       preflightFailed: string

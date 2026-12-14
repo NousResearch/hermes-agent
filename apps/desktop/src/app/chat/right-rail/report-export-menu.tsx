@@ -48,8 +48,8 @@ async function openExported(path: string) {
   }
 }
 
-function announce(copy: Copy, requested: ReportFormat[], result: ReportExportResult) {
-  const summary = summarizeReportExport(requested, result)
+function announce(copy: Copy, requested: ReportFormat[], result: ReportExportResult, offered?: ReportFormatTable) {
+  const summary = summarizeReportExport(requested, result, offered)
   const written = [...summary.written, ...summary.unverified]
   const files = written.map(format => basename(result.outputs?.[format]?.path || '')).join(', ')
   const lines = [copy.doneMessage(files, basename(result.out_dir))]
@@ -116,7 +116,9 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
     setBusy(true)
 
     try {
-      announce(copy, formats, await exportReport(filePath, snapshot.current, formats, scope))
+      const offered = preflight.kind === 'ready' ? preflight.formats : undefined
+
+      announce(copy, formats, await exportReport(filePath, snapshot.current, formats, scope), offered)
     } catch (error) {
       notifyError(error, copy.failedTitle)
     } finally {

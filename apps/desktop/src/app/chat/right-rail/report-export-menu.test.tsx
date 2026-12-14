@@ -61,6 +61,35 @@ describe('ReportExportMenu', () => {
     expect(toast.message).toContain('PDF (.pdf) (LibreOffice is not installed)')
   })
 
+  it('names only real reasons: unrequested formats the gateway did not judge are not "unknown"', async () => {
+    api.preflightReportExport.mockResolvedValue({
+      docx: { available: true },
+      md: { available: true },
+      pdf: { available: false, reason: 'libreoffice_missing' }
+    })
+    // The gateway answers only for the formats it was asked to write.
+    api.exportReport.mockResolvedValue({
+      formats: { md: { available: true } },
+      out_dir: '/r/report-export',
+      outputs: { md: { path: '/r/report-export/report.md', verified: true } }
+    })
+    render(<ReportExportMenu filePath="/r/report.md" text="approved text" />)
+
+    open()
+    await screen.findByText('LibreOffice is not installed')
+    fireEvent.click(screen.getByText('Word (.docx)'))
+    await act(async () => {
+      fireEvent.click(screen.getByText('Export 1 format'))
+    })
+
+    await waitFor(() => expect(api.notify).toHaveBeenCalled())
+    expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md'], undefined)
+    const message = api.notify.mock.calls[0][0].message as string
+    expect(message).toContain('PDF (.pdf) (LibreOffice is not installed)')
+    expect(message).not.toContain('Word')
+    expect(message).not.toContain('unknown')
+  })
+
   it('tells an older backend apart from a failed check', async () => {
     api.preflightReportExport.mockRejectedValue(Object.assign(new Error('404: Not Found'), { status: 404 }))
     render(<ReportExportMenu filePath="/r/report.md" text="x" />)

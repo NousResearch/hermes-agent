@@ -2777,6 +2777,7 @@
     "preview.reportExport.reasons.documents_env_missing",
     "preview.reportExport.reasons.libreoffice_missing",
     "preview.reportExport.reasons.needs_word",
+    "preview.reportExport.reasons.not_written",
     "preview.reportExport.reasons.python_docx_missing",
     "preview.reportExport.reasons.remote_workspace",
     "preview.reportExport.showInFolder",

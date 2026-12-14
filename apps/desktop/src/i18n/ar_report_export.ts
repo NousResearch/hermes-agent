@@ -15,7 +15,8 @@ export const arReportExport: TranslationOverride<Translations['preview']['report
     python_docx_missing: 'python-docx غير مثبّت',
     needs_word: 'يحتاج إلى تصدير Word، وهو غير متاح',
     libreoffice_missing: 'LibreOffice غير مثبّت',
-    remote_workspace: 'هذا الملف موجود في مساحة عمل SSH؛ يعمل التصدير على الحاسوب الذي يشغّل Hermes'
+    remote_workspace: 'هذا الملف موجود في مساحة عمل SSH؛ يعمل التصدير على الحاسوب الذي يشغّل Hermes',
+    not_written: 'لم يكتب التصدير هذا التنسيق'
   },
   unsupported: 'لا تستطيع هذه الخلفية تصدير التقارير. حدّث Hermes لتفعيل ذلك.',
   preflightFailed: 'تعذّر التحقق من الصيغ المتاحة',

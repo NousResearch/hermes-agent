@@ -77,13 +77,13 @@ def gather(note_dir: str, date: str, sources: list[str], protected: list[Path]) 
         else:
             data = path.read_bytes()
             entry["truncated"] = len(data) > MAX_SOURCE_BYTES
-            entry["text"] = data[:MAX_SOURCE_BYTES].decode("utf-8", errors="replace")
+            entry["text"] = data[:MAX_SOURCE_BYTES].decode("utf-8-sig", errors="replace")
         result["sources"].append(entry)
     return result
 
 
 def _load_entry(path: str) -> dict:
-    entry = json.loads(Path(path).read_text(encoding="utf-8"))
+    entry = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not str(entry.get("id", "")).strip():
         raise Refused("entry needs a non-empty id (one per interview)")
     answers = entry.get("answers")

@@ -51,7 +51,7 @@ def test_interview_reads_only_chosen_files_and_appends_once(tmp_path):
     shown, done = _preview_and_append(vault, private, first)
     note = vault / "daily" / "2026-12-14.md"
     assert done["status"] == "created" and shown["creates_note"] is True
-    assert "_(skipped)_" in note.read_text(encoding="utf-8")
+    assert "_(skipped)_" in note.read_text(encoding="utf-8-sig")
     assert "> - Goals note lists the parser fix first." in shown["block"]
 
     user_text = note.read_bytes() + b"My own paragraph, written by hand.\n"

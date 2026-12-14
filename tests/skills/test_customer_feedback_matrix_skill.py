@@ -8,6 +8,7 @@ dropped, and the shareable version never names a confidential account.
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
 from pathlib import Path
@@ -69,8 +70,14 @@ def _clusters():
     return {"proposals": [{"id": "P1", "title": "Okta SSO", "route_hint": "identity team", "members": members}]}
 
 
-def test_forwarded_copies_count_once_and_dissent_stays_visible(fm) -> None:
-    matrix = fm.build_matrix(_records(), _clusters())
+def test_forwarded_copies_count_once_and_dissent_stays_visible(fm, tmp_path: Path) -> None:
+    # Through a real CSV export: forwarded bodies span several lines inside quoted cells.
+    export = tmp_path / "tickets.csv"
+    with export.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(_records()[0]))
+        writer.writeheader()
+        writer.writerows(_records())
+    matrix = fm.build_matrix(fm.load_records(export), _clusters())
     proposal = matrix["proposals"][0]
 
     assert [e["record"] for e in proposal["supporting"]] == ["T-100", "C-7"]

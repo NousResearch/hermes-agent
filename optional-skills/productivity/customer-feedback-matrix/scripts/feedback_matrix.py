@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import re
 import sys
@@ -53,7 +54,8 @@ def load_records(path: Path) -> list[dict]:
     """Read one export. CSV, JSON list, {"records": [...]} or JSON Lines."""
     text = path.read_text(encoding="utf-8-sig")
     if path.suffix.lower() == ".csv":
-        return [dict(row) for row in csv.DictReader(text.splitlines())]
+        # StringIO keeps newlines inside quoted cells; multi-line ticket bodies stay intact.
+        return [dict(row) for row in csv.DictReader(io.StringIO(text, newline=""))]
     stripped = text.lstrip()
     if stripped.startswith("["):
         return json.loads(text)
@@ -171,7 +173,7 @@ def _evidence(record: dict, member: dict, shareable: bool, aliases: _Aliases) ->
         "collapsed": [],
     }
     if shareable and confidential:
-        item["account"] = aliases.labels.get(_account_key(record), "Confidential account")
+        item["account"] = aliases.labels.get(_account_key(record), "Confidential account (unattributed)")
         item["url"] = ""
         item["excerpt"] = aliases.scrub(item["excerpt"])
         item["why"] = aliases.scrub(item["why"])

@@ -58,6 +58,7 @@ def _distributions(environment: Path) -> dict[str, importlib.metadata.Distributi
 
 _adopted_from: list[Path] = []  # generations this process left behind: modules it loaded still read from them
 _adopt_lock = threading.Lock()
+_adoption_mismatch: str | None = None  # a changed module loaded mid-adoption: only a restart aligns it
 
 
 def _loaded_from_changed(previous: Path, selected: Path) -> list[str]:
@@ -91,12 +92,13 @@ def adopt(previous: Path, selected: Path, running: Path) -> bool:
 
 
 def _adopt(previous: Path, selected: Path, running: Path) -> bool:
+    global _adoption_mismatch
     from hermes_cli.runtime_state import lease_generation
 
     if running.resolve() != previous.resolve():
         return False  # An update landed under this process; its code no longer matches the selection.
     if selected.resolve() == previous.resolve():
-        return True
+        return _adoption_mismatch is None
     if venv_python_version(previous) != venv_python_version(selected):
         return False  # built for another interpreter: its compiled modules would not load here
     if _loaded_from_changed(previous, selected):
@@ -113,6 +115,18 @@ def _adopt(previous: Path, selected: Path, running: Path) -> bool:
     os.environ["PATH"] = _replace(os.environ.get("PATH", ""), venv_bin_dir(previous), venv_bin_dir(selected))
     importlib.invalidate_caches()
     _adopted_from.append(previous)
+    # The check above and the swap are not atomic against imports on other threads: a changed
+    # module can load from the old generation in between (#169681). Re-check now that imports
+    # resolve to the new generation. Undoing the swap would risk the mirror mismatch (a module
+    # from the new generation under the old path), so keep the new path and record that only a
+    # restart aligns the already-loaded module with the adopted generation's metadata.
+    raced = _loaded_from_changed(previous, selected)
+    if raced:
+        _adoption_mismatch = (f"dependency generation {selected.parent.name} was adopted while "
+                              f"{', '.join(sorted(raced))} loaded from {previous.parent.name}; "
+                              "restart Hermes to align them")
+        note_restart_pending(_adoption_mismatch)
+        return False
     return True
 
 
@@ -133,6 +147,8 @@ def restart_needed(project_root: Path) -> str | None:
     venv, Nix): it never loads a PM selection, so a restart would not change what it imports.
     The reason names the selected generation, so it changes with every new publication.
     """
+    if _adoption_mismatch is not None:
+        return _adoption_mismatch
     pair = _running_and_selected(project_root)
     if pair is None or pair[0].resolve() == pair[1].resolve():
         return None

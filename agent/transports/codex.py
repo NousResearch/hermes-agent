@@ -865,7 +865,7 @@ class ResponsesApiTransport(ProviderTransport):
             reasoning_enabled and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
         )
         kwargs.update(_reasoning_fields(
-            model, params, effort=reasoning_effort, enabled=reasoning_enabled,
+            wire_model if is_xai_responses else model, params, effort=reasoning_effort, enabled=reasoning_enabled,
             replay_encrypted_reasoning=replay_encrypted_reasoning,
             is_xai_responses=is_xai_responses, profile_reasoning=endpoint.profile_reasoning,
             all_turns=self._last_sent_all_turns,

@@ -31,3 +31,17 @@ def test_xai_priority_follows_overridden_model(model, target, tier, expected):
         assert "service_tier" not in wire
     else:
         assert wire["service_tier"] == expected
+
+
+@pytest.mark.parametrize("start", ["grok-4.7", "grok-4.6"])
+def test_non_reasoning_override_rejects_both_grok_fields(start):
+    target = "grok-4.20-0309-non-reasoning"
+    request = ResponsesApiTransport().build_kwargs(
+        model=start, messages=[{"role": "user", "content": "hi"}], tools=[],
+        provider="xai", is_xai_responses=True, base_url="https://api.x.ai/v1",
+        reasoning_config={"effort": "high"},
+        request_overrides={"model": target, "service_tier": "priority"},
+    )
+    assert request["model"] == target
+    assert "service_tier" not in request
+    assert "reasoning" not in request

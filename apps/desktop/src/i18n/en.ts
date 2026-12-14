@@ -5110,7 +5110,10 @@ export const en: Translations = {
       connectorOutcome: {
         notSent: 'Not sent',
         unknown: 'Outcome unknown',
-        confirmed: 'Ran, output not saved'
+        confirmed: 'Ran, output not saved',
+        notSentDetail: 'Nothing was changed in the app.',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. Check there before trying again.',
+        confirmedDetail: 'The app already did this; only saving its output on this computer failed.'
       },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,

@@ -706,17 +706,19 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
 
 const CAUTION_OUTCOMES: ReadonlySet<ConnectorOutcome> = new Set(['confirmed', 'unknown'])
 
-const OUTCOME_LABEL_KEYS: Partial<Record<ConnectorOutcome, string>> = {
+// `failed` (the app answered with an error) keeps the plain error row.
+const OUTCOME_COPY_KEYS: Partial<Record<ConnectorOutcome, string>> = {
   confirmed: 'assistant.tool.connectorOutcome.confirmed',
   not_sent: 'assistant.tool.connectorOutcome.notSent',
   unknown: 'assistant.tool.connectorOutcome.unknown'
 }
 
-/** The row's word for where a failed app call stopped, so "not sent" never reads like "may have run". */
-function outcomeLabel(part: ToolPart, status: ToolStatus): string | undefined {
-  const key = status === 'success' ? undefined : OUTCOME_LABEL_KEYS[connectorOutcome(part.result) ?? 'failed']
+/** The row's word for where a failed app call stopped, so "not sent" never reads like "may have run",
+ *  and the sentence the expanded row leads with. */
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label: string } | undefined {
+  const key = status === 'success' ? undefined : OUTCOME_COPY_KEYS[connectorOutcome(part.result) ?? 'failed']
 
-  return key ? translateNow(key) : undefined
+  return key ? { detail: translateNow(`${key}Detail`), label: translateNow(key) } : undefined
 }
 
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
@@ -1566,8 +1568,10 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const subtitle = titleEnriched && !error && !keepSubtitleWithTitle ? '' : baseSubtitle
   const detailBody = stripDividerLines(toolDetailText(part, argsRecord, resultRecord))
 
+  const outcome = outcomeCopy(part, status)
+
   const detail = error
-    ? [error, detailBody]
+    ? [outcome?.detail ?? '', error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1605,7 +1609,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
-    outcomeLabel: outcomeLabel(part, status),
+    outcomeLabel: outcome?.label,
     previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,

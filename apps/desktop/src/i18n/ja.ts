@@ -4097,7 +4097,10 @@ export const jaOverrides = {
       connectorOutcome: {
         notSent: '送信されていません',
         unknown: '結果不明',
-        confirmed: '実行済み、出力は未保存'
+        confirmed: '実行済み、出力は未保存',
+        notSentDetail: 'アプリでは何も変更されていません。',
+        unknownDetail: '応答が返ってこなかったため、アプリではすでに実行されている可能性があります。再試行する前にアプリで確認してください。',
+        confirmedDetail: 'アプリではすでに実行されました。このコンピューターへの出力の保存だけが失敗しました。'
       },
       memoryWriteNoted: 'メモリへの書き込みを記録',
       previewSummary: size => `プレビューを表示中（合計 ${size}）`,

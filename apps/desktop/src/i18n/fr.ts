@@ -5783,7 +5783,10 @@ export const frOverrides = {
       connectorOutcome: {
         notSent: 'Non envoyé',
         unknown: 'Résultat inconnu',
-        confirmed: 'Exécuté, sortie non enregistrée'
+        confirmed: 'Exécuté, sortie non enregistrée',
+        notSentDetail: 'Rien n’a été modifié dans l’app.',
+        unknownDetail: 'Aucune réponse n’est revenue : l’action a peut-être déjà eu lieu dans l’app. Vérifiez-le avant de réessayer.',
+        confirmedDetail: 'L’app l’a déjà fait ; seul l’enregistrement de sa sortie sur cet ordinateur a échoué.'
       },
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
       previewSummary: size => `Aperçu (${size} au total)`,

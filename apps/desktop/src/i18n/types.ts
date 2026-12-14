@@ -4609,6 +4609,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         notSent: string
         unknown: string
         confirmed: string
+        /** One sentence in the expanded row: what the outcome means for the app. */
+        notSentDetail: string
+        unknownDetail: string
+        confirmedDetail: string
       }
       memoryWriteNoted: string
       previewSummary: (size: string) => string

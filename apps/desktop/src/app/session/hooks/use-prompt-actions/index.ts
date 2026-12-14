@@ -215,14 +215,16 @@ export async function uploadComposerAttachment(
 
   const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
 
-  if (isMediaAttachmentKind(attachment.kind)) {
-    return uploadComposerMedia(attachment, { ...opts, label, path, requestGateway, uploadBytes })
+  const clip = isMediaAttachmentKind(attachment.kind)
+
+  if ((clip || attachment.kind === 'image') && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
+    // Pin HTTP to the same owner before the native byte read yields. Images and
+    // clips are immutable admission payloads, never legacy agent.pending_images.
+    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId, clip)
   }
 
-  if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
-    // Pin HTTP to the same owner before the native byte read yields. Images
-    // are immutable admission payloads, never legacy agent.pending_images.
-    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId)
+  if (clip) {
+    return uploadComposerMedia(attachment, { ...opts, label, path, requestGateway, uploadBytes })
   }
 
   // Read bytes/paths ONCE, outside the retry. Only the session-scoped RPC is

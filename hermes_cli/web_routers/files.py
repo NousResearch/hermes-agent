@@ -835,6 +835,16 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
     return await asyncio.to_thread(_run)
 
 
+# MIME a staged clip is admitted under (a server-owned queue's ``attachments``); others fall back to
+# ``audio/<ext>`` / ``video/<ext>``.
+_CHAT_MEDIA_MIMES = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg",
+    ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".weba": "audio/webm",
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".mpeg": "video/mpeg", ".mpg": "video/mpeg",
+}
+
+
 @router.post("/api/chat/media-upload")
 async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser-picked audio file or video where the gateway can read it.
@@ -876,7 +886,9 @@ async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = N
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
 
-        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data)}
+        kind = "audio" if ext in AUDIO_EXTENSIONS else "video"
+        mime_type = _CHAT_MEDIA_MIMES.get(ext, f"{kind}/{ext.lstrip('.')}")
+        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
 
     return await asyncio.to_thread(_run)
 

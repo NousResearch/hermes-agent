@@ -118,8 +118,8 @@ class _ResumeStore(_HandleRepositories):
 def _dispatch_sync(req: dict, transport=None) -> dict | None:
     """Run one RPC to completion synchronously, regardless of pool routing.
 
-    Voice RPCs (voice.toggle/record/tts) are in ``_LONG_HANDLERS`` so they run
-    on the RPC pool and ``server.dispatch`` returns None — the pool worker
+    Pool-routed RPCs (voice.*, config.set — everything in ``_LONG_HANDLERS``)
+    run on the RPC pool and ``server.dispatch`` returns None — the pool worker
     writes the response via the bound transport. These tests exercise the
     handler's business logic, not the routing, so they drive the handler
     inline while preserving the transport-binding semantics ``dispatch``
@@ -1779,7 +1779,7 @@ def test_config_set_battery_toggles_and_persists(monkeypatch):
         server, "_write_config_key", lambda k, v: writes.__setitem__(k, v)
     )
 
-    resp = server.dispatch(
+    resp = _dispatch_sync(
         {"id": "c1", "method": "config.set", "params": {"key": "battery", "value": ""}}
     )
 
@@ -1794,7 +1794,7 @@ def test_config_set_battery_explicit_off(monkeypatch):
         server, "_write_config_key", lambda k, v: writes.__setitem__(k, v)
     )
 
-    resp = server.dispatch(
+    resp = _dispatch_sync(
         {
             "id": "c2",
             "method": "config.set",

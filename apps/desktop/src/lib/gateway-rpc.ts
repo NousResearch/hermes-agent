@@ -75,6 +75,33 @@ export function isMissingPendingPromptRequest(error: unknown, key: string): bool
   return message.toLowerCase().includes(`no pending ${key.toLowerCase()} request`)
 }
 
+/** Refusal code for a `session.resume` targeting a transcript a kanban
+ *  dispatcher run owns (`tui_gateway/methods_session.py::_resume_guard` →
+ *  `_err(rid, 4132, …)`, doctrine #68779). The refusal is the STEADY STATE
+ *  while the run lives — an ordinary resume would be a write-capable second
+ *  writer racing the worker — so re-issuing the call on every reconnect can
+ *  never succeed and must not be attempted. */
+export const KANBAN_WORKER_RESUME_REFUSAL_CODE = 4132
+
+/** True when a resume error is the kanban-ownership refusal: the transcript is
+ *  owned by a live dispatcher run and must open as a read-only watch instead of
+ *  retrying the guaranteed-to-fail live resume. Code first (the shared client
+ *  keeps the JSON-RPC code on the error); the refusal sentence is the fallback
+ *  for errors flattened across the IPC bridge. Sibling resume guards (4130
+ *  runaway transcript, 4007 miss) are ordinary error UX and never match, and a
+ *  code is a verdict the message never overrides. */
+export function isKanbanWorkerResumeRefusal(error: unknown): boolean {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+
+  if (typeof code === 'number') {
+    return code === KANBAN_WORKER_RESUME_REFUSAL_CODE
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+
+  return /is a Kanban worker transcript/i.test(message)
+}
+
 /** True when a pre-deferral backend refused a mid-turn model switch (4009).
  *  Current gateways park the pick and answer `scope: "pending"` instead. */
 export function isBusySessionModelSwitch(error: unknown): boolean {

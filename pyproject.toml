@@ -244,7 +244,11 @@ ddgs = ["ddgs==9.16.0"]
 fal = ["fal-client==0.14.1"]
 # Edge TTS — default TTS provider but still optional (users can pick
 # ElevenLabs / OpenAI / MiniMax instead).
-edge-tts = ["edge-tts==7.3.1"]
+# Pin >=7.4.2,<8: Microsoft gates the WebSocket endpoint on a client
+# version token (Sec-MS-GEC-Version) that they rotate; 7.2.x/7.3.x
+# report an old token and get 403'd. A range avoids silent outages
+# when they rotate again.
+edge-tts = ["edge-tts>=7.4.2,<8"]
 # NeuTTS's upstream Python ceiling excludes the managed interpreter.
 # Keep dependency markers and PM gates together: bundles omit them, explicit
 # setup requests report unavailable rather than succeeding with an empty set.
@@ -464,8 +468,8 @@ mistral = ["mistralai==2.10.1"]
 # PM on first use; never a core dependency and deliberately
 # NOT in [all].
 otlp = [
-  "opentelemetry-sdk==1.45.1",
-  "opentelemetry-exporter-otlp-proto-http==1.45.1",
+  "opentelemetry-sdk==1.45.2",
+  "opentelemetry-exporter-otlp-proto-http==1.45.2",
 ]
 bedrock = ["boto3==1.43.115"]
 vertex = ["google-auth==2.62.0"]
@@ -731,6 +735,10 @@ include = [
   "hermes_agent.*",
   "pm",
   "pm.*",
+  "persistence",
+  "persistence.*",
+  "session_rules",
+  "session_rules.*",
   "tools",
   "tools.*",
   "utils",

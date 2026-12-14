@@ -53,11 +53,18 @@ export function AboutYouPage({ owner }: { owner: AgentRouteOwner }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const config = useHermesConfigRecord(owner)
-  const facts = useQuery({ queryFn: () => getStarmapGraph(owner).then(aboutYouFacts), queryKey: aboutYouKey(owner) })
+  // Any chat can save a fact (the memory tool writes USER.md), so opening the page always reads
+  // the file again rather than trusting the app-wide minute of cache.
+  const facts = useQuery({
+    queryFn: () => getStarmapGraph(owner).then(aboutYouFacts),
+    queryKey: aboutYouKey(owner),
+    staleTime: 0
+  })
 
   const memory = useQuery({
     queryFn: () => getMemoryStatus(owner),
-    queryKey: [...agentSettingsKey(owner), 'memory-status']
+    queryKey: [...agentSettingsKey(owner), 'memory-status'],
+    staleTime: 0
   })
 
   const [editing, setEditing] = useState<LearningNodeEditing | null>(null)

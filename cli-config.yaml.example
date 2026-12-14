@@ -957,6 +957,10 @@ prompt_caching:
 #   title_generation:
 #     enabled: true          # set false to disable auto-title generation
 #     model_upgrade_enabled: true  # set false to keep the instant derived title and skip the model call
+#     refresh_on_compression: true # after each successful compaction, re-name the session from the
+#                                  # summary so the title (and every surface mirroring it: desktop
+#                                  # sidebar, a Herdr panel, an IM thread) tracks what the session is
+#                                  # about now. Never replaces a title the user typed with /title.
 #     provider: "auto"
 #     model: ""
 #     timeout: 30

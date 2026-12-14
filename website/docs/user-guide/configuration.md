@@ -1500,6 +1500,13 @@ No background `auto-title` thread starts and no automatic title-model request is
 explicit repair command `hermes sessions retitle-skills` still calls the model. `enabled: false`
 still disables both stages.
 
+After each successful context compaction the title is re-derived from the summary that now
+carries the conversation, so a session that pivoted stops wearing the name its opening turn
+earned. That refresh is automatic-authority only — a `/title` you typed is never replaced — and
+`auxiliary.title_generation.refresh_on_compression: false` turns it off while keeping first-turn
+titling. Surfaces outside Hermes (a Herdr panel, an IM thread) follow the rename through the
+`on_session_title` plugin hook.
+
 On a `custom` main provider (llama.cpp, Ollama, vLLM, LM Studio and other self-hosted
 OpenAI-compatible servers) the title model call is sent **after** the turn's reply has
 arrived, not concurrently with it, unless `auxiliary.title_generation` is pinned to another

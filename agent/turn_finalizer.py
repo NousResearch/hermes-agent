@@ -101,6 +101,23 @@ def _clone_background_review_messages(messages):
     return [_clone_message_for_send(message) for message in messages]
 
 
+def _session_title_for_hooks(agent) -> str:
+    """The session's current name for hook payloads (empty when untitled or unreadable).
+
+    Surfaces that mirror the name outside Hermes (a Herdr panel title) read it from the hook instead of
+    opening the state DB themselves, so plugin isolation keeps working.
+    """
+    try:
+        getter = getattr(getattr(agent, "_session_db", None), "get_session_title", None)
+        session_id = getattr(agent, "session_id", None)
+        if callable(getter) and session_id:
+            title = getter(session_id)
+            return title if isinstance(title, str) else ""
+    except Exception:
+        pass
+    return ""
+
+
 def _invoke_hook_safely(name: str, logger: logging.Logger, **kwargs) -> list:
     """Fire a lifecycle plugin hook; a failing hook is logged, never fatal."""
     try:
@@ -502,6 +519,7 @@ def _apply_output_hooks(
             model=agent.model,
             platform=platform,
             pane_id=getattr(agent, "_caller_pane", None) or "",
+            session_title=_session_title_for_hooks(agent),
             side_question_token=side_question_token,
         )
     return final_response, transformed, pre_transform

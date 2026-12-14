@@ -3397,6 +3397,15 @@ def _finish_compaction_boundary(
         )
         notify(agent, new_session_id=agent.session_id or "", old_session_id=_boundary_parent)
 
+    # Retitle from the summary that now carries the conversation. The name a session wears here was
+    # earned by its OPENING turn, so a long thread that pivoted keeps a stale label — and every
+    # surface that mirrors it (a Herdr panel title, the desktop sidebar, an IM thread) drifts with it.
+    # Off the critical path, automatic authority only (a typed ``/title`` is never replaced), never fatal.
+    if session_commit_succeeded:
+        with _swallow('post-compression retitle scheduling failed: %s'):
+            from agent.title_generator import maybe_refresh_title_after_compression
+            maybe_refresh_title_after_compression(agent, compressed)
+
     # Providers refresh cached per-session state; reset=False, conversation goes on.
     # Fires in BOTH modes so buffers don't double-count dropped turns in-place.
     with _swallow('memory manager on_session_switch (compression): %s'):

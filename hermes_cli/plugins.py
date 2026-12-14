@@ -131,6 +131,11 @@ VALID_HOOKS: set[str] = {
     # error_body may be unredacted.
     "transform_api_error_classification", "on_session_start", "on_session_end",
     "on_session_finalize", "on_session_reset", "on_session_delete",
+    # on_session_title: a session's name changed (first-turn titler, compaction retitle, /title, or
+    # hermes sessions rename). Kwargs: session_id, title, source ("user"|"llm"|"derived"),
+    # pane_id, platform. Observers mirror the name onto outside surfaces (a Herdr pane title, an IM
+    # thread) and cannot change it — the store decides what the name is.
+    "on_session_title",
     # on_skill_lifecycle: successful skill lifecycle facts (local skill name visible to plugins).
     "on_skill_lifecycle", "subagent_start", "subagent_stop",
     # pre_gateway_dispatch: once per incoming MessageEvent, after the internal-event guard, BEFORE

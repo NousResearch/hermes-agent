@@ -468,6 +468,33 @@ def _is_prompt_example_echo(title: str) -> bool:
     return normalized in _EXAMPLE_ECHO_REJECT
 
 
+def _title_from_response(message: Any) -> Optional[str]:
+    """Model title from one auxiliary response, with the answer-shaped and prompt-echo guards.
+
+    Answer-shaped guard: titling is a 3-7 word task, so a title with many words is a model that
+    ignored the task and answered the user's message instead ("I don't have context on X — that's not
+    something I recognize..."). Truncating would store half an assistant blob as the session title,
+    which is still an assistant blob — reject instead so the caller retries on the next exchange
+    (maybe_auto_title retries a placeholder title through the third exchange). Port of can1357/oh-my-pi#7306.
+    Example-echo guard: a title that parrots one of the prompt's own examples back verbatim says
+    nothing about the session — reject it so the instant derived title (a slice of the user's actual
+    words) survives instead. Exact match after wrapper-stripping, deliberately not fuzzy, so a genuinely
+    topical title that merely resembles an example still passes. Wrappers are stripped for the
+    comparison only ("(Fix login button on mobile)" is the same canned echo as the bare example).
+    Port of QwenLM/qwen-code#9709.
+    """
+    title = _clean_title(
+        _extract_title_text(getattr(message, "content", "") or "") or _title_from_reasoning(message)
+    )
+    if title is not None and len(title.split()) > _MAX_TITLE_WORDS:
+        logger.debug("Rejecting answer-shaped title output (%d words > %d)", len(title.split()), _MAX_TITLE_WORDS)
+        return None
+    if title is not None and _is_prompt_example_echo(title):
+        logger.debug("Rejecting prompt-example echo title: %r", title)
+        return None
+    return title
+
+
 def generate_title(
     user_message: str,
     timeout: Optional[float] = None,
@@ -530,28 +557,7 @@ def generate_title(
             reasoning_config={"enabled": False},
         )
         message = response.choices[0].message
-        title = _clean_title(_extract_title_text(message.content or "") or _title_from_reasoning(message))
-        # Answer-shaped output guard: titling is a 3-7 word task, so a title with many words is a model that
-        # ignored the task and answered the user's message instead ("I don't have context on X — that's not
-        # something I recognize..."). Truncating would store half an assistant blob as the session title,
-        # which is still an assistant blob — reject instead so the caller retries on the next exchange
-        # (maybe_auto_title retries a placeholder title through the third exchange). Port of can1357/oh-my-pi#7306.
-        if title is not None and len(title.split()) > _MAX_TITLE_WORDS:
-            # Answer-shaped output: reject (not truncate) so the caller retries next exchange.
-            logger.debug("Rejecting answer-shaped title output (%d words > %d)", len(title.split()), _MAX_TITLE_WORDS)
-            return None
-        # Example-echo guard: a title that parrots one of the prompt's own
-        # examples back verbatim says nothing about the session — reject it so
-        # the instant derived title (a slice of the user's actual words)
-        # survives instead. Exact match after wrapper-stripping, deliberately
-        # not fuzzy, so a genuinely topical title that merely resembles an
-        # example still passes. Wrappers are stripped for the comparison only
-        # ("(Fix login button on mobile)" is the same canned echo as the bare
-        # example). Port of QwenLM/qwen-code#9709.
-        if title is not None and _is_prompt_example_echo(title):
-            logger.debug("Rejecting prompt-example echo title: %r", title)
-            return None
-        return title
+        return _title_from_response(message)
     except Exception as e:
         # WARNING so it shows in agent.log without debug mode; stack at debug.
         logger.warning("Title generation failed: %s", e)
@@ -571,7 +577,17 @@ def _has_upgraded_title(session_db, session_id: str) -> bool:
         return True
 
 
-def _persist_session_title(session_db, session_id, title, *, source, dedupe=True):
+def _compression_refresh_enabled() -> bool:
+    """``auxiliary.title_generation.refresh_on_compression`` (default on)."""
+    try:
+        from utils import is_truthy_value
+        return is_truthy_value(_title_config().get("refresh_on_compression"), default=True)
+    except Exception:
+        logger.debug("Failed to read title_generation.refresh_on_compression", exc_info=True)
+        return True
+
+
+def _persist_session_title(session_db, session_id, title, *, source, dedupe=True, refresh=False):
     """Persist at *source* authority via ``set_auto_title`` (precedence check + write in one
     transaction, so a manual ``/title`` is never overwritten); None when a higher authority held the row.
     ``ValueError`` = unique-title index collision → append ``#N`` via ``get_next_title_in_lineage``;
@@ -580,20 +596,31 @@ def _persist_session_title(session_db, session_id, title, *, source, dedupe=True
 
     ``ValueError`` means the name is taken by an unrelated session (the unique-title index); rather than
     leave the session untitled (#50537), append a ``#N`` suffix via ``get_next_title_in_lineage``.
+
+    A landed write is announced on ``on_session_title`` so outside surfaces (a Herdr pane title, an IM
+    thread) mirror the name the moment the titler decides it, not at the next turn boundary.
     """
     auto_fn = getattr(session_db, "set_auto_title", None)
 
     def _set(candidate):
         if auto_fn is not None:
-            if auto_fn(session_id, candidate, source=source):
+            # refresh rides along only when asked for: an older store's set_auto_title has no such
+            # parameter, and a same-authority rewrite must stay impossible by default.
+            extra = {"refresh": True} if refresh else {}
+            if auto_fn(session_id, candidate, source=source, **extra):
+                emit_session_title_change(session_id, candidate, source)
                 return candidate
             logger.debug("Skipping %s title: a higher-authority title already holds session %s", source, session_id)
             return None
         legacy_fn = getattr(session_db, "set_auto_title_if_empty", None)  # older store without provenance
         if legacy_fn is not None:
-            return candidate if legacy_fn(session_id, candidate) else None
+            if legacy_fn(session_id, candidate):
+                emit_session_title_change(session_id, candidate, source)
+                return candidate
+            return None
         if session_db.set_session_title(session_id, candidate) is False:
             raise RuntimeError(f"session {session_id} not found when storing title")
+        emit_session_title_change(session_id, candidate, source)
         return candidate
 
     try:
@@ -798,3 +825,265 @@ def maybe_auto_title(
         return upgrade
     start_title_upgrade(upgrade)
     return upgrade
+
+
+# ---------------------------------------------------------------------------
+# Compaction retitle
+# ---------------------------------------------------------------------------
+#
+# Compression carries the parent's name onto the continuation row unchanged (renumbering per
+# rotation made one conversation look like many). That name was earned by the OPENING turn, so a
+# long thread that pivoted keeps a stale label — and every surface that mirrors the session name
+# (desktop/CLI sidebar, Discord thread, Telegram topic, a Herdr panel title) drifts with it. After
+# a successful compaction the summary that now carries the conversation is the best description of
+# what the session IS, so the auto title is re-derived from it.
+#
+# Authority: ``llm``, and only when the row's current name is automatic. A title the user typed with
+# ``/title`` is never replaced — the store enforces that, this path double-checks it so no model call
+# is spent on a rename that cannot land.
+
+# A compaction summary is far longer than an opening message; the titler needs the topic, not every
+# file path it mentions.
+MAX_COMPRESSION_TITLE_INPUT_CHARS = 4000
+# How many recent human turns to fall back on when the compaction produced no readable summary.
+_COMPRESSION_FALLBACK_TURNS = 3
+# Sessions named by their owner: a cron run titles itself, so a retitle would only fight it.
+_UNTITLED_PLATFORMS = frozenset({"cron"})
+
+_COMPRESSION_TITLE_PROMPT_TEMPLATE = (
+    "You name chat sessions. The conversation below was just compacted into a summary so it can "
+    "continue, and it already carries a provisional name.\n\n"
+    "Write the name the user should see for this conversation now.\n\n"
+    "Rules:\n"
+    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n"
+    "- Name the work the session is doing, never that it was summarised or compacted.\n"
+    "- Follow the current thread of work, even when it moved away from where the session started.\n"
+    "- Keep technical terms, filenames, numbers, and error codes exact.\n"
+    "- Drop filler words: the, this, my, a, an.\n"
+    "- No trailing punctuation, no quotes, no tool names, no 'Title:' prefix.\n"
+    "- Keep the current name when it still describes the work; rename only when the work moved on.\n"
+    "__LANGUAGE_RULE__\n"
+    'Reply with JSON only: {"title": "..."}'
+)
+
+
+def emit_session_title_change(session_id: str, title: str, source: str) -> None:
+    """Tell plugin observers a session's name changed (``on_session_title``); never raises.
+
+    Surfaces that own an outside name — a Herdr pane title, an IM thread — mirror the session name
+    through this hook instead of polling the store, so a rename lands everywhere at once. Fired once
+    per landed title write by ``hermes_state_titles._set_session_title``.
+    """
+    try:
+        from hermes_cli.lifecycle import invoke_hook
+        invoke_hook(
+            "on_session_title",
+            session_id=session_id or "",
+            title=title or "",
+            source=source or "",
+        )
+    except Exception:
+        logger.debug("on_session_title hook dispatch failed", exc_info=True)
+
+
+def compression_summary_text(messages: Any) -> str:
+    """The compaction handoff's summary body from *messages*, or "" when there is none."""
+    from agent.context_compressor import is_compaction_summary_message
+    from agent.message_content import flatten_message_text
+
+    for message in messages or ():
+        try:
+            if not is_compaction_summary_message(message):
+                continue
+        except Exception:
+            continue
+        text = flatten_message_text(message.get("content") if isinstance(message, dict) else message)
+        if text and text.strip():
+            return text.strip()
+    return ""
+
+
+def build_compression_title_input(messages: Any, previous_title: Optional[str] = None) -> str:
+    """Title-model input for a retitle: the compaction summary, else the most recent real turns.
+
+    The current name rides along so the model can keep it when the work has not moved on — a rename
+    on every compaction would be churn, not eloquence.
+    """
+    text = compression_summary_text(messages)
+    if not text:
+        turns: list[str] = []
+        for message in messages or ():
+            if not _is_real_user_turn(message):
+                continue
+            turn = " ".join(flatten_message_text(message.get("content")).split())
+            if turn:
+                turns.append(turn)
+        text = "\n".join(turns[-_COMPRESSION_FALLBACK_TURNS:])
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    if len(text) > MAX_COMPRESSION_TITLE_INPUT_CHARS:
+        text = text[:MAX_COMPRESSION_TITLE_INPUT_CHARS].rstrip() + "…"
+    blocks = []
+    if previous_title:
+        blocks.append(f"Current name: {previous_title}")
+    blocks.append(f"Compacted conversation:\n{text}")
+    return "\n\n".join(blocks)
+
+
+def generate_compression_title(
+    context_text: str,
+    timeout: Optional[float] = None,
+    failure_callback: Optional[FailureCallback] = None,
+    main_runtime: dict | None = None,
+    runtime_validator: Optional[RuntimeValidator] = None,
+) -> Optional[str]:
+    """Name a compacted session from its summary. Same model call contract as ``generate_title``."""
+    if not _auto_title_enabled() or not _compression_refresh_enabled():
+        logger.debug("Compression retitle skipped: title_generation disabled for this profile")
+        return None
+    if not (context_text or "").strip():
+        return None
+    try:
+        if runtime_validator is not None and not runtime_validator():
+            logger.debug("Compression retitle skipped: runtime validator returned False")
+            return None
+    except Exception:  # fail open, as in generate_title
+        logger.debug("Compression retitle runtime validator raised; proceeding", exc_info=True)
+    language = _title_language()
+    prompt = _COMPRESSION_TITLE_PROMPT_TEMPLATE.replace(
+        "__LANGUAGE_RULE__", _LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER,
+    )
+    try:
+        response = call_llm(
+            task="title_generation",
+            messages=[
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": context_text.strip()[:MAX_COMPRESSION_TITLE_INPUT_CHARS]},
+            ],
+            max_tokens=TITLE_MAX_TOKENS, temperature=None, timeout=timeout, main_runtime=main_runtime,
+            extra_body={"response_format": _TITLE_RESPONSE_FORMAT},
+            reasoning_config={"enabled": False},
+        )
+        return _title_from_response(response.choices[0].message)
+    except Exception as e:
+        logger.warning("Compression title refresh failed: %s", e)
+        logger.debug("Compression retitle traceback", exc_info=True)
+        _report_failure(failure_callback, e, "Compression retitle")
+        return None
+
+
+def _title_is_human_owned(session_db: Any, source: Optional[str]) -> bool:
+    """True when *source* is user authority (or NULL, which reads as ``user`` for legacy rows)."""
+    rank_fn: Any = getattr(session_db, "_title_rank", None)
+    user_source = getattr(session_db, "TITLE_SOURCE_USER", "user")
+    if not callable(rank_fn):
+        return source == user_source
+    return int(rank_fn(source) or 0) >= int(rank_fn(user_source) or 0)
+
+
+def refresh_title_after_compression(
+    session_db, session_id: str, context_text: str, *,
+    previous_title: Optional[str] = None,
+    failure_callback: Optional[FailureCallback] = None,
+    main_runtime: dict | None = None,
+    title_callback: Optional[TitleCallback] = None,
+) -> Optional[str]:
+    """Re-derive one session's auto title from its compaction summary (daemon-thread target).
+
+    Returns the persisted title, or None when nothing changed / a user name holds the row / the
+    model declined. Never raises: the threading excepthook would spray a traceback into the terminal.
+    """
+    try:
+        if not session_db or not session_id or not (context_text or "").strip():
+            return None
+        source = None
+        with suppress(Exception):
+            source = session_db.get_session_title_source(session_id)
+        # A typed name is the user's, not the titler's: skip before spending a call. NULL provenance
+        # reads as ``user`` (pre-provenance rows), so legacy names are left alone too.
+        with suppress(Exception):
+            if _title_is_human_owned(session_db, source):
+                logger.debug("Compression retitle skipped: %s carries a manual title", session_id)
+                return None
+        if previous_title is None:
+            with suppress(Exception):
+                previous_title = session_db.get_session_title(session_id)
+        # This thread starts after the turn's ambient context was reset; republish it so the call
+        # carries the same Portal conversation tag and bills to this session (see auto_title_session).
+        from agent.aux_accounting import set_accounting_context
+        from agent.portal_tags import set_conversation_context
+        conversation_id = session_id
+        with suppress(Exception):
+            conversation_id = session_db.get_conversation_root(session_id) or session_id
+        set_conversation_context(conversation_id)
+        set_accounting_context(session_db, session_id)
+        title = generate_compression_title(
+            context_text, failure_callback=failure_callback, main_runtime=main_runtime,
+            runtime_validator=lambda: True,
+        )
+        if not title or title == previous_title:
+            return None
+        persisted = _persist_session_title(session_db, session_id, title, source="llm", refresh=True)
+        if persisted is None:
+            return None
+        logger.debug("Session retitled after compression: %s", persisted)
+        # No explicit rename event here: the store announces every landed title write post-commit
+        # (hermes_state_titles._announce_title_change), so surfaces mirroring the name already saw it.
+        _notify_title(title_callback, persisted, "llm", "Compression retitle")
+        return persisted
+    except Exception as e:
+        logger.warning("Compression retitle failed (harmless; the session keeps its previous name): %s", e)
+        logger.debug("Compression retitle traceback", exc_info=True)
+        _report_failure(failure_callback, e, "Compression retitle")
+        return None
+
+
+def maybe_refresh_title_after_compression(agent: Any, messages: Any) -> Optional[threading.Thread]:
+    """Kick off the post-compaction retitle off the critical path; never fatal.
+
+    Called right after a committed compaction with the compacted transcript in hand. Returns the
+    upgrade thread (started, or left for ``start_deferred_title_upgrade`` when the title call would
+    share a self-hosted endpoint with this turn's request), else None.
+    """
+    try:
+        if not _auto_title_enabled() or not _compression_refresh_enabled():
+            return None
+        session_db = getattr(agent, "_session_db", None)
+        session_id = getattr(agent, "session_id", None)
+        if not session_db or not session_id:
+            return None
+        if getattr(agent, "_persist_disabled", False):
+            return None  # detached forks / delegate workers are internal work
+        platform = str(getattr(agent, "platform", "") or "").lower()
+        if platform in _UNTITLED_PLATFORMS:
+            return None  # cron names its own session
+        context_text = build_compression_title_input(messages)
+        if not context_text:
+            return None
+        main_runtime = {
+            k: getattr(agent, k, None)
+            for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")
+        }
+        from agent.memory_provider import spawn_context_thread
+        upgrade = spawn_context_thread(
+            refresh_title_after_compression, name="compression-retitle",
+            args=(session_db, session_id, context_text),
+            kwargs=dict(
+                main_runtime=main_runtime,
+                failure_callback=(
+                    getattr(agent, "_title_failure_callback", None)
+                    or getattr(agent, "_emit_auxiliary_failure", None)
+                ),
+                title_callback=getattr(agent, "_on_session_title", None),
+            ),
+        )
+        if title_upgrade_must_wait_for_turn(main_runtime) and getattr(agent, "_deferred_title_upgrade", None) is None:
+            # One shared self-hosted slot: let finalize_turn start it once the model has answered.
+            agent._deferred_title_upgrade = upgrade
+            return upgrade
+        start_title_upgrade(upgrade)
+        return upgrade
+    except Exception:
+        logger.debug("Post-compression retitle dispatch failed", exc_info=True)
+        return None

@@ -334,15 +334,19 @@ hermes sessions rename 20250305_091523_a1b2c3d4 "refactoring auth module"
 - **Sanitized** — control characters, zero-width chars, and RTL overrides are stripped automatically
 - **Normal Unicode is fine** — emoji, CJK, accented characters all work
 
-### Auto-Lineage on Compression
+### Title on Compression
 
-When a session's context is compressed (manually via `/compress` or automatically), Hermes creates a new continuation session. If the original had a title, the new session automatically gets a numbered title:
+When a session's context is compressed (manually via `/compress` or automatically), Hermes continues the conversation on a new session row. The new row inherits the parent's title unchanged — one conversation, one name, no `#2` churn.
+
+Because that inherited name was earned by the **opening** turn, a long session that pivoted keeps a stale label. After every successful compaction Hermes therefore re-names the session from the summary that now carries the conversation (3–7 words, same auxiliary model as first-turn titling, off the critical path):
 
 ```
-"my project" → "my project #2" → "my project #3"
+"Fix login button on mobile"  →  "OAuth token refresh loop"
 ```
 
-When you resume by name (`hermes -c "my project"`), it automatically picks the most recent session in the lineage.
+The refresh is automatic-authority only: a title you set with `/title` (or `hermes sessions rename`) is never replaced. Disable it with `auxiliary.title_generation.refresh_on_compression: false`, or disable auto-titling entirely with `auxiliary.title_generation.enabled: false`.
+
+Surfaces that mirror the session name outside Hermes follow the rename through the `on_session_title` plugin hook — for example the Herdr pane title, which the Auto Title plugin then uses to name panels and tabs. When you resume by name (`hermes -c "my project"`), lineage lookup still resolves the most recent session in the chain.
 
 ### /title in Messaging Platforms
 

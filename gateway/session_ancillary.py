@@ -157,12 +157,23 @@ async def attach_file(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     from gateway.session_policy import policy_for_source
     authority = connection.authority
-    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
-    if policy is None:
+    source = authority.sessions[ref.session_id].source
+    if source is None:
         raise AuthorityRefusal('permission_denied')
+    policy = policy_for_source(authority.runner, source)
+    if policy is not None:
+        cwd = policy.cwd
+    else:
+        # A messaging chat (weixin/wecom/telegram/...) has no frozen launch policy; its inbound
+        # turns resolve references in the same cwd _inbound_cwd() gives them, and a file staged
+        # into the profile's attachments/ is accepted there (attachments/ is exempt). Refusing
+        # here made a remote Desktop's file drop fail with permission_denied on every such
+        # session (image.attach_bytes never checked the policy, so images went through).
+        from gateway.session_context_refs import _inbound_cwd
+        cwd = _inbound_cwd(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
-    session = {'cwd': policy.cwd, 'profile_home': authority.profile_id}
+    session = {'cwd': cwd, 'profile_home': authority.profile_id}
 
     def stage():
         if staged_upload is not None:

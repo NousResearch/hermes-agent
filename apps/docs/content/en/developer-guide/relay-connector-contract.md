@@ -278,6 +278,21 @@ terminal revocation: it stops reconnecting and reports the relay platform as
 **disabled** (not a retryable error). A 4401 *before* any successful handshake
 stays retryable (a cold-start / not-yet-provisioned race, not a revocation).
 
+**Reconnect cadence.** After any other unexpected close the gateway re-dials
+on a full-jitter exponential ladder: each wait is uniform in `[0, window]`,
+the window starting at 5 s and doubling per attempt up to 60 s. A connection
+that is accepted and dropped again soon after still counts as an attempt; only
+one that stayed up 60 s after its descriptor puts the next drop back on the
+first window. So when the connector closes every socket at once (a restart),
+the fleet comes back spread over about 5 s rather than in one instant. A
+connector that wants a gentler return can close with **1013** (Try Again
+Later), which makes the gateway skip one rung (first window 10 s). **1001**
+(Going Away) and **1012** (Service Restart) are treated as a planned restart
+and get the normal first window. No other close code or reason changes the
+cadence. The two exceptions are the one immediate fresh-token re-dial after a
+post-handshake 4401 (above) and the first re-dial after a deliberate
+`go_dormant()` close (§3.2).
+
 ### 3.2 Going-idle / buffered-flip primitive (§5.3)
 
 A scale-to-zero PRIMITIVE (not the behaviour — nothing here decides to sleep or

@@ -92,6 +92,9 @@ _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 # API's ``session.*`` events, which it rejects. Desktop translates at the wire (voice-live-wire.ts).
 CHATGPT_WIRE_PROTOCOL = "frameless_bidi"
 _SDP_ANSWER_LIMIT = 256 * 1024
+# The most one session request may take; the start's shared budget (live_auth.STARTUP_BUDGET_S)
+# cuts it shorter once earlier attempts used their share.
+SESSION_REQUEST_TIMEOUT_S = 30.0
 
 SOURCE_CONFIG = "voice.gpt_live.api_key"
 SOURCE_API_KEY = "OpenAI API key"
@@ -256,7 +259,7 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     return config
 
 
-def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     """The subscription call: a JSON offer in, the SDP answer as the body, the call id in
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
     session = build_session_config(history)
@@ -276,7 +279,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list])
                  "Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json",
                  "OpenAI-Alpha": "quicksilver=v2", "session-id": call_id, "thread-id": call_id,
                  "x-session-id": call_id})
-    with open_credentialed_url(req, timeout=30) as resp:
+    with open_credentialed_url(req, timeout=timeout_s) as resp:
         answer = resp.read(_SDP_ANSWER_LIMIT + 1).decode("utf-8", "replace")
         location = str(resp.headers.get("Location") or "")
     if not answer.startswith("v=0") or len(answer) > _SDP_ANSWER_LIMIT:
@@ -285,7 +288,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list])
             "transport": {"type": "webrtc", "sdp": answer}, "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
-def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     body = json.dumps({
         "session": build_session_config(history),
         "transport": {"type": "webrtc", "sdp": sdp_offer},
@@ -293,7 +296,7 @@ def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) 
     req = urllib.request.Request(
         f"{cred.base_url}/live/sessions", data=body, method="POST",
         headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
-    with open_credentialed_url(req, timeout=30) as resp:
+    with open_credentialed_url(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -307,21 +310,22 @@ def _vendor_detail(raw: str) -> str:
     return notice.strip() if isinstance(notice, str) and notice.strip() else raw[:600]
 
 
-def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     try:
         if cred.kind == live_auth.KIND_SUBSCRIPTION:
-            return _chatgpt_call(cred, sdp_offer, history)
-        return _api_session(cred, sdp_offer, history)
+            return _chatgpt_call(cred, sdp_offer, history, timeout_s)
+        return _api_session(cred, sdp_offer, history, timeout_s)
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
         raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
 
-def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list],
+                    timeout_s: float) -> dict[str, Any]:
     """``_open``; a session on Nous credits is remembered with its credential (and its id handed
     back as ``release_id``) so hang-up can end it on the gateway."""
-    result = _open(cred, sdp_offer, history)
+    result = _open(cred, sdp_offer, history, timeout_s)
     release_id = str((result.get("session") or {}).get("id") or "")
     if cred.kind != live_auth.KIND_NOUS or not release_id:
         return result
@@ -352,8 +356,9 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
                                          creds.nous.credential)
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
     result, fallback = live_auth.open_with_fallback(
-        ACCESS, creds.preference, candidates, lambda cred: _open_and_track(cred, sdp_offer, history),
-        api_key_exists=creds.key is not None)
+        ACCESS, creds.preference, candidates,
+        lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s),
+        api_key_exists=creds.key is not None, attempt_cap_s=SESSION_REQUEST_TIMEOUT_S)
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 
 

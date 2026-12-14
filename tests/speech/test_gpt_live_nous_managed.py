@@ -603,3 +603,32 @@ def test_an_expired_free_pool_login_keeps_managed_stt_but_not_gpt_live(creds, mo
 
     assert transcriber._nous_stt_ready() is True
     assert live.gpt_live_status({"gpt_live": {"auth": "nous"}})["credentials"]["nous"] is False
+
+
+def test_a_session_start_fits_every_fallback_inside_one_budget_below_desktops_wait(creds, monkeypatch):
+    """Auto moves on after a timed-out credential, but the whole start shares one budget below
+    Desktop's 45 s wait: each attempt gets what is left (capped per attempt), and once too little is
+    left the call stops with the structured error instead of trying Nous after Desktop gave up."""
+    from types import SimpleNamespace
+
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "auto"}})
+    now = [1000.0]
+    tried: list[tuple[str, float]] = []
+
+    def times_out(req, timeout=0):
+        where = "chatgpt" if "chatgpt.com" in req.full_url else "nous" if "gw.test" in req.full_url else "key"
+        tried.append((where, timeout))
+        now[0] += timeout
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(live_auth, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(live, "open_credentialed_url", times_out)
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert tried == [("chatgpt", live.SESSION_REQUEST_TIMEOUT_S),
+                     ("key", live_auth.STARTUP_BUDGET_S - live.SESSION_REQUEST_TIMEOUT_S)]
+    assert sum(timeout for _where, timeout in tried) <= live_auth.STARTUP_BUDGET_S < 45
+    assert str(err.value).startswith("GPT-Live: could not reach OpenAI")

@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, TypeVar
 
@@ -55,6 +56,14 @@ _KEY_WORDS = re.compile(r"api[ _-]?key", re.IGNORECASE)
 # A 403 is about the key only when its sentence says so: region, spending-limit and WAF refusals
 # share the status (the classifier tells those apart) and replacing the key fixes none of them.
 _KEY_OR_SCOPE_WORDS = re.compile(r"api[ _-]?key|permission|scope", re.IGNORECASE)
+
+# One budget for every attempt of one session start, fallbacks included. Desktop gives
+# ``POST /api/audio/voice-live/session`` 45 s (``timeoutMs: 45_000`` in apps/desktop/src/lib/voice-live.ts
+# and voice-live-grant.ts), and an answer produced after it stopped waiting is a session nobody
+# uses: this budget must stay below that wait.
+STARTUP_BUDGET_S = 40.0
+# Less time than this left is not worth another attempt: the failure so far is the error.
+MIN_ATTEMPT_S = 5.0
 
 _ORDER = {
     AUTH_AUTO: (KIND_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS),
@@ -232,22 +241,29 @@ T = TypeVar("T")
 
 
 def open_with_fallback(access: EngineAccess, preference: str, candidates: list[LiveCredential],
-                       attempt: Callable[[LiveCredential], T], *,
-                       api_key_exists: bool) -> tuple[T, Optional[dict[str, Any]]]:
-    """Run ``attempt`` with each credential in turn (``candidates`` is never empty): under ``auto``
-    any failure moves on to the next credential (``_moves_on``); the last one's failure, or any
-    failure under an explicit pick, raises ``RuntimeError`` (``KeyRejected`` for a rejected key,
-    else ``refusal_message``). Returns the result and, when the call moved on, ``{"reason": "quota"
-    | "refused", "status", "detail", "from", "to"}`` (the credential kinds of the last move) for the
-    user's notice. ``api_key_exists`` covers a key ``preference`` left out, so the message can point
-    at it."""
+                       attempt: Callable[[LiveCredential, float], T], *, api_key_exists: bool,
+                       attempt_cap_s: float) -> tuple[T, Optional[dict[str, Any]]]:
+    """Run ``attempt(cred, timeout_s)`` with each credential in turn (``candidates`` is never
+    empty): under ``auto`` any failure moves on to the next credential (``_moves_on``) while at
+    least ``MIN_ATTEMPT_S`` of the start's ``STARTUP_BUDGET_S`` is left; each attempt gets
+    ``min(attempt_cap_s, budget left)`` for its request. The last one's failure, a failure with too
+    little budget left, or any failure under an explicit pick raises ``RuntimeError``
+    (``KeyRejected`` for a rejected key, else ``refusal_message``). Returns the result and, when the
+    call moved on, ``{"reason": "quota" | "refused", "status", "detail", "from", "to"}`` (the
+    credential kinds of the last move) for the user's notice. ``api_key_exists`` covers a key
+    ``preference`` left out, so the message can point at it."""
+    deadline = time.monotonic() + STARTUP_BUDGET_S
+
+    def timeout_s() -> float:
+        return min(attempt_cap_s, deadline - time.monotonic())
+
     fallback: Optional[dict[str, Any]] = None
     *earlier, last = candidates
     for cred, following in zip(earlier, candidates[1:]):
         try:
-            return attempt(cred), fallback
+            return attempt(cred, timeout_s()), fallback
         except VendorRefusal as exc:
-            if not _moves_on(preference):
+            if not _moves_on(preference) or deadline - time.monotonic() < MIN_ATTEMPT_S:
                 raise _refused(access, preference, cred, exc, api_key_exists) from exc
             quota = exc.status == NOUS_NO_CREDITS if cred.kind == KIND_NOUS else exc.status in QUOTA_STATUSES
             detail = exc.detail if cred.kind == KIND_SUBSCRIPTION else vendor_reason(exc.detail)
@@ -256,7 +272,7 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
             logger.warning("%s: the %s answered %s; this call uses the %s",
                            access.engine, cred.source, exc.status, following.source)
     try:
-        return attempt(last), fallback
+        return attempt(last, timeout_s()), fallback
     except VendorRefusal as exc:
         raise _refused(access, preference, last, exc, api_key_exists) from exc
 

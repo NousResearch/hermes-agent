@@ -93,7 +93,7 @@ def run_lookup(source: dict, sender: str) -> tuple[dict, list[dict]]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"source": name, "status": "failed", "detail": type(exc).__name__}, []
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[:1] or [""]
         return {"source": name, "status": _failure_status(proc.returncode, proc.stderr + proc.stdout),
                 "detail": f"exit {proc.returncode}: {detail[0][:200]}"}, []
     try:
@@ -177,7 +177,7 @@ def render(result: dict) -> str:
         lines.append(f"  Not linked: {note}")
     lines += ["", "Sources"]
     for row in result["coverage"]:
-        state = {"ok": "ok", "access_revoked": "ACCESS REVOKED - context removed", "failed": "FAILED"}[row["status"]]
+        state = {"ok": "ok", "access_revoked": "NO ACCESS (signed out or revoked) - context removed", "failed": "FAILED"}[row["status"]]
         lines.append(f"  {row['source']}: {state} ({row['detail']})")
     return "\n".join(lines)
 

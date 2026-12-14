@@ -39,7 +39,7 @@ python ${HERMES_HOME:-$HOME/.hermes}/skills/productivity/google-workspace/script
 ]}
 ```
 
-Each command prints a JSON list of records (`account`, `emails`, `domains`, `kind`: deal / commitment / interaction, `title`, `status`, `date`, `url`); Drive search output is read as documents. The helper links a record only through the exact sender address, or through a company domain exactly one account claims; a domain two accounts share and a company named in the message never link. It prints the new message, then the linked prior commitment, open deal and last interaction, each with its source, date and link, then one line per source. A lookup that fails or has lost access contributes nothing and is named (`ACCESS REVOKED - context removed`). Quote that section as it is, under the email item, and say "email only" when nothing linked. Done when every context line in the brief names a source and a date.
+Each command prints a JSON list of records (`account`, `emails`, `domains`, `kind`: deal / commitment / interaction, `title`, `status`, `date`, `url`); Drive search output is read as documents. The helper links a record only through the exact sender address, or through a company domain exactly one account claims; a domain two accounts share and a company named in the message never link. It prints the new message, then the linked prior commitment, open deal and last interaction, each with its source, date and link, then one line per source. A lookup that fails or has lost access contributes nothing and is named (`NO ACCESS (signed out or revoked) - context removed`). Quote that section as it is, under the email item, and say "email only" when nothing linked. Done when every context line in the brief names a source and a date.
 
 ### 5. Build the brief
 

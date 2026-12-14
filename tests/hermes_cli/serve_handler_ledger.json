@@ -2,10 +2,10 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 374
+   "undecided": 376
   },
   "rpc": {
-   "authority": 121,
+   "authority": 123,
    "keep-host-wide": 1,
    "undecided": 181
   },
@@ -42,6 +42,7 @@
   {"current_path": "hermes_cli.web_routers.config_env:delete_custom_endpoint", "decision": "undecided", "handler": "DELETE /api/providers/custom-endpoints/{endpoint_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:cancel_oauth_session", "decision": "undecided", "handler": "DELETE /api/providers/oauth/sessions/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:disconnect_oauth_provider", "decision": "undecided", "handler": "DELETE /api/providers/oauth/{provider_id}", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.oauth:remove_cli_login_account", "decision": "undecided", "handler": "DELETE /api/providers/oauth/{provider_id}/accounts/{entry_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:delete_empty_sessions_endpoint", "decision": "undecided", "handler": "DELETE /api/sessions/empty", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:delete_session_endpoint", "decision": "undecided", "handler": "DELETE /api/sessions/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:delete_webhook", "decision": "undecided", "handler": "DELETE /api/webhooks/{name}", "kind": "http", "ref": ""},
@@ -168,6 +169,7 @@
   {"current_path": "hermes_cli.web_routers.config_env:list_custom_endpoints", "decision": "undecided", "handler": "GET /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:list_oauth_providers", "decision": "undecided", "handler": "GET /api/providers/oauth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:nous_handoff_status", "decision": "undecided", "handler": "GET /api/providers/oauth/nous/handoff", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.oauth:list_cli_login_accounts", "decision": "undecided", "handler": "GET /api/providers/oauth/{provider_id}/accounts", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:poll_oauth_session", "decision": "undecided", "handler": "GET /api/providers/oauth/{provider_id}/poll/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_sessions", "decision": "undecided", "handler": "GET /api/sessions", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:count_empty_sessions_endpoint", "decision": "undecided", "handler": "GET /api/sessions/empty/count", "kind": "http", "ref": ""},
@@ -593,6 +595,8 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "prompt.background", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "prompt.btw", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.cancel", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.history.add", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.history.list", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.receipt", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.replace_queued", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.resolve_unknown", "kind": "rpc", "ref": ""},

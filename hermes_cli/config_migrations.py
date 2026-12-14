@@ -945,6 +945,18 @@ def _migrate_to_58(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "voice engine automatically; set voice.voice_chat_mode: auto to opt in.")
 
 
+def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 58 → 59: voice.gpt_live.model "gpt-live-1" (the old default, now deprecated by OpenAI) is
+    # dropped so the API-key call follows the current default; any other pick is the user's.
+    live = _dict_at(_dict_at(config, "voice"), "gpt_live")
+    if live.get("model") != "gpt-live-1":
+        return
+    del live["model"]
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now gpt-live-1.1)",
+            "  ✓ GPT-Live now uses gpt-live-1.1 (voice.gpt_live.model was the old default gpt-live-1, "
+            "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1105,6 +1117,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "to a number to restore a cap."))),
     # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
     (58, _migrate_to_58),
+    # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
+    (59, _migrate_to_59),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

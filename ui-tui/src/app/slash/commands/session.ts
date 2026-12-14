@@ -24,6 +24,7 @@ import { canonicalReasoning, canonicalUsage } from '../canonicalSessionCommands.
 import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
+import { renderVoiceReply, runCanonicalVoice } from '../voiceCommand.js'
 
 import { densityCommand, detailsCommand, focusCommand } from './display.js'
 
@@ -410,45 +411,8 @@ export const sessionCommands: SlashCommand[] = [
           ? normalized
           : 'status'
 
-      // Read-aloud ran in the sidecar's own turn; a shared-gateway turn runs on the owner, which
-      // never speaks a TUI reply, so the toggle would say "on" and stay silent.
-      if (action === 'tts' && ctx.gateway.gw?.isCanonical) {
-        return ctx.transcript.sys(t('canonical.controls.notAvailable', 'voice tts'))
-      }
-
-      // T9: the shared owner holds a session's voice mode (its /voice handler, per session). The
-      // sidecar's voice.toggle flipped the owner's process-global HERMES_VOICE for every chat; run
-      // the owner's handler instead and mirror the mode it reports back.
       if (ctx.gateway.gw?.isCanonical && ctx.sid) {
-        const sid = ctx.sid
-        const command = normalized === 'on' || normalized === 'off' ? `voice ${normalized}` : 'voice status'
-
-        return void ctx.gateway.gw
-          .request<SlashExecResponse>('slash.exec', { command, session_id: sid })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
-
-            const text = r?.output?.trim()
-
-            if (text) {
-              ctx.transcript.sys(text)
-            }
-
-            return ctx.gateway.rpc<ConfigGetValueResponse>('config.get', { key: 'voice', session_id: sid })
-          })
-          .then(r => {
-            if (!r || ctx.stale()) {
-              return
-            }
-
-            // Local sessions refuse `/voice tts` (the owner never speaks a TUI reply), so speech
-            // output stays off; the mic mode follows the gateway's per-session state.
-            ctx.voice.setVoiceEnabled(r.value === 'voice_only' || r.value === 'all')
-            ctx.voice.setVoiceTts(false)
-          })
-          .catch(ctx.guardedErr)
+        return runCanonicalVoice(action, ctx, ctx.sid)
       }
 
       ctx.gateway.rpc<VoiceToggleResponse>('voice.toggle', { action }).then(
@@ -478,59 +442,13 @@ export const sessionCommands: SlashCommand[] = [
             ctx.voice.setVoiceRecordKey(parsed)
           }
 
-          const recordKeyLabel = formatVoiceRecordKey(parsed ?? parseVoiceRecordKey('ctrl+b'))
-
-          // Match CLI's _show_voice_status / _enable_voice_mode /
-          // _toggle_voice_tts output shape so users don't have to learn
-          // two vocabularies.
-          if (action === 'status') {
-            const mode = r.enabled ? t('slashCmd.session.voice.on') : t('slashCmd.session.voice.off')
-            const tts = r.tts ? t('slashCmd.session.voice.on') : t('slashCmd.session.voice.off')
-            ctx.transcript.sys(t('slashCmd.session.voice.statusTitle'))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusMode', mode))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusTts', tts))
-            ctx.transcript.sys(t('slashCmd.session.voice.statusRecordKey', recordKeyLabel))
-
-            // CLI's "Requirements:" block — surfaces STT/audio setup issues
-            // so the user sees "STT provider: MISSING ..." instead of
-            // silently failing on every record-key press.
-            if (r.details) {
-              ctx.transcript.sys('')
-              ctx.transcript.sys(t('slashCmd.session.voice.requirements'))
-
-              for (const line of r.details.split('\n')) {
-                if (line.trim()) {
-                  ctx.transcript.sys(`    ${line}`)
-                }
-              }
-            }
-
-            return
-          }
-
-          if (action === 'tts') {
-            ctx.transcript.sys(r.tts ? t('slashCmd.session.voice.ttsEnabled') : t('slashCmd.session.voice.ttsDisabled'))
-
-            return
-          }
-
-          // on/off — mirror cli.py:_enable_voice_mode's 3-line output
-          if (r.enabled) {
-            ctx.transcript.sys(r.tts ? t('slashCmd.session.voice.enabledWithTts') : t('slashCmd.session.voice.enabled'))
-            ctx.transcript.sys(t('slashCmd.session.voice.recordHint', recordKeyLabel))
-
-            // Spoken-stop hint — backend-sourced from voice.stop_phrases so a
-            // custom phrase renders correctly; absent/empty means the feature
-            // is disabled (stop_phrases: []) and no hint is shown.
-            if (r.stop_hint) {
-              ctx.transcript.sys(`  ${r.stop_hint}`)
-            }
-
-            ctx.transcript.sys(t('slashCmd.session.voice.ttsHint'))
-            ctx.transcript.sys(t('slashCmd.session.voice.offHint'))
-          } else {
-            ctx.transcript.sys(t('slashCmd.session.voice.disabled'))
-          }
+          renderVoiceReply(ctx.transcript.sys, action, {
+            details: r.details,
+            enabled: !!r.enabled,
+            recordKeyLabel: formatVoiceRecordKey(parsed ?? parseVoiceRecordKey('ctrl+b')),
+            stop_hint: r.stop_hint,
+            tts: !!r.tts
+          })
         })
       )
     }

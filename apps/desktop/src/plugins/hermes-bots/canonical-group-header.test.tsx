@@ -157,6 +157,15 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
     expect(props.onStop).toHaveBeenCalledOnce()
   })
 
+  it('labels the running room’s Stop with visible text, not only an icon (#166715)', () => {
+    const statuses = new Map<string, MemberStatus>([['ma', { kind: 'working', startedAt: 100 }]])
+    const { container } = renderHeader({ statuses, working: true })
+
+    const stopBtn = container.querySelector<HTMLButtonElement>('[data-group-header-stop]')!
+    expect(stopBtn.textContent?.trim()).toBe('Stop')
+    expect(stopBtn.getAttribute('aria-label')).toBe('Stop the group')
+  })
+
   it('reports queued, offline, and needs re-join statuses and omits the pill when everyone is idle', () => {
     const members = fiveMembers.slice(0, 2)
     const labels = CANONICAL_GROUP_LOCALES.en

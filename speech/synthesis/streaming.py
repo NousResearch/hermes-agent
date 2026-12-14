@@ -18,6 +18,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from agent.think_scrubber import THINK_TAG_NAMES
+from speech.elevenlabs_error import elevenlabs_api_failure
 from tools.tool_backend_helpers import resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
 from speech.synthesis.openai_compatible import (
@@ -244,11 +245,14 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         client = _import_elevenlabs()(
             api_key=_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), **_elevenlabs_environment_kwargs(self.section),
         )
-        yield from client.text_to_speech.convert(
-            text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-            model_id=self.section.get("streaming_model_id",
-                                      self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID)),
-            output_format="pcm_24000")
+        try:
+            yield from client.text_to_speech.convert(
+                text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
+                model_id=self.section.get("streaming_model_id",
+                                          self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID)),
+                output_format="pcm_24000")
+        except Exception as exc:
+            raise elevenlabs_api_failure("ElevenLabs TTS", exc) from exc
 
 
 def _openai_config_api_key() -> str:

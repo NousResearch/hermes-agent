@@ -102,10 +102,13 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     before = len(json.dumps(items, default=str).encode("utf-8"))
     if before <= DEFAULT_BUDGET.turn_budget:
         return api_kwargs
+    # A skill_view output loads whole (tools/results.py PINNED_THRESHOLDS), on a retry too.
+    skill_calls = {item.get("call_id") for item in items
+                   if isinstance(item, dict) and item.get("type") == "function_call" and item.get("name") == "skill_view"}
     pruned_items, pruned = [], 0
     for item in items:
         output = item.get("output") if isinstance(item, dict) and item.get("type") == "function_call_output" else None
-        if isinstance(output, str):
+        if isinstance(output, str) and item.get("call_id") not in skill_calls:
             replaced = maybe_persist_tool_result(content=output, tool_name="codex_zero_event_retry",
                                                  tool_use_id=str(item.get("call_id") or "call"),
                                                  config=DEFAULT_BUDGET, threshold=DEFAULT_BUDGET.default_result_size)

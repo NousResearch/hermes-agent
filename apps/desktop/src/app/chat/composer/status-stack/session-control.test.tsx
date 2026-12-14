@@ -454,4 +454,40 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(icon?.classList.contains(iconClass)).toBe(true)
     expect(icon?.classList.contains('text-ds-danger')).toBe(iconClass === 'text-ds-danger')
   })
+
+  it('offers a one-click dismiss only for a goal that died off, never a freshly paused one', async () => {
+    const nowSeconds = Date.now() / 1000
+    const deadReason = 'judge model returned unparseable output 3 turns in a row'
+    mockRunSessionControlAction.mockResolvedValue({
+      type: 'exec',
+      output: null,
+      notice: null,
+      message: null,
+      display: null
+    })
+
+    const show = (updatedAt: number) => {
+      cleanup()
+      $sessionControlBySession.set({
+        [SID]: mockEntry({
+          snapshot: sampleSnapshot({
+            goal: sampleGoal({ paused_reason: deadReason, status: 'paused', updated_at: updatedAt })
+          })
+        })
+      })
+
+      return renderStack()
+    }
+
+    show(nowSeconds - 60)
+    expect(screen.queryByRole('button', { name: 'Dismiss goal' })).toBeNull()
+
+    show(nowSeconds - 2 * 86_400 - 60)
+    expect(screen.getByText(/Goal paused · Turn 3\/20 · idle 2d/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss goal' }))
+
+    // No "this cannot be undone" confirm stands between the user and a dead goal.
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
 })

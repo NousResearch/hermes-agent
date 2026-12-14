@@ -3,6 +3,9 @@ import './text-effect.css'
 import { browserUiScale } from '@/lib/browser-zoom'
 import type { ChatTextEffect } from '@/lib/chat-overlay'
 
+import { release, sharedHighlight } from './highlights'
+import { scatter } from './scatter'
+
 // Restrict the search to rendered prose. A keep-alive pane can have the
 // exact same screen coordinates, so even the initial query must be local.
 const TARGETS =
@@ -33,37 +36,7 @@ function clamp(value: number | undefined, fallback: number, max: number) {
 }
 
 function highlightsSupported() {
-  return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function'
-}
-
-/** Shared registry entry; instances add and remove only their own Range objects. */
-function sharedHighlight(name: string): Highlight {
-  const existing = CSS.highlights.get(name)
-
-  if (existing) {
-    return existing
-  }
-
-  const created = new Highlight()
-  CSS.highlights.set(name, created)
-
-  return created
-}
-
-function release(name: string, ranges: Iterable<Range>) {
-  const highlight = CSS.highlights.get(name)
-
-  if (!highlight) {
-    return
-  }
-
-  for (const range of ranges) {
-    highlight.delete(range)
-  }
-
-  if (highlight.size === 0) {
-    CSS.highlights.delete(name)
-  }
+  return typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight === 'function'
 }
 
 function intersects(rect: DOMRect, cx: number, cy: number, radius: number) {
@@ -244,10 +217,10 @@ function prefersReducedMotion(doc: Document) {
 }
 
 /**
- * Plays one ripple and returns an idempotent cancel. Unsupported environments,
+ * Plays one text effect and returns an idempotent cancel. Unsupported environments,
  * empty neighborhoods and detached surfaces resolve to a no-op.
  */
-export function playTextEffect(surface: HTMLElement, options: ChatTextEffect): () => void {
+export function playTextEffect(surface: HTMLElement, options: ChatTextEffect, floor?: number): () => void {
   const doc = surface.ownerDocument
   const view = doc.defaultView
 
@@ -268,6 +241,21 @@ export function playTextEffect(surface: HTMLElement, options: ChatTextEffect): (
 
   if (words.length === 0) {
     return noop
+  }
+
+  if (options.mode === 'scatter' && !reduced && floor !== undefined && floor > 0) {
+    const layer = surface.querySelector<HTMLElement>('[data-slot="chat-overlay"]') ?? bounds
+    return scatter({
+      surface,
+      layer,
+      origin,
+      scale,
+      floor: Math.min(floor, origin.height / scale),
+      words,
+      radius,
+      options,
+      duration: clamp(options.durationMs, 5500, 6000)
+    })
   }
 
   const crest = new Set<Range>()

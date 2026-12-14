@@ -2113,6 +2113,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # adapter is parked; `hermes profile create --clone` therefore leaves messaging channels
         # behind unless --clone-channels is passed.
         "multiplex_profiles": True,
+        # Gateway housekeeping chore tick (seconds) and the width of the best-effort housekeeping
+        # pool. Defaults mirror the historical hardcoded constants (60 / 4); a multiplexed gateway
+        # serving many profiles can stretch or widen them without a code patch.
+        "housekeeping_interval_seconds": 60,
+        "housekeeping_max_workers": 4,
+        # Multiplier on every change-watcher base poll interval (the 0.5-5 s table). 1.0 =
+        # historical cadence; large multiplexed hosts can stretch polling to cut background load.
+        "change_watch_interval_scale": 1.0,
         # May `hermes update` fold this install onto a multiplexed default gateway by itself?
         # True (the default) keeps today's behaviour: a multi-profile install whose secondaries run
         # their own gateways is migrated automatically after an update when nothing blocks it.

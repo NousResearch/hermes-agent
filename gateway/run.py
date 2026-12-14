@@ -3776,10 +3776,14 @@ class GatewayRunner(
 
     def _get_housekeeping_executor(self) -> concurrent.futures.Executor:
         """Return the gateway-owned executor for best-effort session housekeeping."""
+        workers = _HOUSEKEEPING_MAX_WORKERS
+        configured = getattr(getattr(self, "config", None), "housekeeping_max_workers", None)
+        if configured:
+            workers = max(1, int(configured))
         return GatewayRunner._get_or_create_pool(
             self, "_housekeeping_executor",
             lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
+                max_workers=workers, thread_name_prefix="hermes-gateway-hk"))
 
     @staticmethod
     def _stop_pool(executor) -> list:
@@ -4170,6 +4174,10 @@ def _start_gateway_housekeeping(
     """Background thread for gateway-only periodic chores (NOT cron). Separate from the cron trigger
     so chores run under any ``CronScheduler`` provider (external scale-to-zero has no 60s loop).
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
+    if runner is not None:
+        configured = getattr(getattr(runner, "config", None), "housekeeping_interval_seconds", None)
+        if configured:
+            interval = max(1, int(configured))
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (

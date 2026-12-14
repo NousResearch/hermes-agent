@@ -67,6 +67,20 @@ describe('review.summary event', () => {
     expect(stream.state(SID).messages.map(m => m.role)).toEqual(['system', 'system'])
   })
 
+  it('keeps a reused frame id with new text to one row across its own copies', () => {
+    // A seq restart: frame 41 of a new epoch-less stream carries a different review, then a copy of it.
+    emit('review.summary', { text: 'Memory updated' }, SID, { seq: 41 })
+    let clock = 1_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 7))
+    emit('review.summary', { text: 'Skill created' }, SID, { seq: 41 })
+    emit('review.summary', { text: 'Skill created' }, SID, { seq: 41 })
+    now.mockRestore()
+
+    const ids = stream.state(SID).messages.map(m => m.id)
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+  })
+
   it('draws side answers, background results and model-switch notices once per event', () => {
     const frame = { replay_epoch: 'epoch-a', seq: 7 }
 

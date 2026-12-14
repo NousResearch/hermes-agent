@@ -133,6 +133,26 @@ function drawnNotice(messages: ChatMessage[], id: string, text: string): 'copy' 
   return !row ? 'new' : part?.type === 'text' && part.text === text ? 'copy' : 'taken'
 }
 
+/** A short stable key for a notice's text (FNV-1a), so a reused id resolves to the same row every time. */
+function textKey(text: string): string {
+  let hash = 0x811c9dc5
+
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  }
+
+  return (hash >>> 0).toString(36)
+}
+
+/** The row id a notice draws under, or null when that row is already drawn. A reused id with other text
+ *  moves to an id keyed by the text, so each later copy of that notice finds its row too. */
+function noticeRowId(messages: ChatMessage[], id: string, text: string): null | string {
+  const drawn = drawnNotice(messages, id, text)
+  const rowId = drawn === 'taken' ? `${id}-${textKey(text)}` : id
+
+  return drawn === 'copy' || drawnNotice(messages, rowId, text) === 'copy' ? null : rowId
+}
+
 /** Append a transcript notice row once per event, however many times that event reaches the renderer. */
 function appendNoticeOnce(
   deps: GatewayEventDeps,
@@ -140,17 +160,16 @@ function appendNoticeOnce(
   row: { at: number; entrance?: boolean; id: string; text: string }
 ): void {
   const { at, text } = row
-  const drawn = drawnNotice(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
+  const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
 
-  if (drawn === 'copy') {
+  if (!id) {
     return
   }
 
-  const id = drawn === 'taken' ? `${row.id}-${Date.now()}` : row.id
   markLiveReviewArrival(id, !row.entrance)
   deps.flushQueuedDeltas(sessionId)
   deps.updateSessionState(sessionId, state =>
-    drawnNotice(state.messages, id, text) === 'copy'
+    noticeRowId(state.messages, row.id, text) === null
       ? state
       : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
   )

@@ -24,6 +24,20 @@ def _fail(msg: str, exit_code: int | None = None) -> int:
     return _FAILURE_EXIT
 
 
+def _refuse_denied_read(file_path: str) -> None:
+    """Exit with a usage error when ``--file PATH`` names a path the agent's file tools refuse to read.
+
+    ``--file`` posts the file's text to a chat, so it applies the same read denylist as ``read_file``
+    (credential stores, other profiles' homes, project ``.env`` files, device/proc files): pinning
+    ``hermes -p <profile> send`` must not let it publish another profile's secrets (#169416)."""
+    from agent.file_safety import get_read_block_error
+
+    # The guard resolves relative paths against the process cwd, so hand it an absolute path.
+    blocked = get_read_block_error(str(Path(file_path).expanduser().absolute()))
+    if blocked:
+        _fail(f"hermes send: --file refused. {blocked}", _USAGE_EXIT)
+
+
 def _read_message_body(positional: Optional[str], file_path: Optional[str]) -> Optional[str]:
     """Resolve the message body: positional arg, then ``--file PATH`` / ``--file -`` (stdin), then
     piped stdin when not attached to a TTY. ``None`` when nothing is available (a usage error)."""
@@ -32,6 +46,7 @@ def _read_message_body(positional: Optional[str], file_path: Optional[str]) -> O
     if file_path:
         if file_path == "-":
             return sys.stdin.read()
+        _refuse_denied_read(file_path)
         try:
             return Path(file_path).read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:

@@ -1,7 +1,7 @@
 """A clarify card that cannot render is retried as plain text, and a card that fails late does
 not pass for user inactivity (#112684).
 
-Real ``TurnRunner._clarify_callback_sync`` + real ``tools.clarify_gateway`` + a real gateway loop
+Real ``TurnRunner._clarify_callback_sync`` + real ``approval.clarify_gateway`` + a real gateway loop
 thread; the adapter is Telegram-shaped (``SendResult`` shapes from
 ``plugins/platforms/telegram/adapter.py::_send_prompt``) with a native ``send_clarify`` override.
 """
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from tools import clarify_gateway as cm
+from approval import clarify_gateway as cm
 
 UNDELIVERED = "[clarify prompt could not be delivered"  # prefix shared by every delivery notice
 PICK = [{"qid": "q0", "question": "Pick?", "choices": ["alpha", "beta"], "multi_select": False}]
@@ -84,7 +84,8 @@ def _runner(adapter, loop, monkeypatch, timeout=5):
 
 def _answer_once_text_prompt_is_seen(adapter, text):
     """Answer causally from the adapter's plain-text send, never from a timing poll."""
-    adapter.on_text_sent = lambda: cm.resolve_text_response_for_session("sk-fallback", text)
+    adapter.on_text_sent = lambda: cm.attempt_text_response(
+        cm.get_pending_for_session("sk-fallback", include_choice_prompts=True).clarify_id, text)
 
 
 # --- Atom: the platform rejects the native card -> plain-text question instead of a sentinel ---

@@ -7,10 +7,58 @@ Provider auth records belong to the agent only. There is no participant level.
 
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
+SECRET_STORE_ENV = "HERMES_SECRET_STORE"
 LEVELS = frozenset({"agent", "owner", "tenant"})
+
+
+def _freeze(value):
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(map(_freeze, value))
+    return value
+
+
+def thaw_secret(value):
+    """Return a detached, JSON-compatible copy of a snapshot record."""
+    if isinstance(value, Mapping):
+        return {k: thaw_secret(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return list(map(thaw_secret, value))
+    return value
+
+
+@dataclass(frozen=True)
+class SecretSnapshot:
+    version: int
+    env: Mapping[str, str] = field(repr=False)
+    auth: Mapping[str, Any] = field(repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
+        object.__setattr__(self, "auth", _freeze(self.auth))
+
+
+class SecretSnapshotCell:
+    """Readers take one immutable reference. Late refreshes cannot undo a revocation."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = SecretSnapshot(0, {}, {})
+
+    def install(self, snapshot: SecretSnapshot) -> bool:
+        with self.lock:
+            if self.current.version >= snapshot.version:
+                return False
+            self.current = snapshot
+            return True
 
 
 class SecretPinRefused(PermissionError):
@@ -80,6 +128,7 @@ class SecretStore(ABC):
 class SecretStoreProvider(ABC):
     """A backend registered by a secret store plugin or supplied locally."""
 
+    files_backed: bool = False
     levels: frozenset[str] = frozenset({"agent"})
 
     @property
@@ -102,6 +151,44 @@ class SecretStoreProvider(ABC):
         Callers must check this before opening a store. Hosted providers
         must also verify encryption and refuse roles that bypass isolation.
         """
+
+    def bootstrap_env_names(self) -> frozenset[str]:
+        return frozenset()
+
+    def bootstrap_auth_records(self) -> frozenset[str]:
+        return frozenset()
+
+    def deployment_env_names(self) -> frozenset[str]:
+        return frozenset()
+
+    def supports_file_tooling(self) -> bool:
+        return self.files_backed
+
+    def boot(self, home: Any) -> None:
+        """Initialize the process view for this home. Must be idempotent."""
+
+    def current_snapshot(self, home: Any) -> SecretSnapshot:
+        raise NotImplementedError("No process-wide secret view")
+
+    def env_view(self, home: Any) -> dict[str, str]:
+        return dict(self.current_snapshot(home).env)
+
+    def auth_view(self, home: Any) -> dict[str, dict[str, Any]]:
+        return thaw_secret(self.current_snapshot(home).auth)
+
+    def write_view(self, home: Any, *, env_set: dict[str, str] | None = None,
+                   env_unset: tuple[str, ...] = (), auth: dict[str, Any] | None = None) -> None:
+        """Apply a delta atomically. None deletes an auth record."""
+        raise NotImplementedError("No process-wide secret writer")
+
+    def view_version(self, home: Any) -> str:
+        return str(self.current_snapshot(home).version)
+
+    def doctor_warnings(self, home: Any) -> tuple:
+        return ()
+
+    def describe(self, home: Any) -> str:
+        return f"secret store {self.name!r}"
 
 
 def resolve_secret_store(name: str) -> SecretStoreProvider:

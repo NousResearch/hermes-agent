@@ -68,8 +68,8 @@ def _credential_pool_names(home: Optional[Path]) -> set[str]:
     if home is None:
         return set()
     try:
-        with open(home / "auth.json", encoding="utf-8-sig") as handle:
-            pool = (json.load(handle) or {}).get("credential_pool") or {}
+        from hermes_secret_port.routing import read_auth_json
+        pool = (read_auth_json(home / "auth.json") or {}).get("credential_pool") or {}
         return {str(k) for k in pool} if isinstance(pool, dict) else set()
     except FileNotFoundError:
         return set()

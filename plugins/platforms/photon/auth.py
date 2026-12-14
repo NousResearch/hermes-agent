@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - httpx is a hermes dependency
 
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from hermes_secret_port import routing
 import contextlib
 
 logger = logging.getLogger(__name__)
@@ -57,19 +58,27 @@ def _auth_json_path() -> Path:
 
 
 def _load_auth() -> dict[str, Any]:
-    path = _auth_json_path()
-    if not path.exists():
-        return {}
     try:
-        with path.open("r", encoding="utf-8-sig") as fh:
-            return json.load(fh) or {}
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning("photon: could not read %s: %s", path, e)
+        data = routing.read_auth_json(_auth_json_path())
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        logger.warning("photon: could not read auth.json (%s)", type(exc).__name__)
+        return {}
+
+
+def _load_auth_for_update():
+    # Unlike a status probe, a writer must not replace a malformed file with an empty image.
+    return routing.auth_json_for_update(_auth_json_path())
 
 
 def _save_auth(data: dict[str, Any]) -> None:
     path = _auth_json_path()
+    if routing.auth_save_routed(data):
+        from hermes_cli.auth import _save_auth_store
+        _save_auth_store(data, path)
+        return
     mkdir_under_hermes_home(path.parent)  # a dead profile home raises instead of coming back
     # Random per-process temp name (no collisions / pre-planted symlinks), created 0o600
     # atomically via O_EXCL so the bearer token is never world-readable at umask.
@@ -105,7 +114,7 @@ def _store_pool_record(key: str, record: dict[str, Any]) -> None:
     """Replace ``credential_pool.<key>`` with ``[record]`` under the cross-process lock."""
     from hermes_cli.auth import _auth_store_lock
     with _auth_store_lock():
-        auth = _load_auth()
+        auth = _load_auth_for_update()
         auth.setdefault("credential_pool", {})[key] = [record]
         _save_auth(auth)
 
@@ -126,7 +135,7 @@ def store_photon_token(token: str) -> None:
 
 def clear_photon_token() -> None:
     """Remove any stored Photon dashboard token (before re-authentication)."""
-    auth = _load_auth()
+    auth = _load_auth_for_update()
     pool = auth.get("credential_pool", {})
     photon = pool.get("photon", [])
     if isinstance(photon, list) and photon:

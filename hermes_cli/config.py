@@ -32,6 +32,7 @@ import hermes_yaml as yaml
 from hermes_cli.cli_output import line_input
 from hermes_cli.colors import Colors, color
 from hermes_cli import managed_scope
+from hermes_secret_port import routing as _secrets
 from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
 from hermes_cli.left_core_migration import profile_env_names as _left_core_profile_env
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -2155,12 +2156,7 @@ def _note_policy(setter: str, raw: Any) -> None:
 
 
 def _parse_env_value(raw_value: str) -> str:
-    """Frozen compat surface name (tests/compat/old_updater_surface.json).
-
-    Pre-PM updaters lazy-import ``hermes_cli.config._parse_env_value`` after the
-    checkout swap. The tokenizer moved to ``agent.secret_scope._parse_env_value``
-    (c849bc383a), so this forwards there — behavior-preserving by construction.
-    """
+    """Frozen compat surface for pre-PM updaters after the checkout swap."""
     from agent.secret_scope import _parse_env_value as _parse
 
     return _parse(raw_value)
@@ -2309,25 +2305,20 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
 
 
 def _publish_env_value(key: str, value: Optional[str]) -> None:
-    """Publish a just-persisted ``.env`` change to the live process (and hand the key to ``.env``).
-    Under a multiplexed gateway a routed profile's write must not land in the SHARED
-    ``os.environ`` where every profile sees it; the installed scope mapping is updated instead so
-    same-turn reads see the change. All other callers keep the legacy ``os.environ`` publish.
-    The file write already honors the profile-home override; this mirror must too (#77490, #88441).
-    """
-    try:
-        from agent.secret_scope import current_secret_scope, serves_routed_profile
-
-        scope, routed = current_secret_scope(), serves_routed_profile()
-    except Exception:
-        scope, routed = None, False
-    # The launch profile's own body runs under a scope snapshot even single-profile (the TUI /
-    # dashboard launch scope), so a same-request read after the write must see it there too; a
-    # routed profile's value never reaches the shared process env.
+    """Mirror local writes in the installed scope, never a routed profile in the shared env."""
+    from agent.secret_scope import LiveSecretScope, current_secret_scope, serves_routed_profile
+    from hermes_cli.env_loader import disown_launch_value
+    scope = current_secret_scope()
     targets = [scope] if isinstance(scope, dict) else []
-    if not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
-        from hermes_cli.env_loader import disown_launch_value
-        disown_launch_value(key)  # .env owns it now, so /reload drops it once the line goes (#69738)
+    provider = _secrets.routed_provider_for(get_hermes_home())
+    bootstrap = provider and _secrets.stays_local(provider, key)
+    if bootstrap:
+        _secrets.live_bootstrap_env(get_hermes_home(), provider)
+    if (not serves_routed_profile() and not is_launch_only_env_key(key)
+            and (scope is None or isinstance(scope, (dict, LiveSecretScope)))):
+        disown_launch_value(key)
+        if provider and not bootstrap:
+            _secrets.record_store_write(get_hermes_home(), key, value)
         targets.append(os.environ)
     for target in targets:
         if value is None:
@@ -2379,8 +2370,12 @@ def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
         return
     validate_env_var_name_for_write(key)
     value = normalize_env_value_for_write(key, value)
-    ensure_hermes_home()
     env_path = Path(env_path) if env_path is not None else get_env_path()
+    if _secrets.route_env_write(env_path, key, value) is not None:
+        _publish_env_value(key, value)
+        invalidate_env_cache()
+        return
+    ensure_hermes_home()
     with _env_write_lock(env_path):
         lines = _read_env_lines(env_path) if env_path.exists() else []
         serialized_value = _quote_env_value(value)
@@ -2414,6 +2409,10 @@ def remove_env_value(key: str) -> bool:
     if not _ENV_VAR_NAME_RE.match(key):
         raise ValueError(f"Invalid environment variable name: {key!r}")
     env_path = get_env_path()
+    if (removed := _secrets.route_env_write(env_path, key, None)) is not None:
+        _publish_env_value(key, None)
+        invalidate_env_cache()
+        return removed
     if not env_path.exists():
         _publish_env_value(key, None)
         return False

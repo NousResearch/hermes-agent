@@ -143,6 +143,9 @@ def _config_stamp() -> tuple:
                          else file_cache_version(home / name, always_digest=True))
         except OSError:
             stamp.append(None)
+    from hermes_secret_port.routing import routed_provider_for
+    if not frozen and (store := routed_provider_for(home)):
+        stamp.append((str(home), store.view_version(home)))
     return tuple(stamp)
 
 

@@ -32,7 +32,7 @@ from hermes_constants import (
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
 from hermes_cli.config_backend import (
-    config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
+    config_cache_version, config_cache_version_or_none, config_exists, require_profile_file_tooling)
 from hermes_cli.profiles_cache import _PROFILE_FILE_CACHE, _cached_profile_read, json_safe_dumps
 from hermes_cli._startup_fast import project_root_str
 
@@ -1127,7 +1127,7 @@ def profiles_to_serve(multiplex: bool, *, include_standalone: bool = False, incl
 
 def _resolve_clone_source(clone_from: Optional[str]) -> Path:
     """Directory to clone from: the named profile, or the active profile when ``None``."""
-    require_file_tooling("Profile clone")
+    require_profile_file_tooling("Profile clone")
     if clone_from is None:
         from hermes_constants import get_hermes_home
         source_dir = get_hermes_home()
@@ -2192,14 +2192,14 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
 # Rename
 
 def _refuse_rename_without_file_tooling(old_canon: str) -> None:
-    """A remote config backend keys each profile's settings by its canonical name, and the plane
-    has no rename: renaming the local home would leave the settings under the old name and read
-    another (possibly populated) level under the new one. Refused before any side effect."""
+    """Renaming only the local files would detach profiles from name-keyed remote settings or secrets."""
+    from hermes_secret_port.routing import supports_file_tooling
+    if not supports_file_tooling():
+        raise ValueError(f"Cannot rename profile '{old_canon}': its secret store does not support file renames.")
     backend = _config_backend.get_config_backend()
     if not backend.supports_file_tooling():
-        raise ValueError(
-            f"Cannot rename profile '{old_canon}': its config lives in the {backend.name!r} config "
-            "backend under that name, and renaming it there is not supported. Nothing was changed.")
+        raise ValueError(f"Cannot rename profile '{old_canon}': its config lives in the {backend.name!r} config "
+                         "backend under that name, and renaming it there is not supported. Nothing was changed.")
 
 
 def rename_profile(old_name: str, new_name: str) -> Path:

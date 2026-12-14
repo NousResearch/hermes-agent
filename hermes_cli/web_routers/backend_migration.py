@@ -171,7 +171,11 @@ def _secret_values(home: Path) -> list[str]:
     """Values of ``HERMES_DASHBOARD_*`` in this process, this home's ``.env`` and the managed ``.env``
     (longest first). Both layers count, so a home password the managed ``.env`` overrides is scrubbed too.
     """
+    from hermes_cli.profile_env import load_env_file
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
+    # Older logs may contain file values hidden by the current store.
+    raw = load_env_file(home / ".env", for_overwrite_check=True)
+    values.update(v for k, v in raw.items() if k.startswith(_SECRET_PREFIX) and v)
     from hermes_cli.env_loader import resolve_home_dotenv_layers  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     try:
         for layer in resolve_home_dotenv_layers(home):

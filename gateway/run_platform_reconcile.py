@@ -270,6 +270,9 @@ def _credential_print(home: Path) -> str:
     """Digest of ``home``'s ``.env``: the layer a platform's credentials arrive in (``hermes config set``,
     the dashboard / Desktop save, an edit). Only its change re-runs the plugin recovery, so other config
     writes never re-attempt an install that keeps failing."""
+    from hermes_secret_port.routing import routed_profile_env
+    if (view := routed_profile_env(home / ".env")) is not None:
+        return hashlib.sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()
     try:
         return hashlib.sha256((home / ".env").read_bytes()).hexdigest()
     except OSError:

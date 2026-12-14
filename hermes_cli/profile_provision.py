@@ -23,7 +23,7 @@ import shutil
 import threading
 import weakref
 from dataclasses import asdict, dataclass, field
-import json
+from hermes_secret_port.routing import auth_json_exists, read_auth_json, routed_provider
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 from hermes_cli.profile_env import load_env_file
@@ -306,7 +306,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
     if result.mirrored["auth"] is not True:
         # From the outcome, not the flags: a profile with no auth.json of its own reads the root's
         # (``--clone-all`` brings its own copy; ``mirror_credentials=False`` still reads the root's).
-        result.mirrored["auth"] = "shared" if not (path / "auth.json").exists() else False
+        result.mirrored["auth"] = "shared" if not auth_json_exists(path / "auth.json") else False
     return result
 
 
@@ -520,17 +520,21 @@ def _logins_home(home: Optional[Path]) -> Path:
     root's through the auth fallback, so ``--isolated-auth`` copies the logins the source actually uses."""
     from hermes_constants import get_default_hermes_root, get_hermes_home
     home = home or get_hermes_home()
-    return home if (home / "auth.json").exists() else get_default_hermes_root()
+    return home if auth_json_exists(home / "auth.json") else get_default_hermes_root()
 
 
 def _pool_providers_with_rows(auth_path: Path, providers: tuple[str, ...]) -> tuple[str, ...]:
     """Those of *providers* with a row left in *auth_path*'s pool: ``read_credential_pool`` reads the root's
     only for a provider with none."""
     try:
-        pool = json.loads(auth_path.read_text(encoding="utf-8-sig")).get("credential_pool")
+        pool = read_auth_json(auth_path).get("credential_pool")
     except (OSError, ValueError, AttributeError):
         return ()
     return tuple(p for p in providers if isinstance(pool, dict) and pool.get(p))
+
+
+class CredentialMirrorRefused(RuntimeError):
+    """The selected store cannot mirror credentials by copying files."""
 
 
 def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_auth: bool = False,
@@ -544,6 +548,10 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
     Returns the providers whose single-use logins were left out of a copy (read from the root unless the
     copy kept a pool row for them)."""
     from hermes_constants import get_hermes_home
+    if provider := routed_provider():
+        mirrored["env"] = mirrored["auth"] = False
+        mirrored["voice"] = _try("voice sections", lambda: _mirror_voice_sections(path), False)
+        raise CredentialMirrorRefused(f"No API keys or logins copied: add them to the {provider.name!r} secret store.")
     launch_home = get_hermes_home()
     auth_home = auth_home or launch_home
     # Same test as the auth fallback that makes sharing work: share only when it reads the source's store.

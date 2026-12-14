@@ -63,6 +63,9 @@ def profile_serve_signature(home: Path) -> tuple:
             sig.append(file_cache_version(Path(home) / name, always_digest=True))
         except OSError:
             sig.append(None)
+    from hermes_secret_port.routing import routed_provider_for
+    if store := routed_provider_for(home):
+        sig.append(store.view_version(home))
     return tuple(sig)
 
 

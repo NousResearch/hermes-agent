@@ -16,7 +16,6 @@ clear "sign in" error from :meth:`search` rather than a silently different backe
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict
 
 from plugins.web._common import BaseWebSearchProvider, search_fail
@@ -47,9 +46,8 @@ def has_codex_credentials() -> bool:
         from hermes_constants import get_hermes_home
 
         auth_path = get_hermes_home() / "auth.json"
-        if not auth_path.exists():
-            return False
-        store = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+        from hermes_secret_port.routing import read_auth_json
+        store = read_auth_json(auth_path)
         tokens = _dget(_dget(_dget(store, "providers"), "openai-codex"), "tokens")
         if str(_dget(tokens, "access_token") or "").strip():
             return True

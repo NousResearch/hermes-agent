@@ -21,10 +21,11 @@ from hermes_cli.dotenv_parser import (
     dotenv_has_quoted_name as _quoted_name,
     dotenv_multiline,
     parse_dotenv_bindings_text,
-    parse_dotenv_file as _parse_dotenv_file,
+    parse_dotenv_file as _parse_file_raw,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
 from hermes_constants import hermes_home_key, is_launch_only_env_key
+from hermes_secret_port import SECRET_STORE_ENV, routing
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
@@ -134,7 +135,7 @@ def _clear_known_keys_missing_from_dotenv(path: Path) -> None:
     Does **not** run when the ``.env`` file does not exist (bare-profile case, which follows ``#66930`` /
     ``#67027`` semantics).
     """
-    if not path.exists():
+    if not routing.env_file_exists(path):
         return
     defined = _env_keys_defined_in_dotenv(path)
     for key in _PROFILE_MANAGED_ENV_KEYS:
@@ -519,6 +520,8 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
     with _DOTENV_LOCK:
         lookup_env = _dotenv_lookup_env(None)
     user_env = home / ".env"
+    if routing.routed_provider_for(home) and _same_file(project_env, user_env):
+        return {}
     try:
         home_assignments = [item for item in _parse_dotenv_file(user_env) if item[0] not in removed]
     except OSError:
@@ -527,10 +530,10 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
         if value is not None:
             lookup_env[name] = value
     try:
-        assignments = _parse_dotenv_file(project_env)
+        assignments = _parse_dotenv_file(project_env, profile=False)
     except OSError:
         return {}
-    override = not user_env.exists()
+    override = not routing.env_file_exists(user_env)
     return {name: value for name, value in
             _resolve_dotenv_assignments(assignments, lookup_env, override=override).items()
             if value is not None and (override or name not in lookup_env)}
@@ -617,8 +620,25 @@ def _release_bridge_claim(name: str) -> None:
     os.environ.pop(BRIDGED_ENV_MARKER_PREFIX + name, None)
 
 
+def _parse_dotenv_read(path, *, profile=True):
+    read = routing.routed_profile_read(path) if profile else None
+    return (list(read.values.items()) if read else _parse_file_raw(path)), read
+
+
+def _parse_dotenv_file(path, *, profile=True):
+    return _parse_dotenv_read(path, profile=profile)[0]
+
+
+_ENV_LAST_WRITE_ORDER = {}
+_WRITE_ORDER = itertools.count()
+
+
+def dotenv_last_write_order(name):
+    return _ENV_LAST_WRITE_ORDER.get(name)
+
+
 def _load_dotenv_with_fallback(
-    path: Path, *, override: bool, load_pass: int | None = None, managed: bool = False,
+    path: Path, *, override: bool, load_pass: int | None = None, managed: bool = False, profile: bool = True,
 ) -> None:
     """Load one dotenv file into ``os.environ`` like ``dotenv.load_dotenv`` — same parser, same
     ``${VAR}`` / ``${VAR:-default}`` / precedence rules — except that ``${VAR}`` resolves against the value
@@ -627,8 +647,10 @@ def _load_dotenv_with_fallback(
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
     is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
-    assignments = _parse_dotenv_file(path)
+    assignments, read = _parse_dotenv_read(path, profile=profile and not managed)
     with _DOTENV_LOCK:
+        order = next(_WRITE_ORDER)
+        written = {}
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
         resolved = _resolve_dotenv_assignments(assignments, _dotenv_lookup_env(load_pass), override=override)
@@ -647,10 +669,17 @@ def _load_dotenv_with_fallback(
             baseline = record[0] if ours else current
             if name == "PATH":
                 remember_inherited_path()  # a new terminal never reads this file; doctor judges that PATH
+            if read and name in read.store_keys:
+                routing.mark_store_published(read.home_key, name)
+                written[name] = _cleaned_credential(name, value)
             os.environ[name] = value
+            _ENV_LAST_WRITE_ORDER[name] = order
             _DOTENV_PUBLISHED[name] = (baseline, value, load_pass)
             if value.strip():
                 _release_bridge_claim(name)
+        _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
+        if read:
+            routing.record_profile_publication(read, written, order)
     # Every key this file defines, for the launch-residue strip: dotenv never unsets, so a key later
     # removed from the launch .env stays in os.environ and a re-parse of the file no longer names it.
     # Managed keys are recorded separately: they are administrator policy, not launch-profile residue.
@@ -658,7 +687,6 @@ def _load_dotenv_with_fallback(
     # not strip the launch value from a routed child either (#135200).
     (_MANAGED_DOTENV_KEYS if managed else _LOADED_DOTENV_KEYS).update(
         name for name, _value in assignments if not is_launch_only_env_key(name))
-    _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
 
 
 _LAUNCH_ONLY_WARNED: set[tuple[str, str, str]] = set()
@@ -692,7 +720,7 @@ def _dotenv_assignments(path: Path) -> list:
     """``(name, raw value)`` pairs of one dotenv file as the loader will see it once
     ``_sanitize_env_file_if_needed`` has run: :func:`_parse_dotenv_file` plus the sanitizer's UTF-16
     rewrite and NUL strip, for the pre-boot bootstrap reads that run before the sanitizer."""
-    return _parse_dotenv_file(path, decode_utf16=True, strip_nul=True)
+    return _parse_file_raw(path)  # selection must never depend on the store it selects
 
 
 def _home_runs_elsewhere(home: Path) -> bool:
@@ -789,10 +817,15 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
     if worker_config_snapshot() is not None:
         return
     env = _bootstrap_env(home, project_env, home_elsewhere=home_elsewhere)
-    # The selector itself always, so a file deployment is not read as another kind meanwhile.
+    from hermes_platform.host.facts import os_family
+    windows = os_family() == "win32"
+    if windows:
+        env = {k.upper(): v for k, v in env.items()}
+    # Publish both selectors before any ordinary config or credential read.
     names = {BACKEND_ENV} | set(backend_names((env.get(BACKEND_ENV) or "").strip().lower() or "file"))
+    names.update(routing.bootstrap_env_names_for(env.get(SECRET_STORE_ENV)))
     for name in names:
-        value = env.get(name)
+        value = env.get(name.upper() if windows else name)
         if value is not None and os.environ.get(name) != value:
             os.environ[name] = value
 
@@ -987,27 +1020,35 @@ def load_hermes_dotenv(
                 hydrate_profile_secret_sources(home_path)
         return []
 
+    # Publish deployment settings before resolving a store or importing config via the sanitizer.
+    from hermes_cli.config_backend import bootstrap_deployment
+    elsewhere = _home_runs_elsewhere(home_path) if home_elsewhere is None else home_elsewhere
+    project = Path(project_env) if project_env else None
+    bootstrap_deployment(home_path, project, home_elsewhere=elsewhere)
+    return routing.load_profile_dotenv(_load_hermes_dotenv, hermes_home=home_path, project_env=project,
+                                        load_external_secrets=load_external_secrets, home_elsewhere=elsewhere)
+
+
+def _same_file(a, b):
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a.resolve() == b.resolve()
+
+
+def _load_hermes_dotenv(*, hermes_home, project_env, load_external_secrets, home_elsewhere):
+    from hermes_cli.config_backend import bootstrap_deployment
+    home_path, project_env_path, elsewhere = hermes_home, project_env, home_elsewhere
     loaded: list[Path] = []
     user_env = home_path / ".env"
-    project_env_path = Path(project_env) if project_env else None
-    load_pass = next(_DOTENV_PASSES)  # one pass: later layers below see the earlier layers' output
-
-    # Before anything below imports hermes_cli.config (the .env sanitizer does), whose import-time
-    # config read selects and boots the backend: publish the deployment and plane credential from
-    # THIS load's layers, the project .env included, with the precedence the loads below give them.
-    from hermes_cli.config_backend import bootstrap_deployment
-
-    # While a plugin runs this profile elsewhere, that backend writes the home: nothing in it is
-    # loaded here. Its .env and .op.env count as absent and no secrets: source is resolved. The
-    # project .env, the managed .env and the terminal bridge below are the host's own and apply.
-    # Asked once per load, or answered by the caller; the bootstraps reuse it.
-    elsewhere = _home_runs_elsewhere(home_path) if home_elsewhere is None else home_elsewhere
-    bootstrap_deployment(home_path, project_env_path, home_elsewhere=elsewhere)
-
-    has_user_env = not elsewhere and user_env.exists()
+    load_pass = next(_DOTENV_PASSES)
+    routed = not elsewhere and routing.routed_provider() is not None
+    if routed and project_env_path and _same_file(project_env_path, user_env):
+        project_env_path = None  # never replay a profile file as an unfiltered project fallback
+    has_user_env = not elsewhere and (routed or user_env.exists())
     if has_user_env:  # normalize formatting / strip NULs before parsing
         _sanitize_env_file_if_needed(user_env)
-    if project_env_path and project_env_path.exists():
+    if not routed and project_env_path and project_env_path.exists():
         _sanitize_env_file_if_needed(project_env_path)
 
     if has_user_env and _load_user_dotenv(user_env, load_pass=load_pass):
@@ -1022,7 +1063,7 @@ def load_hermes_dotenv(
         _load_user_dotenv(op_env, load_pass=load_pass, override=False)
 
     if project_env_path and project_env_path.exists():
-        _load_dotenv_with_fallback(project_env_path, override=not has_user_env, load_pass=load_pass)
+        _load_dotenv_with_fallback(project_env_path, override=not has_user_env, load_pass=load_pass, profile=False)
         loaded.append(project_env_path)
 
     # The override=True loads above wrote the raw .env line (``__BITWARDEN_MANAGED__`` placeholder, stale

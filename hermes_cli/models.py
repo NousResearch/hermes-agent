@@ -1832,13 +1832,10 @@ def _provider_models_cache_path() -> Path:
 
 
 def _credential_fingerprint(provider: str) -> str:
-    """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
-
-    API-key providers include their configured values and credential-file mtimes. Codex uses the
-    stable principal selected by its read-only resolver: routine token and pool-state writes must
-    not discard an account-scoped catalog, while a real account switch must invalidate it.
-    """
+    """Fingerprint credentials and endpoints; Codex keys its catalog by stable principal, not token."""
     import hashlib
+    from hermes_constants import get_hermes_home
+    from hermes_secret_port.routing import routed_provider_for
 
     parts: list[str] = []
     try:
@@ -1915,7 +1912,6 @@ def _credential_fingerprint(provider: str) -> str:
             _mtime_part(path, path)
     else:
         try:
-            from hermes_constants import get_hermes_home
             for rel in ("auth.json", "credentials.json"):
                 _mtime_part(rel, get_hermes_home() / rel)
         except Exception:
@@ -1926,6 +1922,9 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
 
+    home = get_hermes_home()
+    if store := routed_provider_for(home):
+        parts.append(f"secret_view={home}:{store.view_version(home)}")
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's
     # weak-sensitive-data-hashing rule flags sha256 over env vars named *API_KEY*/*TOKEN*.

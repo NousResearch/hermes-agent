@@ -136,6 +136,7 @@ class LocalSecretStore(SecretStore):
 class LocalSecretStoreProvider(SecretStoreProvider):
     """The local person's profile files hold only agent-level secrets."""
 
+    files_backed = True
     levels = frozenset({"agent"})
 
     @property

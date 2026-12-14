@@ -725,9 +725,8 @@ def has_xai_credentials() -> bool:
     try:
         from hermes_constants import get_hermes_home
         auth_path = get_hermes_home() / "auth.json"
-        if not auth_path.exists():
-            return False
-        store = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+        from hermes_secret_port.routing import read_auth_json
+        store = read_auth_json(auth_path)
         tokens = _dict_get(_dict_get(_dict_get(store, "providers"), "xai-oauth"), "tokens")
         if str(_dict_get(tokens, "access_token") or "").strip():
             return True

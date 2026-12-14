@@ -116,8 +116,12 @@ def _toolset_listed(config: dict, names: frozenset[str], *, own_platform: str = 
 
 def _auth_store(home: Path) -> dict:
     """*home*'s ``auth.json``; ``{}`` when missing, unreadable or invalid (no login we can see)."""
-    from utils import read_json_or_empty
-    return read_json_or_empty(home / "auth.json")
+    from hermes_secret_port.routing import read_auth_json
+    try:
+        data = read_auth_json(home / "auth.json")
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _plugins_listed(home: Path, identity) -> tuple[bool, bool]:

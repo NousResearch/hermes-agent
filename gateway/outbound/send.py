@@ -21,6 +21,7 @@ from gateway.outbound.senders import (
 from tools.context import run_async
 from tools.registry import tool_error
 from hermes_cli.profile_env import load_env_file
+from hermes_secret_port.routing import env_file_exists
 
 # A bare Slack user id (session metadata / home-channel config) is opened as a DM; same shape the
 # slack plugin's target parser turns into ``user:U...``.
@@ -303,7 +304,7 @@ def _not_configured_error(platform_name, platform, entry):
     env_path, config_path = home / ".env", home / "config.yaml"
     dotenv_keys = load_env_file(env_path)
     dotenv_state = (f"{names} present" if any(n in dotenv_keys for n in env_names) else f"no {names}") \
-        if env_path.exists() else "missing"
+        if env_file_exists(env_path) else "missing"
     try:
         from hermes_cli.config_effective import load_user_config_effective
         user_config = load_user_config_effective(config_path) or {}

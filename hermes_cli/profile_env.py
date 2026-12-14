@@ -149,12 +149,21 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     *for_overwrite_check* is for a writer that asks what a file holds before it replaces the file: it
     reads a marked home's file too, because "not read here" must not pass for "holds nothing".
 
-    Memoised per path on the file's exact bytes (see the cache comment above). Always
-    returns a fresh dict, so a caller may change what it gets back.
+    A selected store replaces all but bootstrap entries of a profile .env. Overwrite checks
+    remain file-only. The raw file is memoised by exact bytes; callers always get a fresh dict.
     """
+    if not for_overwrite_check:
+        if profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):
+            return {}
+        from hermes_secret_port.routing import routed_profile_read
+        read = routed_profile_read(env_path)
+        if read is not None:
+            return read.values
+    return _load_env_file_raw(env_path)
+
+
+def _load_env_file_raw(env_path: Path) -> dict[str, str]:
     key = str(env_path)
-    if not for_overwrite_check and profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):
-        return {}
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()

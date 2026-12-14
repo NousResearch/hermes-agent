@@ -10,6 +10,15 @@ lost attempt:
       with no heartbeat and no pid (and even behind a settled owner receipt);
   A3  every such booking increments ``consecutive_failures``, so ``kanban.failure_limit``
       covers this outcome class and the card blocks at the limit.
+
+The same class has a shared-cause shape: a host reboot, a container restart or a
+deploy cuts several workers short in the SAME tick. That is one event, not N
+failures:
+
+  B1  a wave of interrupted workers is requeued without charging the breaker,
+      so no card is blocked and no ``gave_up`` is emitted;
+  B2  a LONE interruption still charges the breaker (A3 keeps covering it);
+  B3  a wave of genuine work failures still trips the systemic breaker.
 """
 
 from __future__ import annotations
@@ -201,6 +210,54 @@ def test_a_crash_whose_output_quotes_protocol_violation_is_not_one(board):
     run = board.run(run_id)
     assert run["outcome"] == "crashed" and "protocol violation" in run["error"]
     assert kbd._protocol_violation_streak(board.conn, "t_quote") == 0
+
+
+# --- B: a SHARED kill (host reboot, container restart, a deploy) is ONE event ---------------
+# A wave of workers cut short in the same tick shares one cause. The cards keep their live
+# work: they are requeued, not blocked, and the breaker is not charged for the host's failure.
+
+def _wave(board, tids, **shape):
+    """Seed several ``running`` cards whose workers died together, each with its own pid."""
+    for i, tid in enumerate(tids):
+        board.running(tid, worker_pid=_absent_pid(base=3_800_000 + i), **shape)
+
+
+def test_a_shared_kill_requeues_the_wave_without_blocking_any_card(board):
+    """Three workers cut short together: the cards are requeued, no card is blocked."""
+    tids = ["t_wave1", "t_wave2", "t_wave3"]
+    _wave(board, tids, claim_expires_in=900, heartbeat_age=30,
+          worker_lost="managed_worker_failed")
+    board.tick(failure_limit=2)
+    for tid in tids:
+        row = board.state(tid)
+        assert row["status"] == "ready"                # requeued, not blocked
+        assert row["consecutive_failures"] == 0        # the host failed, not the card
+        kinds = [r[0] for r in board.conn.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+        assert "crashed" in kinds                      # the attempt is still booked
+        assert "gave_up" not in kinds                  # and no card is held for an operator
+
+
+def test_a_lone_interruption_still_charges_the_breaker(board):
+    """One cut-short worker on its own is still a loss: the breaker counts it (A3)."""
+    board.running("t_solo", worker_pid=_absent_pid(base=3_800_000), claim_expires_in=900,
+                  heartbeat_age=30, worker_lost="managed_worker_failed")
+    board.tick(failure_limit=5)
+    assert board.state("t_solo")["consecutive_failures"] == 1
+
+
+def test_a_wave_of_work_failures_still_trips_the_systemic_breaker(board):
+    """The systemic rule keeps its teeth for WORK failures: no owner verdict, no exemption."""
+    tids = ["t_fail1", "t_fail2", "t_fail3"]
+    _wave(board, tids, claim_expires_in=900, heartbeat_age=30, owner=False)
+    board.tick(failure_limit=5)
+    for tid in tids:
+        row = board.state(tid)
+        assert row["status"] == "blocked"
+        assert row["consecutive_failures"] == 1
+        kinds = [r[0] for r in board.conn.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+        assert "gave_up" in kinds
 
 
 # --- A2: an elapsed claim lock is never "still running" after one tick ---------------------

@@ -54,6 +54,13 @@ TERMINAL_WORKER_REAP_GRACE_SECONDS = 120
 # ``HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS``.
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes
 
+# How many transport interruptions in ONE crash sweep make a shared event (a host
+# reboot, a container restart, a deploy) rather than N independent losses. At that
+# size the cards are requeued without a charge: the host, not the cards, failed.
+# Below it a lone interruption still charges the breaker, so the ``failure_limit``
+# budget keeps covering that class.
+SHARED_INTERRUPTION_THRESHOLD = 3
+
 
 @dataclass
 class DispatchResult:
@@ -1209,6 +1216,17 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
     return sweep
 
 
+def _is_transport_interruption(dead) -> bool:
+    """True when the owner's ledger says the attempt was cut short from outside.
+
+    A host reboot, a container restart, a deploy or a lost managed execution
+    interrupts the turn: the card's work never failed, so the host did. Only the
+    owner's own ledger can tell that apart from a work failure, so this reads the
+    verdict ``apply_attempt_note`` carried onto the crash payload.
+    """
+    return dead.event_payload.get("admission_outcome") == "interrupted"
+
+
 def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]:
     """Count each crash against the breaker; returns the task ids it tripped.
 
@@ -1217,12 +1235,29 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     systemic same-error crashes (>= 3 identical fingerprints this tick) and
     terminal provider errors (credential revoked, model gone — a retry cannot
     heal them) trip immediately.
+
+    A transport interruption is not a work failure, so it never counts toward the
+    systemic group: a shared kill (host reboot, container restart, a deploy) must
+    not trip the breaker for work the cards never got to do. When such
+    interruptions arrive together they are requeued WITHOUT a charge at all —
+    the host failed, not the cards — whatever their exit code looked like.
     """
     auto_blocked: list[str] = []
     fp_counts: dict[str, int] = {}
-    for _, _, _, dead in crash_details:
+    interruptions: list[str] = []
+    for tid, _, _, dead in crash_details:
+        if _is_transport_interruption(dead):
+            interruptions.append(tid)
+            continue
         fp = _error_fingerprint(dead.error_text)
         fp_counts[fp] = fp_counts.get(fp, 0) + 1
+    shared_kill = len(interruptions) >= SHARED_INTERRUPTION_THRESHOLD
+    if shared_kill:
+        _kb._log.warning(
+            "kanban dispatch: %d workers were cut short in the same tick (shared kill) "
+            "— requeued without charging a failure: %s",
+            len(interruptions), ", ".join(sorted(interruptions)),
+        )
     for tid, pid, claimer, dead in crash_details:
         error_text = dead.error_text
         if dead.protocol_violation:
@@ -1270,6 +1305,24 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         else:
+            if shared_kill and _is_transport_interruption(dead):
+                # The host failed, not the card: this worker was cut short
+                # together with the rest of the wave. Requeue it and charge it
+                # nothing — a mass kill must not take live work off the board,
+                # and the ordinary counter must not reach the breaker on the
+                # cards that were already carrying failures. A protocol
+                # violation and a revoked credential keep their own books: the
+                # first is the card's own doing, the second cannot be healed by
+                # a retry.
+                _record_task_failure(
+                    conn, tid,
+                    error=error_text,
+                    outcome="crashed",
+                    infrastructure=True,
+                    release_claim=False,
+                    end_run=False,
+                )
+                continue
             is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3
             extra = {"pid": pid, "claimer": claimer}
             if is_systemic:

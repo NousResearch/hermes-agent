@@ -851,19 +851,26 @@ async def _start_gateway_listener_and_runner(
 
 
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
-    """MCP discovery, then ``runner.start()``. Returns the exit verdict when the process must end
-    before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
+    """``runner.start()``, then MCP discovery in the background. Returns the exit verdict when the
+    process must end before running mode (start failed, clean exit, aborted startup); None to
+    continue into cron."""
+    import asyncio  # module keeps no asyncio import at the top; the background discovery task needs it
     from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
                              _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
-    # discover_mcp_tools() blocks up to 120s; on the loop thread it would freeze platform heartbeats.
-    try:
-        # MCP tool discovery — run in an executor so the asyncio event loop stays responsive even when a
-        # configured MCP server is slow or unreachable.  discover_mcp_tools() uses a blocking 120s wait
-        # internally; calling it from the loop thread would freeze platform heartbeats (Discord shard,
-        # Telegram polling) until it returned. See #16856.
-        await _discover_gateway_mcp_tools(runner.config)
-    except Exception:
-        logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
+
+    async def _post_readiness_mcp_discovery() -> None:
+        # post_readiness_mcp_discovery — MCP tool discovery walks every served profile sequentially
+        # (minutes on a multiplex fleet; each configured MCP server can block up to 120s), and it
+        # used to run BEFORE ``runner.start()``: no control socket, no adapters, no protocol ws
+        # existed while it ran, so a desktop app connecting during startup waited past its
+        # readiness deadline and surfaced ``gateway_starting:deadline`` (4513) on every cold start.
+        # Discovery stays executor-offloaded (loop stays responsive; #16856) and non-fatal — it now
+        # populates tools shortly after the gateway is usable instead of gating usability.
+        # ``report_startup_progress`` leases are a documented no-op once the watchdog disarms.
+        try:
+            await _discover_gateway_mcp_tools(runner.config)
+        except Exception:
+            logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
 
     try:
         success = await runner.start()
@@ -893,6 +900,9 @@ async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) ->
             return _resolve_gateway_exit_verdict(runner, _signal_initiated_shutdown[0])
         finally:
             _shutdown_gateway_health_export(runner)
+    # Running mode entered: discovery is a background task now, so keep a strong reference on the
+    # runner (an unreferenced task can be garbage-collected mid-flight) and fall through to cron.
+    runner._post_readiness_mcp_discovery_task = asyncio.create_task(_post_readiness_mcp_discovery())
     return None
 
 

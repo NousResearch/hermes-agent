@@ -66,6 +66,18 @@ def profile_serve_signature(home: Path) -> tuple:
     return tuple(sig)
 
 
+def _signature_unreadable_anywhere(stored: Any) -> bool:
+    """True when a stored serve signature contains an unreadable component: a ``None`` (its stat
+    raised) or an ``<ErrorName>`` digest (``_file_digest`` names the read error it met). Such a
+    snapshot says "unknown", not "different": a cold start that raced the filesystem (a VM bounce
+    right after a desktop app update) used to store these for whole fleet, and comparing them
+    against clean reads mass-flagged every profile for an adapter rebuild that starved protocol
+    readiness for about an hour. Hex digests never start with ``<``."""
+    return (not isinstance(stored, tuple)
+            or any(part is None or (isinstance(part, str) and part.startswith("<") and part.endswith(">"))
+                   for part in stored))
+
+
 async def record_served_profiles_off_loop(runner, active: str, profile_homes) -> None:
     """``runner._record_served_profiles`` with any missing signature hashed in a worker first, so
     ``_note_served_profiles``'s refill (the launch profile at startup) reads no file on the loop."""
@@ -180,8 +192,29 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         registered). Hook registration only: adapters and sessions are never touched."""
         from hermes_constants import get_process_hermes_home
         homes = {Path(h) for h in (get_process_hermes_home(), *(self._served_profile_homes or {}).values())}
+        seen = self._hook_consent_signatures if isinstance(self._hook_consent_signatures, dict) else {}
         self._hook_consent_signatures = await asyncio.to_thread(
-            self._resync_changed_hook_consent, homes, self._hook_consent_signatures or {})
+            self._resync_changed_hook_consent, homes, seen)
+        # hook_sync_signature_refresh: the sync itself edits the home's config.yaml (hook
+        # registration). Left unacknowledged, the same tick's serve-signature comparison read the
+        # sync's own write as a user config change and ordered adapter rebuilds for the whole
+        # fleet on every boot — the reconcile storm behind the desktop's "gateway didn't come up"
+        # (4513): ~90 profiles × two 10-25s on-loop rebuilds per boot. Refresh the serve
+        # signatures of the homes this sync actually touched, so a hook registration stays the
+        # hook layer's concern and never re-builds adapters.
+        touched = {key for key, value in (self._hook_consent_signatures or {}).items()
+                   if seen.get(key) != value}
+        served_homes = self._served_profile_homes if isinstance(self._served_profile_homes, dict) else {}
+        homes_by_key = {str(Path(h).resolve()): name for name, h in served_homes.items()}
+        refresh_names = [homes_by_key[key] for key in touched if key in homes_by_key]
+        sigs = self._served_profile_signatures
+        if refresh_names and isinstance(sigs, dict):
+            fresh = await asyncio.to_thread(
+                lambda: {name: profile_serve_signature(Path(served_homes[name]))
+                         for name in refresh_names})
+            sigs.update(fresh)
+            logger.info("[MULTIPLEX] Hook sync rewrote %d served home config(s); refreshed their "
+                        "serve signatures (no adapter rebuild)", len(refresh_names))
 
     def _resync_changed_hook_consent(self, homes, seen: dict) -> dict:
         """Blocking half of ``_sync_hooks_on_consent_change``; returns the signatures it applied. The
@@ -282,7 +315,33 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             candidates = [n for n in live if n in known and n != active and n not in added]
             live_signatures = (await asyncio.to_thread(
                 lambda: {n: profile_serve_signature(live[n]) for n in candidates}) if candidates else {})
-            changed = [n for n in candidates if live_signatures[n] not in (sigs.get(n), unreadable.get(n))]
+            changed = []
+            adopted = []
+            for n in candidates:
+                if live_signatures[n] in (sigs.get(n), unreadable.get(n)):
+                    continue
+                # cold_start_signature_adopt: a stored snapshot with an unreadable component is
+                # "unknown", not a config change — adopt the clean live signature instead of
+                # rebuilding the profile's adapters. A key that is absent (a transiently-failed
+                # start, or a profile never acknowledged) still falls through to ``changed`` so
+                # the retry semantics keep working.
+                if n in sigs and _signature_unreadable_anywhere(sigs.get(n)) \
+                        and not _signature_unreadable_anywhere(live_signatures[n]):
+                    sigs[n] = live_signatures[n]
+                    adopted.append(n)
+                else:
+                    changed.append(n)
+                    # rescan_flag_diagnostic: why did this profile flag? Log the two tuples so a
+                    # mass-flag storm is diagnosable from gateway.log instead of guesswork.
+                    logger.info(
+                        "[MULTIPLEX] Profile '%s' flagged for rescan: stored=%r live=%r unreadable=%r",
+                        n, sigs.get(n), live_signatures[n], unreadable.get(n))
+            if adopted:
+                # ``sigs`` may be the live dict already; re-stash so the adoption sticks either way.
+                self._served_profile_signatures = sigs
+                logger.info("[MULTIPLEX] Adopted fresh signatures for %d profile(s) whose stored "
+                            "snapshot was unreadable (cold start); no rebuild: %s",
+                            len(adopted), ", ".join(sorted(adopted)))
             current = {n: h for n, h in live.items() if n in known or n == active}
             return await self._apply_profile_changes(
                 current, added, removed, changed, reason=reason, live=live, result=result)
@@ -359,13 +418,24 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # unacknowledged so the next reconcile retries the connect.
                 transient_failed.add(name)
             else:
+                # post_connect_signature_ack: acknowledge the configuration as it stands AFTER the
+                # profile runtime boot, not the pre-boot snapshot. The boot itself can edit the
+                # profile's config.yaml (hook registration); acknowledging the pre-boot bytes made
+                # every boot's own write re-flag the profile on the next tick and cost a second
+                # full adapter rebuild. A genuine setup save that lands during the connect window
+                # is acknowledged too now (logged below); any later save re-flags as usual.
+                settled = await asyncio.to_thread(profile_serve_signature, current[name])
+                if settled != scan_signature:
+                    logger.debug("[MULTIPLEX] Profile '%s' config edited by its own boot; "
+                                 "acknowledging the post-connect signature", name)
+                    scan_signature = settled
                 sigs[name] = scan_signature
                 (getattr(self, "_unreadable_signatures", None) or {}).pop(name, None)
             if name in added:
                 logger.info("[MULTIPLEX] Now serving profile '%s' (%s adapter(s) connected; %s)", name, connected, reason)
                 result["added"].append(name)
             else:
-                logger.info("[MULTIPLEX] Re-scanned profile '%s' after config/.env change (%s adapter(s) connected)", name, connected)
+                logger.info("[MULTIPLEX] Re-scanned profile '%s' after config/.env change (%s adapter(s) connected; via %s)", name, connected, reason)
                 result["rescanned"].append(name)
         if config_parked:
             added = [name for name in added if name not in config_parked]

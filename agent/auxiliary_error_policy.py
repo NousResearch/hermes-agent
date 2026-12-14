@@ -12,6 +12,8 @@ from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
+from agent.auxiliary_unavailable import WelcomeExhausted
+from agent.nous_rate_guard import active_nous_cooldown
 from hermes_cli.anon_auth import is_anonymous_request, route_is_welcome_host
 
 _R = FailoverReason
@@ -32,6 +34,12 @@ _LABELS = {
 }
 _PROVIDER_REFUSALS = TRANSIENT_REASONS | {_R.auth, _R.auth_permanent, _R.billing, _R.rate_limit, _R.upstream_rate_limit,
                                           _R.provider_policy_blocked}
+
+
+def check_welcome_allowance(client: Any) -> None:
+    """Check the actual destination, including cached, pinned and fallback clients."""
+    if route_is_welcome_host(getattr(client, "base_url", None)) and active_nous_cooldown(anonymous=True):
+        raise WelcomeExhausted("Welcome allowance exhausted")
 
 
 class Failure(NamedTuple):

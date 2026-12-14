@@ -36,6 +36,8 @@ from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from agent.auxiliary.cache import evict_endpoints
+from agent.nous_rate_guard import clear_nous_rate_limit
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
@@ -1113,6 +1115,12 @@ def _account_state_from_token(
     return state
 
 
+def clear_welcome_route() -> None:
+    # Explicit Nous and auto clients may retain the guest credential even after the reset.
+    evict_endpoints(route_is_welcome_host)
+    clear_nous_rate_limit(anonymous=True)
+
+
 def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     """After a sign-in from the free tier persisted the account: move the config off the free tier's route.
 
@@ -1130,9 +1138,8 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     Never raises: a failed pick or write is logged and reported as ``changed: False`` so the sign-in
     itself still counts.
     """
-    from agent.nous_rate_guard import clear_welcome_exhaustion
     from hermes_cli.config import load_config_readonly
-    clear_welcome_exhaustion()
+    clear_welcome_route()
     try:
         raw = load_config_readonly().get("model")
     except Exception as exc:

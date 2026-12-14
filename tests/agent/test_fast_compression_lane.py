@@ -428,7 +428,7 @@ def test_timing_hooks_propagate_to_protected_call_worker_thread():
     def _callback(_kwargs):
         # Runs on the daemon worker thread — both notifies must reach the
         # hooks installed on the owner thread.
-        _notify_aux_dispatch()
+        _notify_aux_dispatch(object())
         _notify_aux_provider_response()
         return "ok"
 

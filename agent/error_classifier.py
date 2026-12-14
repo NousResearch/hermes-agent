@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 
 logger = logging.getLogger(__name__)
 
@@ -1016,11 +1016,12 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         return _v(_R.auth_permanent, retryable=False, should_fallback=True,
                   error_context={"welcome_refusal": refusal})
     if status == 429:
-        # Every free-tier 429 is the allowance talking, so even one without a ``reason`` (header-only,
-        # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
+        # A structured refusal can name its wait only in the headers.
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
             c.headers, body_wait=_rate_limit_reset_seconds(c.msg, c.body, c.headers))
+        if refusal["reason"] in {"rate_limited", "free_trial_used"} and not refusal["retry_after"]:
+            refusal["retry_after"] = welcome_refusal_from_headers(c.headers)["retry_after"]
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
@@ -1738,7 +1739,6 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
 def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
     """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
     message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
-    from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
     for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
         for name in _RESET_FIELDS:
             value = payload.get(name)

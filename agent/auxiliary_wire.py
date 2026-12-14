@@ -1,17 +1,8 @@
-"""Admission and message hygiene at the resolved auxiliary client boundary."""
+"""Message hygiene at the resolved auxiliary client boundary."""
 
 from openai import AsyncOpenAI, OpenAI
 
-from agent.auxiliary_unavailable import WelcomeExhausted
-from agent.nous_rate_guard import active_nous_cooldown
 from agent.transports.chat_completions import ChatCompletionsTransport
-from hermes_cli.anon_auth import route_is_welcome_host
-
-
-def check_welcome_allowance(client) -> None:
-    """Check the actual destination, including cached clients and pinned or fallback routes."""
-    if route_is_welcome_host(getattr(client, "base_url", None)) and active_nous_cooldown(anonymous=True):
-        raise WelcomeExhausted("Welcome allowance exhausted")
 
 
 def prepare_chat_messages(client, kwargs: dict) -> dict:

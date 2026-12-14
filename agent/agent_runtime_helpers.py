@@ -33,7 +33,7 @@ from agent.credential_pool import (
 )
 from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
-from agent.nous_rate_guard import clear_welcome_after_switch
+from hermes_cli import anon_auth
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
     metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
@@ -1956,7 +1956,10 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    clear_welcome_after_switch(snapshot, agent)
+    if anon_auth.is_anonymous_request(old_provider, snapshot["api_key"]) and (
+        old_model != agent.model or not anon_auth.is_anonymous_agent(agent)
+    ):
+        anon_auth.clear_welcome_route()
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)

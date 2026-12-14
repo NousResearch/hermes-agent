@@ -23,7 +23,7 @@ from tests.hermes_cli.anon_portal import make_jwt
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(aux, "_client_cache", {})
+
     monkeypatch.setattr(aux, "_read_nous_auth", dict)
     monkeypatch.setattr(aux, "_resolve_nous_runtime_api", lambda **kw: (key, WELCOME))
     monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {"provider": "nous", "model": "nous/welcome"})
@@ -57,38 +57,30 @@ def _agent(key, index):
 def test_29_sessions_stop_at_the_first_refusal(host):
     key, hits, refusal = host
     # Warm the real client cache before any session knows about the cap.
+    capped = refusal.copy()
     refusal.clear()
     assert _smart_approve("echo hello", "test") == "approve"
     assert hits["welcome-api.nousresearch.com"] == 1
     hits.clear()
-    refusal.update(status=429, message="refused", reason="free_trial_used", retry_after=600)
-    first = _agent(key, 0)
-    result = first.run_conversation("Check this project")
-    assert result["final_response"].count(anon_auth.FREE_TRIAL_USED_COPY) == 1
-    assert result["free_tier"]["kind"] == "refused"
-    assert hits.total() == 1
-    counts = {}
+    refusal.update(capped)
     for index in range(29):
-        agent = first if index == 0 else _agent(key, index)
-        before = hits.total()
-        result = agent.run_conversation("Check this project again")
+        agent = _agent(key, index)
+        result = agent.run_conversation("Check this project")
         assert result["final_response"].count(anon_auth.FREE_TRIAL_USED_COPY) == 1
+        assert result["free_tier"]["kind"] == "refused"
         with aux.scoped_runtime_main(vars(agent)):
             failures = []
             assert generate_title("Check this project", failure_callback=lambda *a: failures.append(a)) is None
             assert not failures
-            verdict = _smart_approve("echo hello", "test")
+            assert _smart_approve("echo hello", "test") == "escalate"
             assert judge_goal("Check this project", "Done")[0] == "continue"
             turns = [{"role": "user", "content": "Check this project"}]
             assert agent.context_compressor._generate_summary(turns) is None
             assert agent.context_compressor._last_summary_auth_failure
             if index == 0:
                 _run_review_fork(agent, turns, "Review memory and skills", {}, None, _ReviewForkState(), review_memory=True)
-        counts[agent.session_id] = hits.total() - before
         agent.release_clients()
-        assert verdict == "escalate"
-    assert len(counts) == 29 and max(counts.values()) <= 1
-    assert hits.total() == 1
+        assert hits == {"welcome-api.nousresearch.com": 1}, agent.session_id
 
 
 @pytest.mark.parametrize("reason,wait", [("free_trial_used", 0), ("rate_limited", 120)])
@@ -110,8 +102,10 @@ def test_auxiliary_can_be_first_to_exhaust_the_allowance(host, reason, wait, mon
 
 
 @pytest.mark.asyncio
-async def test_header_only_wait_stops_cached_stream_and_async_clients(host):
+@pytest.mark.parametrize("reason", ["free_trial_used", "rate_limited"])
+async def test_header_only_wait_stops_cached_stream_and_async_clients(host, reason):
     _, hits, refusal = host
+    refusal["reason"] = reason
     del refusal["retry_after"]
     messages = [{"role": "user", "content": "Review this project"}]
     aux._get_cached_client("nous", "nous/welcome", async_mode=True)
@@ -145,11 +139,26 @@ def test_cold_auto_and_pinned_routes_skip_only_welcome(host, monkeypatch, pinned
     assert hits == {"welcome-api.nousresearch.com": 1, "local.test": 1}
 
 
-@pytest.mark.parametrize("tier", ["free", "paid"])
-def test_sign_in_replaces_the_cached_guest_route_immediately(host, monkeypatch, tier):
+def test_auto_vision_skips_exhausted_welcome(host, monkeypatch):
     _, hits, _ = host
-    assert _smart_approve("echo hello", "test") == "escalate"
-    assert active_nous_cooldown(anonymous=True)
+    nous_rate_guard.record_nous_rate_limit(anonymous=True)
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {})
+    monkeypatch.setattr(aux, "_main_model_supports_vision", lambda *args: False)
+    monkeypatch.setitem(aux._STRICT_VISION_BACKENDS, "openrouter", lambda model: (None, None))
+    client = aux.OpenAI(base_url="https://vision.test/v1", api_key="test")
+    monkeypatch.setitem(aux._STRICT_VISION_BACKENDS, "deepinfra", lambda model: (client, "vision"))
+    aux.call_llm("vision", messages=[{"role": "user", "content": "Describe"}],
+                 main_runtime={"provider": "custom", "model": "text"})
+    assert hits == {"vision.test": 1}
+
+
+@pytest.mark.parametrize("tier,capped", [("free", True), ("paid", True), ("free", False)])
+def test_sign_in_replaces_the_cached_guest_route_immediately(host, monkeypatch, tier, capped):
+    _, hits, refusal = host
+    if not capped:
+        refusal.clear()
+    assert _smart_approve("echo hello", "test") == ("escalate" if capped else "approve")
+    assert bool(active_nous_cooldown(anonymous=True)) == capped
     account = make_jwt(account_tier=tier, client_id="hermes-cli")
     monkeypatch.setattr(aux, "_resolve_nous_runtime_api", lambda **kw: (account, NAMED))
     monkeypatch.setattr("hermes_cli.models.get_nous_recommended_aux_model", lambda **kw: "test")

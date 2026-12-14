@@ -27,7 +27,9 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
-from agent.nous_rate_guard import record_welcome_exhaustion
+from agent.auxiliary.cache import clients as _client_cache, lock as _client_cache_lock
+from agent.nous_rate_guard import nous_rate_limit_remaining, record_welcome_exhaustion
+from hermes_cli.anon_auth import GUEST_MODEL, is_anonymous_request, route_is_welcome_host
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -340,10 +342,9 @@ def _notify_aux_progress() -> None:
     _tick_hook(_aux_progress, "progress")
 
 
-def _notify_aux_dispatch(client: Any = None) -> None:
+def _notify_aux_dispatch(client: Any) -> None:
     """Record an actual provider dispatch without claiming response progress."""
-    from agent.auxiliary_wire import check_welcome_allowance
-    check_welcome_allowance(client)
+    aux_errors.check_welcome_allowance(client)
     _tick_hook(_aux_dispatch, "dispatch")
 
 
@@ -2314,18 +2315,15 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
         base_url = str(
             (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
         ).rstrip("/")
-    from agent.nous_rate_guard import nous_rate_limit_remaining
-    from hermes_cli.anon_auth import GUEST_MODEL, is_anonymous_request, route_is_welcome_host
     anonymous = is_anonymous_request("nous", api_key)
-    remaining = nous_rate_limit_remaining(anonymous=anonymous)
-    if remaining is not None and remaining > 0:
-        # Probes need an absent route. A side task must stop, not fall through to discovery
-        # or mark all of Nous unhealthy for a newly signed-in account.
-        if anonymous and _RELAY_AUX_CALL_CONTEXT.get() is not None:
-            raise WelcomeExhausted("Welcome allowance exhausted")
-        if not anonymous:
-            _mark_provider_unhealthy("nous", ttl=remaining, reason="Nous Portal rate-limited", level=logging.INFO)
-        return None, None
+    # Vision discovery and probes can skip this candidate. A selected guest route stops at
+    # dispatch, without marking signed-in Nous accounts unhealthy or falling back to another key.
+    if not anonymous or vision or _aux_probe_active():
+        remaining = nous_rate_limit_remaining(anonymous=anonymous)
+        if remaining is not None and remaining > 0:
+            if not anonymous:
+                _mark_provider_unhealthy("nous", ttl=remaining, reason="Nous Portal rate-limited", level=logging.INFO)
+            return None, None
     lane = "vision" if vision else "text"
     # The welcome host only serves one model, including for vision; any other gets model_not_free.
     if route_is_welcome_host(base_url):
@@ -2648,13 +2646,15 @@ async def _relay_async_completion(
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:
-    from agent.auxiliary_wire import check_welcome_allowance, prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
+
     def create(request):
-        check_welcome_allowance(client)
+        aux_errors.check_welcome_allowance(client)
         # Bypass only after Relay has seen (and possibly rewritten) the real conversation.
         return client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -3297,16 +3297,6 @@ def _evict_cached_clients(provider: str) -> None:
         for key in [key for key in _client_cache
                     if key[0] == home and _normalize_aux_provider(str(key[1])) == normalized]:
             _client_cache.pop(key, None)
-
-
-def evict_welcome_clients() -> None:
-    """Retire just this profile's welcome routes without closing clients in use."""
-    from hermes_cli.anon_auth import route_is_welcome_host
-    home = hermes_home_key()
-    with _client_cache_lock:
-        for key, entry in list(_client_cache.items()):
-            if key[0] == home and route_is_welcome_host(getattr(entry[0], "base_url", None)):
-                del _client_cache[key]
 
 
 def _evict_cached_client_instance(target: Any) -> bool:
@@ -5488,8 +5478,6 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
 # bounding growth to one entry per provider config (avoids fd accumulation in gateways).
 # This bounds cache growth to one entry per unique provider config rather than one per (config ×
 # event-loop), which previously caused unbounded fd accumulation in long-running gateway processes (#10200).
-_client_cache: dict[tuple, tuple] = {}
-_client_cache_lock = threading.Lock()
 _CLIENT_CACHE_MAX_SIZE = 64  # safety belt — evict oldest when exceeded
 
 
@@ -6847,7 +6835,10 @@ def _create_with_progress_once(
     """
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
     _notify_aux_dispatch(client)
-    # Only substantive progress resets the compression inactivity fence (#114938).
+    # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
+    # reset the compression inactivity fence, or a zero-output attempt runs to the
+    # total ceiling instead of idling out (#114938). Progress ticks only for
+    # substantive stream payloads or a completed usable response.
     if (not _aux_progress_active() and not force_stream) or _client_streams_internally(client):
         response = client.chat.completions.create(**kwargs)
         if not _client_streams_internally(client):
@@ -7946,7 +7937,17 @@ def _call_llm_impl(
         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
 
     def _primary() -> Any:
-        # Pinned advisors need same-provider transport retries before fallback (#16587).
+        # Retry on the same provider for a transient transport blip (connection reset / streaming-close /
+        # incomplete chunked read / 5xx / 408) before the except-chain below escalates to provider/model
+        # fallback. A dropped connection shouldn't abandon an otherwise-healthy provider — this especially
+        # matters for pinned auxiliary calls like MoA reference advisors, where "fallback to another
+        # provider" is not a meaningful recovery (the advisor is a specific model), so a transient blip that
+        # isn't retried simply loses that advisor for the turn (root of the run2 double-advisor "Connection
+        # error" collapse — a genuine upstream blip hitting both parallel advisors at once). Attempts are
+        # bounded and use exponential backoff. Count is configurable via auxiliary.transient_retries
+        # (default 2 retries → 3 total attempts); a second/third failure or any non-transient error falls
+        # through to ``first_err`` and the existing fallback handling unchanged. Unified home for the
+        # transient retry every auxiliary task shares. (PR #16587)
         return _validate_llm_response(
             _relay_sync_completion(
                 client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode,

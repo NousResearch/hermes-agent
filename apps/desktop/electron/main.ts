@@ -7570,16 +7570,37 @@ async function downloadViaDownloadManager(
   connection: GatewayFileConnection,
   showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
 ): Promise<GatewayFileSaveResult | null> {
-  if (connection.authMode === 'oauth') {
-    return null
-  }
-
   const descriptor = connection.gatewayEndpoint
     ? { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint }
     : null
   const token = connection.token ?? ''
+  let headers: Record<string, string> = token ? { 'X-Hermes-Session-Token': token } : {}
+  let cookieProvider: (() => Promise<Record<string, string>>) | undefined
 
-  if (!descriptor && !token) {
+  if (connection.authMode === 'oauth') {
+    // The cookie transport cannot be reused by the manager (no session jar);
+    // a native bearer token is a plain header, so use it when the gateway
+    // hands one out. Otherwise feed the session cookies per request.
+    const bearer = await ensureNativeAccessToken(connection.baseUrl).catch(() => null)
+
+    if (bearer) {
+      headers = { Authorization: `Bearer ${bearer}` }
+    } else {
+      const oauthSession = getOauthSessionForUrl(url)
+
+      if (!oauthSession?.cookies) {
+        return null
+      }
+
+      cookieProvider = async (): Promise<Record<string, string>> => {
+        const cookies: Array<{ name: string; value: string }> = await oauthSession.cookies.get({ url })
+
+        return cookies.length
+          ? { cookie: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ') }
+          : {}
+      }
+    }
+  } else if (!descriptor && !token) {
     return null
   }
 
@@ -7602,10 +7623,10 @@ async function downloadViaDownloadManager(
     // point anywhere, so pin the directory to the chosen folder.
     directory: path.dirname(result.filePath),
     filename: defaultName,
-    headers: token ? { 'X-Hermes-Session-Token': token } : {},
+    headers,
     headersProvider: descriptor
       ? (method: string) => nativeGatewayHttpHeaders(descriptor, url, undefined, method)
-      : undefined,
+      : cookieProvider,
     savePath: result.filePath
   })
 

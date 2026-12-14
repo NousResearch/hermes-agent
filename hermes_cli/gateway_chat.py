@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import uuid
 
-from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayUnavailableError, connect_gateway
 from hermes_cli.gateway_connection import RESUME_REFUSALS
 
 logger = logging.getLogger(__name__)
@@ -352,14 +352,10 @@ def check_resume_policy(args, snapshot):
 
 def _register_terminal_process() -> None:
     """The chat client is still a terminal on this HERMES_HOME: record it in the process ledger
-    (purpose ``cli`` is never update-reapable) and warn once when another install shares the home."""
+    (purpose ``cli`` is never update-reapable)."""
     from hermes_cli.process_identity import register_self
-    from hermes_cli.shared_profile_warning import shared_profile_warning
 
     register_self("cli")
-    warning = shared_profile_warning()
-    if warning:
-        print(f"Warning: {warning}", file=sys.stderr)
 
 
 def launch_from_args(args) -> int:
@@ -418,7 +414,12 @@ def launch_from_args(args) -> int:
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
         # WebSocket errors can embed credential URLs/remote bodies.
         message = str(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
-        return failed(message, 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1)
+        code = 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1
+        from storage_user_copy import disk_full_notice, out_of_space, says_disk_full  # failure path only
+        # A gateway that cannot start or store a session says neither why; one that went away mid-turn is not this.
+        if code == 1 and (out_of_space if isinstance(exc, GatewayUnavailableError) else says_disk_full)(exc):
+            message = disk_full_notice("Hermes could not start this chat.")
+        return failed(message, code)
     except KeyboardInterrupt:
         print("Detached; accepted work continues at the gateway.", file=sys.stderr)
         if emitter is not None:

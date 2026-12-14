@@ -270,6 +270,7 @@ meaning says otherwise.
 | `process_command_env_vars` | Env vars overriding the binary, in priority order | `()` |
 | `process_args_env_var` | Env var overriding argv (shlex-split) | `""` |
 | `login_args` | External-process CLI's own sign-in, as an argv tail after the resolved binary; sign-in hints show it | `()` |
+| `login_dir_env_var` | Env var naming a directory the CLI keeps one login in (e.g. `CLAUDE_CONFIG_DIR`); lets Desktop add more accounts | `""` |
 | `fallback_models` | Curated picker list when the live fetch fails | `()` |
 | `model_aliases` | Short name → model id; `/model <alias>` resolves here first | `{}` |
 | `hostname` | Base hostname for URL → provider reverse mapping (derived from `base_url` when empty) | `""` |
@@ -325,6 +326,8 @@ meaning says otherwise.
 | `request_rejection_hint()` | User-facing lines for an endpoint's hard rejection of any route | `()` |
 | `external_auth_evidence()` | Subprocess-free `(verified, source)` login evidence for an external CLI | `None` (binary resolves) |
 | `missing_credentials_hint()` | One sentence appended to every "No usable credentials found" message (runtime resolution, CLI and Desktop readiness), e.g. the provider's sign-in command | `None` |
+| `missing_command_hint()` | External-process providers: the next step when `process_command` resolves nowhere (chat replies, `hermes model`), e.g. the CLI's install command; pure | `None` ("Install it") |
+| `login_env()` | External-process providers: env assignments the CLI's own sign-in needs for this profile's login (e.g. its config directory); sign-in hints show them before the binary and `hermes model` runs the login with them; pure | `{}` |
 | `responses_replay_item_ids` | Replayed Responses `message` items keep their `id` | `True` |
 | `responses_prompt_cache_key` | The Responses body carries `prompt_cache_key` | `True` |
 | `responses_issuer_kind` | Persisted issuer stamp for encrypted reasoning minted here | `""` (URL-derived) |
@@ -417,6 +420,9 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 | `process_command_env_vars` | Env vars that override the binary, checked in order |
 | `process_args_env_var` | Env var that overrides argv (shlex-split) |
 | `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `hermes auth add` fills a pool and does not renew the CLI's own login); empty keeps `hermes model`, or `hermes auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
+| `login_dir_env_var` | The env var the CLI reads for a separate login directory, e.g. `"CLAUDE_CONFIG_DIR"`. Declaring it adds **Add another account** to the provider's Desktop Accounts row (below) |
+
+**Signing in from Desktop.** A profile that declares `login_args` gets a **Sign in** button on its Desktop card: the gateway runs `<binary> <login_args>` on its own machine (where the provider later runs) with the profile's scrubbed environment plus the profile's `login_env()` assignments when it defines that method (the env its own sign-in needs, e.g. its configured login directory), sets `BROWSER` to a recorder so the CLI opens no browser on that machine, and relays to the app the URL the CLI prints and the one it hands `BROWSER`. The app opens the second when the gateway is the same computer (its loopback callback finishes the sign-in by itself), else the first, and types a code the user pastes into the CLI's stdin. The CLI's exit status completes the sign-in; Hermes never reads its tokens. With `login_dir_env_var`, **Add another account** runs the same login against a fresh `<HERMES_HOME>/cli-logins/<provider>/account-N` directory and then calls the profile's `auth_handler("add", args)` with `args.api_key` set to that directory and `args.keep_profile_login = True` (a handler whose first pooled row would replace the profile's own login should add that login as a row first), so the row is the same one `hermes auth add` makes. Core stores the directory on the row as `login_dir` (a handler may set it itself for rows added from the terminal); a row with one can be signed in again from Desktop, and removing a row deletes a directory under `cli-logins/`.
 
 The `process_command_env_vars` and `process_args_env_var` names are executable authority: Hermes' generic env writers (dashboard, MCP and connector installs, `save_env_value`) refuse them, so set them in `.env` or the shell.
 

@@ -9,6 +9,7 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
+import { droppedMediaKind, type MediaAttachmentKind, mediaAttachmentKind } from '@/lib/media-attachments'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import {
@@ -16,6 +17,7 @@ import {
   type ComposerAttachment,
   type ComposerAttachmentPatch,
   createComposerAttachmentOccurrenceId,
+  mainDraftGeneration,
   patchMainComposerAttachmentOccurrence,
   removeComposerAttachment,
   setComposerTerminalSelection,
@@ -328,6 +330,14 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
   return result
 }
 
+/** Audio/video files on a paste (a clip copied in the file manager): they attach as clip chips
+ *  through the drop pipeline. Must run synchronously inside the paste handler. */
+export function clipboardMediaDrops(clipboard: DataTransfer): DroppedFile[] {
+  return extractDroppedFiles(clipboard).filter(
+    candidate => candidate.file && droppedMediaKind(candidate.file, candidate.path, candidate.isDirectory)
+  )
+}
+
 /** `http(s)` links from a `text/uri-list` payload (one per line, `#` comments
  * skipped), deduped. Empty when the drag carried none. */
 function droppedLinkUrls(transfer: DataTransfer): string[] {
@@ -398,6 +408,12 @@ function osDropNeedsStaging(candidate: DroppedFile, staging?: OsDropStagingConte
   }
 
   if (isImagePath(candidate.path)) {
+    return true
+  }
+
+  // Audio/video clips likewise: they become clip chips queued via media.attach,
+  // never an inline `@file:` ref.
+  if (file ? droppedMediaKind(file, candidate.path) : mediaAttachmentKind(candidate.path)) {
     return true
   }
 
@@ -621,6 +637,27 @@ export function useComposerActions({
     [attachToMain, copy.imagePreviewFailed, scope]
   )
 
+  /** An audio file or video as its own clip chip; submit queues it via media.attach. */
+  const attachMediaPath = useCallback(
+    (filePath: string, kind: MediaAttachmentKind) => {
+      if (!filePath) {
+        return false
+      }
+
+      attachToMain({
+        id: attachmentId(kind, filePath),
+        occurrenceId: createComposerAttachmentOccurrenceId(),
+        kind,
+        label: pathLabel(filePath),
+        detail: filePath,
+        path: filePath
+      })
+
+      return true
+    },
+    [attachToMain]
+  )
+
   const attachImageBlob = useCallback(
     async (blob: Blob, isCurrent: () => boolean = () => true) => {
       if (blob.size === 0 || !isCurrent()) {
@@ -699,7 +736,12 @@ export function useComposerActions({
   const pasteClipboardImage = useCallback(
     async ({ silent = false }: { silent?: boolean } = {}) => {
       try {
+        const generation = mainDraftGeneration
         const path = await window.hermesDesktop?.saveClipboardImage()
+
+        if (scope === MAIN_ACTIONS_SCOPE && generation !== mainDraftGeneration) {
+          return false
+        }
 
         if (!path) {
           if (!silent) {
@@ -724,7 +766,7 @@ export function useComposerActions({
         return false
       }
     },
-    [attachImagePath, copy.clipboard, copy.clipboardPasteFailed, copy.noClipboardImage]
+    [attachImagePath, copy.clipboard, copy.clipboardPasteFailed, copy.noClipboardImage, scope]
   )
 
   /**
@@ -846,8 +888,13 @@ export function useComposerActions({
       const pendingPreviews: Promise<boolean>[] = []
 
       for (const path of paths) {
+        const clip = kind === 'file' ? mediaAttachmentKind(path) : null
+
         if (kind === 'folder') {
           attachContextFolderPath(path)
+        } else if (clip) {
+          // Audio files and videos always become clip chips the model receives natively.
+          attachMediaPath(path, clip)
         } else if (attachImages && isSendableImagePath(path)) {
           pendingPreviews.push(attachImagePath(path))
         } else {
@@ -859,7 +906,66 @@ export function useComposerActions({
         await Promise.all(pendingPreviews)
       }
     },
-    [attachContextFilePath, attachContextFolderPath, attachImagePath, copy.attachFailed, currentCwd]
+    [attachContextFilePath, attachContextFolderPath, attachImagePath, attachMediaPath, copy.attachFailed, currentCwd]
+  )
+
+  /** One path-only entry (an in-app drag from the file tree, etc.); null when it attached. */
+  const attachPathOnlyDrop = useCallback(
+    async ({ isDirectory, path }: DroppedFile): Promise<DropFailure | null> => {
+      if (isDirectory) {
+        return path && attachContextFolderPath(path) ? null : { name: `folder ${path || ''}` }
+      }
+
+      const clip = path ? mediaAttachmentKind(path) : null
+
+      if (clip && attachMediaPath(path, clip)) {
+        return null
+      }
+
+      if (path && isImagePath(path)) {
+        return (await attachImagePath(path)) ? null : { name: path }
+      }
+
+      return path && attachContextFilePath(path) ? null : { name: path || 'file' }
+    },
+    [attachContextFilePath, attachContextFolderPath, attachImagePath, attachMediaPath]
+  )
+
+  /** One OS drop carrying its File; null when it attached. */
+  const attachNativeDrop = useCallback(
+    async (candidate: DroppedFile & { file: File }): Promise<DropFailure | null> => {
+      const { file, isDirectory, path: knownPath } = candidate
+
+      const fallbackPath =
+        !knownPath && window.hermesDesktop?.getPathForFile ? window.hermesDesktop.getPathForFile(file) : ''
+
+      const filePath = knownPath || fallbackPath || ''
+
+      if (isDroppedImage(file, filePath, isDirectory)) {
+        // Persist the File bytes into Desktop's durable composer-image cache
+        // FIRST: Finder may expose a dropped screenshot through a short-lived
+        // TemporaryItems/NSIRD_screencaptureui path even when the visible file
+        // has already landed on Desktop — reading that path for the preview
+        // can succeed, then image.attach fails after macOS removes it before
+        // submit. attachImageBlob also hands the in-hand blob through for a
+        // non-blocking object-URL chip preview (#63682); the native path stays
+        // the fallback for shells that cannot save the buffer.
+        const saved = (await attachImageBlob(file)) || (filePath && (await attachImagePath(filePath, file)))
+
+        return saved ? null : { name: file.name || 'image' }
+      }
+
+      // The resolved native path wins; with none, the File bytes are staged.
+      const staged = await stageDropForChip({ ...candidate, path: filePath }, file.name || 'file')
+      const clip = droppedMediaKind(file, filePath, isDirectory)
+
+      if (staged.path && (clip ? attachMediaPath(staged.path, clip) : attachContextFilePath(staged.path))) {
+        return null
+      }
+
+      return staged.failure
+    },
+    [attachContextFilePath, attachImageBlob, attachImagePath, attachMediaPath]
   )
 
   const attachDroppedItems = useCallback(
@@ -873,81 +979,15 @@ export function useComposerActions({
       const failures: DropFailure[] = []
 
       for (const candidate of candidates) {
-        const { file, isDirectory, path: knownPath } = candidate
+        const failure = candidate.file
+          ? await attachNativeDrop({ ...candidate, file: candidate.file })
+          : await attachPathOnlyDrop(candidate)
 
-        // Path-only entry (in-app drag from the file browser tree, etc.).
-        if (!file) {
-          if (isDirectory) {
-            if (knownPath && attachContextFolderPath(knownPath)) {
-              attached = true
-
-              continue
-            }
-
-            failures.push({ name: `folder ${knownPath || ''}` })
-
-            continue
-          }
-
-          if (knownPath && isImagePath(knownPath)) {
-            if (await attachImagePath(knownPath)) {
-              attached = true
-
-              continue
-            }
-
-            failures.push({ name: knownPath })
-
-            continue
-          }
-
-          if (knownPath && attachContextFilePath(knownPath)) {
-            attached = true
-
-            continue
-          }
-
-          failures.push({ name: knownPath || 'file' })
-
-          continue
-        }
-
-        const fallbackPath =
-          !knownPath && window.hermesDesktop?.getPathForFile ? window.hermesDesktop.getPathForFile(file) : ''
-
-        const filePath = knownPath || fallbackPath || ''
-        const isImage = isDroppedImage(file, filePath, isDirectory)
-
-        if (isImage) {
-          // Persist the File bytes into Desktop's durable composer-image cache
-          // FIRST: Finder may expose a dropped screenshot through a short-lived
-          // TemporaryItems/NSIRD_screencaptureui path even when the visible file
-          // has already landed on Desktop — reading that path for the preview
-          // can succeed, then image.attach fails after macOS removes it before
-          // submit. attachImageBlob also hands the in-hand blob through for a
-          // non-blocking object-URL chip preview (#63682); the native path stays
-          // the fallback for shells that cannot save the buffer.
-          if ((await attachImageBlob(file)) || (filePath && (await attachImagePath(filePath, file)))) {
-            attached = true
-
-            continue
-          }
-
-          failures.push({ name: file.name || 'image' })
-
-          continue
-        }
-
-        // The resolved native path wins; with none, the File bytes are staged.
-        const staged = await stageDropForChip({ ...candidate, path: filePath }, file.name || 'file')
-
-        if (staged.path && attachContextFilePath(staged.path)) {
+        if (failure) {
+          failures.push(failure)
+        } else {
           attached = true
-
-          continue
         }
-
-        failures.push(staged.failure)
       }
 
       if (failures.length) {
@@ -956,7 +996,7 @@ export function useComposerActions({
 
       return attached
     },
-    [attachContextFilePath, attachContextFolderPath, attachImageBlob, attachImagePath, copy.dropFiles, copy.dropFilesMore]
+    [attachNativeDrop, attachPathOnlyDrop, copy.dropFiles, copy.dropFilesMore]
   )
 
   const removeAttachment = useCallback(
@@ -988,6 +1028,7 @@ export function useComposerActions({
     attachDroppedItems,
     attachImageBlob,
     attachImagePath,
+    attachMediaPath,
     attachPastedText,
     insertContextPathInlineRef,
     pasteClipboardImage,

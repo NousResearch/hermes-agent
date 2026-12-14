@@ -8,6 +8,7 @@ Helper names must not collide with server.py's own (``_cmd_`` / ``_toolset_`` / 
 import contextlib
 import sys
 from pathlib import Path
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -742,7 +743,7 @@ def _cmd_retry(rid, params, session, name, arg):
     with session["history_lock"]:
         if busy := _busy_error(rid, session, "retry"):
             return busy
-        if session.get("attached_images"):
+        if session.get("attached_images") or session.get("attached_media"):
             return _err(rid, 4018, "retry cannot safely reconstruct or combine attached media")
         history, user_indices, err = _rewind_prelude(rid, session, "retry", "no previous user message to retry")
         if err:
@@ -783,9 +784,9 @@ def _cmd_goal(rid, params, session, name, arg):
         if err:
             return err
         try:
-            max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+            max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
         except Exception:
-            max_turns = 20
+            max_turns = DEFAULT_MAX_TURNS
         mgr = goals.GoalManager(session_id=sid_key, default_max_turns=max_turns)
         from hermes_cli.goal_command import dispatch_goal_command
         result = dispatch_goal_command(
@@ -799,7 +800,7 @@ def _cmd_goal(rid, params, session, name, arg):
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
             payload["notice"] += "\nContinuing now — taking the next step."
-            payload["display"] = "/goal resume"
+            payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
 
 

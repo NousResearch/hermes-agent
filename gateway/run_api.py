@@ -14,7 +14,6 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
-import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
@@ -129,21 +128,6 @@ class GatewayDashboardMount:
             elif hasattr(web.app.state, "provisioned_session_token"):
                 delattr(web.app.state, "provisioned_session_token")
             web._SESSION_TOKEN = token
-
-    def refresh_public_url(self, public_url: str) -> None:
-        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
-        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
-        it on or off is refused."""
-        webapp = getattr(self._state, "webapp", None)
-        if webapp is None or self.web is None:
-            return
-        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
-        state, host = self.web.app.state, self._state.bound_host
-        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
-            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
-        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
-        state.listener_public_url = public_url
-        self.web._configure_auth_gate(host, False, None, None)
 
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None
@@ -596,6 +580,11 @@ class GatewayRuntimeAPI:
                     await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
                                        status_code=503)(scope, receive, send)
                 return
+        if scope['type'] == 'http' and scope['path'] == '/api/pool/claim':
+            # A slot has no user session yet. Authenticate only this exact path with its launch secret.
+            from gateway.pool_claim_http import claim_pool_instance
+            response = await claim_pool_instance(self.runner, scope, receive)
+            return await response(scope, receive, send)
         # Capture before Uvicorn's proxy middleware rewrites scope.client (native grants, both kinds).
         scope['hermes.gateway_socket_peer'] = scope.get('client')
         from gateway.run_idle_exit import attached_client, note_client_activity

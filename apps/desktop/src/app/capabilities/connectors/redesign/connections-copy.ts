@@ -33,6 +33,7 @@ export interface ConnectionsCopy {
       draftOnly: (app: string) => string
       draftTitle: string
       expired: (when: string) => string
+      historyFailed: string
       item: (argument: string) => string
       lastFailed: string
       never: string
@@ -261,6 +262,7 @@ export const en: ConnectionsCopy = {
       draftOnly: app => `Hermes has no send tool on for ${app}, so this stays a draft. Copy it to send it yourself.`,
       draftTitle: 'Unsent draft',
       expired: when => `last successful read ${when}, no longer current. Test again.`,
+      historyFailed: 'Couldn’t load earlier test results, so none are shown.',
       item: argument => `Item ID (${argument})`,
       lastFailed: 'last test failed',
       never: 'not tested yet',

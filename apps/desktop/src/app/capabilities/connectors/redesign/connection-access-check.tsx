@@ -64,7 +64,8 @@ function freshnessText(copy: CheckCopy, fresh: CheckFreshness, locale: string) {
 
 export function AccessCheck(props: AccessCheckProps) {
   const { accounts, appName, listing, listingReady, profile, slug } = props
-  const copy = useConnectionsCopy().access.check
+  const access = useConnectionsCopy().access
+  const copy = access.check
   const { locale } = useI18n()
   const checks = useAccessChecks(profile, slug)
   const [open, setOpen] = useState(false)
@@ -83,14 +84,26 @@ export function AccessCheck(props: AccessCheckProps) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-(--portal-text-primary)">{copy.title}</p>
-          {accounts.map(account => (
-            <p className={META} data-check-account={checkKey(account)} key={account.connection_id}>
-              {accountName(account)}:{' '}
-              {freshnessText(copy, checkFreshness(checks.records.get(checkKey(account)), Date.now()), locale)}
+          {/* Unknown is not untested: without the records, no account line claims either. */}
+          {checks.failed ? (
+            <p className={META} data-check-history="failed">
+              {copy.historyFailed}
             </p>
-          ))}
+          ) : (
+            accounts.map(account => (
+              <p className={META} data-check-account={checkKey(account)} key={account.connection_id}>
+                {accountName(account)}:{' '}
+                {freshnessText(copy, checkFreshness(checks.records.get(checkKey(account)), Date.now()), locale)}
+              </p>
+            ))
+          )}
           {refused ? <p className={META}>{copy.noCheck(appName)}</p> : null}
         </div>
+        {checks.failed ? (
+          <Button className="shrink-0" onClick={checks.retry} size="inline" variant="textStrong">
+            {access.retry}
+          </Button>
+        ) : null}
         {!refused && !open && tools.length > 0 ? (
           <Button className="shrink-0" onClick={() => setOpen(true)} size="inline" variant="textStrong">
             {copy.start}
@@ -256,7 +269,8 @@ function CheckOutcome(props: CheckOutcomeProps) {
       role="status"
     >
       <StatusLine account={account} result={latest} />
-      {result.status === 'ok' && !drafted ? (
+      {/* Offered again when the model wrote nothing: the read still stands, so a retry is one click. */}
+      {latest.status === 'ok' && !drafted?.draft ? (
         <div className="flex items-center gap-2">
           <p className={cn(META, 'min-w-0 flex-1')}>{copy.draftHint}</p>
           <Button loading={draft.isPending} onClick={() => draft.mutate(props.request)} size="sm" variant="secondary">

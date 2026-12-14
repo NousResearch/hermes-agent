@@ -280,7 +280,11 @@ export function useConnectorTools(scope: ProfileScope, slug: null | string, list
 
   return {
     refresh: () => revalidate.mutate(),
-    retry: () => invalidateConnectorApp(scope, slug ?? ''),
+    retry: () => {
+      // A retry starts over: the failed "Look again" no longer marks the listing stale.
+      revalidate.reset()
+      void invalidateConnectorApp(scope, slug ?? '')
+    },
     signedOut: reason === 'NEEDS_NOUS_AUTH',
     stale: tools.data?.stale === true || revalidate.isError,
     status:

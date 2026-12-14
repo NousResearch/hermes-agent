@@ -64,6 +64,11 @@ export function isConnectorReason(cause: unknown, ...reasons: readonly Connector
 const ACCOUNT_OWNER: AccountOwner = { type: 'account' }
 
 const CONNECTOR_TIMEOUT_MS = 45_000
+// One hosted read (the gateway allows 60 s) plus margin.
+const CHECK_TIMEOUT_MS = 75_000
+// The read, then the drafting model (backend DRAFT_MODEL_TIMEOUT_SECONDS = 60), plus margin: a slow but
+// valid draft is never dropped, since nothing keeps it once the request is gone.
+const DRAFT_TIMEOUT_MS = 150_000
 
 interface GatewayRoute {
   connectionId: null | string
@@ -89,7 +94,8 @@ async function call<M extends keyof RpcMethods>(
   scope: ProfileScope,
   method: M,
   params: RpcMethods[M]['params'],
-  urgency: Urgency = 'background'
+  urgency: Urgency = 'background',
+  timeoutMs = CONNECTOR_TIMEOUT_MS
 ): Promise<RpcMethods[M]['result']> {
   const { connectionId, profile } = routeOf(scope)
 
@@ -102,7 +108,7 @@ async function call<M extends keyof RpcMethods>(
       profile,
       method,
       payload,
-      CONNECTOR_TIMEOUT_MS,
+      timeoutMs,
       undefined,
       { spawnPriority: urgency }
     )
@@ -129,13 +135,13 @@ export const connectorChecks = (scope: ProfileScope, slug: string) => call(scope
 export const runConnectorCheck = (
   scope: ProfileScope,
   params: Omit<RpcMethods['connectors.check']['params'], 'consent' | 'profile'>
-) => call(scope, 'connectors.check', { ...params, consent: true }, 'foreground')
+) => call(scope, 'connectors.check', { ...params, consent: true }, 'foreground', CHECK_TIMEOUT_MS)
 
 /** Reads the same item as the same account and returns an unsent reply; nothing is sent or stored. */
 export const runConnectorDraft = (
   scope: ProfileScope,
   params: Omit<RpcMethods['connectors.draft']['params'], 'consent' | 'profile'>
-) => call(scope, 'connectors.draft', { ...params, consent: true }, 'foreground')
+) => call(scope, 'connectors.draft', { ...params, consent: true }, 'foreground', DRAFT_TIMEOUT_MS)
 
 export const accountOperationStatus = (scope: ProfileScope, opId: string) =>
   call(scope, 'connectors.operation.status', { op_id: opId, owner: ACCOUNT_OWNER })

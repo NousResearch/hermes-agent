@@ -64,6 +64,7 @@ export interface AccessChecksView {
   itemTools: readonly ConnectorItemTool[]
   loading: boolean
   records: ReadonlyMap<string, ConnectorCheckRecord>
+  retry: () => void
 }
 
 const NO_TOOLS: readonly ConnectorItemTool[] = []
@@ -84,7 +85,8 @@ export function useAccessChecks(scope: ProfileScope, slug: null | string): Acces
     failed: query.isError,
     itemTools: query.data?.item_tools ?? NO_TOOLS,
     loading: query.isPending && slug !== null,
-    records: new Map((query.data?.records ?? []).map(record => [record.connection_id, record]))
+    records: new Map((query.data?.records ?? []).map(record => [record.connection_id, record])),
+    retry: () => void query.refetch()
   }
 }
 

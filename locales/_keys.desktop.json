@@ -3498,6 +3498,7 @@
     "redesign.connections.access.check.draftOnly",
     "redesign.connections.access.check.draftTitle",
     "redesign.connections.access.check.expired",
+    "redesign.connections.access.check.historyFailed",
     "redesign.connections.access.check.item",
     "redesign.connections.access.check.lastFailed",
     "redesign.connections.access.check.never",

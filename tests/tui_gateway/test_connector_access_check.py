@@ -23,6 +23,7 @@ import pytest
 from hermes_constants import get_hermes_home
 from tools import calls as tool_calls
 from tools.connectors import reads
+from tools.connectors.data_use import record_data_use
 from tools.connectors.access_check import CHECK_TTL_SECONDS
 from tui_gateway import server
 
@@ -73,6 +74,7 @@ def gmail(monkeypatch):
         reply={"response": _message(), "account": "work"},
         accounts=[_account("c-work", "work"), _account("c-home", "home")],
         drafted=[],
+        data_use=[],
     )
     tools = [SimpleNamespace(slug=READ, facet="read"), SimpleNamespace(slug="GMAIL_SEND_EMAIL", facet="write"),
              SimpleNamespace(slug="GMAIL_LIST_MESSAGES", facet="read")]
@@ -85,11 +87,14 @@ def gmail(monkeypatch):
 
     def handle(name, args, **_ids):
         state.dispatched.append((name, args))
-        reply = state.reply(args) if callable(state.reply) else state.reply
+        reply = dict(state.reply(args) if callable(state.reply) else state.reply)
+        # What connector dispatch does with the gateway's dataUse before the result reaches anyone.
+        record_data_use(reply.pop("data_use", ()))
         return json.dumps(reply)
 
     def call_llm(**kwargs):
         state.drafted.append(kwargs["messages"][-1]["content"])
+        state.data_use.append(kwargs.get("data_use"))
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Thanks, see you Friday."))])
 
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
@@ -263,3 +268,9 @@ def test_each_tool_finds_its_item_by_its_own_id_field(gmail, monkeypatch, app, t
                         lambda slug, client: SimpleNamespace(tools=[SimpleNamespace(slug=tool, facet="read")]))
     assert _rpc("connectors.check", slug=app, tool=tool, connection_id="c-x", item=item,
                 consent=True)["result"]["status"] == status
+
+
+def test_a_draft_keeps_the_connectors_data_use_limits(gmail):
+    gmail.reply = {"response": _message(), "account": "home", "data_use": ["zero_retention", "no_training"]}
+    drafted = _check("connectors.draft", connection_id="c-home")["result"]
+    assert drafted["draft"] and gmail.data_use == [frozenset({"zero_retention", "no_training"})]

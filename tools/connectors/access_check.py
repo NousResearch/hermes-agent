@@ -34,13 +34,14 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 from hermes_constants import get_hermes_home
+from tools.connectors.data_use import collect_data_use
 from tools.connectors.portal import client as portal_client
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 from tools.skill_usage import skill_file_lock
 from utils import atomic_json_write, read_json_or_empty
 
-__all__ = ["CHECK_TTL_SECONDS", "ITEM_TOOLS", "CheckOutcome", "CheckStatus", "DraftOutcome", "ItemTool",
+__all__ = ["CHECK_TTL_SECONDS", "DRAFT_MODEL_TIMEOUT_SECONDS", "ITEM_TOOLS", "CheckOutcome", "CheckStatus", "DraftOutcome", "ItemTool",
            "check_records", "draft_reply", "item_tools", "run_check"]
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,9 @@ ITEM_TOOLS: Mapping[str, Mapping[str, ItemTool]] = MappingProxyType({
 _ITEM_DEPTH = 2
 
 _DRAFT_TASK = "connector_draft"
+# The drafting model's own bound. With the read's gateway bound (60 s) it sets how long the Desktop
+# waits for connectors.draft (rpc.ts DRAFT_TIMEOUT_MS), so a slow but valid draft is not dropped.
+DRAFT_MODEL_TIMEOUT_SECONDS = 60.0
 # What of the item the drafting model sees; the rest is cut, never summarised elsewhere.
 _DRAFT_ITEM_CHARS = 12_000
 _DRAFT_SYSTEM = (
@@ -326,7 +330,10 @@ def draft_reply(app: str, tool: str, *, connection_id: str, item: str) -> DraftO
     to fall back to."""
     app = app.lower()
     now = time.time()
-    status, alias, message, answered, found = _read(app, tool, connection_id, item)
+    # What the connector requires of any model that sees this item (no training, zero retention):
+    # recorded by connector dispatch, carried to the drafting call so its provider is held to it.
+    with collect_data_use() as data_use:
+        status, alias, message, answered, found = _read(app, tool, connection_id, item)
     check = CheckOutcome(status, now, alias, _record(app, connection_id, alias, status, now), message, answered)
     # Only a read proven to be this account's answer about this item reaches the model.
     if status is not CheckStatus.ok or found is None:
@@ -336,7 +343,8 @@ def draft_reply(app: str, tool: str, *, connection_id: str, item: str) -> DraftO
 
     item_text = json.dumps(found, ensure_ascii=False, default=str)[:_DRAFT_ITEM_CHARS]
     try:
-        reply = call_llm(task=_DRAFT_TASK, temperature=0.3, max_tokens=800, messages=[
+        reply = call_llm(task=_DRAFT_TASK, temperature=0.3, max_tokens=800, timeout=DRAFT_MODEL_TIMEOUT_SECONDS,
+                         data_use=frozenset(data_use), messages=[
             {"role": "system", "content": _DRAFT_SYSTEM},
             {"role": "user", "content": f"The item, from {app}:\n{item_text}\n\nDraft my reply."},
         ])

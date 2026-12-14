@@ -24,7 +24,8 @@ const ITEM_TOOLS = [{ argument: 'file_id', tool: 'find_files' }]
 
 const { CHECKS, DRAFT, RUN } = vi.hoisted(() => ({
   CHECKS: {
-    current: { item_tools: [{ argument: 'file_id', tool: 'find_files' }], records: [] } as ConnectorChecksResult
+    current: { item_tools: [{ argument: 'file_id', tool: 'find_files' }], records: [] } as ConnectorChecksResult,
+    fail: false
   },
   DRAFT: vi.fn(async (..._args: unknown[]): Promise<ConnectorDraftResult> => {
     throw new Error('unset')
@@ -36,7 +37,13 @@ const { CHECKS, DRAFT, RUN } = vi.hoisted(() => ({
 
 vi.mock('../data/rpc', async importOriginal => ({
   ...(await importOriginal<typeof ConnectorRpc>()),
-  connectorChecks: async () => CHECKS.current,
+  connectorChecks: async () => {
+    if (CHECKS.fail) {
+      throw new Error('checks unavailable')
+    }
+
+    return CHECKS.current
+  },
   runConnectorCheck: (...args: unknown[]) => RUN(...args),
   runConnectorDraft: (...args: unknown[]) => DRAFT(...args)
 }))
@@ -136,6 +143,7 @@ afterEach(() => {
   RUN.mockReset()
   DRAFT.mockReset()
   CHECKS.current = { item_tools: ITEM_TOOLS, records: [] }
+  CHECKS.fail = false
 })
 
 describe('ConnectionSheet access summary', () => {
@@ -369,5 +377,30 @@ describe('ConnectionSheet access check', () => {
     fireEvent.click(within(accessCard()).getByRole('button', { name: 'Run test' }))
     expect(await within(accessCard()).findByText(/can’t tell which one answers/)).toBeTruthy()
     expect(within(accessCard()).queryByRole('button', { name: /Draft a reply/ })).toBeNull()
+  })
+
+  it('keeps the draft one click away when the model wrote nothing', async () => {
+    RUN.mockResolvedValue(result('ok', 'home'))
+    DRAFT.mockResolvedValueOnce({ check: result('ok', 'home'), draft: null, draft_failed: true })
+    DRAFT.mockResolvedValueOnce({ check: result('ok', 'home'), draft: 'Second try.', draft_failed: false })
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+    await runAsHome()
+    fireEvent.click(await within(accessCard()).findByRole('button', { name: 'Draft a reply as home' }))
+
+    expect(await within(accessCard()).findByText(/could not write a draft/)).toBeTruthy()
+    fireEvent.click(within(accessCard()).getByRole('button', { name: 'Draft a reply as home' }))
+    expect(await within(accessCard()).findByDisplayValue('Second try.')).toBeTruthy()
+    expect(DRAFT).toHaveBeenCalledTimes(2)
+  })
+
+  it('never shows accounts as untested when their test history failed to load, and offers a retry', async () => {
+    CHECKS.fail = true
+    renderDrive(tools({ tools: [READ_TOOL] }), [WORK, HOME])
+
+    expect(await within(accessCard()).findByText(/Couldn’t load earlier test results/, {}, { timeout: 10_000 })).toBeTruthy()
+    expect(within(accessCard()).queryByText(/not tested yet/)).toBeNull()
+    CHECKS.fail = false
+    fireEvent.click(within(accessCard()).getByRole('button', { name: 'Try again' }))
+    expect(await within(accessCard()).findByText('Work: not tested yet')).toBeTruthy()
   })
 })

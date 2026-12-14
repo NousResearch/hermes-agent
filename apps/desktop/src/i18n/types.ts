@@ -1149,6 +1149,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       windowExpired: string
       windowPermission: string
       windowListFailed: string
+      windowReattach: string
     }
     credentials: {
       pasteKey: string

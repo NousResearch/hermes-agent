@@ -305,6 +305,7 @@ export function QuickEntryApp() {
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
             {state.error}
+            {state.windowSpent ? <div data-slot="quick-entry-window-spent">{copy.windowReattach}</div> : null}
           </div>
         ) : null}
       </div>

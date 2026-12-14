@@ -1187,7 +1187,8 @@ export const jaOverrides = {
       windowCaptureFailed: 'そのウィンドウは閉じられたか、キャプチャできませんでした。何も添付されていません。',
       windowExpired: 'ウィンドウの一覧が古くなっています。もう一度検索してください。',
       windowPermission: '他のアプリのウィンドウをキャプチャするには、Hermes に画面収録を許可してください。',
-      windowListFailed: '開いているウィンドウを一覧表示できませんでした。'
+      windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
+      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

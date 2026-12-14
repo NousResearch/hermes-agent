@@ -1482,7 +1482,8 @@ export const zhOverrides = {
       windowCaptureFailed: '该窗口已关闭或无法截取。未附加任何内容。',
       windowExpired: '窗口列表已过期。请重新搜索。',
       windowPermission: '请允许 Hermes 录制屏幕，以截取其他应用的窗口。',
-      windowListFailed: '无法列出已打开的窗口。'
+      windowListFailed: '无法列出已打开的窗口。',
+      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'
     },
     credentials: {
       pasteKey: '粘贴密钥',

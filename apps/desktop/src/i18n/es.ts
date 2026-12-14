@@ -1777,7 +1777,8 @@ export const esOverrides = {
       windowCaptureFailed: 'Esa ventana está cerrada o no se pudo capturar. No se adjuntó nada.',
       windowExpired: 'Esa lista de ventanas está desactualizada. Busca de nuevo.',
       windowPermission: 'Permite la grabación de pantalla a Hermes para capturar la ventana de otra app.',
-      windowListFailed: 'No se pudieron listar las ventanas abiertas.'
+      windowListFailed: 'No se pudieron listar las ventanas abiertas.',
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
     },
     credentials: {
       pasteKey: 'Pegar clave',

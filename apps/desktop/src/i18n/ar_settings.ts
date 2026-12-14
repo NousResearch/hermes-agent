@@ -768,7 +768,8 @@ export const arSettings = {
       windowCaptureFailed: 'تلك النافذة مغلقة أو تعذر التقاطها. لم يُرفق شيء.',
       windowExpired: 'قائمة النوافذ قديمة. ابحث مرة أخرى.',
       windowPermission: 'اسمح لـ Hermes بتسجيل الشاشة لالتقاط نافذة تطبيق آخر.',
-      windowListFailed: 'تعذر عرض النوافذ المفتوحة.'
+      windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',

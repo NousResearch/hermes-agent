@@ -70,7 +70,7 @@ export function parseQuickEntrySubmit(
   const image = record.windowAttachment ? claimImage(record.windowAttachment) : null
 
   if (record.windowAttachment && (!image || target !== 'current')) {
-    return { refusal: { code: 'window-expired', message: 'Attach the window again.', ok: false, retryable: false } }
+    return { refusal: { code: 'window-expired', message: 'That window capture expired.', ok: false, retryable: false } }
   }
 
   return { image, target, text }

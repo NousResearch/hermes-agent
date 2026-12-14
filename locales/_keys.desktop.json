@@ -5958,6 +5958,7 @@
     "settings.quickEntry.windowListFailed",
     "settings.quickEntry.windowNone",
     "settings.quickEntry.windowPermission",
+    "settings.quickEntry.windowReattach",
     "settings.quickEntry.windowRemove",
     "settings.quickEntry.windowSearch",
     "settings.resetConfirm",

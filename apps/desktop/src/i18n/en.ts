@@ -1352,7 +1352,8 @@ export const en: Translations = {
       windowCaptureFailed: 'That window is closed or could not be captured. Nothing was attached.',
       windowExpired: 'That window list is out of date. Search again.',
       windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
-      windowListFailed: 'Could not list open windows.'
+      windowListFailed: 'Could not list open windows.',
+      windowReattach: 'The window image was not sent. Attach the window again to include it.'
     },
     credentials: {
       pasteKey: 'Paste key',

@@ -60,7 +60,8 @@ describe('quickComposerReducer', () => {
       target: QUICK_TARGET_CURRENT,
       unknownSubmitId: null,
       visible: true,
-      window: null
+      window: null,
+      windowSpent: false
     })
   })
 
@@ -82,7 +83,29 @@ describe('quickComposerReducer', () => {
     const expired = quickComposerReducer(state, quickEntryResultEvent({ code: 'window-expired', ok: false }, 1))
     expect(expired.state.window).toBeNull()
     expect(quickComposerReducer(state, { submitId: 1, type: 'submit-ok' }).state.window).toBeNull()
-    expect(quickComposerReducer(state, { type: 'dismiss' }).state.window).toBe(capture)
+    // Escape on an unsent surface drops the chip (main releases it too).
+    expect(run([connect, { type: 'window', window: capture }, { type: 'dismiss' }]).state.window).toBeNull()
+  })
+
+  it('never shows a capture main already used up: a failed send asks to attach the window again', () => {
+    const capture = { id: 'cap-1', label: 'Mail \u2014 Invoice 2041.pdf', preview: 'data:image/png;base64,AA==' }
+    const sending = run([connect, { type: 'window', window: capture }, { draft: 'total?', type: 'edit' }, { submitId: 1, type: 'submit' }])
+
+    for (const result of [
+      { code: 'not-connected', message: 'Hermes is not connected.', ok: false },
+      { code: 'timeout', message: 'Not confirmed yet.', ok: false }
+    ]) {
+      const failed = quickComposerReducer(sending.state, quickEntryResultEvent(result, 1)).state
+
+      expect(failed.window).toBeNull()
+      expect(failed.windowSpent).toBe(true)
+      expect(failed.draft).toBe('total?')
+    }
+
+    // A retry carries only text, never the spent handle, and a fresh pick clears the notice.
+    const failed = quickComposerReducer(sending.state, quickEntryResultEvent({ code: 'busy', ok: false }, 1)).state
+    expect(quickComposerReducer(failed, { type: 'submit', submitId: 2 }).send).toEqual({ target: QUICK_TARGET_CURRENT, text: 'total?' })
+    expect(quickComposerReducer(failed, { type: 'window', window: capture }).state.windowSpent).toBe(false)
   })
 
   it('submit sends the trimmed draft but waits for acknowledgement to clear and hide', () => {

@@ -1777,7 +1777,8 @@ export const deOverrides = {
       windowCaptureFailed: 'Dieses Fenster ist geschlossen oder konnte nicht aufgenommen werden. Nichts wurde angehängt.',
       windowExpired: 'Diese Fensterliste ist veraltet. Suchen Sie erneut.',
       windowPermission: 'Erlauben Sie Hermes die Bildschirmaufnahme, um das Fenster einer anderen App aufzunehmen.',
-      windowListFailed: 'Offene Fenster konnten nicht aufgelistet werden.'
+      windowListFailed: 'Offene Fenster konnten nicht aufgelistet werden.',
+      windowReattach: 'Das Fensterbild wurde nicht gesendet. Hänge das Fenster erneut an, um es mitzuschicken.'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

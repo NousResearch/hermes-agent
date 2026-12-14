@@ -204,6 +204,9 @@ export interface QuickComposerState {
   visible: boolean
   /** A window capture the user reviewed; it goes with the next submit only. */
   window: null | QuickEntryWindowAttachment
+  /** The last submit carried a capture. Main spends it on receipt, so a failed
+   *  send cannot reuse it: the surface asks to attach the window again. */
+  windowSpent: boolean
 }
 
 export type QuickComposerEvent =
@@ -213,7 +216,7 @@ export type QuickComposerEvent =
   | { type: 'shown' }
   | { type: 'state'; connected: boolean; sessions: QuickEntrySessionOption[] }
   | { type: 'submit'; submitId?: number }
-  | { type: 'submit-error'; message: string; submitId: number; dropWindow?: boolean }
+  | { type: 'submit-error'; message: string; submitId: number }
   | { message: string; submitId: number; type: 'submit-unknown' }
   | { message: string; ok: boolean; type: 'late-result' }
   | { type: 'submit-ok'; submitId: number }
@@ -239,8 +242,6 @@ export function quickEntryResultEvent(result: QuickEntrySubmitResult, submitId: 
   }
 
   return {
-    // Main already spent or refused the capture: the chip must not linger.
-    ...(result.code === 'window-expired' ? { dropWindow: true } : {}),
     message: result.message || 'Quick Entry could not deliver the prompt.',
     submitId,
     type: 'submit-error'
@@ -267,7 +268,8 @@ export const initialQuickComposerState: QuickComposerState = {
   target: QUICK_TARGET_CURRENT,
   unknownSubmitId: null,
   visible: true,
-  window: null
+  window: null,
+  windowSpent: false
 }
 
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
@@ -294,7 +296,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               target: QUICK_TARGET_CURRENT,
               unknownSubmitId: null,
               visible: false,
-              window: null
+              window: null,
+              windowSpent: false
             }
       }
     }
@@ -325,7 +328,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           target: QUICK_TARGET_CURRENT,
           unknownSubmitId: null,
           visible: true,
-          window: null
+          window: null,
+          windowSpent: false
         }
       }
     }
@@ -376,7 +380,9 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           // older prompt: its late failure must hand that text back later.
           lastSubmitText: state.submitting ? state.lastSubmitText : text,
           pendingSubmitId: event.submitId ?? null,
-          submitting: true
+          submitting: true,
+          window: null,
+          windowSpent: state.window !== null
         }
       }
     }
@@ -402,7 +408,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               submitting: false,
               unknownSubmitId: null,
               visible: false,
-              window: null
+              window: null,
+              windowSpent: false
             }
           }
         : { send: null, state }
@@ -470,8 +477,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
             lastSubmitText: '',
             pendingSubmitId: null,
             submitting: false,
-            visible: true,
-            window: windowAfterError(state, event)
+            visible: true
           }
         }
       }
@@ -510,7 +516,12 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
 // while one is attached, and the capture rides the next submit only.
 function pickReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState {
   if (event.type === 'window') {
-    return { ...state, target: event.window ? QUICK_TARGET_CURRENT : state.target, window: event.window }
+    return {
+      ...state,
+      target: event.window ? QUICK_TARGET_CURRENT : state.target,
+      window: event.window,
+      windowSpent: false
+    }
   }
 
   return event.type === 'target' && !state.window ? { ...state, target: event.target } : state
@@ -520,10 +531,6 @@ function submitPayload(state: QuickComposerState, text: string): QuickEntrySubmi
   return state.window
     ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
     : { target: state.target, text }
-}
-
-function windowAfterError(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState['window'] {
-  return event.type === 'submit-error' && event.dropWindow ? null : state.window
 }
 
 // ── Primary-renderer bridge ────────────────────────────────────────────────

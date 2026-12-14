@@ -12,7 +12,7 @@ This guide walks you through connecting Hermes Agent to GitHub so it automatical
 When a PR is opened or updated, GitHub sends a webhook POST to your Hermes instance. Hermes runs the agent with a prompt that instructs it to retrieve the diff via the `gh` CLI, and the response is posted back to the PR thread.
 
 :::tip[Want a simpler setup without a public endpoint?]
-If you don't have a public URL or just want to get started quickly, check out [Build a GitHub PR Review Agent](./github-pr-review-agent.md) — uses cron jobs to poll for PRs on a schedule, works behind NAT and firewalls.
+If you don't have a public URL or just want to get started quickly, check out [Build a GitHub PR Review Agent](./github-pr-review-agent.md) — uses cron jobs to poll for PRs on a schedule, works behind NAT and firewalls. To review inside your CI instead (a pinned GitHub Action or GitLab include, no gateway at all, with earlier findings rechecked on every push), see [Code Review in CI](./ci-code-review.md).
 :::
 
 :::info[Reference docs]
@@ -200,6 +200,8 @@ filters:
 For high-volume repositories, you can still filter upstream with a GitHub Actions workflow that calls your webhook URL conditionally.
 :::
 
+A `synchronize` event starts a fresh review: this route does not remember what it reported on the previous push. The [CI review job](./ci-code-review.md#rechecking-findings-on-each-push) keeps the reviewed commit and finding fingerprints in its comment and reports which earlier findings were resolved, are still outstanding, or could not be verified.
+
 > There is no Jinja2 or conditional template syntax. `{field}` and `{nested.field}` are the only substitutions supported. Anything else is passed verbatim to the agent.
 
 ---
@@ -266,6 +268,8 @@ Valid `deliver` values: `log` · `github_comment` · `telegram` · `discord` · 
 ---
 
 ## GitLab support
+
+To run the review as a job in your GitLab pipeline instead of through a webhook, use the [GitLab CI include](./ci-code-review.md#gitlab-ci).
 
 The same adapter works with GitLab. GitLab authenticates with `X-Gitlab-Token` (plain string match, not HMAC) or, when a signing token is configured, a Standard Webhooks `webhook-signature`. Change the route's pin to `signature: gitlab`: a route left at `signature: github` rejects every GitLab delivery with `404`, even with the correct secret.
 
@@ -334,6 +338,7 @@ platforms:
 ## What's Next?
 
 - **[Cron-Based PR Reviews](./github-pr-review-agent.md)** — poll for PRs on a schedule, no public endpoint needed
+- **[Code Review in CI](./ci-code-review.md)** — a pinned GitHub Action or GitLab include that rechecks findings on every push
 - **[Webhook Reference](../user-guide/messaging/webhooks.mdx)** — full config reference for the webhook platform
 - **[Build a Plugin](../developer-guide/plugins/index.md)** — package review logic into a shareable plugin
 - **[Agents](../user-guide/profiles.md)** — run a dedicated reviewer agent with its own memory and config

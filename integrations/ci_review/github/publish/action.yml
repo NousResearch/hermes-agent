@@ -1,0 +1,58 @@
+name: Hermes review publish
+description: >-
+  Trusted half of Hermes review: runs from the default branch on workflow_run, verifies the review
+  job's report against the pull request's current head and upserts one review comment.
+author: Nous Research
+
+inputs:
+  github-token:
+    description: Token with pull-requests write (and actions read, to download the artifact).
+    required: false
+    default: ${{ github.token }}
+  run-id:
+    description: The review run that produced the hermes-review artifact.
+    required: false
+    default: ${{ github.event.workflow_run.id }}
+  head-sha:
+    description: Head commit the review run built. The report must name exactly this commit.
+    required: false
+    default: ${{ github.event.workflow_run.head_sha }}
+  allow-forks:
+    description: Publish results for pull requests from forks (off by default).
+    required: false
+    default: "false"
+  trusted-author:
+    description: Login this token comments as; only its own comment is read back as state.
+    required: false
+    default: github-actions[bot]
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse to run without a triggering review run
+      if: inputs.run-id == '' || inputs.head-sha == ''
+      shell: bash
+      run: |
+        echo "::error::run on workflow_run (or pass run-id and head-sha)"
+        exit 1
+
+    - name: Download the report (data only; nothing from the pull request is executed)
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: hermes-review
+        run-id: ${{ inputs.run-id }}
+        github-token: ${{ inputs.github-token }}
+        path: ${{ runner.temp }}/hermes-review-publish
+
+    - name: Verify and publish
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        TRUSTED_AUTHOR: ${{ inputs.trusted-author }}
+        ALLOW_FORKS: ${{ inputs.allow-forks }}
+      run: |
+        forks=(); [ "$ALLOW_FORKS" = "true" ] && forks=(--allow-forks)
+        python3 "$GITHUB_ACTION_PATH/../../review_publish.py" publish --forge github --api-url "$GITHUB_API_URL" \
+          --repo "$GITHUB_REPOSITORY" --trusted-author "$TRUSTED_AUTHOR" \
+          --report "$RUNNER_TEMP/hermes-review-publish/report.json" --expected-head "$HEAD_SHA" "${forks[@]}"

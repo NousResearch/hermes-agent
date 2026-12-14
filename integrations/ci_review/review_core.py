@@ -164,6 +164,9 @@ def reconcile(state: dict | None, report: dict, ancestry: str, touched: set[str]
     current = report["findings"]
     if state and state.get("reviewed_sha") == report["head_sha"] and state.get("status") == "ok":
         return Reconciliation(mode="duplicate")
+    if state and report["status"] != "ok" and (state.get("last_attempt_sha"), state.get("last_attempt_status")) == (
+            report["head_sha"], report["status"]):
+        return Reconciliation(mode="duplicate")
     if report["status"] != "ok":
         return Reconciliation(mode="failed", unverified=prior)
     if not (state and state.get("reviewed_sha")):

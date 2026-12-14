@@ -20,13 +20,13 @@ def _repo(tmp_path: Path) -> tuple[Path, str, str]:
     repo.mkdir()
 
     def git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
-                              encoding="utf-8").stdout.strip()
+        cmd = ["git", "-C", str(repo), *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
     git("init", "-q")
     git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
     base = git("rev-parse", "HEAD")
-    (repo / "a.py").write_text("print(1)\n")
+    (repo / "a.py").write_text("print(1)\n", encoding="utf-8")
     git("add", "a.py")
     git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "head")
     return repo, base, git("rev-parse", "HEAD")
@@ -37,21 +37,23 @@ def _run(tmp_path: Path, hermes: str, *extra: str) -> tuple[int, dict]:
     out = tmp_path / "report.json"
     rc = review_run.main(["--repo-dir", str(repo), "--repo", "org/repo", "--number", "7", "--base", base,
                           "--head", head, "--provider", "custom", "--model", "m", "--hermes", hermes,
+                          "--key-var", "OPENAI_API_KEY",
                           "--work-dir", str(tmp_path), "--out", str(out), *extra])
-    return rc, json.loads(out.read_text())
+    return rc, json.loads(out.read_text(encoding="utf-8-sig"))
 
 
 @pytest.mark.platforms("posix")
-def test_timeout_is_a_failure_and_kills_the_run(tmp_path):
+def test_timeout_is_a_failure_and_kills_the_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_REVIEW_API_KEY", "k")
     marker = tmp_path / "survived"
     script = tmp_path / "slow_hermes.py"
-    script.write_text(f"import time, pathlib\ntime.sleep(30)\npathlib.Path({str(marker)!r}).write_text('x')\n")
+    script.write_text(f"import time, pathlib\ntime.sleep(30)\npathlib.Path({str(marker)!r}).write_text('x')\n", encoding="utf-8")
     rc, report = _run(tmp_path, f"{sys.executable} {script}", "--timeout", "2")
     assert rc == 4 and report["status"] == "timeout" and report["findings"] == []
     assert not marker.exists()
 
 
 def test_missing_provider_key_skips_without_running_hermes(tmp_path, monkeypatch):
-    monkeypatch.delenv("REVIEW_KEY", raising=False)
-    rc, report = _run(tmp_path, f"{sys.executable} -c raise SystemExit(9)", "--require-env", "REVIEW_KEY")
-    assert rc == 0 and report["status"] == "skipped" and "REVIEW_KEY" in report["error"]
+    monkeypatch.delenv("HERMES_REVIEW_API_KEY", raising=False)
+    rc, report = _run(tmp_path, f"{sys.executable} -c raise SystemExit(9)")
+    assert rc == 0 and report["status"] == "skipped" and "HERMES_REVIEW_API_KEY" in report["error"]

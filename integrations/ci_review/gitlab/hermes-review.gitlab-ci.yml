@@ -1,0 +1,89 @@
+# Hermes review for GitLab merge requests. Include it from your .gitlab-ci.yml, pinned:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/NousResearch/hermes-agent/<commit-sha>/integrations/ci_review/gitlab/hermes-review.gitlab-ci.yml
+#   variables:
+#     HERMES_REVIEW_REF: <commit-sha>          # same commit: the runner and publisher are installed from it
+#     HERMES_REVIEW_PROVIDER: openrouter
+#     HERMES_REVIEW_MODEL: nousresearch/hermes-4-405b
+#     HERMES_REVIEW_KEY_VAR: OPENROUTER_API_KEY
+#
+# CI/CD variables (Settings > CI/CD > Variables):
+#   HERMES_REVIEW_API_KEY       masked. Fork pipelines do not receive it and the review skips cleanly.
+#   HERMES_REVIEW_GITLAB_TOKEN  masked AND protected, api scope (project access token). Only the
+#                               publish job reads it; without it that job is not created at all.
+
+variables:
+  HERMES_REVIEW_REF: ""
+  HERMES_REVIEW_PROVIDER: ""
+  HERMES_REVIEW_MODEL: ""
+  HERMES_REVIEW_KEY_VAR: ""
+  HERMES_REVIEW_BASE_URL: ""
+  HERMES_REVIEW_TIMEOUT_MINUTES: "10"
+  HERMES_REVIEW_ALLOW_FORKS: "false"
+
+.hermes-review-setup: &hermes-review-setup
+  - test -n "$HERMES_REVIEW_REF" || { echo "set HERMES_REVIEW_REF to a hermes-agent commit"; exit 1; }
+  - mkdir -p "$CI_PROJECT_DIR/hermes-review"
+  # The supported installer (pinned uv + PM-managed Python), at the pinned commit.
+  - curl -fsSL "https://raw.githubusercontent.com/NousResearch/hermes-agent/$HERMES_REVIEW_REF/scripts/install.sh" -o hermes-review/install.sh
+  - bash hermes-review/install.sh --commit "$HERMES_REVIEW_REF" --dir "$CI_PROJECT_DIR/.hermes-src"
+    --hermes-home "$CI_PROJECT_DIR/.hermes-home" --non-interactive --skip-browser --skip-computer-use --no-gateway-service
+
+hermes-review:
+  stage: test
+  image: python:3.12-bookworm   # python3 for the runner, plus git/curl/tar/sha256sum for install.sh
+  interruptible: true
+  timeout: 30m
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - *hermes-review-setup
+    - |
+      HEAD_SHA="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      git fetch --quiet origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" || true
+      echo null > hermes-review/prior.json
+      if [ -n "$HERMES_REVIEW_GITLAB_TOKEN" ]; then
+        python3 .hermes-src/integrations/ci_review/review_publish.py prior --forge gitlab --api-url "$CI_API_V4_URL" \
+          --repo "$CI_PROJECT_PATH" --number "$CI_MERGE_REQUEST_IID" --token-env HERMES_REVIEW_GITLAB_TOKEN \
+          --out hermes-review/prior.json || echo "could not read the earlier review"
+      fi
+      python3 .hermes-src/integrations/ci_review/review_run.py --repo-dir "$CI_PROJECT_DIR" --repo "$CI_PROJECT_PATH" \
+        --number "$CI_MERGE_REQUEST_IID" --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "$HEAD_SHA" \
+        --provider "$HERMES_REVIEW_PROVIDER" --model "$HERMES_REVIEW_MODEL" --base-url "$HERMES_REVIEW_BASE_URL" \
+        --key-var "$HERMES_REVIEW_KEY_VAR" --timeout "$((HERMES_REVIEW_TIMEOUT_MINUTES * 60))" \
+        --prior hermes-review/prior.json --hermes "$CI_PROJECT_DIR/.hermes-src/.hermes/bin/hermes" \
+        --hermes-home "$CI_PROJECT_DIR/.hermes-home" \
+        --run-url "$CI_JOB_URL" --work-dir hermes-review --out hermes-review/report.json \
+        --codequality hermes-review/codequality.json
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - hermes-review/report.json
+    reports:
+      codequality: hermes-review/codequality.json
+
+hermes-review-publish:
+  stage: test
+  image: python:3.12-slim
+  needs: [hermes-review]
+  timeout: 5m
+  rules:
+    # Protected variables only reach protected refs and maintainer-run pipelines: anywhere else this
+    # job does not exist, so an unprotected pipeline can never write.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $HERMES_REVIEW_GITLAB_TOKEN
+      when: always
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - test -n "$HERMES_REVIEW_REF" || { echo "set HERMES_REVIEW_REF to a hermes-agent commit"; exit 1; }
+    - mkdir -p .hermes-publisher
+    - python -c "import urllib.request as u; [u.urlretrieve(f'https://raw.githubusercontent.com/NousResearch/hermes-agent/$HERMES_REVIEW_REF/integrations/ci_review/{n}', f'.hermes-publisher/{n}') for n in ('review_core.py', 'forges.py', 'review_publish.py')]"
+    - |
+      forks=""; [ "$HERMES_REVIEW_ALLOW_FORKS" = "true" ] && forks="--allow-forks"
+      python .hermes-publisher/review_publish.py publish --forge gitlab --api-url "$CI_API_V4_URL" --repo "$CI_PROJECT_PATH" \
+        --number "$CI_MERGE_REQUEST_IID" --token-env HERMES_REVIEW_GITLAB_TOKEN --report hermes-review/report.json \
+        --expected-head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}" $forks

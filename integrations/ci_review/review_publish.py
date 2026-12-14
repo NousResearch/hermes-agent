@@ -38,7 +38,10 @@ def cmd_prior(args) -> int:
 
 
 def _bound_report(args) -> dict:
-    report = validate_report(json.loads(Path(args.report).read_text(encoding="utf-8")))
+    report = validate_report(json.loads(Path(args.report).read_text(encoding="utf-8-sig")))
+    # Without --number (GitHub fork runs carry no PR list) the report's number is only a hint: the
+    # forge read below must still show that PR open at exactly the head the triggering run built.
+    args.number = args.number or report["number"]
     expected = {"repo": args.repo, "number": args.number, "head_sha": args.expected_head}
     for key, value in expected.items():
         if report[key] != value:
@@ -66,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--forge", choices=sorted(FORGES), default="github")
     p.add_argument("--api-url", required=True)
     p.add_argument("--repo", required=True, help="owner/name (GitHub) or project path (GitLab)")
-    p.add_argument("--number", type=int, required=True)
+    p.add_argument("--number", type=int, default=0, help="pull/merge request number (publish: defaults to the report's)")
     p.add_argument("--token-env", default="GITHUB_TOKEN", help="env var holding the API token")
     p.add_argument("--trusted-author", default="", help="login whose marker comment holds the state")
     p.add_argument("--report", help="report.json from the review job (publish)")
@@ -78,8 +81,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--trusted-author is required for GitHub")
     if args.command == "publish" and not (args.report and args.expected_head):
         p.error("publish needs --report and --expected-head")
-    if args.command == "prior" and not args.out:
-        p.error("prior needs --out")
+    if args.command == "prior" and not (args.out and args.number):
+        p.error("prior needs --out and --number")
     try:
         return cmd_prior(args) if args.command == "prior" else cmd_publish(args)
     except ForgeError as exc:

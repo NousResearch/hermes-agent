@@ -31,7 +31,7 @@ def _report(tmp_path: Path, forge: str, head: str, findings=(), verdicts=None, s
             "provider": "custom", "model": "fake", "status": status, "summary": "s",
             "findings": list(findings), "verdicts": verdicts or {}, "error": "" if status == "ok" else status}
     path = tmp_path / f"report-{forge}-{head[:4]}-{status}.json"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
 

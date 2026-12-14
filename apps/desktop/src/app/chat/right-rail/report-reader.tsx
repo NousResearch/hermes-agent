@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -16,15 +17,19 @@ const HEADING_SELECTOR = 'h1, h2, h3, h4'
 const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li`
 const MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(\d+(?:\s*,\s*\d+)*)\]/gu
 const SOURCES_HEADING_RE = /^\s*sources:?\s*$/i
-const FOCUS_FLASH_MS = 2000
+// Matches `@2xl/report` (42rem): narrower panes stack the outline above the document, folded.
+const SIDE_BY_SIDE_PX = 672
 
 interface CitingBlock {
   el: HTMLElement
   ids: string[]
+  /** 1-based position among every paragraph of its section, cited or not. */
+  position: number
   snippet: string
 }
 
 interface ReportSection {
+  blocks: number
   citing: CitingBlock[]
   heading: HTMLElement
   id: string
@@ -53,7 +58,7 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
     if (el.matches(HEADING_SELECTOR)) {
       const title = el.textContent?.trim() ?? ''
 
-      sections.push({ citing: [], heading: el, id: el.id, level: Number(el.tagName.slice(1)), title })
+      sections.push({ blocks: 0, citing: [], heading: el, id: el.id, level: Number(el.tagName.slice(1)), title })
 
       continue
     }
@@ -68,8 +73,10 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
     const text = el.textContent ?? ''
     const ids = citedIds(text, sources)
 
+    section.blocks += 1
+
     if (ids.length > 0) {
-      section.citing.push({ el, ids, snippet: text.replace(MARKER_RE, '').replace(/\s+/g, ' ').trim() })
+      section.citing.push({ el, ids, position: section.blocks, snippet: text.replace(MARKER_RE, '').replace(/\s+/g, ' ').trim() })
     }
   }
 
@@ -77,13 +84,14 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
 }
 
 /** Scroll to an element of the rendered report and hand it keyboard focus, so
- *  "back to the paragraph" lands exactly where the reader left. */
+ *  "back to the paragraph" lands exactly where the reader left. It stays marked
+ *  until focus moves on. */
 function revealBlock(el: HTMLElement) {
   el.scrollIntoView({ block: 'center' })
   el.tabIndex = -1
-  el.focus({ preventScroll: true })
   el.dataset.reportFocus = 'true'
-  window.setTimeout(() => delete el.dataset.reportFocus, FOCUS_FLASH_MS)
+  el.addEventListener('blur', () => delete el.dataset.reportFocus, { once: true })
+  el.focus({ preventScroll: true })
 }
 
 function SectionEvidence({
@@ -118,16 +126,16 @@ function SectionEvidence({
               {t.reportReader.citedIn}
               {section.citing
                 .filter(block => block.ids.includes(id))
-                .map((block, index) => (
-                  <Tip key={index} label={block.snippet}>
+                .map(block => (
+                  <Tip key={block.position} label={block.snippet}>
                     <button
-                      aria-label={`${t.reportReader.goToParagraph} ${section.citing.indexOf(block) + 1}`}
+                      aria-label={`${t.reportReader.goToParagraph} ${block.position}`}
                       className="rounded border border-border/70 px-1 text-foreground hover:bg-muted"
                       data-slot="report-cited-paragraph"
                       onClick={() => revealBlock(block.el)}
                       type="button"
                     >
-                      ¶ {section.citing.indexOf(block) + 1}
+                      ¶ {block.position}
                     </button>
                   </Tip>
                 ))}
@@ -146,7 +154,8 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
   const docRef = useRef<HTMLDivElement | null>(null)
   const [sections, setSections] = useState<ReportSection[]>([])
   const [selectedId, setSelectedId] = useState<null | string>(null)
-  const [open, setOpen] = useState(true)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [open, setOpen] = useState(false)
 
   const refresh = useCallback(() => {
     if (docRef.current) {
@@ -171,6 +180,13 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
     return () => observer.disconnect()
   }, [isReport, refresh])
 
+  // Open beside a wide preview; folded above a narrow one, where it would squeeze the text.
+  useLayoutEffect(() => {
+    if (isReport && (rootRef.current?.offsetWidth ?? 0) >= SIDE_BY_SIDE_PX) {
+      setOpen(true)
+    }
+  }, [isReport])
+
   if (!isReport) {
     return <>{children}</>
   }
@@ -179,20 +195,29 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
   const selected = outline.find(section => section.id === selectedId) ?? null
 
   return (
-    <div className="flex h-full min-h-0" data-slot="report-reader">
-      <div className="min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded [&_[data-report-focus]]:bg-primary/10" ref={docRef}>
+    <div className="@container/report h-full min-h-0" data-slot="report-reader" ref={rootRef}>
+    <div className="flex h-full min-h-0 flex-col @2xl/report:flex-row">
+      <div
+        className="min-h-0 min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded-sm [&_[data-report-focus]]:bg-primary/10 [&_[data-report-focus]]:outline-2 [&_[data-report-focus]]:outline-offset-2 [&_[data-report-focus]]:outline-primary/40"
+        ref={docRef}
+      >
         {children}
       </div>
       <aside
         aria-label={t.reportReader.outline}
-        className={cn('flex shrink-0 flex-col overflow-hidden border-l border-border/60', open ? 'w-60' : 'w-auto')}
+        className={cn(
+          'order-first flex max-h-[45%] shrink-0 flex-col overflow-hidden border-b border-border/60',
+          '@2xl/report:order-last @2xl/report:max-h-none @2xl/report:w-56 @2xl/report:border-b-0 @2xl/report:border-l'
+        )}
       >
         <button
           aria-expanded={open}
-          className="px-3 py-1.5 text-left text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
+          className="flex items-center gap-1 px-3 py-1.5 text-left text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
+          data-slot="report-outline-toggle"
           onClick={() => setOpen(value => !value)}
           type="button"
         >
+          <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
           {t.reportReader.outline}
         </button>
         {open && (
@@ -229,6 +254,7 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
           </div>
         )}
       </aside>
+    </div>
     </div>
   )
 }

@@ -16,6 +16,8 @@ import logging
 import re
 from typing import Any, Optional, Sequence
 
+from agent.codex_headers import is_official_codex_base_url
+
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
 _KIMI_K3_SLUG_RE = re.compile(r"(?:^|[^a-z0-9])k3(?:[^a-z0-9]|$)")
@@ -49,6 +51,14 @@ DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 XAI_LEGACY_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+_GROK_EFFORTS = {
+    "grok-3-mini": XAI_LEGACY_EFFORTS,
+    "grok-4.20-multi-agent": XAI_LEGACY_EFFORTS,
+    "grok-4.3": XAI_LEGACY_EFFORTS,
+    "grok-4.5": XAI_LEGACY_EFFORTS,
+    "grok-4.6": XAI_GROK46_EFFORTS,
+    "grok-4.7": XAI_GROK46_EFFORTS,
+}
 
 #: Actual Computer relays (SGLang/vLLM).
 ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
@@ -145,16 +155,37 @@ def is_gpt62_model(model: Optional[str]) -> bool:
     return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT62_MODEL_IDS
 
 
-def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
+def codex_supported_efforts(model: Optional[str], *, native: bool = True) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or is_gpt62_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
+    # Match the two published IDs and picker aliases, not arbitrary future variants or relays.
+    slug = bare.removesuffix("-900k")
+    if native and slug == "gpt-6.1-terra":
+        return CODEX_GPT56_EFFORTS
+    if (
+        is_astra_model(model) or is_gpt62_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES)
+        or (native and slug == "gpt-6.3-astra")
+    ):
         return CODEX_ASTRA_EFFORTS
     return (
         CODEX_GPT56_EFFORTS
         if "gpt-5.6" in bare or bare.startswith(GPT6_TIER_PREFIXES) or bare in DAYBREAK_MODEL_IDS
         else CODEX_LEGACY_EFFORTS
     )
+
+
+def is_grok_47_family(model: Optional[str]) -> bool:
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return name == "grok-4.7" or name.startswith("grok-4.7-")
+
+
+def grok_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
+    """xAI Responses rejects the field on unlisted models. Match families, not e.g. 4.70."""
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    for family, levels in _GROK_EFFORTS.items():
+        if name == family or name.startswith(family + "-"):
+            return levels
+    return ()
 
 
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
@@ -341,10 +372,16 @@ def route_supported_efforts(
     runtime ``ultra`` is codex's own harness mode, accepted wherever the model's ladder reaches
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
-    if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
+    provider_id = (provider or "").strip().lower()
+    if provider_id == "openai-codex":
+        supported = codex_supported_efforts(model, native=not base_url or is_official_codex_base_url(base_url))
         return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
-    return explicit_route_efforts(provider, model, base_url) or OPENAI_COMPAT_WIRE_EFFORTS
+    declared = explicit_route_efforts(provider, model, base_url)
+    if not declared and provider_id in {"xai", "xai-oauth"} and api_mode in (None, "codex_responses"):
+        # Preserve the disable signal until serialization; it must not turn into a low-effort ask.
+        levels = grok_supported_efforts(model)
+        return ("none", *levels) if levels else OPENAI_COMPAT_WIRE_EFFORTS
+    return declared or OPENAI_COMPAT_WIRE_EFFORTS
 
 
 def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:

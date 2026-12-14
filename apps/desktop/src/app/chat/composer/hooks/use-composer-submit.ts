@@ -81,6 +81,8 @@ interface UseComposerSubmitArgs {
   onSteer: ChatBarProps['onSteer']
   onSteerHidden: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
+  /** A prompt the user typed just left the composer (sent, steered, queued or answering a card). */
+  onPromptSent?: (text: string) => void
   /** This composer's own pre-session send was just given its new session's scope. */
   onSessionCreated?: (scope: string) => void
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
@@ -97,6 +99,13 @@ interface UseComposerSubmitArgs {
   /** Restored-send identity (see use-composer-draft); absent = every send is a new message. */
   rememberDraftRetry?: (scope: string | null, retry: ComposerDraftRetry) => void
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
+function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
+  if (!queueEdit && text.trim()) {
+    onPromptSent?.(text)
+  }
 }
 
 /**
@@ -129,6 +138,7 @@ export function useComposerSubmit({
   onSteer,
   onSteerHidden,
   onSubmit,
+  onPromptSent,
   onSessionCreated,
   queueCurrentDraft,
   queueEdit,
@@ -620,6 +630,8 @@ export function useComposerSubmit({
     if (disabled && !hold) {
       return
     }
+
+    notePromptSent(text, queueEdit, onPromptSent)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)

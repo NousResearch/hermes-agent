@@ -12,13 +12,51 @@ let observer: MutationObserver | null = null
 
 // These root vars position chrome, not palette/font tokens. Keep every other
 // inline declaration (including arbitrary skin vars and !important) observable.
-const GEOMETRY_VARS = new Set(['--workspace-left', '--workspace-right', '--glass-rail-edge', '--toast-floor-height'])
+export const GEOMETRY_VARS = new Set([
+  '--workspace-left',
+  '--workspace-right',
+  '--glass-rail-edge',
+  '--toast-floor-height',
+  // Written per pointermove while the nav rail / a sash drags.
+  '--portal-rail-width',
+  '--portal-sidebar-width',
+  '--developer-tool-panel-width',
+  // Window chrome and the visual viewport (soft keyboard, resize, scrollbar gutter).
+  '--portal-band-start',
+  '--portal-page-scrollbar-gutter',
+  '--titlebar-band-height',
+  '--window-native-start',
+  '--window-native-top',
+  '--window-controls-right',
+  '--browser-viewport-height',
+  '--browser-viewport-top'
+])
 
-// Authored CSS can derive colours/fonts from geometry, but only by naming the variable. A skin
-// whose customCSS never does (the redesign's default Portal skin) must not turn every pane-resize
-// frame into a repaint.
+// Stylesheet tokens that resolve through the vars above (`--portal-rail-reserve:
+// var(--portal-rail-width)`), so they move on the same frame without ever being written inline.
+// use-theme-epoch.test.tsx derives this list from the stylesheets and fails on a missing alias.
+const GEOMETRY_NAMES = [
+  ...GEOMETRY_VARS,
+  '--global-nav-width',
+  '--page-stage-gutter',
+  '--page-stage-nav',
+  '--page-stage-pad-end',
+  '--page-stage-pad-start',
+  '--page-stage-scrollbar',
+  '--portal-panel-width',
+  '--portal-rail-popover-offset',
+  '--portal-rail-reserve',
+  '--portal-session-tab-lead',
+  '--portal-sheet-end-max-width',
+  '--portal-sheet-panel-max-width',
+  '--portal-sheet-panel-width'
+]
+
+// Authored CSS can derive colours/fonts from geometry, but only by naming the variable or one of
+// its aliases. A skin whose customCSS never does (the redesign's default Portal skin) must not turn
+// every pane-resize frame into a repaint.
 const derivesFromGeometry = (css: null | string | undefined): boolean =>
-  Boolean(css && [...GEOMETRY_VARS].some(name => css.includes(name)))
+  Boolean(css && GEOMETRY_NAMES.some(name => css.includes(name)))
 
 function themeStyle(style: CSSStyleDeclaration): string {
   let snapshot = ''

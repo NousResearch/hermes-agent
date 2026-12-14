@@ -62,7 +62,7 @@ def test_a_job_runs_only_when_every_lane_it_needs_is_on():
     windows_only = lane_set.jobs_to_run(["windows", "docker"])
     assert {job for job, runs in windows_only.items() if runs} == {
         "archive-inputs", "docker", "publish-docker", "candidates-win32-arm64", "candidates-win32-x64",
-        "candidates-win32-bundle", "candidate-manifest", "publish-bundles"}
+        "candidates-win32-bundle", "candidate-manifest", "publish-bundles", "publishable"}
     # A test lane for something that is not built is inert.
     assert not lane_set.jobs_to_run(["upgrade", "windows"])["transitions-darwin-arm64"]
     assert lane_set.jobs_to_run(["upgrade", "macos-arm64"])["transitions-darwin-arm64"]
@@ -74,7 +74,7 @@ def test_a_job_runs_only_when_every_lane_it_needs_is_on():
 
 def test_each_windows_lane_alone_builds_its_own_package_with_the_shared_jobs():
     shared = {"archive-inputs", "candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle",
-              "candidate-manifest", "publish-bundles"}
+              "candidate-manifest", "publish-bundles", "publishable"}
     for lanes in (["windows"], ["windows-store"]):
         assert {job for job, runs in lane_set.jobs_to_run(lanes).items() if runs} == shared
     # The signed pipeline's test arms need the signed lane, never the Store one.

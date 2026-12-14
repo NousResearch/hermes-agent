@@ -27,6 +27,23 @@ on:
         description: Optional HTTPS manifest of the previous published stable packages
         default: ''
         type: string
+      # Retry inputs (scripts/release.py retry, scripts/releases/resume.py). Empty on a cut.
+      resume-from:
+        description: 'Retry only: build | bundle | smoke | acceptance | gates | failed. Earlier stages come from the claim''s earlier runs'
+        default: ''
+        type: string
+      reuse-run:
+        description: 'Retry only: newest earlier run of this claim to reuse (default: the newest completed one)'
+        default: ''
+        type: string
+      rerun:
+        description: 'Retry only: comma-separated jobs to run even though they passed (e.g. install-e2e)'
+        default: ''
+        type: string
+      test-commit:
+        description: 'Optional test overlay: the release commit with only tests/ replaced (release.py retry --test-ref). Source test callers check it out'
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -52,8 +69,10 @@ jobs:
     # A read token cannot see a draft release, so gh release view answers
     # "release not found" for a draft that exists. Write is the permission
     # that can read it.
+    # actions: read lists the claim's earlier runs and their jobs for a retry.
     permissions:
       contents: write
+      actions: read
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       claim-tag: ${{ steps.admit.outputs.claim-tag }}
@@ -77,6 +96,16 @@ jobs:
       # A commit build's baked bundle defaults (its claim's bundleEnv); `{}` for every release.
       # Each candidate call passes it on and its validate re-checks it against the claim.
       bundle-env: ${{ steps.admit.outputs.bundle-env }}
+      # A retry's plan (scripts/releases/resume.py): the jobs taken from earlier runs (`jobs`
+      # already has them off; the gates read them as passed), the staged group receipts those
+      # reused builds would have output, and the admitted test overlay commit ('' when none).
+      reused: ${{ steps.admit.outputs.reused }}
+      public-base: ${{ steps.admit.outputs.public-base }}
+      test-commit: ${{ steps.admit.outputs.test-commit }}
+      darwin-arm64-receipt-url: ${{ steps.admit.outputs.darwin-arm64-receipt-url }}
+      darwin-arm64-receipt-sha256: ${{ steps.admit.outputs.darwin-arm64-receipt-sha256 }}
+      win32-bundle-receipt-url: ${{ steps.admit.outputs.win32-bundle-receipt-url }}
+      win32-bundle-receipt-sha256: ${{ steps.admit.outputs.win32-bundle-receipt-sha256 }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -91,6 +120,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CLAIM_TAG: ${{ inputs.tag }}
+          RESUME_FROM: ${{ inputs.resume-from }}
+          RESUME_RUN: ${{ inputs.reuse-run }}
+          RESUME_RERUN: ${{ inputs.rerun }}
+          TEST_COMMIT: ${{ inputs.test-commit }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
 
   ci:
     name: Full CI pipeline
@@ -103,7 +137,7 @@ jobs:
       security-events: write
     uses: ./.github/workflows/ci.yaml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   docker:
@@ -129,7 +163,7 @@ jobs:
     if: fromJSON(needs.admit.outputs.jobs)['nix']
     uses: ./.github/workflows/nix.yml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
       version: ${{ needs.admit.outputs.version }}
 
@@ -139,7 +173,7 @@ jobs:
     uses: ./.github/workflows/pm-bundle.yml
     with:
       release: true
-      ref: ${{ needs.admit.outputs.commit }}
+      ref: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
 
   termux-checks:
     needs: admit
@@ -150,7 +184,7 @@ jobs:
     uses: ./.github/workflows/termux-verify.yml
     secrets: inherit
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   windows-live:
@@ -158,7 +192,7 @@ jobs:
     if: fromJSON(needs.admit.outputs.jobs)['windows-live']
     uses: ./.github/workflows/windows-venv-e2e.yml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   install-e2e:
@@ -171,6 +205,8 @@ jobs:
     uses: ./.github/workflows/install-e2e.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       release: true
       route: all
       tag-count: '3'
@@ -208,7 +244,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-darwin-arm64']
     permissions:
       contents: write
@@ -234,7 +270,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-arm64']
     permissions:
       contents: write
@@ -262,7 +298,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-x64']
     permissions:
       contents: write
@@ -290,8 +326,8 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-bundle']
-      && needs.candidates-win32-arm64.result == 'success'
-      && needs.candidates-win32-x64.result == 'success'
+      && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
+      && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
       contents: write
       actions: read
@@ -315,7 +351,7 @@ jobs:
     # Termux is off by default.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-termux']
     permissions:
       contents: write
@@ -343,7 +379,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-darwin-arm64']
-      && needs.candidates-darwin-arm64.result == 'success'
+      && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
     permissions:
       contents: read
     strategy:
@@ -363,8 +399,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-darwin-arm64.outputs.public-base }}
-      public-root: ${{ needs.candidates-darwin-arm64.outputs.public-root }}
+      public-base: ${{ needs.candidates-darwin-arm64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-darwin-arm64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   smoke-win32-x64:
@@ -374,7 +410,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-x64']
-      && needs.candidates-win32-x64.result == 'success'
+      && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -390,8 +426,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-win32-x64.outputs.public-base }}
-      public-root: ${{ needs.candidates-win32-x64.outputs.public-root }}
+      public-base: ${{ needs.candidates-win32-x64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-x64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   smoke-win32-arm64:
@@ -402,7 +438,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-arm64']
-      && needs.candidates-win32-arm64.result == 'success'
+      && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -418,8 +454,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-win32-arm64.outputs.public-base }}
-      public-root: ${{ needs.candidates-win32-arm64.outputs.public-root }}
+      public-base: ${{ needs.candidates-win32-arm64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-arm64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   candidates-linux-x64:
@@ -429,7 +465,7 @@ jobs:
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
     permissions:
       contents: write
@@ -452,7 +488,7 @@ jobs:
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
     permissions:
       contents: write
@@ -471,7 +507,9 @@ jobs:
   transitions-darwin-arm64:
     name: Pin actual OLD and NEW signed packages (darwin-arm64)
     needs: [admit, candidates-darwin-arm64]
-    if: fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
+      && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     outputs:
@@ -492,8 +530,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT: darwin-arm64
-          RECEIPT_URL: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-url }}
-          RECEIPT_SHA256: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-sha256 }}
+          RECEIPT_URL: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-url || needs.admit.outputs.darwin-arm64-receipt-url }}
+          RECEIPT_SHA256: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-sha256 || needs.admit.outputs.darwin-arm64-receipt-sha256 }}
           RELEASE_TAG: ${{ needs.admit.outputs.tag }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
@@ -507,7 +545,9 @@ jobs:
   transitions-win32:
     name: Pin actual OLD and NEW signed packages (win32)
     needs: [admit, candidates-win32-bundle]
-    if: fromJSON(needs.admit.outputs.jobs)['transitions-win32']
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-win32']
+      && (needs.candidates-win32-bundle.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-bundle'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     outputs:
@@ -528,8 +568,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT: win32-bundle
-          RECEIPT_URL: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-url }}
-          RECEIPT_SHA256: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-sha256 }}
+          RECEIPT_URL: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-url || needs.admit.outputs.win32-bundle-receipt-url }}
+          RECEIPT_SHA256: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-sha256 || needs.admit.outputs.win32-bundle-receipt-sha256 }}
           RELEASE_TAG: ${{ needs.admit.outputs.tag }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
@@ -579,36 +619,120 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # OLD is the published stable release, known at admit: plan the Windows legs from it now so
+  # each leg installs OLD while the builds run. Only its NEW half waits on transitions-win32.
+  windows-baseline:
+    name: Pin the published OLD Windows packages
+    needs: admit
+    if: fromJSON(needs.admit.outputs.jobs)['windows-baseline']
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - id: plan
+        run: python -m scripts.releases.stable windows-baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
+          BASELINE_MANIFEST_URL: ${{ inputs.baseline-manifest }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+
   windows-packaged:
     name: Windows signed-package acceptance
-    needs: [admit, transitions-win32]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && needs.transitions-win32.outputs.baseline != 'none'
+    # Starts at admit time from the published OLD; the leg waits for transitions-win32 itself
+    # (by its check run) before it reads the NEW manifest that job stages at matrix.manifest.
+    needs: [admit, windows-baseline]
+    # Without a published stable baseline there is no OLD package to upgrade from, and an OLD
+    # without the package-update drain (#168133) cannot update in-app (not-applicable).
+    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.transitions-win32.outputs.windows) }}
+      matrix: ${{ fromJSON(needs.windows-baseline.outputs.windows) }}
     uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.old }}
       leg-id: stable-${{ matrix.id }}
       bundle-manifest-url: ${{ matrix.manifest }}
-      bundle-manifest-sha256: ${{ matrix.manifest_sha256 }}
       bundle-arch: ${{ matrix.arch }}
+      baseline-row: ${{ toJSON(matrix.old_row) }}
+      await-check: Pin actual OLD and NEW signed packages (win32)
+      # Covers the builds and assembly it now overlaps (healthy ~40 min) plus the leg itself.
+      timeout-minutes: 120
+
+  # An early-started Windows leg waits inside its job for transitions-win32 (up to its job clock).
+  # A wait that ran out is not a test result, so it must not read as a test leg red the
+  # auto-waiver would excuse: this job finds the legs whose wait ran out (their "NEW packages not
+  # ready" annotation) and fails as a blocking red the failure report names, with an infra log,
+  # so the one infrastructure rerun reruns those legs.
+  windows-packaged-wait:
+    name: Windows signed-package legs reached NEW
+    needs: [admit, windows-baseline, windows-packaged]
+    if: >-
+      always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
+      && needs.windows-baseline.result == 'success' && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Find legs whose wait for NEW ran out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CALLER: Windows signed-package acceptance
+          NOT_READY: NEW packages not ready
+        run: |
+          set -euo pipefail
+          api() { for try in 1 2 3 4; do gh api "$@" && return 0; sleep $((try * 5)); done; return 1; }
+          api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
+            --jq '.jobs[] | select(.name | startswith(env.CALLER + " / ")) | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.name)"' > red.tsv
+          late=0
+          while IFS=$'\t' read -r id name; do
+            if api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].title' | grep -qxF "$NOT_READY"; then
+              echo "::error::Operation timed out: $name waited for NEW until its job clock ran out; it never reached its update test"
+              late=1
+            fi
+          done < red.tsv
+          exit "$late"
 
   macos-packaged-arm64:
     name: macOS arm64 signed-package acceptance
     needs: [admit, transitions-darwin-arm64]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['macos-packaged-arm64'] && needs.transitions-darwin-arm64.outputs.baseline != 'none'
+    # Without a published stable baseline there is no OLD package to upgrade from. Explicit
+    # results: a retry that reuses the candidate build leaves a skipped ancestor, which the
+    # implicit success() would inherit and skip this test with.
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && needs.transitions-darwin-arm64.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['macos-packaged-arm64'] && needs.transitions-darwin-arm64.outputs.baseline != 'none'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-darwin-arm64.outputs.macos) }}
     uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.old }}
@@ -654,13 +778,15 @@ jobs:
   acceptance:
     name: All release acceptance checks pass
     if: always()
+    # Reading failed jobs' logs for the report is bounded (failure_report: 3 tries x 60 s).
+    timeout-minutes: 20
     needs: [admit, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
             candidates-darwin-arm64, candidates-win32-arm64,
             candidates-win32-x64, candidates-win32-bundle, candidates-termux,
             smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64,
             candidate-manifest, transitions-darwin-arm64,
             transitions-win32, windows-packaged, macos-packaged-arm64,
-            bootstrap-version]
+            bootstrap-version, windows-baseline, windows-packaged-wait]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # actions: read lists the run's jobs when a waiver is recorded (scripts/releases/waiver.py).
     permissions:
@@ -673,9 +799,12 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
-      # A stable claim's gate also reads the waivers recorded on the claim for this run
-      # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
+      # A stable claim's gate reads the run's job listing: a red test caller whose every red is
+      # an executed test leg is AUTO-WAIVED (scripts/releases/waiver.py), so builds, signing,
+      # staging and smokes stay hard gates and a flaky test never blocks or reruns the graph.
+      # It writes the failure report (job, URL, first failing assertion) to the summary and to
+      # FAILURE_REPORT_DIR; `release.py publish` prints it and needs --accept-waived.
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version windows-baseline windows-packaged-wait
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
@@ -683,6 +812,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+          FAILURE_REPORT_DIR: ${{ runner.temp }}/failure-report
+      - name: Upload the failure report
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-failure-report
+          # A rerun's report replaces the earlier attempt's.
+          overwrite: true
+          path: ${{ runner.temp }}/failure-report
+          if-no-files-found: ignore
+          retention-days: 90
 
   publish-docker:
     name: Publish tested Docker image
@@ -700,13 +841,14 @@ jobs:
 
   publish-bundles:
     name: Publish tested bundle artifacts
-    needs: [admit, acceptance, candidate-manifest]
-    # acceptance's own needs include signed-package arms that skip when there is no published
-    # baseline (the first bundled release). Without !cancelled() that skip propagates here and
-    # publication then refuses publish-bundles=skipped. acceptance itself is the gate.
+    # Stages the accepted candidate's versioned files and an uncommitted Store draft; nothing a
+    # customer reads moves until the ordered publication pass flips the draft and the heads.
+    # It waits for the built, signed, staged and smoked candidate (candidate-manifest), not for
+    # the test callers, so the run is publishable (`publishable`) while they still run.
+    needs: [admit, candidate-manifest]
     if: >-
       !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
-      && needs.acceptance.result == 'success' && needs.candidate-manifest.result == 'success'
+      && needs.candidate-manifest.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -720,6 +862,55 @@ jobs:
       claim-object: ${{ needs.admit.outputs.claim-object }}
       manifest-sha256: ${{ needs.candidate-manifest.outputs.manifest-sha256 }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
+
+  publishable:
+    name: Stable release is publishable
+    # Stable only (lanes.POLICY_JOBS). Passes once every job whose output ships passed: the
+    # builds, signing, staging and native smokes (candidate-manifest), Docker with its tests
+    # (publish-docker) and the versioned bundle publish (publish-bundles). The test callers keep
+    # running and reporting. The sequencer reads this job's success in a run still in progress
+    # as "publishable with pending tests", which only `release.py publish --accept-pending`
+    # ships (scripts/releases/sequencer.py); complete still waits for every test, and only a
+    # green (or accepted auto-waived) run autopublishes.
+    # The transition planners pin the published OLD before an early publication can move it
+    # (else they would read this candidate as OLD and skip the signed-package tests); they are
+    # waited for, not required.
+    needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles, transitions-win32, transitions-darwin-arm64]
+    if: always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    steps:
+      # stable.complete reads the annotated claim tag, like complete's own checkout.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit docker candidate-manifest publish-docker publish-bundles
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+          LANES: ${{ needs.admit.outputs.lanes }}
+          POLICY: ${{ needs.admit.outputs.policy }}
+      # The same archive check complete makes, so an early flip ships only a validated candidate.
+      - name: Validate the accepted candidate archive
+        if: fromJSON(needs.admit.outputs.lanes).bundles
+        run: python -m scripts.releases.stable complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
+          CANDIDATE_MANIFEST_URL: ${{ needs.candidate-manifest.outputs.manifest-url }}
+          CANDIDATE_MANIFEST_SHA256: ${{ needs.candidate-manifest.outputs.manifest-sha256 }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
 
   publish-canary:
     name: Publish the canary to its channels
@@ -948,8 +1139,15 @@ jobs:
   complete:
     name: Stable release is green
     if: always()
+    outputs:
+      check-canary: ${{ steps.sequencer.outputs.check-canary }}
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
-            publish-canary, windows-packaged, macos-packaged-arm64]
+            publish-canary, windows-packaged, macos-packaged-arm64, publishable]
+    # Its ordered publication pass moves the stable heads; so does a `release.py publish
+    # --accept-pending` pass dispatched while this run's tests still ran. Both take this group.
+    concurrency:
+      group: ${{ needs.admit.outputs.policy == 'stable' && 'stable-heads' || format('complete-{0}', github.run_id) }}
+      cancel-in-progress: false
     # imagetools needs no BuildKit, but it reads the current builder's buildkitd.toml
     # registry config. Not useblacksmith/setup-docker-builder: its no-cache-key fallback marks
     # docker.io `http = true`, Docker Hub 301s the plain-HTTP manifest PUT to HTTPS, Go replays
@@ -1002,8 +1200,8 @@ jobs:
         env:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-      # Reads the same waivers as acceptance: a waived Full CI pipeline red is required here too.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
+      # Reads the same listing as acceptance: an auto-waived Full CI pipeline red passes here too.
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker publishable
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
@@ -1067,6 +1265,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reconcile ordered stable publication
+        id: sequencer
         if: needs.admit.outputs.policy == 'stable'
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.sequencer
@@ -1085,6 +1284,23 @@ jobs:
           MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
           # Repository variable; 'true' commits the draft held for Publish now.
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
+
+  canary-catch-up:
+    name: Request a Canary catch-up after stable publication
+    needs: [admit, complete]
+    if: >-
+      !cancelled() && needs.admit.outputs.policy == 'stable' && needs.complete.result == 'success'
+      && needs.complete.outputs.check-canary == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      actions: write
+    continue-on-error: true
+    steps:
+      - run: gh workflow run canary-release.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f catch_up=true -f require_green=false
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   purge-cdn:
     name: Purge CDN77 for the files this release updated

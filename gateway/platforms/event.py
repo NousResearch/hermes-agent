@@ -147,6 +147,17 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # Realtime-voice supervisor consult flags (stamped by gateway/run_voice.py and
+    # gateway/run_turn_persistence.py, read by the adapter delivery path). Real fields, not ad-hoc
+    # attributes: a plugin ``pre_gateway_dispatch`` rewrite goes through ``dataclasses.replace``
+    # and must carry them.
+    # The turn is the voice model's restated task, not user words. Unless mirrored, its reply
+    # stays in the voice channel, so the bound text channel shows no typing indicator for it.
+    voice_consult: bool = False
+    voice_text_mirror: bool = False  # consult reply also posts to the bound text channel
+    # The voice model spoke the reply (its own summary): adapters neither read it aloud again
+    # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
+    voice_reply_consumed: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -311,6 +322,24 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
+        self._absorb_voice_consult(other)
+
+    def _absorb_voice_consult(self, other: "MessageEvent") -> None:
+        """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.
+        It still completes the consult (``voice_consult``: the voice model speaks the summary) and
+        still posts its reply as text (``voice_text_mirror``), so the typed half's answer never
+        vanishes into voice-only delivery."""
+        if self.voice_consult != other.voice_consult:
+            self.voice_consult = self.voice_text_mirror = True
+        else:
+            self.voice_text_mirror = self.voice_text_mirror or other.voice_text_mirror
+
+    def forget_pending_stt(self) -> None:
+        """Drop the transcript the gateway derived from this event's voice notes (the event changed,
+        so it is rebuilt). The echo ledger is kept, or the notes echo twice."""
+        for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     def sender_id(self) -> Optional[str]:
         """Who sent this input: ``user_id``, else the source's (a shared observed-group source has

@@ -1,4 +1,5 @@
-"""brief-edition: steer one upcoming edition, and keep per-story feedback reversible."""
+"""brief-edition: steer one upcoming edition, keep per-story feedback reversible, and drop
+items tied to a goal that has since closed."""
 import json
 from typing import Any
 
@@ -101,3 +102,29 @@ def test_feedback_reorders_transparently_and_clearing_it_restores_the_baseline(t
     assert suggestions.add_suggestion(**offer) is None               # a dismissed offer stays hidden
     assert suggestions.list_pending() == []
     assert json.loads((fx.home / "briefs" / "morning" / "approved.json").read_text())  # consent kept
+
+
+def test_items_for_a_goal_closed_mid_draft_drop_but_a_requested_review_stays(tmp_path):
+    fx = Fixture(tmp_path)
+    goals = [{"id": "t_lisbon", "title": "Lisbon trip", "status": "ready"},
+             {"id": "t_oslo", "title": "Oslo trip", "status": "ready"}]
+    ideas = [{"id": "i1", "title": "Packing list for Lisbon", "goal": "t_lisbon"},
+             {"id": "i2", "title": "Packing list for Oslo", "goal": "t_oslo"},
+             {"id": "i3", "title": "Lisbon trip retrospective", "goal": "t_lisbon", "review": True},
+             {"id": "i4", "title": "Lisbon restaurant picks"}]
+    trips = fx.source("trips", "kanban", goals)
+    edition = fx.edition(trips, fx.source("ideas", "items", ideas))
+    tpl = fx.template("t", {"max_items": 9, "decide": [{"sources": ["ideas"]}]})
+
+    rc, draft, err = _run(fx.home, "preview", "--edition", edition, "--template", tpl)
+    assert rc == 0, err
+    assert "Packing list for Lisbon" in _decisions(draft)
+
+    goals[0]["status"] = "done"                                     # finished while the draft waits
+    (tmp_path / "trips.json").write_text(json.dumps(goals), encoding="utf-8")
+    rc, out, err = _run(fx.home, "issue", "--edition", edition, "--template", tpl)
+    assert rc == 0, err
+    shown = _decisions(out)
+    assert "Packing list for Lisbon" not in shown and "1 for finished goals" in out
+    assert {"Packing list for Oslo", "Lisbon trip retrospective",
+            "Lisbon restaurant picks"} <= set(shown)               # no keyword-only suppression

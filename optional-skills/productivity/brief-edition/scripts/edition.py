@@ -41,6 +41,10 @@ output contract live in code, not in the model's judgement:
   item's labels) are derived from them each time a brief is composed and
   printed beside it. ``feedback`` lists them, ``--undo`` drops the latest and
   ``--clear`` drops all, which returns the ordering to the baseline.
+* An ``items`` row may name the kanban task it serves (``goal``). When a kanban
+  source of the same edition reports that task done or archived, the row is
+  dropped and tallied, unless it asks for a look back (``review: true``).
+  Matching is by id only, never by words in the title.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
 Stdlib only; runs on Linux, macOS and Windows.
@@ -365,7 +369,8 @@ def _items(raw: str) -> list[dict]:
     return [{"id": str(r.get("id") or i), "title": str(r.get("title") or "(untitled)"),
              "url": r.get("url", ""), "due": r.get("due"), "urgent": bool(r.get("urgent")),
              "labels": r.get("labels") or [], "priority": r.get("priority") or 0,
-             "detail": r.get("note", "")}
+             "detail": r.get("note", ""), "goal": str(r.get("goal") or ""),
+             "review": bool(r.get("review"))}
             for i, r in enumerate(_json_list(raw), 1)]
 
 
@@ -395,9 +400,27 @@ def _check_row(n: int, row: dict) -> dict:
     return row
 
 
+CLOSED_TASK = ("done", "archived")
+
+
+def _closed_goals(edition: dict, fetched: dict) -> set[str]:
+    """Ids of tasks a kanban source of this edition reports as done or archived."""
+    closed: set[str] = set()
+    for src in edition["sources"]:
+        got = fetched[src["name"]]
+        if src["kind"] == "kanban" and got["ok"]:
+            try:
+                closed |= {str(r.get("id")) for r in _json_list(got["raw"]) if r.get("status") in CLOSED_TASK}
+            except ValueError:
+                continue
+    return closed
+
+
 def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
-    """Turn fetched raw output into items plus one status row per source."""
+    """Turn fetched raw output into items plus one status row per source. An item
+    naming a ``goal`` that a kanban source reports closed is marked, by id only."""
     items, status = [], []
+    closed = _closed_goals(edition, fetched)
     for order, src in enumerate(edition["sources"]):
         got = fetched[src["name"]]
         if got["ok"]:
@@ -414,6 +437,7 @@ def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
             row.update(source=src["name"], role=src["role"], kind=src["kind"], order=order,
                        due=_parse_due(row.get("due")))
             row.setdefault("ref", f"{src['name']}:{row['id']}")
+            row["goal_closed"] = bool(row.get("goal")) and row["goal"] in closed
             items.append(row)
     return items, status
 
@@ -459,6 +483,9 @@ def compose(items: list[dict], tpl: dict, now: dt.datetime, lean: dict | None = 
     decisions, watch, filtered, other = [], [], {}, 0
     lean = lean or {"steers": [], "weights": {}, "items": {}}
     for item in items:
+        if item.get("goal_closed") and not item.get("review"):
+            filtered["for finished goals"] = filtered.get("for finished goals", 0) + 1
+            continue
         item["urgent"] = bool(item.get("urgent")) or any(matches(r, item, now) for r in tpl["urgent"])
         item["steered"] = _steer_score(item, lean["steers"])
         item["weight"] = _weight(item, lean)

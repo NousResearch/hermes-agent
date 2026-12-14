@@ -74,7 +74,11 @@ edition.py feedback --edition E [--undo | --clear]         # list, drop the late
 
 Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [argv...]?, "role"?}`.
 Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
-`items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?}]`), `lines` (one interest per line).
+`items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?, "goal"?, "review"?}]`), `lines` (one
+interest per line). An `items` row's `goal` names the kanban task it serves: when a kanban
+source of the same edition reports that task `done` or `archived`, the row is dropped and
+tallied as "for finished goals", unless the row sets `review: true` (a look back the user asked
+for). Matching is by task id only, never by words in the title.
 Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
 list, never a shell line; an argument starting with `~/` is expanded to the home directory.
 Relative paths in `file`, `run` and `check` resolve from the edition file's directory (commands
@@ -137,7 +141,11 @@ source by name instead of reading as an empty, quiet day.
 6. **Steer the next edition, not the user's profile.** "Tomorrow, include X" is
    `steer --once "X"`; "always cover X" is `steer --keep "X"`. Do not write these to memory or
    the template. Read `steer --list` back when asked what the next brief will focus on.
-7. **Take feedback per item.** After `issue`, "less of this" / "more like this" is `vote --item N
+7. **Tie ideas to the task they serve, by id.** When an `items` source suggests work for a
+   kanban task (packing tips for a trip), give each row that task's id as `goal`, so finishing
+   the task retires them; mark a requested retrospective `review: true`. Never drop rows by
+   guessing from their wording.
+8. **Take feedback per item.** After `issue`, "less of this" / "more like this" is `vote --item N
    --down|--up`; "undo that" is `feedback --undo`; "forget my feedback" is `feedback --clear`.
    Votes never dismiss or re-offer scheduling suggestions, and they never change the approved
    source list.
@@ -166,3 +174,5 @@ source by name instead of reading as an empty, quiet day.
 - [ ] A delivered edition came from `issue`; a one-off instruction is gone only after an issue
       with no FAILED source, and `steer --list` still shows standing ones.
 - [ ] A brief that used feedback printed its `Feedback:` weights line.
+- [ ] Rows tied to a finished task by `goal` id are tallied, not shown; a `review: true` row
+      for that task and rows for other tasks still show.

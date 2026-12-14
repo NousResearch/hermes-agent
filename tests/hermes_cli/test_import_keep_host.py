@@ -971,3 +971,21 @@ def test_plain_import_of_an_older_archive_leaves_the_hosts_portal_recovery_alone
     assert (dst / "portal-recovery/portal-selected-model").read_text() == "host\n"
     assert not (dst / "lost+found").exists()
     assert (dst / "profiles/work/portal-recovery/notes.md").read_text() == "user content\n"
+
+def test_undo_under_a_named_profile_preserves_the_install_profile_of_the_same_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root, src = tmp_path / ".hermes", tmp_path / "src"
+    coder, writer = root / "profiles/coder", root / "profiles/writer"
+    for home in (root, coder, writer):
+        _write(home, "config.yaml", "model:\n  provider: nous\n")
+    _write(writer, "SOUL.md", "the install's own writer\n")
+    _write(src, "config.yaml", "display:\n  skin: ares\n")
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    archive = _backup(monkeypatch, src, tmp_path / "src.zip")
+
+    _import(monkeypatch, coder, archive, keep_host=True)
+    assert (coder / "profiles/writer/config.yaml").exists()
+    _import(monkeypatch, coder, _undo_point(coder), keep_host=True)
+
+    assert (writer / "SOUL.md").read_text() == "the install's own writer\n"
+    assert not (coder / "profiles/writer").exists()

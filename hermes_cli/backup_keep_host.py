@@ -69,6 +69,7 @@ from typing import Any, Callable, Optional
 
 from hermes_cli.archive_safe import normalize_archive_parts
 from hermes_cli.home_data_layout import HOME_ENV_FILES
+from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -626,13 +627,18 @@ class KeepHostImport:
         self.tombstoned = sorted(self.created)
 
     def remove_created_profiles(self) -> None:
-        """Remove the tombstoned profiles through ``hermes profile delete``'s own flow (services,
+        """Remove tombstoned install profiles through ``hermes profile delete``'s own flow (services,
         multiplexer, identity, the owner wait), after the import released their ``gateway.lock``:
         removing a home whose lock this process holds fails on Windows and frees the lock on POSIX."""
-        from hermes_cli.profiles import ProfileIdentitySettlementPending, delete_profile
+        from hermes_cli.profiles import ProfileIdentitySettlementPending, delete_profile, get_profile_dir
         for name in self.tombstoned:
+            home = self.root / "profiles" / name
             try:
-                delete_profile(name, yes=True)
+                if get_profile_dir(name).resolve() == home.resolve():
+                    delete_profile(name, yes=True)
+                else:
+                    # Under -p this is a nested copy, not the install's profile of that name.
+                    _rmtree_with_retry(home, _rmtree_make_writable)
                 print(f"  Removed profile {name} (the transfer brought it).")
             except ProfileIdentitySettlementPending as exc:  # the profile is gone; only its identity is not
                 print(f"  Removed profile {name} (the transfer brought it). To finish: {exc.retry_command}")

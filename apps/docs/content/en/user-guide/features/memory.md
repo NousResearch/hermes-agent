@@ -277,8 +277,20 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 | `hermes journey list` | List node ids — skill names and `memory:<source>:<index>:<fingerprint>` ids for memory chunks (pass one back exactly as printed). |
 | `hermes journey delete <node> [-y]` | Delete a node. Skills are **archived** (restorable), memory chunks are removed. `-y` skips the confirmation. |
 | `hermes journey edit <node>` | Open the node's content (a skill's `SKILL.md` or the memory chunk) in `$EDITOR`. |
+| `hermes journey mute <node>` | Keep a memory on record but leave it out of new chats. `journey list` marks it `(muted)`. |
+| `hermes journey unmute <node>` | Let a muted memory back into new chats. |
 
-The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
+The same `list` / `delete <id>` / `edit <id>` / `mute <id>` / `unmute <id>` subcommands work from the in-chat `/journey` command on the CLI; the TUI `/journey` overlay mutes or unmutes the selected memory with `m`, and the desktop Memory Graph offers edit, delete and **Mute memory** / **Unmute memory** on nodes directly (a muted memory is drawn hollow).
+
+### Muting a memory
+
+Muting is "don't bring this up", not "forget this". A muted entry:
+
+- stays in `MEMORY.md` / `USER.md`, on the journey timeline, and in your chat history;
+- is left out of the memory block of every **new** chat (the mute is a key in `~/.hermes/memories/muted.json`, matched by the entry's text);
+- stays muted when the agent or the background review rewrites it in place; deleting it from the journey drops the mute with it.
+
+Unmuting puts it back into the next new chat. Two limits apply. A chat that is already open keeps the memory block it loaded when it started (the prompt is frozen for prompt caching), so mute before starting the chat you care about. An external memory provider (`memory.provider`) keeps its own copy and can still recall the subject; the desktop toast names the provider when one is set. The agent can also learn the subject again from a new conversation and save it as a new, unmuted entry.
 
 ## Configuration
 

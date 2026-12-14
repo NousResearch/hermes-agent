@@ -1218,9 +1218,9 @@ def _resolve_target_transport(
         own = adapters.get(platform)
         target_adapters = {platform: own} if own is not None else {}
     elif isinstance(adapters, _preflight.SharedRouteAdapters):
-        # Routed platform: lend primary adapter only for an exact route match; miss fails closed (#101113).
+        # Only an exact route lends a native bot (#101113); otherwise check Relay against this profile.
         shared = adapters.get(platform, target)
-        target_adapters = {platform: shared} if shared is not None else {}
+        target_adapters = {platform: shared} if shared is not None else adapters.relay_adapters()
         if shared is not None:
             # Primary's route authorized this adapter; satellite's absent/disabled ``platforms.<p>``
             # must not veto it — keep only its non-credential settings (#89302, #103701).

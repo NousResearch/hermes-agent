@@ -599,6 +599,16 @@ def interim_preamble_surface(enabled: bool):
         _interim_surface.reset(token)
 
 
+def _interim_preamble_enabled(agent: Any) -> bool:
+    """Whether interim assistant text reaches the user on this agent/surface."""
+    if getattr(agent, "_hold_stream", False) is True:
+        return False
+    if (getattr(agent, "api_mode", None) in {"codex_responses", "codex_app_server"}
+            and getattr(agent, "show_commentary", True) is False):
+        return False
+    return getattr(agent, "interim_assistant_callback", None) is not None or _interim_surface.get()
+
+
 def _guidance_parts(agent: Any) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
@@ -629,9 +639,9 @@ def _guidance_parts(agent: Any) -> list[str]:
     if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):
         from agent.prompt_builder import execution_guidance_text
         parts.append(execution_guidance_text(agent.valid_tool_names))
-    # Only where interim text reaches the user (display.interim_assistant_messages): a live callback, or a
-    # between-turns TUI rebuild inside interim_preamble_surface().
-    if getattr(agent, "interim_assistant_callback", None) is not None or _interim_surface.get():
+    # Only where interim text reaches the user (display.interim_assistant_messages, unheld stream,
+    # and Codex commentary not routed off the interim path).
+    if _interim_preamble_enabled(agent):
         parts.append(INTERIM_PREAMBLE_GUIDANCE)
     return parts
 

@@ -259,10 +259,10 @@
   "telegram-interim.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1369,
-      "volatile": 1269
+      "stable": 1406,
+      "volatile": 1248
     },
-    "tool_tokens": 11242,
+    "tool_tokens": 10343,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -279,7 +279,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",

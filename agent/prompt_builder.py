@@ -422,12 +422,11 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
 )
 
 # Interim text before tool calls is delivered at once; otherwise models can stay silent for whole slow turns.
-# Gated on interim delivery. About 90 cached tokens — keep tight.
+# Gated on interim delivery. About 75 cached tokens — keep tight.
 INTERIM_PREAMBLE_GUIDANCE = (
-    "Text you write before a tool call is shown to the user right away, while the tools run. Before tool work, "
-    "write one short plain sentence saying what you are about to do, then make the tool calls in the same response; "
-    "on longer work, add a one-line update when you find something, change course or get blocked. One line per batch "
-    "of tool work, not narration of each call."
+    "Text before a tool call is shown immediately while tools run. Before tool work, write one short plain "
+    "sentence saying what you'll do, then call the tools in the same response. On longer work, add a one-line "
+    "update on findings, course changes, or blockers (one line per batch, not narrating each call)."
 )
 
 # Execution-discipline guidance for models that abandon partial results, skip prerequisite lookups, answer

@@ -1265,13 +1265,14 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
   expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
 })
 
-it('HADESK-861: marks an agent card as Bot Chat only while its canonical Bot Chat is the focused tab', () => {
+it('HADESK-861: marks the agent row aria-current="page" only while its canonical Bot Chat is the focused tab', () => {
   const bot = agent('studio', 'default', 'Studio')
   const view = mount([bot])
   const heading = () => view.container.querySelector<HTMLElement>("[data-slot='agent-heading']")!
+  const row = () => heading().querySelector<HTMLElement>(':scope > .portal-agent-chat')!
   const ownerKey = botWorkspaceOwnerKey({ name: 'default', connectionId: 'studio', sourceScoped: true } as never)
 
-  expect(heading().hasAttribute('data-bot-chat-selected')).toBe(false)
+  expect(row().getAttribute('aria-current')).toBeNull()
 
   act(() => {
     $sessionTiles.set([
@@ -1285,17 +1286,18 @@ it('HADESK-861: marks an agent card as Bot Chat only while its canonical Bot Cha
     $selectedStoredSessionId.set('bot-chat')
   })
 
-  expect(heading().getAttribute('data-bot-chat-selected')).toBe('')
   expect(heading().hasAttribute('data-active-agent')).toBe(true)
-  expect(screen.getByRole('button', { name: 'default' }).getAttribute('aria-current')).toBe('page')
+  expect(row().getAttribute('aria-current')).toBe('page')
 
-  // A regular child chat of the same agent is not its Bot Chat: the card returns to its Chat state.
+  // A regular child chat of the same agent is not its Bot Chat: the heading stays active for the
+  // parent agent while the Bot Chat row clears aria-current="page".
   act(() => {
     $sessionTiles.set([{ storedSessionId: 'child-chat', workspaceMode: 'chat' } as never])
     $selectedStoredSessionId.set('child-chat')
   })
 
-  expect(heading().hasAttribute('data-bot-chat-selected')).toBe(false)
+  expect(heading().hasAttribute('data-active-agent')).toBe(true)
+  expect(row().getAttribute('aria-current')).toBeNull()
 })
 
 it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {

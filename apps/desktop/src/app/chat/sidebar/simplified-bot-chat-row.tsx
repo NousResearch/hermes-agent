@@ -14,7 +14,6 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
-import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -72,41 +71,6 @@ interface SimplifiedBotChatRowProps {
   onOpen?: () => void
 }
 
-/** The roster row a sidebar agent opens as its Bot Chat. */
-export function agentRosterBot(agent: SimplifiedAgent, roster: readonly RosterRow[]): RosterRow {
-  return hydrateRosterBot(
-    {
-      name: agent.profile,
-      connectionId: agent.connectionId ?? undefined,
-      connectionKind: agent.connectionKind,
-      connectionLabel: agent.gateway,
-      targetProfile: agent.targetProfile || agent.profile,
-      sourceScoped: Boolean(agent.connectionId)
-    },
-    roster
-  )
-}
-
-/** Whether the focused tab is this agent's own canonical Bot Chat rather than one of its child chats.
- *  HADESK-861 paints the agent card's Bot Chat state from this, and the row's own selection too. */
-export function botChatFocused(bot: RosterRow): boolean {
-  const focused = $focusedStoredSessionId.get()
-
-  if (!focused) {
-    return false
-  }
-
-  const opened = $openBotChat.get()
-  const tile = $sessionTiles.get().find(item => item.storedSessionId === focused)
-
-  return (
-    (tile?.workspaceMode === 'bots' &&
-      tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
-      tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
-    (opened?.key === botRosterKey(bot) && (opened.openedSessionId === focused || opened.openedRegistryId === focused))
-  )
-}
-
 export function SimplifiedBotChatRow({
   agent,
   appearance = 'card',
@@ -124,14 +88,36 @@ export function SimplifiedBotChatRow({
   const nameId = useId()
   const subtitleId = useId()
 
-  const bot = agentRosterBot(agent, roster)
+  const bot = hydrateRosterBot(
+    {
+      name: agent.profile,
+      connectionId: agent.connectionId ?? undefined,
+      connectionKind: agent.connectionKind,
+      connectionLabel: agent.gateway,
+      targetProfile: agent.targetProfile || agent.profile,
+      sourceScoped: Boolean(agent.connectionId)
+    },
+    roster
+  )
 
   const key = botRosterKey(bot)
   const subtitle = summary || restingSubtitle(appearance, count, bot.description, fallbackSummary)
   const loading = pending?.key === key
 
   // This row's own flag, not the focused id: opening any chat re-renders only the rows it lights.
-  const selected = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => botChatFocused(bot))
+  const selected = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
+    const focused = $focusedStoredSessionId.get()
+    const opened = $openBotChat.get()
+    const tile = $sessionTiles.get().find(item => item.storedSessionId === focused)
+
+    return (
+      Boolean(focused) &&
+      ((tile?.workspaceMode === 'bots' &&
+        tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
+        tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
+        (opened?.key === key && (opened.openedSessionId === focused || opened.openedRegistryId === focused)))
+    )
+  })
 
   return (
     <Tip label={appearance === 'hidden' ? `${agent.label} · ${agent.gateway}` : undefined}>

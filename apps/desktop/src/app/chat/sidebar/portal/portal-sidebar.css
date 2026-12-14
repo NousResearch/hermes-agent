@@ -1674,9 +1674,9 @@ button.portal-section-title:hover {
 }
 
 /* HADESK-861 "After B": an agent whose own Bot Chat is the focused tab wears the deeper solid Bot
-   Mode cobalt, so the card reads differently from the open-chat Cobalt ramp above. Stamped only
-   while the agent's canonical Bot Chat is focused, never for one of its child chats. */
-.portal-sidebar [data-slot='agent-heading'][data-active-agent][data-bot-chat-selected] {
+   Mode cobalt, so the card reads differently from the open-chat Brand Tint above. Driven directly
+   from SimplifiedBotChatRow's aria-current="page" rather than duplicating store subscriptions. */
+.portal-sidebar [data-slot='agent-heading'][data-active-agent]:has(> .portal-agent-chat[aria-current='page']) {
   --portal-agent-card-fill: var(--portal-sidebar-agent-fill-bot);
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule-bot);
 }

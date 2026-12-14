@@ -467,6 +467,8 @@ export function useGatewayBoot({
 
     // Bounded automatic boot retry for transient REMOTE failures (#82679).
     let bootRetryAttempt = 0
+    // Bumped by every boot attempt, its failure and a soft switch: an attempt's REST reads publish only while it is current.
+    let bootAttemptSeq = 0
     let bootAttemptStartedAt: number | null = null
     let bootRetryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -976,6 +978,7 @@ export function useGatewayBoot({
         clearBootRetryTimer()
         wakeRecovery.noteRouteChange()
         bootRetryAttempt = 0
+        bootAttemptSeq += 1
         bootAttemptStartedAt = null
         resetReconnectBackoff()
         primaryReauth.clear()
@@ -1672,6 +1675,8 @@ export function useGatewayBoot({
 
     async function boot() {
       const selectionRevision = currentProfileSelectionRevision()
+      const attemptId = ++bootAttemptSeq
+      const attemptLive = () => !cancelled && attemptId === bootAttemptSeq
       bootAttemptStartedAt ??= Date.now()
       let bootConnection: HermesConnection | null = null
       // Where this boot attempt got to — a historical fact, not a late read of
@@ -1735,11 +1740,11 @@ export function useGatewayBoot({
 
         const restReads = adopted.then(() =>
           Promise.all([
-            callbacksRef.current.refreshHermesConfig(),
+            callbacksRef.current.refreshHermesConfig(false, attemptLive),
             callbacksRef.current
-              .refreshSessions()
+              .refreshSessions(attemptLive)
               .catch(() => setSessionsLoading(false))
-              .finally(() => !cancelled && markDesktopBootSessionsLoaded())
+              .finally(() => attemptLive() && markDesktopBootSessionsLoaded())
           ])
         )
 
@@ -1843,6 +1848,7 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         warnIfBackendNeedsAttention()
       } catch (err) {
+        bootAttemptSeq += 1 // this attempt's in-flight reads no longer publish
         // A Cloud primary (refused login, asleep, waking) parks: the normal shell, no boot retry or
         // recovery overlay, no automatic redial; the user's own open is the wake (./cloud-primary).
         if (!cancelled && cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {

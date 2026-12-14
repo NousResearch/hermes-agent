@@ -95,6 +95,14 @@
   --artwork-stage-noise: linear-gradient(transparent);
 }
 
+/* Grain off (Settings › Appearance, store/portal-grain.ts): the same two layers cleared, so every
+   panel and the stage are their flat colour, with or without artwork. Placed after the light
+   theme's noise rule, which it ties on specificity. */
+:root[data-shell='portal'][data-portal-grain='off'] {
+  --artwork-panel-noise: linear-gradient(transparent);
+  --artwork-stage-noise: linear-gradient(transparent);
+}
+
 :root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='none'] {
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
 }

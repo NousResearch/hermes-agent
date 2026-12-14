@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $portalGrainShown, setPortalGrainShown } from '@/store/portal-grain'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -49,6 +50,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
   const toursEnabled = useStore($toursEnabled)
   const spentTips = useStore($spentTipCount)
   const artworkChoice = useStore($artworkChoice)
+  const grainShown = useStore($portalGrainShown)
   const advancedRef = useRef<HTMLDetailsElement>(null)
   const pendingSetting = useSettingDeepLink('config:appearance')
   // A deep link to a row this page folds into Advanced must reveal the card
@@ -163,6 +165,15 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                   setArtworkShown(shown)
                   recordIaAction(shown ? 'ia.theme_pick.art_default' : 'ia.theme_pick.art_none')
                 }}
+              />
+            )}
+            {ownsArtwork && (
+              <ToggleRow
+                checked={grainShown}
+                description={copy.grainDescription}
+                id={settingElementId(ids.grain)}
+                label={copy.grain}
+                onChange={setPortalGrainShown}
               />
             )}
           </SettingsCard>

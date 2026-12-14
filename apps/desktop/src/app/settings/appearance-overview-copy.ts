@@ -12,6 +12,8 @@ interface AppearanceOverviewCopy {
   tipsDescription: string
   artwork: string
   artworkDescription: string
+  grain: string
+  grainDescription: string
   advancedDescription: string
 }
 
@@ -27,6 +29,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tipsDescription: 'Occasional hints while you learn the app. Turns off after 30 days.',
     artwork: 'Background artwork',
     artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
+    grain: 'Background grain',
+    grainDescription: 'A fine grain texture on the sidebar and panels. Off keeps them a flat colour.',
     advancedDescription: 'Themes, scale, fonts, chat details and window layout'
   },
   zh: {
@@ -38,6 +42,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: '提示与引导导览', tipsDescription: '在熟悉应用时偶尔显示提示。30 天后自动关闭。',
     artwork: '背景图案',
     artworkDescription: '在应用背景中显示图案。关闭后只保留纯色背景和颗粒质感。',
+    grain: '背景颗粒质感',
+    grainDescription: '在侧边栏和面板上显示细微的颗粒质感。关闭后保持纯色。',
     advancedDescription: '主题、缩放、字体、对话细节和窗口布局'
   },
   'zh-hant': {
@@ -49,6 +55,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: '提示與導覽', tipsDescription: '熟悉應用程式時偶爾顯示提示。30 天後自動關閉。',
     artwork: '背景圖案',
     artworkDescription: '在應用程式背景中顯示圖案。關閉後只保留純色背景和顆粒質感。',
+    grain: '背景顆粒質感',
+    grainDescription: '在側邊欄和面板上顯示細微的顆粒質感。關閉後保持純色。',
     advancedDescription: '主題、縮放、字型、對話細節和視窗版面配置'
   },
   ja: {
@@ -60,6 +68,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'ヒントとガイドツアー', tipsDescription: 'アプリに慣れるまで、ときどきヒントを表示します。30日後にオフになります。',
     artwork: '背景アートワーク',
     artworkDescription: 'アプリの背景にアートワークを表示します。オフにすると、無地の背景と粒状感だけになります。',
+    grain: '背景の粒状感',
+    grainDescription: 'サイドバーとパネルに細かな粒状のテクスチャを重ねます。オフにすると単色になります。',
     advancedDescription: 'テーマ、拡大率、フォント、チャットの詳細、ウィンドウの配置'
   },
   ar: {
@@ -71,6 +81,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'نصائح وجولات إرشادية', tipsDescription: 'تلميحات من حين لآخر أثناء تعلّم التطبيق. تتوقف بعد 30 يومًا.',
     artwork: 'صورة الخلفية',
     artworkDescription: 'تعرض صورة فنية خلف التطبيق. عند الإيقاف تبقى الخلفية السادة وحبيباتها فقط.',
+    grain: 'حبيبات الخلفية',
+    grainDescription: 'نسيج حبيبي ناعم على الشريط الجانبي واللوحات. عند الإيقاف تبقى بلون سادة.',
     advancedDescription: 'السمات والتكبير والخطوط وتفاصيل المحادثة وتخطيط النافذة'
   },
   ru: {
@@ -82,6 +94,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'Подсказки и обучающие туры', tipsDescription: 'Редкие подсказки при знакомстве с приложением. Отключаются через 30 дней.',
     artwork: 'Фоновое изображение',
     artworkDescription: 'Показывает изображение за интерфейсом. Если выключить, останутся ровный фон и его зернистость.',
+    grain: 'Зернистость фона',
+    grainDescription: 'Мелкая зернистая текстура на боковой панели и панелях. Если выключить, они станут ровного цвета.',
     advancedDescription: 'Темы, масштаб, шрифты, детали чата и расположение окон'
   },
   fr: {
@@ -93,6 +107,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'Astuces et visites guidées', tipsDescription: 'Des conseils occasionnels pour découvrir l’application. Désactivés après 30 jours.',
     artwork: 'Illustration d’arrière-plan',
     artworkDescription: 'Affiche une illustration derrière l’application. Désactivée, il reste le fond uni et son grain.',
+    grain: 'Grain d’arrière-plan',
+    grainDescription: 'Une fine texture granuleuse sur la barre latérale et les panneaux. Désactivé, ils restent unis.',
     advancedDescription: 'Thèmes, échelle, polices, détails des discussions et disposition des fenêtres'
   },
   de: {
@@ -104,6 +120,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'Tipps und geführte Touren', tipsDescription: 'Gelegentliche Hinweise zum Kennenlernen der App. Nach 30 Tagen deaktiviert.',
     artwork: 'Hintergrundbild',
     artworkDescription: 'Zeigt ein Bild hinter der App. Ausgeschaltet bleiben der einfarbige Hintergrund und seine Körnung.',
+    grain: 'Hintergrundkörnung',
+    grainDescription: 'Eine feine Körnung auf Seitenleiste und Bereichen. Ausgeschaltet bleiben sie einfarbig.',
     advancedDescription: 'Themes, Skalierung, Schriften, Chatdetails und Fensterlayout'
   },
   es: {
@@ -115,6 +133,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     tips: 'Consejos y recorridos guiados', tipsDescription: 'Consejos ocasionales mientras conoces la app. Se desactivan tras 30 días.',
     artwork: 'Imagen de fondo',
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
+    grain: 'Grano del fondo',
+    grainDescription: 'Una textura de grano fino en la barra lateral y los paneles. Desactivado, quedan de un color liso.',
     advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
   }
 }

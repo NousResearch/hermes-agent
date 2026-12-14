@@ -4,6 +4,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
+import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
@@ -41,13 +42,12 @@ import {
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { planGaugeFromPlanUsage } from '@/lib/plan-gauge'
 import { queryClient } from '@/lib/query-client'
-import { routeAllowance } from '@/lib/route-allowance'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
 import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
@@ -62,8 +62,10 @@ import {
   $activeSessionId,
   $busy,
   $connection,
+  $cronSessions,
   $currentCwd,
   $currentUsage,
+  $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
   $sessionStartedAt,
@@ -466,16 +468,37 @@ export function useStatusbarItems({
   // gauges on a Nous usage-window plan — so read that cache (never fetch) and
   // fall back to it; the right-click menu's Plan usage row follows the same
   // gauge, so it does not silently disappear while the chat sits idle.
-  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
-    queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
+  // Read the exact entry the focused chat's composer fills: a tile's catalog lives under its own
+  // owner route (profile + connection), the primary's under the window's connection. The bare
+  // profile key stays as the fallback older writers use.
+  const focusedCatalogKey = useStoresSelector(
+    [$sessionTiles, $sessions, $cronSessions, $messagingSessions, $connection],
+    () => {
+      const route =
+        !primaryFocused && focusedStoredSessionId
+          ? tileOwnerRoute(
+              $sessionTiles.get(),
+              [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()],
+              focusedStoredSessionId
+            )
+          : undefined
+
+      const profile = route ? route.targetProfile || route.profile || activeGatewayProfile : activeGatewayProfile
+      const owner = route ? route.connectionId : $connection.get()?.connectionId
+
+      return JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, owner))
+    }
+  )
+  const cachedModelOptions = useSyncExternalStore(
+    subscribeQueryCache,
+    () =>
+      queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[]) ??
+      queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
     [cachedModelOptions]
   )
-  // The context popover's plan section reads the same cached catalog for the FOCUSED route, so
-  // focusing another pane swaps its context and its allowance together.
-  const allowance = useMemo(() => routeAllowance(cachedModelOptions), [cachedModelOptions])
   const planGauge = currentUsage.plan_gauge ?? accountPlanGauge
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
@@ -782,10 +805,10 @@ export function useStatusbarItems({
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: (
           <ContextUsagePanel
-            allowance={allowance}
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            routeCatalog={cachedModelOptions}
             usage={gaugeUsage}
           />
         ),
@@ -863,11 +886,11 @@ export function useStatusbarItems({
       ...(backendVersionItem ? [backendVersionItem] : [])
     ],
     [
-      allowance,
       approvalModeItem,
       backendVersionItem,
       busy,
       cacheHit,
+      cachedModelOptions,
       chatOpen,
       clientVersionItem,
       compactConversation,

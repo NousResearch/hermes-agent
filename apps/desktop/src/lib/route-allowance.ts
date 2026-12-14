@@ -56,6 +56,17 @@ function providerWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {
     })
 }
 
+/** When the earliest shown window resets (it drops out then), or null when none has a reset time. */
+export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): null | number {
+  if (allowance?.state !== 'live') {
+    return null
+  }
+
+  const resets = allowance.windows.flatMap(window => (window.resetsAtMs === null ? [] : [window.resetsAtMs]))
+
+  return resets.length ? Math.min(...resets) : null
+}
+
 /**
  * The focused route's subscription allowance, read from the model catalog the session already
  * cached (never fetched here). Undefined when the route has none to show: an unmetered or local

@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import type { ModelOptionsResult } from '@hermes/shared'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -108,17 +109,23 @@ describe('ContextUsagePanel', () => {
     expect(screen.getByText('Conversation')).toBeTruthy()
   })
 
+  const codexCatalog = (windows: { label: string; resets_at?: string; used_percent: number }[]) =>
+    ({
+      provider: 'openai-codex',
+      providers: [{ name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows } }]
+    }) as unknown as ModelOptionsResult
+
   it('keeps a nearly full context apart from an ample plan allowance', () => {
     const full = { ...usage, context_percent: 96, context_used: 261_000 }
-
-    const allowance = {
-      provider: 'OpenAI Codex',
-      state: 'live' as const,
-      windows: [{ id: 'Session', resetsAtMs: Date.now() + 3 * 3_600_000 + 60_000, usedFraction: 0.12 }]
-    }
+    const resetsAt = new Date(Date.now() + 3 * 3_600_000 + 60_000).toISOString()
 
     const { container } = render(
-      <ContextUsagePanel allowance={allowance} breakdown={breakdown} loading={false} usage={full} />
+      <ContextUsagePanel
+        breakdown={breakdown}
+        loading={false}
+        routeCatalog={codexCatalog([{ label: 'Session', resets_at: resetsAt, used_percent: 12 }])}
+        usage={full}
+      />
     )
 
     expect(screen.getByText('96% Full')).toBeTruthy()
@@ -128,6 +135,26 @@ describe('ContextUsagePanel', () => {
     expect(section).toContain('12% used')
     expect(section).toContain('resets in 3h')
     expect(section).toContain('A new chat frees context, not allowance.')
+  })
+
+  it('drops a window at its reset while the popover stays open, with no catalog change', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    try {
+      const catalog = codexCatalog([
+        { label: 'Session', resets_at: new Date(Date.now() + 60_000).toISOString(), used_percent: 100 }
+      ])
+
+      const { container } = render(
+        <ContextUsagePanel breakdown={breakdown} loading={false} routeCatalog={catalog} usage={usage} />
+      )
+
+      expect(container.querySelector('[data-slot="context-allowance"]')?.textContent).toContain('100% used')
+      act(() => void vi.advanceTimersByTime(61_000))
+      expect(container.querySelector('[data-slot="context-allowance"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('draws no allowance section for a route without one', () => {

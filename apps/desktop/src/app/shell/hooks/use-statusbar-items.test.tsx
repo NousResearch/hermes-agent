@@ -862,26 +862,40 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 
-  it("puts the focused session's own route allowance in the context popover, and swaps it with the session", () => {
-    const profile = $activeGatewayProfile.get()
+  it("reads the focused tile's own owner catalog for the popover allowance, and swaps back with focus", () => {
+    const codex = (used: number) =>
+      ({
+        provider: 'openai-codex',
+        providers: [
+          { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' },
+          { name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows: [{ label: 'Session', used_percent: used }] } }
+        ]
+      }) as unknown as ModelOptionsResult
 
-    queryClient.setQueryData(modelOptionsQueryKey(profile, 'rt-codex'), {
-      provider: 'openai-codex',
-      providers: [
-        { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' },
-        { name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows: [{ label: 'Session', used_percent: 30 }] } }
-      ]
-    } as unknown as ModelOptionsResult)
-    queryClient.setQueryData(modelOptionsQueryKey(profile, 'rt-local'), {
+    const local = {
       provider: 'custom:local',
       providers: [
         { is_user_defined: true, name: 'Local', slug: 'custom:local' },
         { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' }
       ]
-    } as unknown as ModelOptionsResult)
+    } as unknown as ModelOptionsResult
 
-    const popover = (sessionId: string) => {
-      setActiveSessionId(sessionId)
+    // The primary chat runs a local route on the window's connection; its composer keys the catalog by it.
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $selectedStoredSessionId.set('primary')
+    setActiveSessionId('rt-primary')
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-primary', 'local'), local)
+    // A tile owned by another agent on another gateway: its catalog lives under ITS owner route only.
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'gw-b', mode: 'remote', profile: 'work' },
+        runtimeId: 'rt-tile',
+        storedSessionId: 'tile-b'
+      }
+    ] as never)
+    queryClient.setQueryData(modelOptionsQueryKey('work', 'rt-tile', 'gw-b'), codex(30))
+
+    const popover = () => {
       const item = renderStatusbarItems().statusbarItems.find(entry => entry.id === 'context-usage')
       const { container, unmount } = render(<>{item?.menuContent as ReactNode}</>)
       const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? null
@@ -890,10 +904,13 @@ describe('plan usage chip', () => {
       return section
     }
 
-    expect(popover('rt-codex')).toContain('OpenAI Codex')
-    expect(popover('rt-codex')).toContain('30% used')
     // A local route has no allowance; the signed-in Nous plan next to it is not this route's.
-    expect(popover('rt-local')).toBeNull()
+    expect(popover()).toBeNull()
+    focusPane('tile-b')
+    expect(popover()).toContain('OpenAI Codex')
+    expect(popover()).toContain('30% used')
+    focusPane(null)
+    expect(popover()).toBeNull()
   })
 
   it('drops a fallback gauge whose reset has passed', () => {

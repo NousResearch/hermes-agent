@@ -1,11 +1,11 @@
-import { compactNumber, gaugeTitle } from '@hermes/shared'
-import { useContext, useMemo } from 'react'
+import { compactNumber, gaugeTitle, type ModelOptionsResult } from '@hermes/shared'
+import { useContext, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
-import type { RouteAllowance } from '@/lib/route-allowance'
+import { nextAllowanceResetMs, type RouteAllowance, routeAllowance } from '@/lib/route-allowance'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import type { ContextBreakdown, ContextUsageCategory, UsageStats } from '@/types/hermes'
@@ -14,12 +14,12 @@ import type { CompactConversationAction } from './hooks/use-compact-conversation
 import { StatusbarMenuCloseContext } from './statusbar-controls'
 
 interface ContextUsagePanelProps {
-  /** The focused route's plan allowance; absent for routes with none (local, unmetered, pay-as-you-go). */
-  allowance?: RouteAllowance
   breakdown: ContextBreakdown | null
   /** Omitted by surfaces that cannot act on the session: numbers only. */
   compact?: CompactConversationAction
   loading: boolean
+  /** The focused chat's cached model catalog; its route's plan allowance is drawn from it. */
+  routeCatalog?: ModelOptionsResult | null
   usage: UsageStats
 }
 
@@ -28,7 +28,8 @@ interface ContextUsagePanelProps {
  *  popover opens with its numbers already in hand. `usage` is the gauge's
  *  merged figure — measured occupancy when the backend has it, the estimate
  *  otherwise — so the header and the bar can never disagree. */
-export function ContextUsagePanel({ allowance, breakdown, compact, loading, usage }: ContextUsagePanelProps) {
+export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, usage }: ContextUsagePanelProps) {
+  const allowance = useLiveRouteAllowance(routeCatalog)
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel
   const contextMax = usage.context_max ?? 0
@@ -101,6 +102,29 @@ export function ContextUsagePanel({ allowance, breakdown, compact, loading, usag
       {allowance && <PlanAllowanceSection allowance={allowance} />}
     </div>
   )
+}
+
+/** The route's allowance as of NOW: read on every render (the panel mounts when the popover opens)
+ *  and again the moment the earliest shown window resets while it stays open, so a window whose
+ *  reset passed never lingers just because the catalog did not change. */
+function useLiveRouteAllowance(catalog: ModelOptionsResult | null | undefined): RouteAllowance | undefined {
+  // The clock is state, not a bare Date.now(): the compiler memoizes this read on its inputs.
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const allowance = routeAllowance(catalog, nowMs)
+  const nextReset = nextAllowanceResetMs(allowance)
+
+  useEffect(() => {
+    if (nextReset === null) {
+      return
+    }
+
+    // setTimeout caps its delay at ~24.8 days; a later reset simply re-arms on that render.
+    const timer = setTimeout(() => setNowMs(Date.now()), Math.min(Math.max(0, nextReset - Date.now()) + 50, 2_147_483_000))
+
+    return () => clearTimeout(timer)
+  }, [nextReset])
+
+  return allowance
 }
 
 /** The focused route's plan allowance beside its context: two different meters (this chat's

@@ -231,8 +231,8 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
 @router.post("/api/audio/voice-live/release")
 async def release_voice_live_session(payload: VoiceLiveReleaseRequest, profile: Optional[str] = None):
     """The renderer hung up a call whose session answer carried ``release_id``: end that session
-    server-side with the profile's credentials (GPT-Live on Nous credits closes it on the Nous
-    tool gateway, which stops billing exactly). The renderer never holds the Nous token."""
+    server-side with the credential that opened it (GPT-Live on Nous credits: one best-effort close
+    on the Nous tool gateway). The renderer never holds the Nous token."""
     from speech.voice.live_engines import release_live_session
     try:
         result = await _run_config_scoped(profile, lambda: release_live_session(payload.engine, payload.release_id))

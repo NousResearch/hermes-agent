@@ -110,14 +110,14 @@ def test_release_route_runs_under_the_talked_to_profile(client, two_profiles, mo
 
     def release(engine, release_id):
         calls.append((engine, release_id, get_hermes_home()))
-        return {"released": True, "usage": {"seconds": 12}}
+        return {"outcome": "confirmed", "usage": {"seconds": 12}}
 
     monkeypatch.setattr(live_engines, "release_live_session", release)
 
     resp = client.post("/api/audio/voice-live/release?profile=b", json={"engine": "gpt-live", "release_id": "olg_1"})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"ok": True, "released": True, "usage": {"seconds": 12}}
+    assert resp.json() == {"ok": True, "outcome": "confirmed", "usage": {"seconds": 12}}
     assert calls == [("gpt-live", "olg_1", two_profiles[1])]
 
 
@@ -125,4 +125,4 @@ def test_release_route_rejects_an_unknown_engine_and_ignores_an_unknown_session(
     assert client.post("/api/audio/voice-live/release",
                        json={"engine": "carrier-pigeon", "release_id": "x"}).status_code == 400
     resp = client.post("/api/audio/voice-live/release", json={"engine": "gpt-live", "release_id": "never-opened"})
-    assert resp.json() == {"ok": True, "released": False, "retry": False}
+    assert resp.json() == {"ok": True, "outcome": "unknown", "usage": None}

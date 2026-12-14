@@ -32,6 +32,7 @@ from hermes_cli.goals import portfolio
 from hermes_cli.goals.portfolio import PortfolioError, _db, _event, _row, portfolio_path
 
 REF_KINDS = ("session", "report", "card", "job")
+KIND_NAMES = {"session": "chat", "report": "report", "card": "card", "job": "job"}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_refs (
@@ -324,10 +325,11 @@ def shared_with(ref: GoalRef) -> list[str]:
 
 def recent_updates(goal_id: str, limit: int = 8) -> list[tuple[float, str]]:
     """Newest first: the goal's own history merged with each linked item's latest change."""
-    items = [(e.at, f"{e.action}" + (f": {e.detail}" if e.detail else "")) for e in portfolio.history(goal_id)]
+    items = [(e.at, e.action + (f": {e.detail}" if e.detail and e.action != "created" else ""))
+             for e in portfolio.history(goal_id) if e.action != "progress"]  # outcomes are listed by their own date
     for view in inspect_all(goal_id):
         if view.updated_at:
-            items.append((view.updated_at, f"{view.ref.kind} {view.ref.label or view.ref.ref}: {view.state}"))
+            items.append((view.updated_at, f"{KIND_NAMES[view.ref.kind]} {view.ref.label or view.ref.ref}: {view.state}"))
     items += [(p.at, f"progress: {p.summary}") for p in progress_entries(goal_id) if not p.retracted]
     return sorted(items, key=lambda item: item[0], reverse=True)[:limit]
 
@@ -436,7 +438,8 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
             skipped.append(ref.label or ref.ref)
             continue
         except OSError as exc:
-            raise BriefingError(f"Could not open {ref.ref}: {exc.strerror or exc}. Nothing was marked as read.") from exc
+            raise BriefingError(f"Could not open {ref.label or ref.ref}: {exc.strerror or exc}. "
+                                "Nothing was marked as read.") from exc
         now = time.time()
         _set_ref(ref.goal_id, ref, opened_at=now)
         return replace(ref, opened_at=now), text

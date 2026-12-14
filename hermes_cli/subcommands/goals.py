@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from typing import Callable
@@ -112,6 +113,11 @@ def _print_momentum(m) -> None:
               f"{'s' if m.activity_chats != 1 else ''}{verdict} (activity is not progress)")
 
 
+def _home_relative(path: str) -> str:
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if home not in ("", "/") and path.startswith(home + os.sep) else path
+
+
 def _print_work(views, dossier) -> None:
     if not views:
         print("  Linked work: none (hermes goals link <id> <chat id | report:<path> | card:<id> | job:<id>>)")
@@ -120,9 +126,10 @@ def _print_work(views, dossier) -> None:
     for view in views:
         ref = view.ref
         role = "owned" if ref.owned else "linked"
-        name = f"{ref.label} ({ref.ref})" if ref.label and ref.label != ref.ref else ref.ref
+        where = _home_relative(ref.ref) if ref.kind == "report" else ref.ref
+        name = f"{ref.label} ({where})" if ref.label and ref.label != ref.ref else ref.ref
         others = dossier.shared_with(ref)
-        print(f"    {'✓' if view.available else '✗'} {ref.kind} {name}  [{role}] {view.state}"
+        print(f"    {'✓' if view.available else '✗'} {dossier.KIND_NAMES[ref.kind]} {name}  [{role}] {view.state}"
               + (f"; also linked by {', '.join(others)}" if others else ""))
         if ref.last_error:
             print(f"        {ref.last_action} on {_when(ref.last_action_at)}: {ref.last_error}")
@@ -164,10 +171,12 @@ def _status_cmd(status: str) -> Callable:
 
 
 def _print_outcomes(outcomes) -> None:
+    from hermes_cli.goals.dossier import KIND_NAMES
+
     for outcome in outcomes:
         ref = outcome.ref
         detail = outcome.error or outcome.note
-        print(f"  {outcome.action:9} {ref.kind} {ref.label or ref.ref}" + (f"  ({detail})" if detail else ""))
+        print(f"  {outcome.action:9} {KIND_NAMES[ref.kind]} {ref.label or ref.ref}" + (f"  ({detail})" if detail else ""))
 
 
 def _cmd_retire(args, portfolio) -> int:
@@ -216,7 +225,7 @@ def _cmd_brief(args, portfolio) -> int:
     from hermes_cli.goals import dossier
 
     ref, text = dossier.open_briefing(args.id, args.report)
-    print(f"── {ref.label or ref.ref}  ({ref.ref})")
+    print(f"── {ref.label or ref.ref}  ({_home_relative(ref.ref)})")
     print(text.rstrip("\n"))
     return 0
 
@@ -335,7 +344,7 @@ def _cmd_link(args, portfolio) -> int:
     ref = dossier.link(args.id, args.session, owned=args.owned)
     state = dossier.inspect(ref).state
     role = "created for this goal" if ref.owned else "linked"
-    print(f"Linked {ref.kind} {ref.label or ref.ref} to {ref.goal_id} ({role}; {state}; not changed).")
+    print(f"Linked {dossier.KIND_NAMES[ref.kind]} {ref.label or ref.ref} to {ref.goal_id} ({role}; {state}; not changed).")
     return 0
 
 

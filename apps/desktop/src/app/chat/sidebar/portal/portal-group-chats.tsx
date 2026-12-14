@@ -27,11 +27,10 @@ import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilit
 import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
   $disbandedGatewayRooms,
-  $hostWideGatewayRoomReads,
   bindGatewayGroupRoom,
   disbandGatewayGroupRoom,
   type GatewayGroupRoom,
-  useGatewayGroupRooms
+  useGatewayGroupRoomRead
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
@@ -62,14 +61,11 @@ export interface GroupChatMatches {
  * goes. Agents never opened in this window list nothing here until they are.
  */
 function useSeenGatewayRooms(): GatewayGroupRoom[] {
-  const current = useGatewayGroupRooms()
+  const { rooms: current, unreadProfiles: unreadAgents } = useGatewayGroupRoomRead()
   const connectionId = useValue(host.state.connectionId)
   const profile = useStore($activeGatewayProfile)
   const roster = useStore($lastRoster)
   const disbanded = useStore($disbandedGatewayRooms)
-  // A host-wide read lists every agent's rooms: one it left out is gone, unless that agent's rooms
-  // could not be read this time (then what was seen stays until a read reaches it).
-  const unreadAgents = useStore($hostWideGatewayRoomReads).get(connectionId ?? '')
   // One row a room: a backend with a single store lists the same rooms under every agent.
   const ids = new Set(current.map(room => room.room.room_id))
   // This machine's agents. None means its roster has not been read yet: a machine has at least one.
@@ -79,6 +75,8 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   // every render, and a subscriber would turn it into a loop.
   const earlier = $seenGroupRooms.get().filter(
     room =>
+      // A host-wide read lists every agent's rooms: one it left out is gone, unless that agent's
+      // rooms could not be read this time (then what was seen stays until a read reaches it).
       (!unreadAgents || unreadAgents.includes(room.binding.profile)) &&
       room.binding.connectionId === connectionId &&
       room.binding.profile !== profile &&

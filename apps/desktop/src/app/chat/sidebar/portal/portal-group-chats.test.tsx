@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
-import { $hostWideGatewayRoomReads, useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
+import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
@@ -20,10 +20,18 @@ function GroupChats() {
   return <PortalGroupChats matches={useGroupChatMatches('')} />
 }
 
-vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => ({
-  ...await original<typeof GroupRegistry>(),
-  useGatewayGroupRooms: vi.fn(() => [])
-}))
+// What the room read could not reach: null for a one-profile read, else the unread profiles.
+const coverage = vi.hoisted(() => ({ unread: null as null | string[] }))
+
+vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
+  const rooms = vi.fn((): GroupRegistry.GatewayGroupRoom[] => [])
+
+  return {
+    ...await original<typeof GroupRegistry>(),
+    useGatewayGroupRoomRead: () => ({ rooms: rooms(), unreadProfiles: coverage.unread }),
+    useGatewayGroupRooms: rooms
+  }
+})
 vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn() }))
 
 const dialog = vi.hoisted(() => ({ props: null as null | { onClose: () => void; onCreated: (key: string, origin: 'key') => void } }))
@@ -164,12 +172,12 @@ describe('rooms seen under an agent that was active earlier', () => {
   afterEach(() => {
     $activeGatewayProfile.set('default')
     $connection.set(null)
-    $hostWideGatewayRoomReads.set(new Map())
+    coverage.unread = null
   })
 
   it("drop another agent's room once a host-wide read stops listing it (HADESK-777)", () => {
     $connection.set({ connectionId: 'local' } as never)
-    act(() => $hostWideGatewayRoomReads.set(new Map([['local', []]])))
+    coverage.unread = []
     const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
     expect(listed()).toBe('Launch crew@default, Desk notes@writer')
 
@@ -180,11 +188,11 @@ describe('rooms seen under an agent that was active earlier', () => {
 
   it("keep another agent's room while a host-wide read could not reach that agent", () => {
     $connection.set({ connectionId: 'local' } as never)
-    act(() => $hostWideGatewayRoomReads.set(new Map([['local', []]])))
+    coverage.unread = []
     const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
 
     // writer's store failed this time: its rooms are unread, not gone.
-    act(() => $hostWideGatewayRoomReads.set(new Map([['local', ['writer']]])))
+    coverage.unread = ['writer']
     show('default', [roomOf('default', 'r1', 'Launch crew')], view)
     expect(listed()).toBe('Launch crew@default, Desk notes@writer')
   })

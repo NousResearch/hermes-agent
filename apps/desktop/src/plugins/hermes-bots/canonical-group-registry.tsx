@@ -17,11 +17,6 @@ const $canonicalGroupListRevision = atom(0)
 // disband (or a failed re-read keeping the last good list) never lists them again.
 export const $disbandedGatewayRooms = atom<ReadonlySet<string>>(new Set())
 
-// Connections whose last good room read was `groups.list_all`, each with the profiles that read
-// could not reach. Any other profile's room it no longer lists is gone, not merely unread (an
-// older gateway's `groups.list` answers for one profile, so it is not recorded here).
-export const $hostWideGatewayRoomReads = atom<ReadonlyMap<string, readonly string[]>>(new Map())
-
 export function refreshGatewayGroupRooms(): void {
   $canonicalGroupListRevision.set($canonicalGroupListRevision.get() + 1)
 }
@@ -209,8 +204,16 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
   return registerCanonicalGroup(binding, room)
 }
 
+/** One room read: the rooms, and which profiles it could not reach. `unreadProfiles` is null for
+ *  an older gateway's one-profile `groups.list`; for a host-wide `groups.list_all` it names the
+ *  served profiles whose rooms could not be read this time (missing from `rooms`, not gone). */
+export interface GatewayGroupRoomRead {
+  rooms: GatewayGroupRoom[]
+  unreadProfiles: null | readonly string[]
+}
+
 /** The host's rooms, or the active profile's list on an older gateway. */
-async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
+async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoomRead> {
   let rooms: CanonicalRoom[]
   // The profiles this read could not reach (host-wide reads), or null for a one-profile read.
   let unread: null | string[] = null
@@ -229,7 +232,7 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
       }
     )
   } catch (error) {
-    if (rpcMethodMissing(error)) {return []}
+    if (rpcMethodMissing(error)) {return { rooms: [], unreadProfiles: null }}
     throw error
   }
 
@@ -259,14 +262,7 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
 
   if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
 
-  const reads = new Map($hostWideGatewayRoomReads.get())
-  const before = reads.get(route.connectionId)
-
-  if (unread) {reads.set(route.connectionId, unread)} else {reads.delete(route.connectionId)}
-
-  if (before !== undefined || unread) {$hostWideGatewayRoomReads.set(reads)}
-
-  return listed
+  return { rooms: listed, unreadProfiles: unread }
 }
 
 const ROOMS_KEY = [ID, 'gateway-group-rooms']
@@ -276,7 +272,7 @@ const ROOMS_KEY = [ID, 'gateway-group-rooms']
  *  create or disband here. A failed read keeps the last good list (the roster
  *  shows rooms, never a transport error); a window whose connection has no
  *  registry id cannot bind a room to an authority, so it lists none. */
-export function useGatewayGroupRooms(): GatewayGroupRoom[] {
+export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
   const connectionId = useValue(host.state.connectionId)
   const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
@@ -299,9 +295,19 @@ export function useGatewayGroupRooms(): GatewayGroupRoom[] {
   }, [revision, refetch])
 
   return useMemo(
-    () => (connectionId ? (data ?? []).filter(room => !disbanded.has(room.key)) : []),
+    () =>
+      connectionId && data
+        ? { rooms: data.rooms.filter(room => !disbanded.has(room.key)), unreadProfiles: data.unreadProfiles }
+        : NO_ROOM_READ,
     [connectionId, data, disbanded]
   )
+}
+
+const NO_ROOM_READ: GatewayGroupRoomRead = { rooms: [], unreadProfiles: null }
+
+/** The rooms of {@link useGatewayGroupRoomRead}. */
+export function useGatewayGroupRooms(): GatewayGroupRoom[] {
+  return useGatewayGroupRoomRead().rooms
 }
 
 /** Disband on the room's own gateway, then retire it everywhere this window shows it.

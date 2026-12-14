@@ -38,7 +38,6 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 import {
   $canonicalGroupBindings,
   $disbandedGatewayRooms,
-  $hostWideGatewayRoomReads,
   forgetCanonicalGroup,
   refreshGatewayGroupRooms
 } from './canonical-group-registry'
@@ -63,7 +62,6 @@ afterEach(() => {
   cleanup()
   $canonicalGroupBindings.set({})
   $disbandedGatewayRooms.set(new Set())
-  $hostWideGatewayRoomReads.set(new Map())
   vi.clearAllMocks()
   gatewayState().set('connecting')
   connectionId().set('local')
@@ -101,7 +99,7 @@ it('opens a host-listed room through its owning profile, not the active profile'
   fireEvent.click(row)
 
   expect(onOpen).toHaveBeenCalledWith('canonical:local:writer:room-1', 'key')
-  expect([...$hostWideGatewayRoomReads.get()]).toEqual([['local', ['ops']]])
+  expect(screen.getByRole('status', { name: 'unread profiles' }).dataset.unread).toBe('ops')
   expect(requestProfile.mock.calls).toEqual([
     [expect.objectContaining({ targetProfile: 'default' }), 'groups.list_all', { profile: 'default', limit: 100, offset: 0 }],
     [expect.objectContaining({ targetProfile: 'writer' }), 'groups.state', { profile: 'writer', room_id: 'room-1' }]
@@ -124,7 +122,7 @@ it('falls back to the active profile when the gateway does not know groups.list_
   expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list'])
   expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
   // One profile's list: the sidebar must keep remembering rooms it saw under the others.
-  expect($hostWideGatewayRoomReads.get().size).toBe(0)
+  expect(screen.getByRole('status', { name: 'unread profiles' }).dataset.unread).toBe('one profile')
 })
 
 it('keeps the last good list when a re-read fails', async () => {

@@ -128,6 +128,76 @@ describe('useStatusSnapshot', () => {
     expect(requestGateway).toHaveBeenCalledTimes(6)
   })
 
+  it('a return during a status-only tick still re-reads a readiness verdict that has aged', async () => {
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+
+    const runtimeChecks = () => vi.mocked(requestGateway).mock.calls.filter(([m]) => m === 'setup.runtime_check').length
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(1)
+
+    // The 60s tick is status-only once readiness answered; hold its read open.
+    const status = deferred<never>()
+    vi.mocked(getStatus).mockReturnValueOnce(status.promise)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getStatus).toHaveBeenCalledTimes(2)
+
+    // Returning now: the in-flight status answers status, not the 60s-old readiness.
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(2)
+
+    // The paired event and later returns inside the window reuse that fresh verdict.
+    await act(async () => {
+      status.resolve({} as never)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(2)
+    expect(getStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns share one pending readiness retry instead of stacking rounds', async () => {
+    let hang = false
+    const pending = deferred<never>()
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (hang) {
+        return pending.promise
+      }
+
+      throw new Error(`${method} offline`)
+    }) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    const firstRound = vi.mocked(requestGateway).mock.calls.length
+
+    // Status is fresh, readiness still has no verdict: each return wants a retry.
+    hang = true
+    for (let i = 0; i < 3; i += 1) {
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+      await flushAsync()
+    }
+
+    const started = vi.mocked(requestGateway).mock.calls.length - firstRound
+    expect(started).toBeGreaterThan(0)
+    // One more burst while that retry is still pending adds nothing.
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(vi.mocked(requestGateway).mock.calls.length - firstRound).toBe(started)
+    expect(started).toBeLessThanOrEqual(firstRound)
+  })
+
   it('keeps the last authoritative readiness through a transient RPC failure', async () => {
     let refresh = 0
 

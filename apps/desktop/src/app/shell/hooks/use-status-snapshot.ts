@@ -51,6 +51,10 @@ export function useStatusSnapshot(
     let localRecheckAt = 0
     let statusReadAt = -Infinity
     let statusReading = false
+    // Readiness keeps its own clock and one shared in-flight round: a fresh
+    // status (a status-only tick) says nothing about how old the verdict is.
+    let readinessReadAt = -Infinity
+    let readinessReading: Promise<void> | null = null
 
     const resetLocalBackoff = () => {
       localDownStreak = 0
@@ -119,11 +123,20 @@ export function useStatusSnapshot(
     // both change only at seams the backend announces (`setup.ready` at boot)
     // or that this window crosses (open, return from another app), so they
     // run once per seam instead of every 60s.
-    const refreshReadiness = async () => {
+    const refreshReadiness = (): Promise<void> => {
       if (gatewayState !== 'open') {
-        return
+        return Promise.resolve()
       }
 
+      readinessReadAt = Date.now()
+      readinessReading ??= readReadiness().finally(() => {
+        readinessReading = null
+      })
+
+      return readinessReading
+    }
+
+    const readReadiness = async () => {
       // The free-tier verdict is a local, zero-network read that writes
       // straight to its own store and swallows its failures — nothing here
       // waits on it or reads the result. Unlike the readiness publish below,
@@ -198,17 +211,15 @@ export function useStatusSnapshot(
         return
       }
 
-      // A read in flight already answers this return.
-      if (statusReading) {
-        return
+      // Each half answers the return on its own clock; a read in flight (or one
+      // younger than RETURN_FRESH_MS) already answers it.
+      const now = Date.now()
+
+      if (readinessDue() || now - readinessReadAt >= RETURN_FRESH_MS) {
+        void refreshReadiness()
       }
 
-      if (Date.now() - statusReadAt < RETURN_FRESH_MS) {
-        // Fresh status: only a still-missing readiness verdict is worth a round.
-        if (readinessDue()) {
-          void refreshReadiness()
-        }
-
+      if (statusReading || now - statusReadAt < RETURN_FRESH_MS) {
         return
       }
 
@@ -216,7 +227,7 @@ export function useStatusSnapshot(
         window.clearTimeout(timer)
       }
 
-      void refresh({ readiness: true })
+      void refresh({ readiness: false })
     }
 
     // `setup.ready` (routed by the gateway-event lifecycle handler for the

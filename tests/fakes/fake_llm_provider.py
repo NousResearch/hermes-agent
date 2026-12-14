@@ -410,6 +410,8 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
             self._sse(last)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
+            if record is not None:
+                record["done_t"] = time.time()  # when the model finished, for generation-vs-delivery timing
             self.close_connection = True
 
         def _start_sse(self) -> None:

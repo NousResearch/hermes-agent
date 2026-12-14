@@ -12,6 +12,7 @@ import {
   migrateVoiceSpokenLines,
   noteVoiceAside,
   recordVoiceSpokenLine,
+  VOICE_CALL_TURN,
   VOICE_SPOKEN_LINES_STORAGE_KEY,
   voiceSpokenLineAnchor,
   voiceSpokenLineRecorder,
@@ -421,5 +422,26 @@ describe('voice spoken lines are shown where they were said', () => {
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's2'))).toEqual([
       expect.objectContaining({ placement: 'work', text: 'Going with just the top pick.' })
     ])
+  })
+})
+
+describe('a call the voice answered itself', () => {
+  it('keeps a long call from its first exchange on, while an ordinary turn stays bounded', () => {
+    const call = voiceTurnKey('talk', VOICE_CALL_TURN)
+
+    for (let exchange = 0; exchange < 60; exchange += 1) {
+      recordVoiceSpokenLine(call, `question ${exchange}`, 'work', { at: exchange * 2, speaker: 'user' })
+      recordVoiceSpokenLine(call, `answer ${exchange}`, 'work', { at: exchange * 2 + 1 })
+    }
+
+    const kept = stored()[call].lines.map((line: { text: string }) => line.text)
+    expect(kept).toHaveLength(120)
+    expect(kept.slice(0, 2)).toEqual(['question 0', 'answer 0'])
+
+    for (let index = 0; index < 40; index += 1) {
+      recordVoiceSpokenLine('talk::s1', `progress ${index}`, 'work', { at: 1000 + index })
+    }
+
+    expect(stored()['talk::s1'].lines).toHaveLength(24)
   })
 })

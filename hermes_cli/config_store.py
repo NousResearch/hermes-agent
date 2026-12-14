@@ -1,10 +1,10 @@
-"""Single layered read API for a Hermes profile's ``config.yaml`` (#151791 Step 5).
+"""Single layered read/write API for a Hermes profile's ``config.yaml`` (#151791 Steps 5 & 6).
 
 Replaces the scattered top-level read functions (``load_config``, ``load_config_readonly``,
 ``read_raw_config``, ``read_raw_config_readonly``, ``load_user_config_effective``,
 ``load_user_config_raw_last_good``, ``require_readable_config_before_write``, and
-``read_user_config_raw``) with one per-home :class:`ConfigStore` parameterized by
-:class:`ConfigLayer` and :class:`OnReadError`.
+``read_user_config_raw``) and ad-hoc key-level ``load_config → mutate → save_config`` writes
+with one per-home :class:`ConfigStore`.
 
 Existing top-level functions remain as thin compatibility facades delegating here so callers
 across the codebase keep working unchanged while new code (and post-move cleanups) target
@@ -14,13 +14,19 @@ across the codebase keep working unchanged while new code (and post-move cleanup
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+
+if TYPE_CHECKING:
+    from hermes_cli.home_layout import HomeLayout
+
+_UNSET: Any = object()
 
 
 class ConfigLayer(str, Enum):
@@ -75,21 +81,26 @@ def _merge_user_config_into(
     return config, user_config
 
 
-def _evict_caches(path_key: Optional[str]) -> None:
-    """Evict *path_key* (or all entries when ``None``) from every in-process config cache."""
+def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
+    """Evict *path_key* (or all entries when ``None``) from in-process config caches.
+
+    When ``keep_lkg=True`` (post-write invalidation), retain ``_LAST_EXPANDED_CONFIG_BY_PATH``
+    (needed by concurrent ``save_config`` calls to restore ``${VAR}`` templates) and
+    ``_LAST_GOOD_USER_RAW`` (in-process last-known-good fallback).
+    """
     from hermes_cli import config as _config
     from hermes_cli import config_effective, config_read_errors, config_strict_read, managed_scope
 
     caches: tuple[dict[str, Any], ...] = (
         _config._RAW_CONFIG_CACHE,
         _config._LOAD_CONFIG_CACHE,
-        _config._LAST_EXPANDED_CONFIG_BY_PATH,
         config_effective._EFFECTIVE_CACHE,
-        config_effective._LAST_GOOD_USER_RAW,
         config_effective._RAW_RECOVERED,
         config_strict_read._STRICT_READ_CACHE,
         config_read_errors._CONFIG_PARSE_FAILURES,
     )
+    if not keep_lkg:
+        caches = (*caches, _config._LAST_EXPANDED_CONFIG_BY_PATH, config_effective._LAST_GOOD_USER_RAW)
     with _config._CONFIG_LOCK:
         if path_key is None:
             for cache in caches:
@@ -99,7 +110,8 @@ def _evict_caches(path_key: Optional[str]) -> None:
             for cache in caches:
                 cache.pop(path_key, None)
             _config._LOAD_CONFIG_CACHE.pop(ignored_key, None)
-            _config._LAST_EXPANDED_CONFIG_BY_PATH.pop(ignored_key, None)
+            if not keep_lkg:
+                _config._LAST_EXPANDED_CONFIG_BY_PATH.pop(ignored_key, None)
     if path_key is None:
         managed_scope.invalidate_managed_cache()
 
@@ -122,7 +134,83 @@ def _refuse_worker_cross_profile(home: Path) -> None:
     from hermes_constants import hermes_home_key
 
     if hermes_home_key(home) != hermes_home_key():
-        raise PermissionError(f"a managed worker cannot read config for another profile: {home}")
+        raise PermissionError(f"a managed worker cannot access config for another profile: {home}")
+
+
+def invalid_config_key_reason(key: Any) -> Optional[str]:
+    """Return a human-readable error if *key* is not a valid dotted config path, else ``None``."""
+    from hermes_cli import config as _config
+
+    if not isinstance(key, str) or key != key.strip() or not key.strip():
+        return f"Invalid config key: {key!r} (empty or surrounding whitespace)."
+    if "" in _config._split_key_path(key):
+        return (
+            f"Invalid config key: {key!r} — contains an empty path segment "
+            "(leading, trailing, or doubled '.')."
+        )
+    return None
+
+
+def _validate_patch_keys(
+    sets: dict[str, Any], unsets: tuple[str, ...],
+) -> None:
+    """Validate dotted key paths and forbid overlapping set/unset paths in one batch."""
+    from hermes_cli import config as _config
+    from hermes_cli.config_backend import ConfigValueError
+
+    for key in (*sets, *unsets):
+        if reason := invalid_config_key_reason(key):
+            raise ConfigValueError(reason)
+    set_paths = [(k, tuple(_config._split_key_path(k))) for k in sets]
+    for u_key in unsets:
+        u_segs = tuple(_config._split_key_path(u_key))
+        for s_key, s_segs in set_paths:
+            n = min(len(s_segs), len(u_segs))
+            if s_segs[:n] == u_segs[:n]:
+                raise ConfigValueError(
+                    f"Cannot both set {s_key!r} and unset overlapping key {u_key!r} in one patch"
+                )
+
+
+def managed_key_refusal(key: str, action: str = "set") -> Optional[str]:
+    """Return the canonical administrator-managed refusal message for *key*, or ``None``."""
+    from hermes_cli import config as _config
+    from hermes_cli import managed_scope
+
+    if not managed_scope.is_key_managed(key):
+        return None
+    return (
+        f"Cannot {action} '{key}': it is managed by your administrator "
+        f"({_config._managed_source('config.yaml')}) and cannot be changed. "
+        "Contact your administrator to modify it."
+    )
+
+
+def check_key_write_locks(
+    home: Path,
+    sets: Iterable[str] = (),
+    unsets: Iterable[str] = (),
+) -> None:
+    """Refuse whole-batch writes if any target key is administrator-managed or remote-locked.
+
+    Distinct from package-manager ``is_managed()``: runtime key-level writers (CLI slash commands,
+    TUI ``config.set``) still persist user settings on NixOS/Homebrew installs.
+    """
+    from hermes_cli.config_backend import ConfigLockedError, get_config_backend
+
+    backend = get_config_backend()
+    for action, keys in (("set", sets), ("unset", unsets)):
+        for key in keys:
+            if msg := managed_key_refusal(key, action):
+                raise ConfigLockedError(key, "managed", msg)
+            level = backend.locked(home, key)
+            if level:
+                raise ConfigLockedError(
+                    key,
+                    level,
+                    f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config "
+                    "and cannot be changed from this agent.",
+                )
 
 
 class ConfigStore:
@@ -184,9 +272,9 @@ class ConfigStore:
         if self._explicit_path is not None:
             return self._explicit_path
         if self._is_root:
-            from hermes_constants import get_default_hermes_root
+            from hermes_cli.home_layout import HomeLayout
 
-            return get_default_hermes_root() / "config.yaml"
+            return HomeLayout.root().config_file
         from hermes_cli.config import get_config_path
 
         return get_config_path()
@@ -195,6 +283,13 @@ class ConfigStore:
     def home(self) -> Path:
         """Profile home directory that owns :attr:`config_path`."""
         return self.config_path.parent
+
+    @property
+    def layout(self) -> HomeLayout:
+        """:class:`HomeLayout` for this store's :attr:`home`."""
+        from hermes_cli.home_layout import HomeLayout
+
+        return HomeLayout.for_home(self.home)
 
     def exists(self) -> bool:
         """Whether this store's user ``config.yaml`` currently exists in the active backend."""
@@ -213,6 +308,17 @@ class ConfigStore:
         from hermes_cli.config_backend import config_cache_version_or_none
 
         return config_cache_version_or_none(self.config_path)
+
+    def cas_version(self) -> Optional[tuple[Any, ...]]:
+        """Stable version token for optimistic CAS via ``patch_keys(..., expected_version=...)``.
+
+        Uses ``config_version_or_none`` (stat signature on local files, etag on remote) rather
+        than ``version_or_none()`` so the 2-second ``racy_content_digest`` settle window never
+        triggers a false :class:`ConfigVersionConflictError`. Returns ``None`` when absent.
+        """
+        from hermes_cli.config_backend import config_version_or_none
+
+        return config_version_or_none(self.config_path)
 
     def read(
         self,
@@ -267,6 +373,100 @@ class ConfigStore:
         if snapshot is not None:
             return copy.deepcopy(snapshot)
         return _config.read_user_config_raw()
+
+    def set_key(self, key: str, value: Any) -> None:
+        """Set one dotted key in ``config.yaml`` (comment-preserving, atomic).
+
+        Explicit ``value=None`` stores YAML ``null`` (use :meth:`unset_key` to remove a key).
+        """
+        self.patch_keys(set_keys={key: value})
+
+    def unset_key(self, key: str) -> None:
+        """Remove one dotted key from ``config.yaml`` (comment-preserving, atomic)."""
+        self.patch_keys(unset_keys=(key,))
+
+    def patch_keys(
+        self,
+        *,
+        set_keys: Optional[Mapping[str, Any]] = None,
+        unset_keys: Iterable[str] = (),
+        expected_version: Any = _UNSET,
+    ) -> None:
+        """Apply a batch of dotted-key sets and unsets as ONE atomic write (#151791 Step 6).
+
+        Validates every key and checks managed/backend locks up front so a refusal changes
+        nothing, serializes concurrent writers both in-process (``CONFIG_MUTATION_LOCK``) and
+        cross-process (``_config_file_lock`` on the file backend), checks optional optimistic
+        ``expected_version`` CAS, verifies the file on disk is readable/parseable before modifying
+        it, tightens permissions to ``0600``, and evicts signature-keyed in-process read caches.
+        """
+        sets = dict(set_keys) if set_keys else {}
+        unsets = tuple(unset_keys)
+        if not sets and not unsets:
+            return
+        _validate_patch_keys(sets, unsets)
+
+        from hermes_cli import config as _config
+        from hermes_cli.config_backend import (
+            CONFIG_MUTATION_LOCK, Changes, ConfigVersionConflictError, ConfigWriteError,
+            keeping_read_base, refuse_ignored_write, supports_file_tooling, write_changes,
+        )
+        from hermes_cli.config_effective import RootConfigUnavailable
+        from hermes_cli.config_strict_read import require_readable_strict_config
+        from hermes_cli.observability.shared_metrics_disabled import (
+            record_config_saved, snapshot_before_write,
+        )
+        from hermes_constants import get_default_hermes_root, hermes_home_key
+
+        if self._is_root:
+            root = get_default_hermes_root()
+            if _config._worker_config_snapshot() is not None and hermes_home_key() != hermes_home_key(root):
+                raise RootConfigUnavailable(
+                    "a managed worker serving a named profile cannot write the root config"
+                )
+        elif self._explicit_path is not None and _config._worker_config_snapshot() is not None:
+            _refuse_worker_cross_profile(self.home)
+
+        refuse_ignored_write()
+
+        target_path = self.config_path
+        target_home = self.home
+        same_home = hermes_home_key(target_home) == hermes_home_key()
+        before_metrics: Optional[dict[str, Any]] = None
+        after_metrics: Optional[dict[str, Any]] = None
+
+        with CONFIG_MUTATION_LOCK:
+            check_key_write_locks(target_home, sets.keys(), unsets)
+            file_tooling = supports_file_tooling()
+            if expected_version is not _UNSET and not file_tooling:
+                raise ConfigWriteError(
+                    "expected_version CAS is only supported on local file-backed config stores.",
+                    code="config_cas_unsupported",
+                )
+            with _config._CONFIG_LOCK:
+                if file_tooling and not sets and not target_path.exists():
+                    if expected_version is not _UNSET and self.cas_version() != expected_version:
+                        raise ConfigVersionConflictError()
+                    return
+                file_lock = _config._path_write_lock(target_path, "config") if file_tooling else nullcontext()
+                with file_lock:
+                    if expected_version is not _UNSET and self.cas_version() != expected_version:
+                        raise ConfigVersionConflictError()
+                    if file_tooling:
+                        keeping_read_base(lambda: require_readable_strict_config(target_path))
+                    if same_home:
+                        before_metrics = snapshot_before_write(target_path)
+                    try:
+                        write_changes(target_path, Changes(set=sets, unset=unsets))
+                        if file_tooling:
+                            _config._secure_file(target_path)
+                    finally:
+                        _evict_caches(str(target_path), keep_lkg=True)
+                    if before_metrics is not None:
+                        after_metrics = snapshot_before_write(target_path)
+
+        if before_metrics is not None and after_metrics is not None:
+            record_config_saved(before_metrics, after_metrics)
 
     def invalidate(self) -> None:
         """Evict this store's path from every in-process config cache."""

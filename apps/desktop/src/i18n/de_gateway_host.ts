@@ -69,7 +69,7 @@ export const deGatewayHost: GatewayHostTranslations = {
     title: 'Ausführung auf diesem Computer',
     description:
       'Dieser Agent läuft auf einem anderen Rechner und darf Befehle ausführen, Dateien lesen und bearbeiten und Apps auf diesem Computer nutzen. Jeder Agent hat seine eigene Einstellung. Die Befehlsfreigaben von Hermes gelten weiterhin.',
-    modes: { off: 'Aus', ask: 'Jedes Mal fragen', always: 'Immer erlauben' },
+    overviewDescription: 'Befehle ausführen, Dateien bearbeiten und Apps auf diesem Computer nutzen',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',

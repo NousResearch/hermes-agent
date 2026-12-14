@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -84,6 +85,9 @@ def perform_api_call(
             interrupted=interrupted,
         )
 
+    # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
+    agent._api_turn_trace = bind_turn_trace(agent)  # None for a child conversation
+
     def _stop_spinner():
         nonlocal thinking_spinner
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
@@ -113,13 +117,7 @@ def perform_api_call(
             metadata={
                 "api_mode": agent.api_mode,
                 "api_request_id": api_request_id,
-                "call_role": (
-                    "delegated"
-                    if getattr(agent, "is_subagent", False)
-                    else "fallback"
-                    if int(getattr(agent, "_fallback_index", 0) or 0) > 0
-                    else "primary"
-                ),
+                "call_role": relay_llm.model_call_role(agent),
                 "retry_count": retry_count,
             },
             defer_logical_completion=True,
@@ -262,8 +260,12 @@ def nous_rate_limit_guard(
             if cooldown is not None:
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
-                if _anonymous:
+                if _anonymous and cooldown.trial_used:  # never refills: the sign-in card, no Retry
+                    _nous_msg = anon_auth.welcome_refusal_copy({"reason": "free_trial_used"}, in_chat=True)
+                    _free_tier = {"kind": "refused", "message": anon_auth.FREE_TRIAL_USED_COPY}
+                elif _anonymous:
                     _nous_msg = anon_auth.free_tier_rate_limit_chat()
+                    _free_tier = {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
                 agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
@@ -289,7 +291,7 @@ def nous_rate_limit_guard(
                     "failed": True,
                     "error": _nous_msg,
                     # The free tier's card body and its sign-in door (agent/error_surface.py).
-                    **({"free_tier": {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}} if _anonymous else cooldown.free_plan_fields(agent)),
+                    **({"free_tier": _free_tier} if _anonymous else cooldown.free_plan_fields(agent)),
                 }, FailoverReason.rate_limit.value, True))
         except Exception:
             pass  # Never let rate guard break the agent loop

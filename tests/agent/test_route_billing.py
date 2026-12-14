@@ -158,6 +158,78 @@ def test_paid_route_is_refused_until_its_payer_is_accepted(capsys):
     ("custom", "qwen3-coder", "https://llm.example.test/v1", RouteBilling.UNKNOWN),
     # A relay in front of a vendor bills on its own terms: the vendor's price list proves nothing.
     ("anthropic", "claude-sonnet-4-6", "https://relay.example.test/anthropic", RouteBilling.UNKNOWN),
+    # Free or included needs the provider's own host: a remote :free model id or a Nous relay proves nothing.
+    ("custom", "test:free", "https://llm.example.test/v1", RouteBilling.UNKNOWN),
+    ("openrouter", "deepseek/deepseek-r1:free", "https://relay.example.test/v1", RouteBilling.UNKNOWN),
+    ("nous", "hermes-4-405b", "https://relay.example.test/v1", RouteBilling.UNKNOWN),
+    ("openai-codex", "gpt-5.5", "https://relay.example.test/v1", RouteBilling.UNKNOWN),
 ])
 def test_billing_class_never_claims_more_than_the_route_proves(provider, model, base_url, expected):
     assert route_billing(provider, model, base_url) is expected
+
+
+def test_endpoint_secrets_never_leave_the_preview_or_the_acceptance_store():
+    """userinfo, query and fragment of a configured URL never reach a row, a document or the store."""
+    from agent.route_acceptance import accept_rows
+    from tui_gateway.methods_route_billing import route_policies_document
+
+    url = "https://user:pw-secret@llm.example.test:8443/v1?key=q-secret#frag-secret"
+    config = _home("auth: {require_paid_route_acceptance: true}\nmodel: {provider: custom, default: m, "
+                   f"base_url: '{url}', api_key: sk-cfg-test}}\n", {})
+    rows = build_route_preview(config)
+    assert rows[0].endpoint == "https://llm.example.test:8443/v1"
+    accept_rows(rows)
+    text = json.dumps(route_policies_document(config)) + (get_hermes_home() / "paid_route_acceptance.json").read_text()
+    assert not any(s in text for s in ("pw-secret", "q-secret", "frag-secret", "user:", "sk-cfg-test"))
+
+
+def test_pool_payer_is_the_next_entry_the_session_would_use_and_nothing_is_written(monkeypatch):
+    """A pooled Anthropic API key is metered (not a seat), and the preview's payer id equals the runtime's."""
+    from agent.credential_pool import CredentialPool, load_pool
+    from agent.route_acceptance import refusal
+    from agent.route_billing import row_payer_key
+    import agent.route_billing as rb
+
+    picked = {"select": 0}
+    monkeypatch.setattr(CredentialPool, "select", lambda self, *a, **k: picked.__setitem__("select", 1))
+    auth = get_hermes_home() / "auth.json"
+    auth.write_text(json.dumps({"version": 1, "credential_pool": {
+        "anthropic": [{"id": "a1", "label": "work-api", "auth_type": "api_key", "priority": 0,
+                       "source": "manual", "access_token": _API_KEY}],
+        "openrouter": [{"id": "o1", "label": "team-or", "auth_type": "api_key", "priority": 0,
+                        "source": "manual", "access_token": _OR_KEY}]}}), encoding="utf-8")
+    config = _home("auth: {require_paid_route_acceptance: true}\nmodel: {provider: anthropic, default: claude-sonnet-4-6}\n"
+                   "fallback_providers:\n  - {provider: openrouter, model: openai/gpt-5.5}\n", {})
+    before = _state(get_hermes_home())
+    rows = build_route_preview(config)
+    assert rows[0].billing is RouteBilling.METERED and rows[0].account == "work-api"
+    assert rows[2].available and rows[2].account == "team-or"
+    assert _state(get_hermes_home()) == before and picked["select"] == 0
+    # The runtime's key for the same destination has the same payer id: accepting the preview admits it.
+    assert row_payer_key(rows[2]) == rb.payer_key("openrouter", rb.credential_digest(_OR_KEY), "https://openrouter.ai/api/v1")
+    assert load_pool("openrouter").entries()  # sanity: the stored entry is what the session would load
+    from agent.route_acceptance import accept_rows
+    accept_rows(rows)
+    assert refusal(role="fallback", provider="openrouter", model="openai/gpt-5.5", base_url="https://openrouter.ai/api/v1",
+                   credential=_OR_KEY, config=config) is None
+
+
+def test_a_rotation_to_an_unaccepted_payer_is_refused_before_the_client_swaps(monkeypatch):
+    from types import SimpleNamespace
+    from agent.route_acceptance import accept_rows, rotation_refused
+    from agent.route_billing import RoutePreviewRow, credential_digest
+
+    _home("auth: {require_paid_route_acceptance: true}\n", {})
+    notices = []
+    monkeypatch.setattr("agent.fallback_notice.announce_fallback_switch", lambda agent, msg: notices.append(msg))
+    agent = SimpleNamespace(provider="openrouter", model="openai/gpt-5.5", base_url="https://openrouter.ai/api/v1",
+                            api_mode="chat_completions")
+    entry = lambda key: SimpleNamespace(runtime_api_key=key, runtime_base_url="https://openrouter.ai/api/v1")
+    accept_rows([RoutePreviewRow(role="fallback 1", provider="openrouter", model="openai/gpt-5.5",
+                                 billing=RouteBilling.METERED, available=True,
+                                 credential_digest=credential_digest(_OR_KEY))])
+    assert rotation_refused(agent, entry(_OR_KEY)) is False and not notices
+    assert rotation_refused(agent, entry(_OR_KEY + "-other")) is True
+    assert "no model request was sent" in notices[-1]
+    _home("model: {provider: openrouter}\n", {})
+    assert rotation_refused(agent, entry("sk-or-v1-unseen")) is False  # the setting off: unchanged behaviour

@@ -111,6 +111,21 @@ def enforce(*, role: str, provider: str, model: str, base_url: str, credential: 
         raise PaidRouteNotAccepted(message)
 
 
+def rotation_refused(agent: Any, entry: Any) -> bool:
+    """A pool rotation is a new payer: check the entry's key before the client is rebuilt with it.
+    True (and the refusal shown) when the rotation must not happen."""
+    if not acceptance_required():
+        return False
+    from hermes_cli.runtime_provider import _pool_entry_api_key, _pool_entry_base_url
+    message = refusal(role="rotated credential", provider=str(agent.provider or ""), model=str(agent.model or ""),
+                      base_url=_pool_entry_base_url(entry) or str(agent.base_url or ""),
+                      credential=_pool_entry_api_key(entry), api_mode=str(agent.api_mode or ""))
+    if message:
+        from agent.fallback_notice import announce_fallback_switch
+        announce_fallback_switch(agent, f"⚠️ {message}")
+    return bool(message)
+
+
 def enforce_agent_route(agent: Any) -> None:
     """The check on the route an agent was just built with (a session's primary or a delegation worker)."""
     if not acceptance_required():

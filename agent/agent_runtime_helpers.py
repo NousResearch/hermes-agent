@@ -619,6 +619,9 @@ def recover_with_credential_pool(
                 rotate_status, label, getattr(next_entry, "id", "?"),
             )
             return False
+        from agent.route_acceptance import rotation_refused
+        if rotation_refused(agent, next_entry):
+            return False  # a payer not accepted under auth.require_paid_route_acceptance: no swap, no call
         _ra().logger.info(
             "Credential %s (%s) — rotated to pool entry %s",
             rotate_status, label, getattr(next_entry, "id", "?"),

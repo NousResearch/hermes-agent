@@ -75,11 +75,16 @@ def route_billing(provider: str, model: str, base_url: str = "", api_key: Any = 
 
     provider = (provider or "").strip().lower()
     model = (model or "").strip()
-    if provider in _LOCAL_PROVIDERS or (base_url and is_local_endpoint(base_url)) or model.endswith(":free"):
+    if provider in _LOCAL_PROVIDERS or (base_url and is_local_endpoint(base_url)):
         return RouteBilling.FREE
+    # A free or included claim needs positive evidence: the provider's own host. The same model id or a
+    # seat provider name behind a relay or remote custom endpoint bills on that endpoint's terms.
+    on_host = _on_provider_host(provider, base_url) if _has_status_builder(provider) else False
+    if model.endswith(":free"):
+        return RouteBilling.FREE if provider == "openrouter" and on_host else RouteBilling.UNKNOWN
     if provider == "nous" or str(getattr(_registry_entry(provider), "auth_type", "") or "") in _SEAT_AUTH_TYPES:
-        return RouteBilling.INCLUDED
-    if provider == "anthropic" and anthropic_route_is_oauth(base_url, api_key, provider=provider):
+        return RouteBilling.INCLUDED if on_host else RouteBilling.UNKNOWN
+    if provider == "anthropic" and on_host and anthropic_route_is_oauth(base_url, api_key, provider=provider):
         return RouteBilling.INCLUDED
     mode = resolve_billing_route(model, provider=provider, base_url=base_url).billing_mode
     if mode == "subscription_included":
@@ -182,6 +187,25 @@ def credential_digest(credential: Any) -> str:
     return _digest(credential) if has_usable_secret(credential) else ""
 
 
+def public_endpoint(url: str) -> str:
+    """``scheme://host[:port]/path`` of an endpoint: userinfo, query and fragment can carry secrets
+    (``https://user:token@host/v1?key=...``) and never leave this module, in a row, a document or the
+    acceptance store."""
+    from urllib.parse import urlsplit, urlunsplit
+    from hermes_cli.route_identity import normalize_route_base_url
+    url = str(url or "").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "") + (f":{parts.port}" if parts.port else "")
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    return normalize_route_base_url(urlunsplit((parts.scheme, host, parts.path, "", "")))
+
+
 def _payer_host(provider: str, endpoint: str) -> str:
     """The host (and port) requests go to; an unset endpoint is the provider's default host, so a
     preview row and the runtime's resolved URL for the same destination agree."""
@@ -191,9 +215,10 @@ def _payer_host(provider: str, endpoint: str) -> str:
         if provider == "openrouter":
             endpoint = endpoint or "https://openrouter.ai/api/v1"
     try:
-        return urlsplit(endpoint).netloc.lower() or endpoint
+        parts = urlsplit(endpoint)
+        return ((parts.hostname or "") + (f":{parts.port}" if parts.port else "")).lower()
     except ValueError:
-        return endpoint
+        return ""
 
 
 def payer_key(provider: str, credential_digest: str, endpoint: str = "") -> str:
@@ -216,6 +241,20 @@ def _read_only_status(provider: str) -> dict[str, Any]:
     return get_auth_status(provider)
 
 
+def _next_pool_entry(provider: str) -> Any:
+    """The stored pool entry ``select`` would pick now, from a pool built in memory from the stored rows:
+    ``choose`` counts, rotates, refreshes and saves nothing, and no seeding or healing runs."""
+    try:
+        from agent.credential_pool import CredentialPool, PooledCredential, read_credential_pool
+        rows = [p for p in read_credential_pool(provider) if isinstance(p, dict)]
+        if not rows:
+            return None
+        return CredentialPool(provider, [PooledCredential.from_dict(provider, p) for p in rows]).choose()
+    except Exception:  # health: allow BLE001 -- an unreadable pool falls back to the status builder
+        logger.debug("route preview: %s pool unreadable", provider, exc_info=True)
+        return None
+
+
 def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
     """A runtime-shaped dict for one route from stored state only (``resolve_runtime_provider`` kwargs in)."""
     from hermes_cli.config import get_env_value
@@ -234,6 +273,17 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
         if explicit_key:
             return {"provider": provider, "base_url": base_url, "api_key": explicit_key,
                     "source": "configured key", "available": True}
+        # A stored pool entry answers first: the API-key status builder loads (and may re-save) the pool.
+        pooled = _next_pool_entry(provider)
+        if pooled is not None:
+            # The pool entry the session would use next (its key, auth type and endpoint), not a label.
+            from hermes_cli.runtime_provider import _pool_entry_api_key, _pool_entry_base_url
+            key = _pool_entry_api_key(pooled)
+            if key:
+                return {"provider": provider, "base_url": base_url or _pool_entry_base_url(pooled),
+                        "api_key": key, "seat": "",
+                        "source": str(getattr(pooled, "label", "") or getattr(pooled, "source", "") or "pool"),
+                        "available": True}
         status = _read_only_status(provider)
         source = str(status.get("key_source") or status.get("source") or status.get("credential_source") or "")
         env_key = get_env_value(source) if source.isupper() else None
@@ -254,7 +304,6 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
 
 def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *, inherits: bool = False,
          note: str = "") -> RoutePreviewRow:
-    from hermes_cli.route_identity import normalize_route_base_url
     from hermes_cli.runtime_provider import _maybe_apply_codex_app_server_runtime
 
     provider = str(route.get("provider") or "").strip().lower()
@@ -279,7 +328,7 @@ def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *
     return RoutePreviewRow(
         role=role, provider=provider, model=model, billing=billing, account=account if available else "",
         available=available, reason=str(route.get("reason") or ""), inherits_primary=inherits,
-        endpoint=normalize_route_base_url(base_url), note=note, credential_digest=digest if available else "")
+        endpoint=public_endpoint(base_url), note=note, credential_digest=digest if available else "")
 
 
 def _unavailable(role: str, provider: str, model: str, exc: BaseException, base_url: str = "") -> RoutePreviewRow:

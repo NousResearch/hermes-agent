@@ -22,7 +22,7 @@ from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
-from agent.stream_diag import api_timing_mark, api_timing_start, buffer_connect_exhausted_notice
+from agent.stream_diag import api_timing_mark, api_timing_start, buffer_connect_exhausted_notice, note_first_output
 from agent.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
@@ -894,6 +894,14 @@ def _codex_event_has_content(event: Any) -> bool:
     return False
 
 
+def _codex_output_kind(event: Any) -> str:
+    """``tool`` / ``reasoning`` / ``text`` for a progress event (see ``_codex_event_has_content``)."""
+    event_type = str(_event_field(event, "type") or "")
+    if "function_call" in event_type or event_type == "response.output_item.added":
+        return "tool"
+    return "reasoning" if "reasoning" in event_type else "text"
+
+
 def _raise_stream_error(event: Any) -> None:
     """Raise ``_StreamErrorEvent`` from a ``type=error`` SSE frame. The spec puts code/message/param at the
     top level, but the SDK and several proxies nest them under ``error``; read top-level first, then the envelope."""
@@ -1301,6 +1309,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             agent._last_api_first_chunk_at = now
         api_timing_mark(agent, "first_chunk")
         has_progress = _codex_event_has_content(event)
+        if has_progress:  # first meaningful output of any kind (on_first_delta fires on text only)
+            note_first_output(agent, _codex_output_kind(event))
         first_event = first_progress = False
         if watchdog_state is not None:
             with watchdog_state.lock:

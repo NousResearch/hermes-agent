@@ -136,7 +136,27 @@ def test_streamed_call_line_carries_headers_and_first_token_time(fake_llm, caplo
     finally:
         agent.close()
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
-    m = re.search(r" hdr=(\d+\.\d+)s ttfb=(\d+\.\d+)s ttft=(\d+\.\d+)s$", line)
+    m = re.search(r" hdr=(\d+\.\d+)s ttfb=(\d+\.\d+)s ttft=(\d+\.\d+)s first=text$", line)
     assert m, line
     hdr, ttfb, ttft = map(float, m.groups())
     assert hdr <= ttfb <= ttft and ttft >= 0.25  # the provider held its first content chunk 0.3 s
+
+
+def test_a_tool_first_codex_call_still_times_its_first_output(fake_llm, caplog):
+    """A Responses stream whose first output is a function call (no text) must still report when that
+    output started, labelled as a tool, instead of leaving ``ttft`` to the next call's text."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.providers.openai_responses import FakeResponsesServer, FunctionCall, Message, Turn
+    with FakeResponsesServer([Turn([FunctionCall("todo", {"todos": []})]), Turn([Message("done")])]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                        api_mode="codex_responses", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                        enabled_toolsets=["todo"])
+        agent.stream_delta_callback = lambda _text: None
+        try:
+            with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+                agent.run_conversation("plan it")
+        finally:
+            agent.close()
+    first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert re.search(r" ttft=\d+\.\d+s first=tool$", first), first

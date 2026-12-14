@@ -37,7 +37,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from report_md import missing_sources, parse_report
+from report_md import missing_sources, parse_inline, parse_report
 
 FORMATS = ("md", "docx", "pdf")
 
@@ -157,7 +157,7 @@ def write_docx(report, path):
             para.add_run(f" — {src['title']}")
         _bookmark(para, f"source_{sid}", n)
         for quote in src.get("quotes", []):
-            doc.add_paragraph(quote, style="Quote")
+            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote))
     doc.save(path)
 
 
@@ -230,6 +230,11 @@ def _expected(report, raw_text):
     return cited, urls
 
 
+def _displayed(markdown):
+    """Text a reader sees once the Markdown is rendered (links show their label)."""
+    return "".join(run.text for run in parse_inline(markdown))
+
+
 def verify_docx(report, path, raw_text):
     links = read_docx_links(path)
     cited, urls = _expected(report, raw_text)
@@ -237,7 +242,7 @@ def verify_docx(report, path, raw_text):
     dangling = sorted(a for a in links["anchors"] if a not in links["bookmarks"])
     unlinked = [c for c in cited if f"source_{c}" not in links["anchors"]]
     quotes = [q for s in report.sources.values() for q in s.get("quotes", [])]
-    lost_quotes = [q for q in quotes if q not in links["text"]]
+    lost_quotes = [q for q in quotes if _displayed(q) not in links["text"]]
     ok = not (missing_urls or dangling or unlinked or lost_quotes)
     return {"verified": ok, "link_targets": sorted(links["external"]),
             "missing_link_targets": missing_urls, "dangling_citation_links": dangling,

@@ -733,6 +733,20 @@ def test_publication_keeps_public_links_whole_and_masks_their_secrets(sources_mo
     assert "https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=REDACTED.[1]" in shared
 
 
+def test_markdown_redacts_destinations_and_titles(sources_mod) -> None:
+    redact = sources_mod.provenance.redact_text
+    assert redact('[a](https://user:private@localhost:8000/x?token=secret "/home/alice/doc.pdf")[1]') == (
+        '[a](https://localhost:8000/x?token=REDACTED "[local path]")[1]'
+    )
+    assert redact('![chart](http://127.0.0.1/i?sig=hidden "see https://a.example/f?token=private")[2]') == (
+        '![chart](http://127.0.0.1/i?sig=REDACTED "see https://a.example/f?token=REDACTED")[2]'
+    )
+    assert redact('http://[::1]/f?token=x[4]') == 'http://[::1]/f?token=REDACTED[4]'
+    assert redact('[file](<https://u:p@[::1]:8080/a?token=x> "public title")[3]') == (
+        '[file](<https://[::1]:8080/a?token=REDACTED> "public title")[3]'
+    )
+
+
 _PATHS = st.sampled_from([
     "/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b",
     "file:///home/a/b.md", "FILE:/srv/x", "https://h.example/?token=sec", "HTTP://h.example/p?key=k",

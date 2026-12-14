@@ -66,13 +66,43 @@ def _job(target):
     return {"id": "brief", "deliver": target, "wrap_response": False}
 
 
-def _deliver(home, loop, primary, target=TELEGRAM, own=None):
+def _deliver(home, loop, primary, target=TELEGRAM, own=None, content="hello"):
     with _profile_cron_scope(home):
         adapters = profile_delivery_adapters(
             "fitness", adapters=primary, default_profile="default",
             profile_adapters={"fitness": own or {}}, profile_bot_platforms={"fitness": set(own or {})},
         )
-        return _deliver_result(_job(target), "hello", adapters=adapters, loop=loop)
+        return _deliver_result(_job(target), content, adapters=adapters, loop=loop)
+
+
+@pytest.mark.parametrize("cached_profile", [None, "work"], ids=["cold", "other-profile"])
+def test_relay_text_and_media_carry_job_profile(satellite, gateway_loop, monkeypatch, cached_profile):
+    from gateway.config import PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
+    from gateway.relay.ws_transport import WebSocketRelayTransport
+
+    send = AsyncMock(return_value={"success": True, "message_id": "sent"})
+    transport = WebSocketRelayTransport("wss://connector.example/relay", "telegram", "bot")
+    monkeypatch.setattr(transport, "send_outbound", send)
+    relay = RelayAdapter(PlatformConfig(enabled=True), CapabilityDescriptor(
+        contract_version=CONTRACT_VERSION, platform="telegram", label="Telegram", max_message_length=4096,
+        supports_draft_streaming=False, supports_edit=True, supports_threads=True,
+        markdown_dialect="plain", len_unit="chars", supported_ops=("send", "send_media"),
+    ), transport=transport)
+    if cached_profile:
+        relay._capture_scope(SimpleNamespace(source=SimpleNamespace(chat_id=CHAT, profile=cached_profile)))
+    upload = AsyncMock(return_value=("https://connector.example/media/brief", None))
+    monkeypatch.setattr(relay, "_media_client", SimpleNamespace(upload_with_error=upload))
+    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (satellite,))
+    brief = satellite / "brief.txt"
+    brief.write_text("report", encoding="utf-8")
+
+    assert _deliver(satellite, gateway_loop, {Platform.RELAY: relay}, content=f"hello\nMEDIA:{brief}") is None
+    frames = [call.args[0] for call in send.await_args_list]
+    assert [(f["op"], f["metadata"].get("profile")) for f in frames] == [
+        ("send", "fitness"), ("send_media", "fitness"),
+    ]
 
 
 def test_no_routes_uses_relay_not_primary_bot(satellite, gateway_loop, relay):

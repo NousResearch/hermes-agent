@@ -27,6 +27,7 @@ import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilit
 import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
   $disbandedGatewayRooms,
+  $hostWideGatewayRoomConnections,
   bindGatewayGroupRoom,
   disbandGatewayGroupRoom,
   type GatewayGroupRoom,
@@ -66,6 +67,8 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   const profile = useStore($activeGatewayProfile)
   const roster = useStore($lastRoster)
   const disbanded = useStore($disbandedGatewayRooms)
+  // A host-wide read already lists every agent's rooms: one it left out is gone, not unread.
+  const hostWide = useStore($hostWideGatewayRoomConnections).has(connectionId ?? '')
   // One row a room: a backend with a single store lists the same rooms under every agent.
   const ids = new Set(current.map(room => room.room.room_id))
   // This machine's agents. None means its roster has not been read yet: a machine has at least one.
@@ -75,6 +78,7 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   // every render, and a subscriber would turn it into a loop.
   const earlier = $seenGroupRooms.get().filter(
     room =>
+      !hostWide &&
       room.binding.connectionId === connectionId &&
       room.binding.profile !== profile &&
       (!agents.size || agents.has(room.binding.profile)) &&

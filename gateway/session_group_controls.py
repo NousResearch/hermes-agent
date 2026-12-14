@@ -133,8 +133,14 @@ def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[
     from gateway import hosted_rooms as rooms
     from gateway.owner_identity import same_owner
 
-    rows = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
-                           limit=rooms.MAX_ROOM_LIST_LIMIT, offset=0)
+    # Every page: the merge sorts across profiles, so one capped page could hide older rows.
+    rows: list[dict[str, Any]] = []
+    while True:
+        page = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
+                                limit=rooms.MAX_ROOM_LIST_LIMIT, offset=len(rows))
+        rows.extend(page)
+        if len(page) < rooms.MAX_ROOM_LIST_LIMIT:
+            break
     if getattr(sibling, 'hosted_room_service', None) is None:
         return rows
     # authorize_room takes an owner claim through a write transaction. Listing must only read.

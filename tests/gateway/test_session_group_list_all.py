@@ -120,6 +120,23 @@ def test_paginates_the_merged_deduplicated_inventory(group_host):
     assert final['next_offset'] is None
 
 
+def test_reaches_rows_past_one_full_page_of_a_profile(group_host, monkeypatch):
+    """The merge sorts across profiles, so each profile's whole inventory is read, not one page."""
+    primary, sibling = group_host
+    monkeypatch.setattr(hosted_rooms, 'MAX_ROOM_LIST_LIMIT', 2)
+    for index in range(3):
+        _room(sibling, f'new-{index}', updated_at=2000.0 + index)
+    _room(sibling, 'oldest', updated_at=1000.0)
+    _room(primary, 'primary', updated_at=1500.0)
+
+    seen, offset = [], 0
+    while offset is not None:
+        result = _list_all(primary, offset=offset)['result']
+        seen += [room['room_id'] for room in result['rooms']]
+        offset = result['next_offset']
+    assert seen == ['new-2', 'new-1', 'new-0', 'primary', 'oldest']
+
+
 def test_single_profile_gateway_labels_its_current_authority(group_host):
     primary, sibling = group_host
     sibling.runner.session_authorities = None

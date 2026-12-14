@@ -66,6 +66,30 @@ hermes goals show g-12fa505c                                          # intent, 
 
 The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own.
 
+### Measurable goals: target, observations and forecast
+
+A goal with a number behind it (savings, a race time, a weight, pages written) can carry a target and the values you record toward it. Hermes projects when the target is reached and tells you when your pace drifts. It uses only the values you type: nothing is read from a bank, an app or a connected account.
+
+```bash
+hermes goals target g-12fa505c 10000 --unit USD          # what done means; the unit is only a label
+hermes goals observe g-12fa505c 2000 --on 2026-07-01     # where it stands on a date (default today)
+hermes goals show g-12fa505c                              # target, observations and forecast
+```
+
+| Command | What it does |
+|---|---|
+| `target <id> <value> [--unit]` | Set or replace the goal's target. A target below your first value means lower is better (a race time, a debt). |
+| `observe <id> <value> [--on YYYY-MM-DD]` | Record the value on a date. A second value for the same date replaces the first, so a typo is fixed by recording again. Future dates and non-numbers are refused. |
+
+`show` (and `observe`) then print one of:
+
+- **Forecast: reaches 10,000 USD between 2027-05-20 and 2028-06-30.** The projection is a straight line, given as a range: the early end uses the faster of the overall pace (first to latest observation) and the latest interval's pace, the late end the slower. The pace and these assumptions are printed under the forecast.
+- **Drift: the latest interval is 61% slower than the overall pace.** Shown when the latest interval differs from the overall pace by more than 10%, so a slower month pushes the late end out and says so.
+- **Forecast: insufficient trend.** With fewer than two dated observations, or when the overall or latest pace is flat or moving away from the target, no date is given, with the reason.
+- **Forecast: target reached.**
+
+`show --json` includes `target`, `unit`, `observations` and a `forecast` object with the same fields.
+
 ## Quick start
 
 ```

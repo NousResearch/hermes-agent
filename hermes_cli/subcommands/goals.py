@@ -11,6 +11,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import date
 from typing import Callable
 
 from hermes_cli.subcommands._shared import add_json_flag
@@ -70,12 +71,68 @@ def _loop_status(session_id: str) -> str:
     return f"/goal loop {state.status}: {state.goal}" if state else "no /goal loop"
 
 
+def _amount(value: float, unit: str) -> str:
+    return f"{value:,.10g} {unit}".strip()
+
+
+def _forecast_lines(measured, forecast) -> list[str]:
+    """The goal view's target section: what is known, the projected range or why there is none."""
+    if measured.target is None and not measured.observations:
+        return []
+    unit = measured.unit
+    lines = [f"  Target: {_amount(measured.target, unit)}" if measured.target is not None else "  Target: none set"]
+    if measured.observations:
+        latest = measured.observations[-1]
+        lines.append(f"  Observations: {len(measured.observations)}, latest {_amount(latest.value, unit)} "
+                     f"on {latest.on.isoformat()}")
+    if forecast.status == "projected":
+        when = (forecast.earliest.isoformat() if forecast.earliest == forecast.latest
+                else f"between {forecast.earliest.isoformat()} and {forecast.latest.isoformat()}")
+        lines.append(f"  Forecast: reaches {_amount(measured.target, unit)} {when}")
+        lines.append(f"    Pace: overall {_amount(round(forecast.overall_rate, 2), unit)}/day, "
+                     f"latest interval {_amount(round(forecast.recent_rate, 2), unit)}/day")
+        if forecast.drift_text:
+            lines.append(f"    Drift: {forecast.drift_text}")
+        lines.append("    Assumptions:")
+        lines.extend(f"      - {text}" for text in forecast.assumptions)
+    elif forecast.status == "reached":
+        lines.append("  Forecast: target reached")
+    else:
+        lines.append(f"  Forecast: insufficient trend. {forecast.reason}")
+    return lines
+
+
+def _cmd_target(args, portfolio) -> int:
+    goal = portfolio.set_target(args.id, args.value, unit=args.unit or "")
+    print(f"Target for {goal.id}: {_amount(portfolio.measurement(goal.id).target, args.unit or '')}. "
+          f"Record progress with: hermes goals observe {goal.id} <value>")
+    return 0
+
+
+def _cmd_observe(args, portfolio) -> int:
+    try:
+        on = date.fromisoformat(args.on) if args.on else date.today()
+    except ValueError:
+        raise portfolio.PortfolioError(f"--on must be a date like 2026-03-31, not {args.on!r}.") from None
+    goal = portfolio.observe(args.id, args.value, on=on)
+    measured, forecast = portfolio.measurement(goal.id), portfolio.forecast(goal.id)
+    print(f"Recorded {_amount(args.value, measured.unit)} for {goal.id} on {on.isoformat()}.")
+    for line in _forecast_lines(measured, forecast):
+        if line.lstrip().startswith(("Forecast:", "Drift:")):
+            print(line.strip())
+    return 0
+
+
 def _cmd_show(args, portfolio) -> int:
     goal = portfolio.get(args.id)
     linked = portfolio.links(goal.id)
     if args.json:
+        measured = portfolio.measurement(goal.id)
         print(json.dumps(dict(goal.to_dict(), rollup=portfolio.rollup(goal.id), links=linked,
-                              history=[e.__dict__ for e in portfolio.history(goal.id)]), indent=2))
+                              history=[e.__dict__ for e in portfolio.history(goal.id)],
+                              target=measured.target, unit=measured.unit,
+                              observations=[{"on": o.on.isoformat(), "value": o.value} for o in measured.observations],
+                              forecast=portfolio.forecast(goal.id).to_dict()), indent=2))
         return 0
     print(f"{_STATUS_MARK.get(goal.status, '?')} {goal.title}   ({goal.kind} {goal.id}, revision {goal.revision})")
     if goal.intent:
@@ -89,6 +146,8 @@ def _cmd_show(args, portfolio) -> int:
     print(f"  Milestones: {_rollup_text(portfolio.rollup(goal.id)) or 'none'}")
     for sid in linked:
         print(f"  Linked chat {sid}: {_loop_status(sid)}")
+    for line in _forecast_lines(portfolio.measurement(goal.id), portfolio.forecast(goal.id)):
+        print(line)
     print("  History:")
     for event in portfolio.history(goal.id):
         print(f"    {_when(event.at)}  {event.action}" + (f"  {event.detail}" if event.detail else ""))
@@ -258,7 +317,7 @@ _HANDLERS: dict[str, Callable] = {
     "list": _cmd_list, "show": _cmd_show, "add": _cmd_add, "propose": _cmd_propose, "promote": _cmd_promote,
     "edit": _cmd_edit, "pause": _status_cmd("paused"), "activate": _status_cmd("active"), "done": _status_cmd("done"),
     "retire": _cmd_retire, "restore": _cmd_restore, "nest": _cmd_nest, "move": _cmd_move, "rank": _cmd_rank,
-    "link": _cmd_link, "unlink": _cmd_unlink,
+    "link": _cmd_link, "unlink": _cmd_unlink, "target": _cmd_target, "observe": _cmd_observe,
 }
 
 
@@ -345,6 +404,17 @@ def _build_order_links(sub) -> None:
         p.add_argument("session", help="Session id of the chat")
 
 
+def _build_measure(sub) -> None:
+    p = sub.add_parser("target", help="Give a goal a measurable target (e.g. 10000 --unit USD)")
+    _id(p)
+    p.add_argument("value", type=float, help="The number that means done")
+    p.add_argument("--unit", help="Label shown with values (no conversion, no account link)")
+    p = sub.add_parser("observe", help="Record where a measurable goal stands on a date")
+    _id(p)
+    p.add_argument("value", type=float, help="The measured value on that date")
+    p.add_argument("--on", help="Date of the observation (YYYY-MM-DD; default today). Same date replaces.")
+
+
 def build_goals_parser(subparsers) -> None:
     """Attach ``hermes goals`` to ``subparsers``."""
     parser = subparsers.add_parser(
@@ -357,4 +427,5 @@ def build_goals_parser(subparsers) -> None:
     _build_create(sub)
     _build_lifecycle(sub)
     _build_order_links(sub)
+    _build_measure(sub)
     parser.set_defaults(func=cmd_goals)

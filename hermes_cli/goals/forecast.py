@@ -94,9 +94,9 @@ def project(observations: Sequence[Observation], target: Optional[float]) -> For
     if late is None or early is None:
         return replace(base, reason="At this pace the target lies beyond the calendar.")
     assumptions = (
-        f"straight-line pace from {len(obs)} observations between {first.on.isoformat()} and {last.on.isoformat()}",
-        "the range spans the overall pace and the latest interval's pace",
-        "only values you recorded are used; no account data, deposits or interest are assumed",
+        f"a straight-line pace from {len(obs)} observations, {first.on.isoformat()} to {last.on.isoformat()}",
+        "the range runs from the faster to the slower of the overall and latest-interval paces",
+        "only the values you recorded: no account data, deposits or interest",
     )
     return replace(base, status="projected", latest=late, earliest=early, drift=recent / overall - 1.0,
                    assumptions=assumptions)

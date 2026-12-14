@@ -13,6 +13,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+from agent.completion_notices.rendering import _format_batch_delegation
 from agent.subagents.batch import _Batch, _run_children_parallel
 from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
 from agent.subagents.registry import (
@@ -149,3 +150,9 @@ def test_stopped_child_reports_finished_skipped_and_unknown_calls():
     done = _build_result_entry(child, {"completed": True, "final_response": "ok", "messages": messages[:3],
                                        "api_calls": 1}, 0, 1.0, schema)
     assert "stop_receipt" not in done
+
+    # A background unit's completion is how the parent hears about it: the receipt is spelled out there.
+    notice = _format_batch_delegation({"goals": ["write three files"], "results": [{**entry, "task_index": 0}]},
+                                      "deleg_x", time.time())
+    assert "Stop receipt: 1 tool call(s) finished, 1 never started, 2 with an unknown outcome" in notice
+    assert "Stopping undid nothing." in notice

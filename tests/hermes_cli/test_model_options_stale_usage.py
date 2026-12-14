@@ -96,6 +96,9 @@ def test_throttled_refresh_shows_last_reading_with_its_age_and_retry_until_the_a
     assert last["reason"] == "throttled"
     assert last["windows"][0]["used_percent"] == 20.0
     assert datetime.now(UTC) - datetime.fromisoformat(last["as_of"]) < timedelta(minutes=1)
+    # Clients drop the reading at its bound without waiting for a new catalog.
+    assert datetime.fromisoformat(last["expires_at"]) - datetime.fromisoformat(last["as_of"]) == timedelta(
+        seconds=cache.LAST_KNOWN_MAX_AGE_S)
     # The endpoint asked for 10 minutes; no retry is promised before then.
     assert datetime.fromisoformat(last["retry_at"]) - datetime.now(UTC) > timedelta(minutes=9)
 

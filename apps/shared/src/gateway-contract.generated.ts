@@ -956,10 +956,11 @@ export interface ProviderUsageAccount {
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
 }
-/** ``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last good reading after a refresh that started later failed: a dated reference, never a live gauge. ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise; ``retry_at`` is when the next background read is allowed (ISO). Dropped past a bounded age. */
+/** ``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last good reading after a refresh that started later failed: a dated reference, never a live gauge. ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise; ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the reading reaches its bounded age and must no longer be shown, even if no new catalog arrives. */
 export interface ProviderUsageLastKnown {
   windows: ProviderUsageWindow[]
   as_of: string
+  expires_at: string
   reason: 'throttled' | 'failed'
   retry_at: string
 }

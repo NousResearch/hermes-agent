@@ -37050,7 +37050,7 @@
       },
       "ProviderUsageLastKnown": {
         "additionalProperties": false,
-        "description": "``hermes_cli/model_picker_usage.py::wire_last_known`` \u2014 the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO). Dropped past a bounded age.",
+        "description": "``hermes_cli/model_picker_usage.py::wire_last_known`` \u2014 the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the\nreading reaches its bounded age and must no longer be shown, even if no new catalog arrives.",
         "properties": {
           "windows": {
             "items": {
@@ -37061,6 +37061,10 @@
           },
           "as_of": {
             "title": "As Of",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
             "type": "string"
           },
           "reason": {
@@ -37079,6 +37083,7 @@
         "required": [
           "windows",
           "as_of",
+          "expires_at",
           "reason",
           "retry_at"
         ],

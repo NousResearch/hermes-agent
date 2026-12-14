@@ -15,6 +15,8 @@ export type RouteAllowance =
   /** The last good reading after a refresh failed: dated, with why and when it may be read again. */
   | {
       asOfMs: number
+      /** When the reading reaches its bounded age and is no longer shown. */
+      expiresAtMs: number
       provider: string
       reason: 'failed' | 'throttled'
       retryAtMs: null | number
@@ -67,13 +69,18 @@ function providerWindows(windows: NonNullable<ModelOptionProvider['usage']>['win
     }))
 }
 
-/** When the earliest shown window resets (it drops out then), or null when none has a reset time. */
+/** When what is shown next changes on its own: the earliest shown window's reset (it drops out
+ *  then) or a last reading's expiry; null when neither has a time. */
 export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): null | number {
   if (allowance?.state !== 'live' && allowance?.state !== 'stale') {
     return null
   }
 
   const resets = allowance.windows.flatMap(window => (window.resetsAtMs === null ? [] : [window.resetsAtMs]))
+
+  if (allowance.state === 'stale') {
+    resets.push(allowance.expiresAtMs)
+  }
 
   return resets.length ? Math.min(...resets) : null
 }
@@ -84,7 +91,8 @@ export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): nul
  * route, a pay-as-you-go key, a multi-account pool (which login serves the next turn is not known
  * here, so any one account's numbers would be a guess), or an on-demand provider the picker has
  * not read. A window whose reset has passed is no longer current and is dropped. After a failed
- * or throttled refresh the backend's last good reading comes back as `stale`, dated, never live.
+ * or throttled refresh the backend's last good reading comes back as `stale`, dated, never live,
+ * until its `expires_at`.
  */
 export function routeAllowance(
   options: ModelOptionsResult | null | undefined,
@@ -124,10 +132,12 @@ export function routeAllowance(
   const last = usage.last_known
   const lastWindows = providerWindows(last?.windows).filter(current)
   const asOfMs = parsedMs(last?.as_of)
+  const expiresAtMs = parsedMs(last?.expires_at)
 
-  return last && lastWindows.length && asOfMs !== null
+  return last && lastWindows.length && asOfMs !== null && expiresAtMs !== null && expiresAtMs > nowMs
     ? {
         asOfMs,
+        expiresAtMs,
         provider,
         reason: last.reason,
         retryAtMs: parsedMs(last.retry_at),

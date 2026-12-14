@@ -169,6 +169,7 @@ describe('ContextUsagePanel', () => {
           usage: {
             last_known: {
               as_of: new Date(now - 5 * 60_000).toISOString(),
+              expires_at: new Date(now + 5 * 3_600_000).toISOString(),
               reason: 'throttled',
               retry_at: new Date(now + 9 * 60_000).toISOString(),
               windows: [{ label: 'Session', resets_at: new Date(now + 3 * 3_600_000).toISOString(), used_percent: 20 }]

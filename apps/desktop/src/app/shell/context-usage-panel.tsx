@@ -187,14 +187,14 @@ function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
 /** Why the numbers above are a past reading: when they were read, and whether the usage endpoint
  *  throttled the refresh or it failed, with the next allowed try. Not an exhausted plan. */
 function StaleAllowanceNote({ allowance }: { allowance: Extract<RouteAllowance, { state: 'stale' }> }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel.allowance
   const now = Date.now()
-  const retry = relativeTime(Math.max(allowance.retryAtMs ?? now, now), now)
+  const retry = relativeTime(Math.max(allowance.retryAtMs ?? now, now), now, locale)
 
   return (
     <p className="text-[0.6875rem] text-muted-foreground" data-slot="context-allowance-stale">
-      {copy.lastRead(relativeTime(allowance.asOfMs, now))}. {(allowance.reason === 'throttled' ? copy.throttled : copy.failed)(retry)}
+      {copy.lastRead(relativeTime(allowance.asOfMs, now, locale))}. {(allowance.reason === 'throttled' ? copy.throttled : copy.failed)(retry)}
     </p>
   )
 }

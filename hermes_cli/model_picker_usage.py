@@ -17,7 +17,7 @@ import math
 import time
 from dataclasses import dataclass
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
@@ -61,8 +61,11 @@ def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
 
 def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
     """``usage.last_known`` for an ``account_usage_cache.LastKnownUsage``: its windows whose reset
-    has not passed, when it was read, why the refresh after it failed and when it may retry. None
-    when there is nothing current left to show."""
+    has not passed, when it was read, why the refresh after it failed, when it may retry and when
+    the reading stops being shown at all (``expires_at``: clients drop it then without waiting for
+    a new catalog). None when there is nothing current left to show."""
+    from agent.account_usage_cache import LAST_KNOWN_MAX_AGE_S
+
     if last_known is None:
         return None
     now = datetime.now(UTC)
@@ -70,7 +73,9 @@ def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
                if not row["resets_at"] or datetime.fromisoformat(row["resets_at"]) > now]
     if not windows:
         return None
-    return {"windows": windows, "as_of": last_known.snapshot.fetched_at.isoformat(),
+    fetched_at = last_known.snapshot.fetched_at
+    return {"windows": windows, "as_of": fetched_at.isoformat(),
+            "expires_at": (fetched_at + timedelta(seconds=LAST_KNOWN_MAX_AGE_S)).isoformat(),
             "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat()}
 
 

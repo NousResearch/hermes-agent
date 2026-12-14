@@ -1,5 +1,5 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import type { ReactElement, ReactNode } from 'react'
+import { type ReactElement, type ReactNode, useEffect, useState } from 'react'
 
 import { type Translations, useI18n } from '@/i18n'
 import type { ModelMenuTranslations } from '@/i18n/types_model_menu'
@@ -7,6 +7,7 @@ import {
   accountResetMs,
   formatReset,
   lastKnownUsage,
+  type LastKnownUsageView,
   type PoolAccountView,
   poolUsage,
   USAGE_NOTICE_PERCENT,
@@ -113,21 +114,22 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
 /** A low last reading after the refresh failed: said with its age and the next try, muted, never
  *  as a live gauge and never as an exhausted plan. */
 function lastKnownChipState(
+  last: LastKnownUsageView | null,
   provider: ModelOptionProvider,
   copy: ModelMenuTranslations,
   allowanceCopy: Translations['shell']['statusbar']['contextUsagePanel']['allowance'],
-  reset: (ms: null | number) => null | string
+  reset: (ms: null | number) => null | string,
+  locale: string,
+  now: number
 ): ChipState | null {
-  const last = lastKnownUsage(provider)
   const tightest = last?.windows[0]
 
   if (!last || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
     return null
   }
 
-  const now = Date.now()
-  const ago = relativeTime(last.asOfMs, now)
-  const retry = relativeTime(Math.max(last.retryAtMs ?? now, now), now)
+  const ago = relativeTime(last.asOfMs, now, locale)
+  const retry = relativeTime(Math.max(last.retryAtMs ?? now, now), now, locale)
 
   const lines = [
     copy.usageTip(provider.name),
@@ -143,8 +145,29 @@ function lastKnownChipState(
   }
 }
 
+/** The provider's last reading as of now, re-read when it expires so an open picker drops it
+ *  without waiting for a new catalog. */
+function useLastKnownUsage(provider: ModelOptionProvider): { last: LastKnownUsageView | null; now: number } {
+  const [now, setNow] = useState(() => Date.now())
+  const last = lastKnownUsage(provider, now)
+  const expiresAtMs = last?.expiresAtMs ?? null
+
+  useEffect(() => {
+    if (expiresAtMs === null) {
+      return
+    }
+
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, expiresAtMs - Date.now()) + 50, 2_147_483_000))
+
+    return () => clearTimeout(timer)
+  }, [expiresAtMs])
+
+  return { last, now }
+}
+
 function useChipState(provider: ModelOptionProvider): ChipState | null {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const { last, now } = useLastKnownUsage(provider)
   const copy = t.shell.modelMenu
   const pool = poolChipState(provider, copy)
 
@@ -170,7 +193,7 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
   const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
 
   if (!windows) {
-    return lastKnownChipState(provider, copy, t.shell.statusbar.contextUsagePanel.allowance, reset)
+    return lastKnownChipState(last, provider, copy, t.shell.statusbar.contextUsagePanel.allowance, reset, locale, now)
   }
 
   if (!tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {

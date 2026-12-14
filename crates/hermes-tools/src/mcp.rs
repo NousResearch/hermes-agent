@@ -24,6 +24,18 @@ pub const MCP_REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Maximum accepted MCP response size.
 pub const MAX_MCP_RESPONSE_BYTES: usize = 1024 * 1024;
 
+const MCP_STDIO_INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMPDIR",
+    "USER",
+    "SSL_CERT_FILE",
+    "HERMES_EXTRA_CA_CERT",
+];
+
 /// A JSON-RPC 2.0 request used by MCP transports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -266,6 +278,7 @@ pub struct McpHttpClient {
     allow_private: bool,
     pins: Arc<ToolPinStore>,
     next_id: AtomicU64,
+    bearer_token: Option<zeroize::Zeroizing<String>>,
 }
 
 impl std::fmt::Debug for McpHttpClient {
@@ -301,6 +314,7 @@ impl McpHttpClient {
             allow_private,
             pins: Arc::new(ToolPinStore::new()),
             next_id: AtomicU64::new(1),
+            bearer_token: None,
         })
     }
 
@@ -308,6 +322,19 @@ impl McpHttpClient {
     #[must_use]
     pub fn with_pin_store(mut self, pins: Arc<ToolPinStore>) -> Self {
         self.pins = pins;
+        self
+    }
+
+    /// Attach a zeroized bearer credential to every MCP HTTP request.
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(zeroize::Zeroizing::new(token.into()));
+        self
+    }
+
+    /// Retain the legacy SSE selector; response framing follows `Content-Type`.
+    #[must_use]
+    pub fn with_sse(self, _enabled: bool) -> Self {
         self
     }
 
@@ -339,9 +366,20 @@ impl McpHttpClient {
         let (validated_url, pinned_addrs) =
             resolve_url(self.endpoint.as_str(), self.allow_private).await?;
         let client = http_client(&validated_url, &pinned_addrs)?;
-        let response = client
+        let mut request_builder = client
             .post(validated_url)
-            .json(&request)
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(&request);
+        if let Some(token) = self.bearer_token.as_ref() {
+            request_builder = request_builder.header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", token.as_str()),
+            );
+        }
+        let response = request_builder
             .send()
             .await
             .map_err(|err| http_error(&err))?
@@ -388,6 +426,7 @@ impl McpClient for McpHttpClient {
 pub struct McpStdioClient {
     command: String,
     args: Vec<String>,
+    environment: BTreeMap<String, zeroize::Zeroizing<String>>,
     pins: Arc<ToolPinStore>,
     next_id: AtomicU64,
     session: tokio::sync::Mutex<Option<StdioSession>>,
@@ -416,10 +455,21 @@ impl McpStdioClient {
         Self {
             command: command.into(),
             args,
+            environment: BTreeMap::new(),
             pins: Arc::new(ToolPinStore::new()),
             next_id: AtomicU64::new(1),
             session: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Pass selected credentials to the child process environment, never argv.
+    #[must_use]
+    pub fn with_environment(
+        mut self,
+        environment: BTreeMap<String, zeroize::Zeroizing<String>>,
+    ) -> Self {
+        self.environment = environment;
+        self
     }
 
     /// Replace the session pin store.
@@ -451,8 +501,19 @@ impl McpStdioClient {
                 "MCP stdio command must not be empty".to_owned(),
             ));
         }
-        let mut child = Command::new(&self.command)
-            .args(&self.args)
+        let mut process = Command::new(&self.command);
+        process.args(&self.args).env_clear();
+        for key in MCP_STDIO_INHERITED_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                process.env(key, value);
+            }
+        }
+        process.envs(
+            self.environment
+                .iter()
+                .map(|(key, value)| (key, value.as_str())),
+        );
+        let mut child = process
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -654,20 +715,32 @@ async fn resolve_url(
 }
 
 fn http_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
-    let mut builder = Client::builder().redirect(Policy::none());
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+        .redirect(Policy::none())
+        .no_proxy();
     if let Some(url::Host::Domain(domain)) = validated_url.host() {
         builder = builder.resolve_to_addrs(domain, pinned_addrs);
     }
     builder
         .timeout(Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS))
         .build()
-        .map_err(|error| HermesError::Tool(format!("cannot build MCP HTTP client: {error}")))
+        .map_err(|error| {
+            HermesError::Tool(format!(
+                "cannot build MCP HTTP client: {}",
+                error.without_url()
+            ))
+        })
 }
 
 async fn read_http_json<T>(response: Response) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
+    let event_stream = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
     if response
         .content_length()
         .is_some_and(|length| length > MAX_MCP_RESPONSE_BYTES as u64)
@@ -686,9 +759,26 @@ where
         }
         bytes.extend_from_slice(&chunk);
     }
+    if event_stream {
+        let events = std::str::from_utf8(&bytes)
+            .map_err(|_| HermesError::Protocol("MCP SSE response is not valid UTF-8".to_owned()))?;
+        let data = events
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .rfind(|data| !data.is_empty() && *data != "[DONE]")
+            .ok_or_else(|| {
+                HermesError::Protocol("MCP SSE response has no JSON data event".to_owned())
+            })?;
+        return Ok(serde_json::from_str(data)?);
+    }
     Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn http_error(error: &reqwest::Error) -> HermesError {
-    HermesError::Tool(format!("MCP HTTP request failed: {error}"))
+    let detail = error.to_string();
+    let detail = error.url().map_or(detail.clone(), |url| {
+        detail.replace(url.as_str(), "[REDACTED_URL]")
+    });
+    HermesError::Tool(format!("MCP HTTP request failed: {detail}"))
 }

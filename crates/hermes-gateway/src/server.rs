@@ -204,6 +204,58 @@ impl GatewayApprovalBroker {
         sender.is_some_and(|tx| tx.send(choice).is_ok())
     }
 
+    /// Deliver `choice` only to the approval parked directly under `session_id`.
+    ///
+    /// `approval_id` must be that exact session key or a call alias which targets
+    /// it. The global `"current"` shorthand and every foreign key are rejected.
+    pub fn respond_for_session(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        choice: ApprovalChoice,
+    ) -> bool {
+        if session_id.is_empty() || approval_id == "current" {
+            return false;
+        }
+        let sender = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let target = if approval_id == session_id {
+                Some(session_id.to_owned())
+            } else {
+                inner
+                    .aliases
+                    .get(approval_id)
+                    .filter(|target| target.as_str() == session_id)
+                    .cloned()
+            };
+            target.and_then(|target| {
+                let (_, sender) = inner.pending.remove(&target)?;
+                inner.aliases.retain(|_, key| key != &target);
+                Some(sender)
+            })
+        };
+        sender.is_some_and(|tx| tx.send(choice).is_ok())
+    }
+
+    /// Fail closed to deny only the approval parked under `session_id`.
+    pub fn deny_for_session(&self, session_id: &str) -> bool {
+        let sender = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let removed = inner.pending.remove(session_id);
+            if removed.is_some() {
+                inner.aliases.retain(|_, target| target != session_id);
+            }
+            removed.map(|(_, sender)| sender)
+        };
+        sender.is_some_and(|tx| tx.send(ApprovalChoice::Deny).is_ok())
+    }
+
     /// Number of currently parked approval requests.
     pub fn pending_count(&self) -> usize {
         let inner = match self.inner.lock() {
@@ -539,7 +591,7 @@ pub(crate) async fn run_controlled_turn(
 }
 
 /// Execute a turn with explicit approval-broker forwarding for Layer-2 control commands.
-async fn run_controlled_turn_with_broker(
+pub(crate) async fn run_controlled_turn_with_broker(
     agent: Arc<dyn GatewayAgent>,
     controls: Arc<TurnControls>,
     approval_broker: Option<Arc<GatewayApprovalBroker>>,
@@ -753,6 +805,7 @@ fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
     let web_dist_dir = state.web_dist_dir.clone();
     let mut router = Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/ws", get(websocket_upgrade))
@@ -800,6 +853,30 @@ async fn healthz() -> impl IntoResponse {
         "protocol": PROTOCOL_VERSION,
         "version": crate::CRATE_VERSION
     }))
+}
+
+async fn readyz(State(state): State<Arc<RuntimeState>>) -> Response {
+    match state.store.check_ready() {
+        Ok(()) => (
+            StatusCode::OK,
+            axum::Json(json!({
+                "status": "ok",
+                "sqlite": "ready"
+            })),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "gateway readiness probe failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({
+                    "status": "unavailable",
+                    "sqlite": "unavailable"
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 /// Check bearer credentials with constant-time equality.
@@ -1036,18 +1113,48 @@ async fn forward_openai_events(
     id: String,
     model: String,
 ) {
+    let mut reply_id = id;
+    let mut reply_stream = crate::stream::ReplySegmentTracker::default();
     while let Some(event) = events.recv().await {
-        if let AgentEvent::TextDelta { delta } = event
-            && output
-                .send(openai_chunk(&id, &model, None, Some(&delta), None))
-                .is_err()
-        {
-            return;
+        match event {
+            AgentEvent::TextDelta { delta } => {
+                let _ = reply_stream.record_delta(&delta);
+                if output
+                    .send(openai_chunk(&reply_id, &model, None, Some(&delta), None))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            AgentEvent::ReplySegmentSealed { next_segment, .. } => {
+                if let Some(sealed) = reply_stream.seal_before_follow_up(next_segment) {
+                    if output
+                        .send(openai_chunk(&reply_id, &model, None, None, Some("stop")))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    reply_id = format!("{reply_id}-reply-{}", sealed.next_segment);
+                    if output
+                        .send(openai_chunk(
+                            &reply_id,
+                            &model,
+                            Some("assistant"),
+                            None,
+                            None,
+                        ))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     match result.recv().await {
         Some(Ok(_)) => {
-            let _ = output.send(openai_chunk(&id, &model, None, None, Some("stop")));
+            let _ = output.send(openai_chunk(&reply_id, &model, None, None, Some("stop")));
         }
         Some(Err(error)) => {
             let message = Redactor::redact_text(&error.to_string(), None);
@@ -1555,16 +1662,41 @@ fn spawn_ws_event_forwarder(
 ) {
     let outgoing = outgoing.clone();
     tokio::spawn(async move {
+        let mut reply_stream = crate::stream::ReplySegmentTracker::default();
         while let Some(event) = events.recv().await {
             if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
                 && let Some(broker) = approval_broker.as_ref()
             {
                 broker.associate_call_id(call_id.clone(), session_id.as_str());
             }
+            let event_payload = match &event {
+                AgentEvent::TextDelta { delta } => {
+                    let streamed = reply_stream.record_delta(delta);
+                    json!({
+                        "type": "text_delta",
+                        "delta": delta,
+                        "segment": streamed.segment,
+                        "offset": streamed.offset
+                    })
+                }
+                AgentEvent::ReplySegmentSealed { next_segment, .. } => reply_stream
+                    .seal_before_follow_up(*next_segment)
+                    .map_or_else(
+                        || json!(&event),
+                        |sealed| {
+                            json!({
+                                "type": "reply_segment_sealed",
+                                "sealed_segment": sealed.sealed_segment,
+                                "next_segment": sealed.next_segment
+                            })
+                        },
+                    ),
+                _ => json!(&event),
+            };
             let notification = json!({
                 "jsonrpc": "2.0",
                 "method": "event",
-                "params": { "session_id": session_id, "event": event }
+                "params": { "session_id": session_id, "event": event_payload }
             });
             if outgoing.send(ws_text(&notification)).is_err() {
                 break;

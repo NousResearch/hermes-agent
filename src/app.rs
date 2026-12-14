@@ -30,7 +30,8 @@ use hermes_skills::{SkillManager, SkillSource};
 use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
 use hermes_tools::{
-    McpClient, McpHttpClient, McpToolAdapter, ToolPinStore, ToolRegistry, build_default_registry,
+    McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, ToolPinStore, ToolRegistry,
+    build_default_registry,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 use tokio::sync::Mutex as AsyncMutex;
@@ -51,9 +52,12 @@ impl Environment {
     /// Resolve a profile and load its configuration and scoped secrets.
     pub(crate) fn load(cli: &Cli) -> HermesResult<Self> {
         let home = resolve_home(cli)?;
-        let config = HermesConfig::load(&home.config_file())?;
+        let config_file = home.config_file();
+        let mut config = HermesConfig::load(&config_file)?;
         let fallback_process_env = home.profile() == DEFAULT_PROFILE;
-        let secrets = Arc::new(SecretScope::load(&home.env_file(), fallback_process_env)?);
+        let mut secrets = SecretScope::load(&home.env_file(), fallback_process_env)?;
+        apply_runtime_overrides(&mut config, &mut secrets)?;
+        let secrets = Arc::new(secrets);
         Ok(Self {
             home,
             config,
@@ -150,7 +154,7 @@ impl Environment {
             self.secrets.as_ref(),
             Some(&config.toolsets),
         )?;
-        register_mcp_tools(&config, &mut registry).await;
+        register_mcp_tools(&config, self.secrets.as_ref(), &mut registry).await;
         let tool_names = registry.names();
         let agent = Arc::new(AIAgent::new(
             AgentConfig {
@@ -261,7 +265,7 @@ impl DesktopBackend for LazyCdpDesktopBackend {
     }
 }
 
-/// Build the full 22-tool native registry, optionally filtered by `toolsets`.
+/// Build the full 23-tool native registry, optionally filtered by `toolsets`.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
     kanban_path: &Path,
@@ -408,37 +412,85 @@ pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
     local_dist
 }
 
-/// Discover and register tools from enabled HTTP MCP servers, best-effort.
+/// Discover and register tools from enabled stdio or HTTP/SSE MCP servers.
 ///
-/// Unreachable servers, invalid endpoints, and tools that fail pin
-/// verification are logged with `tracing` warnings and skipped so one broken
-/// server never aborts agent construction.  Stdio servers without an HTTP
-/// endpoint are left for explicit connection and not auto-discovered.
-async fn register_mcp_tools(config: &HermesConfig, registry: &mut ToolRegistry) {
+/// Unreachable servers, invalid endpoints, and tools that fail pin verification
+/// are logged and skipped without hiding their names or pin failures. Stdio
+/// credentials are passed only to the child environment; HTTP credentials use
+/// an authorization header and are never placed in the URL.
+pub(crate) async fn register_mcp_tools(
+    config: &HermesConfig,
+    secrets: &SecretScope,
+    registry: &mut ToolRegistry,
+) {
     if !config.toolsets.is_enabled("mcp") {
         return;
     }
+    let rs_worch_server_name = std::env::var("HERMES_RS_WORCH_SERVER_NAME").ok();
     for (name, server) in &config.mcp_servers {
         if !server.enabled {
             continue;
         }
-        let Some(url) = server
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-        else {
-            tracing::debug!(server = %name, "skipping MCP server without an HTTP endpoint");
-            continue;
+        let token_env = mcp_token_env(name, server, rs_worch_server_name.as_deref());
+        let credential = if let Some(key) = token_env {
+            let token = secrets.get(&key);
+            if token.is_none() && server.bearer_token_env.is_some() {
+                tracing::warn!(
+                    server = %name,
+                    env_key = %key,
+                    "skipping MCP server with missing configured bearer credential"
+                );
+                continue;
+            }
+            token.map(|token| (key, token))
+        } else {
+            None
         };
         let pins = Arc::new(ToolPinStore::from_pins(server.pinned_tool_hashes.clone()));
-        let client = match McpHttpClient::new(url) {
-            Ok(client) => Arc::new(client.with_pin_store(pins)) as Arc<dyn McpClient>,
+        let transport = server.transport.trim().to_ascii_lowercase();
+        let client_result: HermesResult<Arc<dyn McpClient>> = match transport.as_str() {
+            "stdio" => {
+                let command = server.command.clone().ok_or_else(|| {
+                    HermesError::Config(format!("MCP stdio server '{name}' has no command"))
+                });
+                command.map(|command| {
+                    let mut client =
+                        McpStdioClient::new(command, server.args.clone()).with_pin_store(pins);
+                    if let Some((key, token)) = credential {
+                        client = client
+                            .with_environment(std::collections::BTreeMap::from([(key, token)]));
+                    }
+                    Arc::new(client) as Arc<dyn McpClient>
+                })
+            }
+            "http" | "https" | "sse" => {
+                let url = server.url.as_deref().ok_or_else(|| {
+                    HermesError::Config(format!("MCP HTTP server '{name}' has no URL"))
+                });
+                url.and_then(|url| {
+                    let client = if server.allow_private {
+                        McpHttpClient::new_allow_private(url)?
+                    } else {
+                        McpHttpClient::new(url)?
+                    };
+                    let mut client = client.with_pin_store(pins).with_sse(transport == "sse");
+                    if let Some((_key, token)) = credential {
+                        client = client.with_bearer_token(token.as_str());
+                    }
+                    Ok(Arc::new(client) as Arc<dyn McpClient>)
+                })
+            }
+            _ => Err(HermesError::Config(format!(
+                "MCP server '{name}' has unsupported transport '{transport}'"
+            ))),
+        };
+        let client = match client_result {
+            Ok(client) => client,
             Err(error) => {
                 tracing::warn!(
                     server = %name,
                     %error,
-                    "skipping MCP server with an invalid endpoint"
+                    "skipping MCP server with invalid transport configuration"
                 );
                 continue;
             }
@@ -473,8 +525,23 @@ async fn register_mcp_tools(config: &HermesConfig, registry: &mut ToolRegistry) 
                 ),
             }
         }
-        tracing::info!(server = %name, tools = count, "registered MCP tools");
+        tracing::info!(server = %name, tools = count, transport = %transport, "registered MCP tools");
     }
+}
+
+pub(crate) fn mcp_token_env(
+    name: &str,
+    server: &hermes_core::McpServerConfig,
+    configured_rs_worch_name: Option<&str>,
+) -> Option<String> {
+    if let Some(key) = server.bearer_token_env.as_deref() {
+        return Some(key.trim().to_owned());
+    }
+    let matches_rs_worch = name == "rs-worch"
+        || configured_rs_worch_name
+            .map(str::trim)
+            .is_some_and(|expected| !expected.is_empty() && expected == name);
+    matches_rs_worch.then(|| "RS_WORCH_TOKEN".to_owned())
 }
 
 /// Resolve only the active home, without opening or creating profile state.
@@ -630,6 +697,114 @@ pub(crate) fn status_event(level: &str, message: &str) -> AgentEvent {
         level: level.to_owned(),
         message: message.to_owned(),
     }
+}
+
+/// Apply explicitly configured process integrations without mutating process env.
+pub(crate) fn apply_runtime_overrides(
+    config: &mut HermesConfig,
+    secrets: &mut SecretScope,
+) -> HermesResult<()> {
+    if let Some(url) = secrets
+        .get("MAD_ROUTER_URL")
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+    {
+        if url.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "MAD_ROUTER_URL must not contain control characters".to_owned(),
+            ));
+        }
+        let url = url.trim_end_matches('/');
+        let url = if url.ends_with("/v1") {
+            url.to_owned()
+        } else {
+            format!("{url}/v1")
+        };
+        "local".clone_into(&mut config.provider);
+        config.base_url = Some(url);
+        "chat_completions".clone_into(&mut config.api_mode);
+        if let Some(api_key) = secrets.get("MAD_ROUTER_API_KEY") {
+            secrets.set("LOCAL_API_KEY", api_key.as_str())?;
+        }
+    }
+    if let Ok(raw) = std::env::var("HERMES_MCP_SERVERS_JSON")
+        && !raw.trim().is_empty()
+    {
+        merge_mcp_servers_json(config, &raw)?;
+    }
+    config.validate()
+}
+
+/// Merge declarative MCP entries from `HERMES_MCP_SERVERS_JSON`, accepting the
+/// same name-keyed object as `config.yaml` or an array with explicit `name` keys.
+pub(crate) fn merge_mcp_servers_json(config: &mut HermesConfig, raw: &str) -> HermesResult<()> {
+    let document: serde_json::Value = serde_json::from_str(raw).map_err(|error| {
+        HermesError::Validation(format!("invalid HERMES_MCP_SERVERS_JSON: {error}"))
+    })?;
+    let mut entries = Vec::new();
+    match document {
+        serde_json::Value::Object(servers) => {
+            for (name, value) in servers {
+                entries.push((name, value));
+            }
+        }
+        serde_json::Value::Array(servers) => {
+            for value in servers {
+                let serde_json::Value::Object(mut fields) = value else {
+                    return Err(HermesError::Validation(
+                        "every HERMES_MCP_SERVERS_JSON array entry must be an object".to_owned(),
+                    ));
+                };
+                let name = fields
+                    .remove("name")
+                    .and_then(|name| name.as_str().map(str::to_owned))
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or_else(|| {
+                        HermesError::Validation(
+                            "every HERMES_MCP_SERVERS_JSON array entry requires a nonempty string name"
+                                .to_owned(),
+                        )
+                    })?;
+                entries.push((name, serde_json::Value::Object(fields)));
+            }
+        }
+        _ => {
+            return Err(HermesError::Validation(
+                "HERMES_MCP_SERVERS_JSON must be an object or an array".to_owned(),
+            ));
+        }
+    }
+    let mut merged = config.mcp_servers.clone();
+    for (name, value) in entries {
+        merged.insert(name, parse_mcp_server(value)?);
+    }
+    config.mcp_servers = merged;
+    config.validate()
+}
+
+fn parse_mcp_server(mut value: serde_json::Value) -> HermesResult<hermes_core::McpServerConfig> {
+    let allowed = [
+        "transport",
+        "command",
+        "args",
+        "url",
+        "bearer_token_env",
+        "pinned_tool_hashes",
+        "enabled",
+        "allow_private",
+    ];
+    if let Some(fields) = value.as_object_mut() {
+        if let Some(transport) = fields.remove("type") {
+            fields.insert("transport".to_owned(), transport);
+        }
+        if let Some(unknown) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
+            return Err(HermesError::Validation(format!(
+                "unknown MCP server field '{unknown}'"
+            )));
+        }
+    }
+    serde_json::from_value(value)
+        .map_err(|error| HermesError::Validation(format!("invalid MCP server definition: {error}")))
 }
 
 /// Return the canonical environment key name for a provider credential.

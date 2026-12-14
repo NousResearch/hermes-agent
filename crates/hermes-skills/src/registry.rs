@@ -7,13 +7,14 @@
 //! `Optional`. All mutating operations are strictly confined to the user's
 //! `<HERMES_HOME>/skills` tree and refuse symlinked or traversing paths.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesHome, HermesResult};
-use hermes_security::PathPolicy;
+use hermes_security::{PathPolicy, Redactor};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
@@ -28,6 +29,26 @@ const DEFAULT_CATEGORY_DIR: &str = "custom";
 
 /// Description budget (chars) per entry in the compact catalog index.
 const INDEX_DESC_MAX_CHARS: usize = 110;
+
+/// Maximum number of path-scoped frontmatter parses retained by one registry.
+const PARSE_MEMO_MAX: usize = 4_096;
+
+/// Very large documents are parsed fresh rather than retained in the memo.
+const PARSE_MEMO_MAX_DOCUMENT_BYTES: usize = 256 * 1024;
+
+#[derive(Debug)]
+struct ParseMemoEntry {
+    digest: String,
+    frontmatter: ParsedSkill,
+}
+
+#[derive(Debug, Default)]
+struct SkillParseMemo {
+    entries: HashMap<PathBuf, ParseMemoEntry>,
+    generation: u64,
+    hits: u64,
+    misses: u64,
+}
 
 /// Where a discovered skill came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,6 +121,8 @@ pub struct SkillManager {
     roots: Vec<(SkillSource, PathBuf)>,
     /// The user's writable skills directory.
     home_skills_dir: PathBuf,
+    /// Path-scoped, digest-validated frontmatter parses shared by registry clones.
+    parse_memo: Arc<Mutex<SkillParseMemo>>,
 }
 
 impl SkillManager {
@@ -113,7 +136,65 @@ impl SkillManager {
         Self {
             roots,
             home_skills_dir,
+            parse_memo: Arc::new(Mutex::new(SkillParseMemo::default())),
         }
+    }
+
+    /// Drop all memoized frontmatter immediately and prevent parses started
+    /// before this reload from republishing their old results afterwards.
+    pub fn reload(&self) {
+        let mut memo = self.memo_lock();
+        memo.generation = memo.generation.wrapping_add(1);
+        memo.entries.clear();
+    }
+
+    fn memo_lock(&self) -> MutexGuard<'_, SkillParseMemo> {
+        match self.parse_memo.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn parse_frontmatter_memoized(&self, path: &Path, raw: &str) -> HermesResult<ParsedSkill> {
+        if raw.len() > PARSE_MEMO_MAX_DOCUMENT_BYTES {
+            return frontmatter::parse_frontmatter_metadata(raw);
+        }
+        let digest = Redactor::sha256_hex(raw.as_bytes());
+        let generation = {
+            let mut memo = self.memo_lock();
+            let cached = memo
+                .entries
+                .get(path)
+                .filter(|entry| entry.digest == digest)
+                .map(|entry| entry.frontmatter.clone());
+            if let Some(frontmatter) = cached {
+                memo.hits = memo.hits.saturating_add(1);
+                return Ok(frontmatter);
+            }
+            memo.misses = memo.misses.saturating_add(1);
+            memo.generation
+        };
+        let parsed = frontmatter::parse_frontmatter_metadata(raw)?;
+        let mut memo = self.memo_lock();
+        if memo.generation == generation {
+            if memo.entries.len() >= PARSE_MEMO_MAX {
+                memo.entries.clear();
+            }
+            memo.entries.insert(
+                path.to_path_buf(),
+                ParseMemoEntry {
+                    digest,
+                    frontmatter: parsed.clone(),
+                },
+            );
+        }
+        Ok(parsed)
+    }
+
+    #[cfg(test)]
+    fn memo_stats(&self) -> (usize, u64, u64) {
+        let memo = self.memo_lock();
+        (memo.entries.len(), memo.hits, memo.misses)
     }
 
     /// Discover all skills across the configured roots.
@@ -161,7 +242,7 @@ impl SkillManager {
                         continue;
                     }
                 };
-                let parsed = match frontmatter::parse_skill_markdown(&raw) {
+                let parsed = match self.parse_frontmatter_memoized(path, &raw) {
                     Ok(parsed) => parsed,
                     Err(err) => {
                         tracing::warn!(path = %path.display(), error = %err, "skipping malformed skill document");
@@ -688,4 +769,75 @@ fn compact_description(description: &str) -> String {
         compact.push_str("...");
     }
     compact
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn manager_with_one_skill(description: &str) -> (tempfile::TempDir, SkillManager, PathBuf) {
+        let directory = tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let home = HermesHome::new(directory.path(), "default")
+            .unwrap_or_else(|error| panic!("home: {error}"));
+        let manager = SkillManager::new(&home, Vec::new());
+        let skill_dir = home.skills_dir().join("custom/memo");
+        std::fs::create_dir_all(&skill_dir)
+            .unwrap_or_else(|error| panic!("skill directory: {error}"));
+        let path = skill_dir.join(SKILL_FILE);
+        write_skill(&path, description);
+        (directory, manager, path)
+    }
+
+    fn write_skill(path: &Path, description: &str) {
+        let raw =
+            format!("---\nname: memo\ndescription: {description}\ntags: [original]\n---\nbody\n");
+        std::fs::write(path, raw).unwrap_or_else(|error| panic!("skill write: {error}"));
+    }
+
+    #[test]
+    fn parse_memo_uses_sha256_digest_and_follows_in_place_edits() {
+        let (_directory, manager, path) = manager_with_one_skill("first");
+        let initial_misses = manager.memo_stats().2;
+        assert_eq!(
+            manager.discover().unwrap_or_else(|e| panic!("{e}"))[0].description,
+            "first"
+        );
+        let (_, hits_after_first, misses_after_first) = manager.memo_stats();
+        assert_eq!(misses_after_first, initial_misses + 1);
+        manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert!(manager.memo_stats().1 > hits_after_first);
+
+        write_skill(&path, "other");
+        assert_eq!(
+            manager.discover().unwrap_or_else(|e| panic!("{e}"))[0].description,
+            "other"
+        );
+        manager.reload();
+        assert_eq!(manager.memo_stats().0, 0);
+    }
+
+    #[test]
+    fn memoized_frontmatter_is_an_isolated_owned_clone_for_each_caller() {
+        let (_directory, manager, _path) = manager_with_one_skill("shared");
+        let mut first = manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        first[0].tags.push("caller-mutation".to_owned());
+        first[0].description.push_str(" mutated");
+        let second = manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(second[0].tags, vec!["original"]);
+        assert_eq!(second[0].description, "shared");
+    }
+
+    #[test]
+    fn reload_drops_entries_for_all_manager_clones() {
+        let (_directory, manager, _path) = manager_with_one_skill("shared");
+        let clone = manager.clone();
+        manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert!(clone.memo_stats().0 > 0);
+        clone.reload();
+        assert_eq!(manager.memo_stats().0, 0);
+        let prior_misses = manager.memo_stats().2;
+        manager.discover().unwrap_or_else(|e| panic!("{e}"));
+        assert!(manager.memo_stats().2 > prior_misses);
+    }
 }

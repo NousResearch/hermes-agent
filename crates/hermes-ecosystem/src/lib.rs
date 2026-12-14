@@ -1291,6 +1291,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_check_rejects_insecure_advertised_downloads() {
+        let base = serve(Router::new().route(
+            "/release.json",
+            get(|| async {
+                Json(ReleaseManifest {
+                    version: SemVer::new(0, 2, 0),
+                    sha256: "a".repeat(64),
+                    download_url: "http://192.0.2.10/hermes.bin".to_owned(),
+                    notes: String::new(),
+                })
+            }),
+        ))
+        .await;
+        let checker = UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
+            .with_allow_private(true)
+            .with_require_https_downloads(true);
+        let error = checker.check().await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("refusing non-https url"));
+    }
+
+    #[tokio::test]
+    async fn require_https_downloads_rejects_plain_remote_http_but_allows_loopback() {
+        let checker = UpdateChecker::new(SemVer::new(0, 1, 0), "http://192.0.2.10/release.json")
+            .with_require_https_downloads(true);
+        let error = checker.check().await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("security.require_https_downloads")
+        );
+
+        let hub = SkillsHubClient::new()
+            .with_source_url(SkillHubSource::Official, "http://192.0.2.10/index.json")
+            .with_require_https_downloads(true);
+        let error = hub.fetch_index(SkillHubSource::Official).await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+
+        let base = serve(Router::new().route(
+            "/release.json",
+            get(|| async {
+                Json(ReleaseManifest {
+                    version: SemVer::new(0, 2, 0),
+                    sha256: "a".repeat(64),
+                    download_url: "https://example.invalid/hermes.bin".to_owned(),
+                    notes: String::new(),
+                })
+            }),
+        ))
+        .await;
+        let loopback_decision =
+            UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
+                .with_allow_private(true)
+                .with_require_https_downloads(true)
+                .check()
+                .await
+                .unwrap();
+        assert!(matches!(
+            loopback_decision,
+            UpdateDecision::Available { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn updater_mock_axum_up_to_date_available_and_downgrade_guard() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

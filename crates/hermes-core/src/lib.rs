@@ -13,8 +13,8 @@ pub mod types;
 
 pub use config::{
     ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig, DisplayConfig,
-    GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, TerminalBackendKind,
-    TerminalConfig, ToolsetsConfig,
+    GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, SecurityConfig,
+    TerminalBackendKind, TerminalConfig, ToolsetsConfig,
 };
 pub use context::{
     DEFAULT_CONTEXT_MAX_CHARS, LoadedContext, load_startup_context, load_subdirectory_hint,
@@ -87,6 +87,20 @@ mod tests {
         assert!(cfg.set_dot_path("compression.threshold_pct", "99").is_err());
         assert!(cfg.set_dot_path("gateway.port", "0").is_err());
         assert!(cfg.set_dot_path("does.not.exist", "1").is_err());
+    }
+
+    #[test]
+    fn https_download_policy_is_opt_in_and_roundtrips() {
+        let mut cfg = HermesConfig::default();
+        assert!(!cfg.security.require_https_downloads);
+        cfg.set_dot_path("security.require_https_downloads", "true")
+            .unwrap();
+        assert!(cfg.security.require_https_downloads);
+        let serialized = serde_yaml_ng::to_string(&cfg).unwrap();
+        let restored: HermesConfig = serde_yaml_ng::from_str(&serialized).unwrap();
+        assert!(restored.security.require_https_downloads);
+        let legacy: HermesConfig = serde_yaml_ng::from_str("model: gpt-4o\n").unwrap();
+        assert!(!legacy.security.require_https_downloads);
     }
 
     #[test]

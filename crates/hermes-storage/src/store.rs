@@ -152,6 +152,26 @@ impl StateStore {
         })
     }
 
+    /// Verify that SQLite can execute a read query on the live connection.
+    pub fn check_ready(&self) -> HermesResult<()> {
+        let connection = self.lock()?;
+        connection
+            .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+            .storage()?;
+        Ok(())
+    }
+
+    /// Deliberately poison the connection lock to test readiness failure responses.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn poison_lock_for_test(&self) {
+        let _guard = match self.connection.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poisoning StateStore lock for readiness testing");
+    }
+
     /// Persist a new session record.
     pub fn create_session(&self, meta: &SessionMetadata) -> HermesResult<()> {
         let input_tokens = u64_to_i64(meta.usage.input_tokens)?;

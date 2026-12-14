@@ -30,7 +30,7 @@ pub use types::{
 /// requests time out after five minutes. Client construction never panics; a
 /// builder failure is surfaced as [`HermesError::Provider`].
 pub(crate) fn build_hardened_client() -> HermesResult<Client> {
-    Client::builder()
+    hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))

@@ -9,7 +9,8 @@ use hermes_security::{PathPolicy, Redactor, SsrfPolicy};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::support::{
-    DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, http_get_bounded, normalize_sha256_hex,
+    DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, enforce_https_download,
+    http_get_bounded_with_policy, normalize_sha256_hex,
 };
 
 /// Default maximum size of a remote release manifest JSON payload (256 KiB).
@@ -195,6 +196,7 @@ pub struct UpdateChecker {
     manifest_url: String,
     allow_downgrade: bool,
     allow_private: bool,
+    require_https_downloads: bool,
     max_manifest_bytes: usize,
     max_artifact_bytes: usize,
     timeout_secs: u64,
@@ -210,6 +212,7 @@ impl UpdateChecker {
             manifest_url: manifest_url.into(),
             allow_downgrade: false,
             allow_private: false,
+            require_https_downloads: false,
             max_manifest_bytes: DEFAULT_MAX_MANIFEST_BYTES,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -225,6 +228,12 @@ impl UpdateChecker {
     /// Allow or forbid private/loopback network destinations (for loopback tests only).
     pub const fn with_allow_private(mut self, allow_private: bool) -> Self {
         self.allow_private = allow_private;
+        self
+    }
+
+    /// Require HTTPS downloads except for explicitly permitted loopback mirrors.
+    pub const fn with_require_https_downloads(mut self, required: bool) -> Self {
+        self.require_https_downloads = required;
         self
     }
 
@@ -266,15 +275,17 @@ impl UpdateChecker {
 
     /// Fetch and validate the remote release manifest and return the [`UpdateDecision`].
     pub async fn check(&self) -> HermesResult<UpdateDecision> {
-        let bytes = http_get_bounded(
+        let bytes = http_get_bounded_with_policy(
             &self.manifest_url,
             self.allow_private,
             self.timeout_secs,
             self.max_manifest_bytes,
+            self.require_https_downloads,
         )
         .await?;
         let mut manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
         manifest.sha256 = normalize_sha256_hex(&manifest.sha256)?;
+        enforce_https_download(&manifest.download_url, self.require_https_downloads)?;
         let _ = SsrfPolicy::validate_url(&manifest.download_url, self.allow_private)?;
         Ok(self.evaluate_manifest(&manifest))
     }
@@ -297,11 +308,12 @@ impl UpdateChecker {
         }
 
         let expected_sha = normalize_sha256_hex(&manifest.sha256)?;
-        let artifact_bytes = http_get_bounded(
+        let artifact_bytes = http_get_bounded_with_policy(
             &manifest.download_url,
             self.allow_private,
             self.timeout_secs,
             self.max_artifact_bytes,
+            self.require_https_downloads,
         )
         .await?;
 

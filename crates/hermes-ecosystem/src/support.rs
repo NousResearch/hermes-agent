@@ -244,13 +244,15 @@ pub(crate) async fn read_bounded_bytes(
     Ok(bytes)
 }
 
-/// Perform an SSRF-guarded, non-redirecting HTTP GET returning at most `max_bytes`.
-pub(crate) async fn http_get_bounded(
+/// Perform a bounded download with explicit HTTPS transport policy.
+pub(crate) async fn http_get_bounded_with_policy(
     raw_url: &str,
     allow_private: bool,
     timeout_secs: u64,
     max_bytes: usize,
+    require_https: bool,
 ) -> HermesResult<Vec<u8>> {
+    enforce_https_download(raw_url, require_https)?;
     let (url, client) = resolve_and_build_client(raw_url, allow_private, timeout_secs).await?;
     let response = client.get(url).send().await.map_err(|err| {
         let detail = Redactor::redact_text(&err.without_url().to_string(), None);
@@ -264,6 +266,36 @@ pub(crate) async fn http_get_bounded(
         )));
     }
     read_bounded_bytes(response, max_bytes).await
+}
+
+/// Enforce `security.require_https_downloads` without forbidding explicit
+/// loopback HTTP used by local mirrors and test servers.
+pub(crate) fn enforce_https_download(raw_url: &str, required: bool) -> HermesResult<()> {
+    if !required {
+        return Ok(());
+    }
+    let parsed = Url::parse(raw_url)
+        .map_err(|error| HermesError::Validation(format!("invalid download URL: {error}")))?;
+    if parsed.scheme() == "https" {
+        return Ok(());
+    }
+    let loopback = match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain
+                    .rsplit_once('.')
+                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("localhost"))
+        }
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    };
+    if parsed.scheme() == "http" && loopback {
+        return Ok(());
+    }
+    Err(HermesError::Security(format!(
+        "refusing non-https url: {raw_url} (security.require_https_downloads is on)"
+    )))
 }
 
 /// Validate a 64-character hex SHA-256 string and return its normalized lowercase representation.

@@ -287,10 +287,11 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 22);
+        assert_eq!(result["count"], 23);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
+            ("skill_view", "skills"),
             ("browser", "browser"),
             ("computer_use", "computer_use"),
             ("speak", "speech"),
@@ -1114,6 +1115,7 @@ mod driver_tests {
 
     use crate::Cli;
     use crate::app::Environment;
+    use crate::commands;
     use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 
     /// Fully wired agent fixture whose approval prompts route through the
@@ -1311,6 +1313,74 @@ mod driver_tests {
         );
     }
 
+    #[test]
+    fn declarative_mcp_json_supports_rs_worch_and_rejects_invalid_entries() {
+        let mut config = HermesConfig::default();
+        crate::app::merge_mcp_servers_json(
+            &mut config,
+            r#"{"rs-worch":{"command":"rs-worch","args":["mcp"]}}"#,
+        )
+        .unwrap();
+        let server = config.mcp_servers.get("rs-worch").unwrap();
+        assert_eq!(server.transport, "stdio");
+        assert!(!server.allow_private);
+
+        crate::app::merge_mcp_servers_json(
+            &mut config,
+            r#"[{"name":"lan-peer","type":"sse","url":"https://mcp.example.invalid/sse","allow_private":true}]"#,
+        )
+        .unwrap();
+        let peer = config.mcp_servers.get("lan-peer").unwrap();
+        assert_eq!(peer.transport, "sse");
+        assert!(peer.allow_private);
+        assert!(
+            crate::app::merge_mcp_servers_json(
+                &mut config,
+                r#"{"bad":{"command":"rs-worch","unexpected":true}}"#,
+            )
+            .is_err()
+        );
+        assert!(crate::app::merge_mcp_servers_json(&mut config, r#"{"bad":{}}"#).is_err());
+    }
+
+    #[test]
+    fn configured_empty_telegram_chat_allowlist_fails_closed() {
+        for raw in ["", "   ", ",", ", ,"] {
+            assert!(
+                commands::build_telegram_poller_config("42", raw, true).is_err(),
+                "empty configured chat allowlist was accepted: {raw:?}"
+            );
+        }
+        let unrestricted = commands::build_telegram_poller_config("42", "", false).unwrap();
+        assert!(unrestricted.allowed_chats.is_empty());
+        let restricted = commands::build_telegram_poller_config("42", "-100,7", true).unwrap();
+        assert_eq!(restricted.allowed_chats.len(), 2);
+    }
+
+    #[test]
+    fn mad_router_maps_to_openai_compatible_provider_and_scoped_key() {
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("MAD_ROUTER_URL", "https://router.example.invalid/v1")
+            .unwrap();
+        secrets
+            .set("MAD_ROUTER_API_KEY", "synthetic-router-key")
+            .unwrap();
+        crate::app::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
+        assert_eq!(config.provider, "local");
+        assert_eq!(
+            config.base_url.as_deref(),
+            Some("https://router.example.invalid/v1")
+        );
+        assert_eq!(config.api_mode, "chat_completions");
+        assert_eq!(
+            secrets.get("LOCAL_API_KEY").unwrap().as_str(),
+            "synthetic-router-key"
+        );
+        assert!(!format!("{secrets:?}").contains("synthetic-router-key"));
+    }
+
     #[tokio::test]
     async fn build_agent_enforces_disabled_and_enabled_toolsets() {
         let home = tempdir().unwrap();
@@ -1349,14 +1419,14 @@ mod driver_tests {
             ]
         );
 
-        // Default config registers all 22 native tools across all toolsets.
+        // Default config registers all 23 native tools across all toolsets.
         let default_cfg = HermesConfig::default();
         default_cfg
             .save_atomic(&home.path().join("config.yaml"))
             .unwrap();
         let environment = Environment::load(&cli).unwrap();
         let runtime = environment.build_agent(&cli).await.unwrap();
-        assert_eq!(runtime.tool_names.len(), 22);
+        assert_eq!(runtime.tool_names.len(), 23);
         for expected in [
             "browser",
             "computer_use",
@@ -1865,5 +1935,215 @@ mod r5_remediation_tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+}
+
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod deployment_contract_tests {
+    use std::process::Command;
+
+    use clap::Parser;
+    use hermes_core::{ApprovalMode, HermesConfig};
+
+    use crate::Cli;
+    use crate::app::Environment;
+
+    const CONFIG_PATH_CHILD: &str = "HERMES_TEST_CONFIG_PATH_CHILD";
+
+    #[test]
+    fn environment_loads_read_only_config_from_hermes_config_path() {
+        if std::env::var_os(CONFIG_PATH_CHILD).is_some() {
+            let cli = Cli::try_parse_from(["hermes", "version"]).unwrap();
+            let environment = Environment::load(&cli).unwrap();
+            let config_path = std::env::var("HERMES_CONFIG_PATH").unwrap();
+            let config_path = config_path.trim();
+            assert_eq!(
+                environment.home.config_file(),
+                std::path::PathBuf::from(config_path)
+            );
+            assert!(!environment.home.root().join("config.yaml").exists());
+            assert_eq!(environment.config.approval.mode, ApprovalMode::Ask);
+            assert_eq!(environment.config.toolsets.enabled.len(), 5);
+            for toolset in ["filesystem", "terminal", "web", "planning", "memory"] {
+                assert!(environment.config.toolsets.is_enabled(toolset));
+            }
+            assert!(!environment.config.toolsets.is_enabled("mcp"));
+            assert_ne!(environment.config, HermesConfig::default());
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        let mounted = directory.path().join("etc").join("hermes");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&mounted).unwrap();
+        let config_path = mounted.join("config.yaml");
+        std::fs::write(
+            &config_path,
+            concat!(
+                "approval:\n",
+                "  mode: ask\n",
+                "toolsets:\n",
+                "  enabled:\n",
+                "    - filesystem\n",
+                "    - terminal\n",
+                "    - web\n",
+                "    - planning\n",
+                "    - memory\n",
+            ),
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&config_path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&config_path, permissions).unwrap();
+
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("tests::deployment_contract_tests::environment_loads_read_only_config_from_hermes_config_path")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env_clear()
+            .env(CONFIG_PATH_CHILD, "1")
+            .env("HERMES_HOME", &home)
+            .env(
+                "HERMES_CONFIG_PATH",
+                format!("  {}  ", config_path.display()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn mad_router_url_normalizes_to_one_v1_suffix() {
+        for (raw, expected) in [
+            (
+                "https://llm-router.inference.svc.cluster.local:443",
+                "https://llm-router.inference.svc.cluster.local:443/v1",
+            ),
+            (
+                "https://llm-router.inference.svc.cluster.local:443/",
+                "https://llm-router.inference.svc.cluster.local:443/v1",
+            ),
+            (
+                "https://llm-router.inference.svc.cluster.local:443/v1",
+                "https://llm-router.inference.svc.cluster.local:443/v1",
+            ),
+            (
+                "https://llm-router.inference.svc.cluster.local:443/v1///",
+                "https://llm-router.inference.svc.cluster.local:443/v1",
+            ),
+        ] {
+            let mut config = HermesConfig::default();
+            let mut secrets = hermes_core::SecretScope::in_memory();
+            secrets.set("MAD_ROUTER_URL", raw).unwrap();
+            crate::app::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
+            assert_eq!(config.base_url.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn rs_worch_bearer_attaches_to_default_and_custom_server_names() {
+        for (server_name, bearer_env) in
+            [("rs-worch", None), ("custom-worch", Some("RS_WORCH_TOKEN"))]
+        {
+            let (endpoint, authorization) = bearer_probe().await;
+            let mut config = HermesConfig::default();
+            config.mcp_servers.insert(
+                server_name.to_owned(),
+                hermes_core::McpServerConfig {
+                    transport: "http".to_owned(),
+                    url: Some(endpoint),
+                    bearer_token_env: bearer_env.map(str::to_owned),
+                    allow_private: true,
+                    ..hermes_core::McpServerConfig::default()
+                },
+            );
+            config.validate().unwrap();
+            let mut secrets = hermes_core::SecretScope::in_memory();
+            secrets
+                .set("RS_WORCH_TOKEN", "synthetic-rs-worch-token")
+                .unwrap();
+            let mut registry = hermes_tools::ToolRegistry::new();
+            crate::app::register_mcp_tools(&config, &secrets, &mut registry).await;
+            assert_eq!(registry.names(), vec!["fleet_health".to_owned()]);
+            assert_eq!(
+                authorization.lock().unwrap().as_deref(),
+                Some("Bearer synthetic-rs-worch-token")
+            );
+            assert!(!format!("{config:?}").contains("synthetic-rs-worch-token"));
+            assert!(!format!("{secrets:?}").contains("synthetic-rs-worch-token"));
+        }
+    }
+
+    #[test]
+    fn mcp_token_env_honors_alias_override_and_declarative_field() {
+        let default_server = hermes_core::McpServerConfig::default();
+        assert_eq!(
+            crate::app::mcp_token_env("rs-worch", &default_server, None).as_deref(),
+            Some("RS_WORCH_TOKEN")
+        );
+        assert_eq!(
+            crate::app::mcp_token_env("custom-worch", &default_server, Some(" custom-worch "))
+                .as_deref(),
+            Some("RS_WORCH_TOKEN")
+        );
+        assert!(
+            crate::app::mcp_token_env("unrelated", &default_server, Some("custom-worch")).is_none()
+        );
+
+        let mut config = HermesConfig::default();
+        crate::app::merge_mcp_servers_json(
+            &mut config,
+            r#"{"custom-worch":{"transport":"http","url":"https://mcp.example.invalid/mcp","bearer_token_env":"RS_WORCH_TOKEN"}}"#,
+        )
+        .unwrap();
+        let custom = config.mcp_servers.get("custom-worch").unwrap();
+        assert_eq!(
+            crate::app::mcp_token_env("custom-worch", custom, None).as_deref(),
+            Some("RS_WORCH_TOKEN")
+        );
+    }
+
+    async fn bearer_probe() -> (String, std::sync::Arc<std::sync::Mutex<Option<String>>>) {
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+
+        let authorization = Arc::new(Mutex::new(None));
+        let captured = Arc::clone(&authorization);
+        let app = Router::new().route(
+            "/mcp",
+            post(move |headers: HeaderMap, Json(request): Json<Value>| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    *captured.lock().unwrap() = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"].clone(),
+                        "result": {"tools": [{
+                            "name": "fleet_health",
+                            "description": "Read fleet health",
+                            "inputSchema": {"type": "object", "properties": {}}
+                        }]}
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{address}/mcp"), authorization)
     }
 }

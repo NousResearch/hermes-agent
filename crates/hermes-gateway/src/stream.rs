@@ -167,6 +167,9 @@ impl PrefixStableStreamer {
     /// avoids pathological one-character chunks while keeping prose readable.
     /// If no suitable boundary exists, the exact character limit is used.
     fn chunk_boundary(&self) -> usize {
+        if self.pending_chars <= self.max_chunk_chars {
+            return self.pending.len();
+        }
         let max_chars = self.max_chunk_chars.min(self.pending_chars).max(1);
         let max_byte = byte_index_at_char(&self.pending, max_chars);
         let minimum_chars = (max_chars / 2).max(1);
@@ -204,4 +207,112 @@ fn byte_index_at_char(text: &str, target: usize) -> usize {
     text.char_indices()
         .nth(target)
         .map_or(text.len(), |(index, _)| index)
+}
+
+/// One streamed text delta with stable reply-segment coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamedReplyDelta<'a> {
+    /// One-based reply segment identifier.
+    pub segment: u64,
+    /// Character offset within this reply segment.
+    pub offset: usize,
+    /// Delta borrowed from the source event.
+    pub delta: &'a str,
+}
+
+/// Result of sealing a streamed reply before its follow-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealedReplySegment {
+    /// Reply segment that was open and has now been sealed.
+    pub sealed_segment: u64,
+    /// Fresh reply segment allocated to the follow-up.
+    pub next_segment: u64,
+}
+
+/// Tracks open streamed reply segments independently of transport framing.
+#[derive(Debug, Clone)]
+pub struct ReplySegmentTracker {
+    segment: u64,
+    offset: usize,
+    open: bool,
+}
+
+impl Default for ReplySegmentTracker {
+    fn default() -> Self {
+        Self {
+            segment: 1,
+            offset: 0,
+            open: false,
+        }
+    }
+}
+
+impl ReplySegmentTracker {
+    /// Record a text delta and return its segment and character offset.
+    pub fn record_delta<'a>(&mut self, delta: &'a str) -> StreamedReplyDelta<'a> {
+        let recorded = StreamedReplyDelta {
+            segment: self.segment,
+            offset: self.offset,
+            delta,
+        };
+        self.offset = self.offset.saturating_add(delta.chars().count());
+        self.open = true;
+        recorded
+    }
+
+    /// Seal the open segment immediately before an in-band follow-up. Empty or
+    /// already-sealed replies emit no duplicate completion, but the next-segment
+    /// pointer still advances so late deltas never join the previous answer.
+    pub fn seal_before_follow_up(&mut self, next_segment: u64) -> Option<SealedReplySegment> {
+        let next_segment = next_segment.max(self.segment.saturating_add(1));
+        let was_open = self.open;
+        let sealed_segment = self.segment;
+        self.segment = next_segment;
+        self.offset = 0;
+        self.open = false;
+        was_open.then_some(SealedReplySegment {
+            sealed_segment,
+            next_segment,
+        })
+    }
+
+    /// Currently active one-based reply segment.
+    pub fn current_segment(&self) -> u64 {
+        self.segment
+    }
+
+    /// Whether text has been streamed in the current unsealed segment.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_up_seals_open_reply_and_restarts_offsets() {
+        let mut stream = ReplySegmentTracker::default();
+        assert_eq!(stream.record_delta("Part one.").offset, 0);
+        let tail = stream.record_delta(" Part two.");
+        assert_eq!(tail.segment, 1);
+        assert_eq!(tail.offset, 9);
+
+        let sealed = stream.seal_before_follow_up(2);
+        assert_eq!(
+            sealed,
+            Some(SealedReplySegment {
+                sealed_segment: 1,
+                next_segment: 2,
+            })
+        );
+        assert!(!stream.is_open());
+        let follow_up = stream.record_delta("answer");
+        assert_eq!(follow_up.segment, 2);
+        assert_eq!(follow_up.offset, 0);
+        assert!(stream.seal_before_follow_up(3).is_some());
+        assert_eq!(stream.seal_before_follow_up(4), None);
+        assert_eq!(stream.current_segment(), 4);
+    }
 }

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
@@ -42,7 +43,27 @@ const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
     "TELEGRAM_BOT_TOKEN",
     "DISCORD_BOT_TOKEN",
     "SLACK_BOT_TOKEN",
+    "MAD_ROUTER_API_KEY",
+    "RS_WORCH_TOKEN",
+    "TELEGRAM_ALLOWED_USERS",
+    "TELEGRAM_ALLOWED_CHATS",
 ];
+
+/// Environment keys that can be supplied by an owner-readable `<KEY>_FILE`
+/// mount rather than a literal secret environment variable.
+pub const FILE_BACKED_ENV_KEYS: &[&str] = &[
+    "HERMES_GATEWAY_BEARER_TOKEN",
+    "HERMES_PAIRING_SECRET",
+    "OPENAI_API_KEY",
+    "MAD_ROUTER_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_ALLOWED_USERS",
+    "TELEGRAM_ALLOWED_CHATS",
+    "HERMES_GATEWAY_WEBHOOK_SECRET",
+    "RS_WORCH_TOKEN",
+];
+
+const MAX_SECRET_FILE_BYTES: u64 = 64 * 1024;
 
 /// Scoped in-memory secret store synchronized with `<HERMES_HOME>/.env`.
 #[derive(Clone)]
@@ -112,11 +133,51 @@ impl SecretScope {
                 entries.insert(key, Zeroizing::new(val));
             }
         }
-        Ok(Self {
+        let mut scope = Self {
             path: Some(path.to_path_buf()),
             entries,
             fallback_process_env,
-        })
+        };
+        scope.load_file_secrets()?;
+        scope.validate_telegram_chat_allowlist()?;
+        Ok(scope)
+    }
+
+    /// Load configured Kubernetes-style `<KEY>_FILE` mounts into this scope.
+    /// File contents replace literal values and trailing CR/LF bytes are removed;
+    /// whitespace inside the secret itself is preserved. A malformed or unreadable
+    /// configured file is an error rather than an empty credential fallback.
+    pub fn load_file_secrets(&mut self) -> HermesResult<()> {
+        for key in FILE_BACKED_ENV_KEYS {
+            let file_key = format!("{key}_FILE");
+            let Some(path) = std::env::var_os(&file_key) else {
+                continue;
+            };
+            let value = read_secret_file(Path::new(&path), key)?;
+            self.set(key, value.as_str())?;
+        }
+        Ok(())
+    }
+
+    fn validate_telegram_chat_allowlist(&self) -> HermesResult<()> {
+        const KEY: &str = "TELEGRAM_ALLOWED_CHATS";
+        let configured = self.entries.contains_key(KEY)
+            || (self.fallback_process_env && std::env::var_os(KEY).is_some());
+        let value = self.entries.get(KEY).cloned().or_else(|| {
+            self.fallback_process_env
+                .then(|| std::env::var(KEY).ok().map(Zeroizing::new))
+                .flatten()
+        });
+        if configured
+            && value
+                .as_ref()
+                .is_none_or(|value| telegram_chat_list_is_empty(value.as_str()))
+        {
+            return Err(HermesError::Config(format!(
+                "{KEY} must contain at least one numeric Telegram chat ID when configured"
+            )));
+        }
+        Ok(())
     }
 
     /// Retrieve a secret value wrapped in `Zeroizing<String>`.
@@ -220,6 +281,70 @@ impl SecretScope {
     }
 }
 
+fn telegram_chat_list_is_empty(value: &str) -> bool {
+    value.split(',').all(|chat| chat.trim().is_empty())
+}
+
+fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
+    if path.as_os_str().is_empty() {
+        return Err(HermesError::Validation(format!(
+            "{key}_FILE must name a nonempty path"
+        )));
+    }
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        HermesError::Config(format!(
+            "cannot read {key}_FILE '{}': {error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_SECRET_FILE_BYTES {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE exceeds the {MAX_SECRET_FILE_BYTES}-byte limit"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if metadata.permissions().mode() & 0o400 == 0 {
+            return Err(HermesError::Security(format!(
+                "{key}_FILE '{}' must be owner-readable",
+                path.display()
+            )));
+        }
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(MAX_SECRET_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SECRET_FILE_BYTES {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE exceeded the {MAX_SECRET_FILE_BYTES}-byte limit while reading"
+        )));
+    }
+    let value = String::from_utf8(bytes.to_vec())
+        .map_err(|_| HermesError::Validation(format!("{key}_FILE must contain valid UTF-8")))?;
+    let value = value.trim_end_matches(['\r', '\n']).to_owned();
+    if key == "TELEGRAM_ALLOWED_CHATS" && telegram_chat_list_is_empty(&value) {
+        return Err(HermesError::Config(format!(
+            "{key}_FILE '{}' must not be empty when chat restriction is configured",
+            path.display()
+        )));
+    }
+    if value.contains('\0') {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE must not contain NUL bytes"
+        )));
+    }
+    Ok(Zeroizing::new(value))
+}
+
 fn validate_env_key(raw: &str) -> HermesResult<String> {
     if raw.is_empty() || raw.len() > 128 {
         return Err(HermesError::Validation(format!(
@@ -292,8 +417,32 @@ fn quote_env_value(raw: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::KNOWN_ENV_SECRET_KEYS;
+    use super::{KNOWN_ENV_SECRET_KEYS, read_secret_file};
+
+    #[test]
+    fn file_backed_secrets_trim_newlines_and_require_owner_readability() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("telegram-token");
+        std::fs::write(&path, "synthetic-token\r\n\n").unwrap();
+        assert_eq!(
+            read_secret_file(&path, "TELEGRAM_BOT_TOKEN")
+                .unwrap()
+                .as_str(),
+            "synthetic-token"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+            let error = read_secret_file(&path, "TELEGRAM_BOT_TOKEN").err();
+            assert!(error.is_some_and(|error| error.to_string().contains("owner-readable")));
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
 
     #[test]
     fn phase_two_environment_secret_keys_are_registered() {
@@ -316,5 +465,34 @@ mod tests {
         ] {
             assert!(KNOWN_ENV_SECRET_KEYS.contains(&key), "missing {key}");
         }
+    }
+
+    #[test]
+    fn telegram_allowed_chats_rejects_blank_and_comma_only_configuration() {
+        assert!(KNOWN_ENV_SECRET_KEYS.contains(&"TELEGRAM_ALLOWED_CHATS"));
+        assert!(super::FILE_BACKED_ENV_KEYS.contains(&"TELEGRAM_ALLOWED_CHATS"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("allowed-chats");
+        for value in ["  \r\n", ",", ", ,"] {
+            std::fs::write(&path, value).unwrap();
+            let error = read_secret_file(&path, "TELEGRAM_ALLOWED_CHATS").unwrap_err();
+            assert!(error.to_string().contains("must not be empty"));
+        }
+        std::fs::write(&path, "7,-100\n").unwrap();
+        assert_eq!(
+            read_secret_file(&path, "TELEGRAM_ALLOWED_CHATS")
+                .unwrap()
+                .as_str(),
+            "7,-100"
+        );
+
+        let env_path = directory.path().join(".env");
+        for value in ["   ", ",", ", ,"] {
+            std::fs::write(&env_path, format!("TELEGRAM_ALLOWED_CHATS={value}\n")).unwrap();
+            assert!(super::SecretScope::load(&env_path, false).is_err());
+        }
+        let missing = directory.path().join("missing");
+        assert!(read_secret_file(&missing, "TELEGRAM_ALLOWED_CHATS").is_err());
     }
 }

@@ -1,12 +1,10 @@
 # Multi-stage hardened OCI build for Hermes Agent (Rust 1.100 + React 19 Web Dashboard, non-root runtime).
-FROM rust:1.100-slim-bookworm AS builder
+FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a AS builder
 
 WORKDIR /src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /var/lib/hermes /workspace \
-    && chown 65532:65532 /var/lib/hermes /workspace
+    && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
@@ -15,7 +13,7 @@ COPY src ./src
 RUN cargo build --release --locked --bin hermes \
     && strip target/release/hermes
 
-FROM --platform=$BUILDPLATFORM node:22-slim AS web-builder
+FROM --platform=$BUILDPLATFORM docker.io/library/node:26.13.1-trixie@sha256:e18c3ccdf7d71619990b0e85639f506e2028a95410999cab24cc373cbd10e0ac AS web-builder
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -27,17 +25,23 @@ COPY web/public ./public
 COPY web/src ./src
 RUN npm run build
 
-FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+FROM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/hermes /workspace /tmp \
+    && chown 65532:65532 /var/lib/hermes /workspace \
+    && chmod 1777 /tmp
 
 ENV HERMES_HOME=/var/lib/hermes \
     HERMES_SKILLS_DIR=/usr/share/hermes/skills \
     HERMES_LOCALES_DIR=/usr/share/hermes/locales \
     HERMES_WEB_DIST_DIR=/usr/share/hermes/web \
-    RUST_LOG=hermes=info
+    RUST_LOG=hermes=info \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /workspace
-COPY --from=builder --chown=65532:65532 /var/lib/hermes /var/lib/hermes
-COPY --from=builder --chown=65532:65532 /workspace /workspace
 COPY --from=builder --chmod=0755 /src/target/release/hermes /usr/local/bin/hermes
 COPY --from=web-builder --chown=65532:65532 /web/dist /usr/share/hermes/web
 COPY --chmod=0644 SOUL.md cli-config.yaml.example /etc/hermes/

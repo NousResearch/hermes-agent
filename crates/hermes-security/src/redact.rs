@@ -34,14 +34,37 @@ const VALUE_PATTERN_SPECS: &[&str] = &[
 /// Bearer authorization headers; keeps the scheme, redacts the token.
 const BEARER_SPEC: &str = r"(?i)(\bbearer\s+)[a-z0-9._~+/=-]{16,}";
 
-/// Generic `password: ...` / `token = ...` assignments; keeps the key, redacts the value.
+/// Assignment keys accepted by the redaction grammar. This is the single source
+/// of truth used to build both the grammar and its fast prefilter.
+const ASSIGNMENT_KEYWORDS: &[&str] = &["password", "secret", "token", "api_key"];
+
+/// Broader necessary substrings for secret-bearing assignment grammars. Ordinary
+/// progress output skips the assignment scan only when none of these occurs.
+const ASSIGNMENT_GATE_WORDS: &[&str] = &[
+    "cookie",
+    "key",
+    "token",
+    "secret",
+    "pass",
+    "pw",
+    "credential",
+    "auth",
+];
+
+/// Whether the assignment grammar could match anywhere in `input`.
 ///
-/// Matches both shell/YAML-style (`password: hunter2`, `api_key = "value"`) and
-/// JSON-quoted forms (`{"password": "secret123"}`): the optional quote before the
-/// `:` or `=` separator absorbs the closing quote of a JSON key, and the optional
-/// quote after it absorbs the opening quote of a JSON string value.
-const ASSIGNMENT_SPEC: &str =
-    r#"(?i)(password|secret|token|api_key)(\s*['"]?\s*[:=]\s*)['"]?([^\s'"]{6,})['"]?"#;
+/// Non-ASCII input always takes the full regex path because Unicode case folding
+/// is not equivalent to ASCII lowercasing. Every literal grammar keyword is covered
+/// by [`ASSIGNMENT_GATE_WORDS`], a relationship pinned by an invariant test.
+fn may_have_assignment_key(input: &str) -> bool {
+    if !input.is_ascii() {
+        return true;
+    }
+    let lowercase = input.to_ascii_lowercase();
+    ASSIGNMENT_GATE_WORDS
+        .iter()
+        .any(|word| lowercase.contains(word))
+}
 
 /// Compiled credential-shape patterns.
 ///
@@ -55,9 +78,18 @@ static VALUE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Compiled generic assignment pattern.
-static ASSIGNMENT_PATTERN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(ASSIGNMENT_SPEC).ok());
+/// Compiled generic assignment pattern, derived from [`ASSIGNMENT_KEYWORDS`].
+///
+/// Matches both shell/YAML-style (`password: hunter2`, `api_key = "value"`) and
+/// JSON-quoted forms (`{"password": "secret123"}`). Captures preserve the key and
+/// separator while replacing the complete value.
+static ASSIGNMENT_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let spec = format!(
+        r#"(?i)({})(\s*['"]?\s*[:=]\s*)['"]?([^\s'"]{{6,}})['"]?"#,
+        ASSIGNMENT_KEYWORDS.join("|")
+    );
+    Regex::new(&spec).ok()
+});
 
 /// Compiled bearer-header pattern.
 static BEARER_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(BEARER_SPEC).ok());
@@ -88,7 +120,10 @@ impl Redactor {
                 .replace_all(&output, format!("${{1}}{REDACTED}"))
                 .into_owned();
         }
-        if let Some(pattern) = ASSIGNMENT_PATTERN.as_ref() {
+        if (input.contains('=') || input.contains(':'))
+            && may_have_assignment_key(&output)
+            && let Some(pattern) = ASSIGNMENT_PATTERN.as_ref()
+        {
             output = pattern
                 .replace_all(&output, format!("${{1}}${{2}}{REDACTED}"))
                 .into_owned();
@@ -137,5 +172,53 @@ mod tests {
         assert!(!out.contains("value123"), "{out}");
         assert_eq!(out.matches("[REDACTED]").count(), 2, "{out}");
         assert_eq!(out, r#"{"password": [REDACTED], "api_key": [REDACTED]}"#);
+    }
+
+    #[test]
+    fn assignment_gate_admits_every_secret_keyword_in_the_grammar() {
+        let pattern = ASSIGNMENT_PATTERN.as_ref().unwrap();
+        for keyword in ASSIGNMENT_KEYWORDS {
+            for separator in ["=", ":"] {
+                let sample = format!("{keyword}{separator}synthetic-value-123");
+                assert!(pattern.is_match(&sample), "grammar lost {sample}");
+                assert!(
+                    may_have_assignment_key(&sample),
+                    "prefilter skipped grammar keyword {keyword}"
+                );
+                assert!(
+                    Redactor::redact_text(&sample, None).contains("[REDACTED]"),
+                    "redactor skipped {sample}"
+                );
+            }
+        }
+        for key in [
+            "COOKIE",
+            "KEY",
+            "PW",
+            "APP_PASS",
+            "ACCESS_TOKEN",
+            "AUTH",
+            "api-key",
+            "my.credential",
+            "passWd",
+        ] {
+            assert!(may_have_assignment_key(&format!("{key}=value")), "{key}");
+        }
+        assert!(may_have_assignment_key("pāssword=value"));
+    }
+
+    #[test]
+    fn assignment_fast_path_skips_only_impossible_progress_output() {
+        let progress = "line42 val=128 ".repeat(400);
+        assert!(!may_have_assignment_key(&progress));
+        assert_eq!(Redactor::redact_text(&progress, None), progress);
+        for keyword in ASSIGNMENT_KEYWORDS {
+            assert!(
+                ASSIGNMENT_GATE_WORDS
+                    .iter()
+                    .any(|gate_word| keyword.contains(gate_word)),
+                "grammar keyword {keyword} is not represented in the prefilter"
+            );
+        }
     }
 }

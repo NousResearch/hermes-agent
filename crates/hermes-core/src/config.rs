@@ -44,7 +44,7 @@ pub enum TerminalBackendKind {
     Vercel,
 }
 
-/// Root Hermes configuration persisted at `<HERMES_HOME>/config.yaml`.
+/// Root Hermes configuration loaded from `HERMES_CONFIG_PATH` or `<HERMES_HOME>/config.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HermesConfig {
@@ -69,6 +69,8 @@ pub struct HermesConfig {
     pub display: DisplayConfig,
     /// Approval & security settings.
     pub approval: ApprovalConfig,
+    /// Transport and download security settings.
+    pub security: SecurityConfig,
     /// Terminal execution backend settings.
     pub terminal: TerminalConfig,
     /// Context compression settings.
@@ -98,6 +100,7 @@ impl Default for HermesConfig {
             save_trajectories: false,
             display: DisplayConfig::default(),
             approval: ApprovalConfig::default(),
+            security: SecurityConfig::default(),
             terminal: TerminalConfig::default(),
             compression: CompressionConfig::default(),
             memory: MemoryConfig::default(),
@@ -107,6 +110,16 @@ impl Default for HermesConfig {
             mcp_servers: BTreeMap::new(),
         }
     }
+}
+
+/// Security controls for externally retrieved artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Require HTTPS for remote downloads, while retaining HTTP loopback access
+    /// for local mirrors and test infrastructure. Disabled by default for backwards
+    /// compatibility with explicitly configured internal mirrors.
+    pub require_https_downloads: bool,
 }
 
 /// UI, theme, and localization configuration.
@@ -349,7 +362,7 @@ pub struct AuxiliaryRouteConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpServerConfig {
-    /// Transport type (`stdio` or `http`).
+    /// Transport type (`stdio`, `http`, `https`, or `sse`).
     pub transport: String,
     /// Command binary for `stdio` transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -357,14 +370,20 @@ pub struct McpServerConfig {
     /// Arguments for `stdio` transport.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// Endpoint URL for `http` transport.
+    /// Endpoint URL for HTTP, HTTPS, or SSE transports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Environment key whose scoped secret supplies the HTTP bearer or stdio credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
     /// Optional SHA-256 description pin per tool name to block MCP rug-pull attacks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pinned_tool_hashes: BTreeMap<String, String>,
     /// Enable/disable switch.
     pub enabled: bool,
+    /// Explicit opt-in for trusted private/loopback endpoints such as LAN MCP peers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_private: bool,
 }
 
 impl Default for McpServerConfig {
@@ -374,10 +393,91 @@ impl Default for McpServerConfig {
             command: None,
             args: Vec::new(),
             url: None,
+            bearer_token_env: None,
             pinned_tool_hashes: BTreeMap::new(),
             enabled: true,
+            allow_private: false,
         }
     }
+}
+
+fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(HermesError::Config(format!(
+            "invalid MCP server name '{name}'; expected 1..=128 characters from [A-Za-z0-9_.-]"
+        )));
+    }
+    if !server.enabled {
+        return Ok(());
+    }
+    match server.transport.trim().to_ascii_lowercase().as_str() {
+        "stdio" => {
+            if server
+                .command
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' uses stdio but has no command"
+                )));
+            }
+        }
+        "http" | "https" | "sse" => {
+            let Some(url) = server
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            else {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' requires an http(s) URL for {} transport",
+                    server.transport
+                )));
+            };
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' endpoint must use http or https"
+                )));
+            }
+        }
+        _ => {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' has unsupported transport '{}'; expected stdio, http, https, or sse",
+                server.transport
+            )));
+        }
+    }
+    if let Some(key) = server.bearer_token_env.as_deref().map(str::trim) {
+        let valid = !key.is_empty()
+            && key.len() <= 128
+            && key
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && key
+                .bytes()
+                .skip(1)
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        if !valid {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' bearer_token_env must match [A-Za-z_][A-Za-z0-9_]*"
+            )));
+        }
+    }
+    for (tool, digest) in &server.pinned_tool_hashes {
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' pin for tool '{tool}' must be a 64-character SHA-256 hex digest"
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl HermesConfig {
@@ -416,6 +516,9 @@ impl HermesConfig {
             return Err(HermesError::Config(
                 "gateway.port must be non-zero".to_owned(),
             ));
+        }
+        for (name, server) in &self.mcp_servers {
+            validate_mcp_server(name, server)?;
         }
         Ok(())
     }

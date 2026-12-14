@@ -64,6 +64,14 @@ pub fn parse_skill_markdown(raw: &str) -> HermesResult<ParsedSkill> {
     parse_inner(raw).map_err(HermesError::from)
 }
 
+/// Parse only catalog metadata; the returned body is always empty so memoized
+/// values retain frontmatter and its digest rather than a second skill body copy.
+pub(crate) fn parse_frontmatter_metadata(raw: &str) -> HermesResult<ParsedSkill> {
+    let mut parsed = parse_inner(raw).map_err(HermesError::from)?;
+    parsed.body.clear();
+    Ok(parsed)
+}
+
 /// Render frontmatter and body back into a canonical `SKILL.md` document.
 ///
 /// The output is byte-deterministic for identical inputs and round-trips

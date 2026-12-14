@@ -575,6 +575,7 @@ impl AIAgent {
         let mut total_tool_calls = 0_usize;
         let mut had_error_recovery = false;
         let mut nudge_evaluated = false;
+        let mut next_reply_segment = 2_u64;
 
         while iterations < max_iterations {
             Self::ensure_not_cancelled(&cancel)?;
@@ -595,6 +596,14 @@ impl AIAgent {
             if calls.is_empty() {
                 let steer = self.drain_steers(session_id);
                 if !steer.is_empty() {
+                    self.emit_for_session(
+                        session_id,
+                        AgentEvent::ReplySegmentSealed {
+                            session_id: session_id.clone(),
+                            next_segment: next_reply_segment,
+                        },
+                    );
+                    next_reply_segment = next_reply_segment.saturating_add(1);
                     self.append_user_message(session_id, &mut messages, steer.join("\n\n"))?;
                     continue;
                 }

@@ -43,6 +43,7 @@ pub fn build_default_registry() -> ToolRegistry {
     registry.register(Arc::new(MemoryTool::new()));
     registry.register(Arc::new(SessionSearchTool::new()));
     registry.register(Arc::new(SkillsTool::new()));
+    registry.register(Arc::new(SkillViewTool::new()));
     registry.register(Arc::new(CronTool::new()));
     registry.register(Arc::new(ClarifyTool::new()));
     registry.register(Arc::new(DelegateTaskTool::new()));
@@ -526,6 +527,131 @@ mod tests {
         .await
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_stdio_passes_selected_secret_environment_and_discovers_tools() {
+        let response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"tools": [{
+                "name": "fleet_health",
+                "description": "Read fleet health",
+                "inputSchema": {"type": "object", "properties": {}}
+            }]}
+        });
+        let script = format!(
+            "read request; [ -n \"$RS_WORCH_TOKEN\" ] && printf '%s\\n' '{}'",
+            serde_json::to_string(&response).unwrap()
+        );
+        let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), script])
+            .with_environment(BTreeMap::from([(
+                "RS_WORCH_TOKEN".to_owned(),
+                zeroize::Zeroizing::new("synthetic-rs-worch-token".to_owned()),
+            )]));
+        let tools = client.tools_list().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "fleet_health");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_stdio_does_not_leak_ambient_secrets_to_children() {
+        const CHILD: &str = "HERMES_TEST_MCP_STDIO_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let script = r#"
+                read _request
+                safe=true
+                [ -z "${TELEGRAM_BOT_TOKEN+x}" ] || safe=false
+                [ -z "${OPENAI_API_KEY+x}" ] || safe=false
+                [ -z "${MAD_ROUTER_KEY+x}" ] || safe=false
+                [ -z "${MAD_ROUTER_API_KEY+x}" ] || safe=false
+                [ -z "${RS_WORCH_TOKEN+x}" ] || safe=false
+                [ -n "$PATH" ] && [ "$HOME" = "/safe-home" ] || safe=false
+                [ "$LANG" = "C.UTF-8" ] || safe=false
+                [ "$MCP_CONFIGURED_VALUE" = "explicit" ] || safe=false
+                printf '{"jsonrpc":"2.0","id":1,"result":{"safe":%s}}\n' "$safe"
+            "#;
+            let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), script.to_owned()])
+                .with_environment(BTreeMap::from([(
+                    "MCP_CONFIGURED_VALUE".to_owned(),
+                    zeroize::Zeroizing::new("explicit".to_owned()),
+                )]));
+            let result = client.tools_call("check", json!({})).await.unwrap();
+            assert_eq!(result["safe"], true);
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("tests::mcp_stdio_does_not_leak_ambient_secrets_to_children")
+            .arg("--exact")
+            .env_clear()
+            .env(CHILD, "1")
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", "/safe-home")
+            .env("LANG", "C.UTF-8")
+            .env("TELEGRAM_BOT_TOKEN", "synthetic-ambient-telegram")
+            .env("OPENAI_API_KEY", "synthetic-ambient-openai")
+            .env("MAD_ROUTER_KEY", "synthetic-ambient-router")
+            .env("MAD_ROUTER_API_KEY", "synthetic-ambient-router-api")
+            .env("RS_WORCH_TOKEN", "synthetic-ambient-worch")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_streamable_http_sse_response_and_bearer_auth_are_supported() {
+        let authorization = Arc::new(Mutex::new(None));
+        let captured = Arc::clone(&authorization);
+        let app = Router::new().route(
+            "/mcp",
+            post(
+                move |headers: axum::http::HeaderMap, Json(request): Json<JsonRpcRequest>| {
+                    let captured = Arc::clone(&captured);
+                    async move {
+                        *captured.lock().unwrap() = headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        let response = JsonRpcResponse {
+                            jsonrpc: "2.0".to_owned(),
+                            id: json!(request.id),
+                            result: Some(json!({"tools": [{
+                                "name": "fleet_health",
+                                "description": "Read fleet health",
+                                "inputSchema": {"type": "object", "properties": {}}
+                            }]})),
+                            error: None,
+                        };
+                        (
+                            [("content-type", "Text/Event-Stream; charset=utf-8")],
+                            format!(
+                                "event: message\ndata: {}\n\n",
+                                serde_json::to_string(&response).unwrap()
+                            ),
+                        )
+                    }
+                },
+            ),
+        );
+        let endpoint = serve(app).await;
+        let client = McpHttpClient::new_allow_private(format!("{endpoint}/mcp"))
+            .unwrap()
+            .with_bearer_token("synthetic-mcp-token");
+        let tools = client.tools_list().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "fleet_health");
+        assert_eq!(
+            authorization.lock().unwrap().as_deref(),
+            Some("Bearer synthetic-mcp-token")
+        );
+    }
+
     #[tokio::test]
     async fn mcp_http_lists_pins_and_calls_tools() {
         let endpoint = mcp_server(false).await;
@@ -648,6 +774,41 @@ mod tests {
                 .await,
         );
         assert_eq!(removed["removed"], true);
+    }
+
+    #[tokio::test]
+    async fn skill_view_delivers_the_whole_skill_without_preview_truncation() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let body = format!(
+            "{}FINAL_RULE_MUST_REACH_MODEL",
+            "step: follow all rules\n".repeat(5_000)
+        );
+        ctx.skills
+            .create(
+                &hermes_skills::SkillFrontmatter {
+                    name: "large-rulebook".to_owned(),
+                    description: "Complete loading regression".to_owned(),
+                    ..Default::default()
+                },
+                &body,
+            )
+            .unwrap();
+        let result = SkillViewTool::new()
+            .execute(json!({"name": "large-rulebook"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        let value = decoded(Ok(result));
+        assert_eq!(value["success"], true);
+        assert_eq!(value["truncated"], false);
+        assert_eq!(value["content"].as_str().unwrap(), body);
+        assert!(
+            value["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("FINAL_RULE_MUST_REACH_MODEL")
+        );
     }
 
     #[tokio::test]
@@ -809,6 +970,7 @@ mod tests {
             ("memory", "memory"),
             ("session_search", "memory"),
             ("skills", "skills"),
+            ("skill_view", "skills"),
             ("cronjob", "cron"),
             ("clarify", "core"),
             ("delegate_task", "delegation"),

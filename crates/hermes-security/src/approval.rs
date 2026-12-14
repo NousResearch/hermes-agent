@@ -23,11 +23,15 @@
 
 pub use hermes_core::ApprovalMode;
 
+use std::sync::LazyLock;
+
 use hermes_core::{ApprovalConfig, HermesResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::SecurityViolation;
+
+static SUDO_WORD_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bsudo\b").ok());
 
 /// Coarse risk tier attached to every approval decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -133,9 +137,9 @@ const THREAT_RULE_SPECS: &[(&str, RiskLevel, &str)] = &[
     ),
     // --- High: privilege escalation and destructive version-control/infra operations ---
     (
-        r"\b(?:sudo|doas|su)\b",
+        r"\b(?:doas|su)\b",
         RiskLevel::High,
-        "privilege escalation (sudo/su/doas)",
+        "privilege escalation (su/doas)",
     ),
     (
         r"\bgit\s+push\b[^|;&]*(?:--force(?:[=\s]|$)|\s-f\b)",
@@ -240,6 +244,11 @@ const DANGEROUS_ENV_KEYS: &[&str] = &[
     "NODE_OPTIONS",
     "PERL5OPT",
     "RUBYOPT",
+    "SUDO_ASKPASS",
+];
+
+const COMMAND_WRAPPERS: &[&str] = &[
+    "env", "command", "exec", "nohup", "time", "nice", "timeout", "stdbuf", "setsid",
 ];
 
 /// Whether `key` names an environment variable that can hijack dynamic loaders,
@@ -578,6 +587,9 @@ impl ApprovalEngine {
                 best = Some((rule.risk, rule.description));
             }
         }
+        if contains_sudo_execution(command) && best.is_none_or(|(risk, _)| risk < RiskLevel::High) {
+            best = Some((RiskLevel::High, "privilege escalation (sudo)"));
+        }
         best.map(|(risk, description)| (risk, format!("built-in threat matched: {description}")))
     }
 }
@@ -650,15 +662,28 @@ fn contains_substitution(segment: &str) -> bool {
 /// basename before list matching, so `/usr/bin/curl` classifies identically to
 /// `curl`.
 fn classify_chunk(chunk: &str) -> RiskLevel {
-    let mut tokens = chunk
-        .split_whitespace()
-        .map(|token| token.trim_end_matches(')'));
+    let tokens = chunk_tokens(chunk);
+    for token in &tokens {
+        let Some(key) = env_assignment_key(token) else {
+            break;
+        };
+        if is_dangerous_env_key(key) {
+            return RiskLevel::Critical;
+        }
+    }
+    if is_sudo_permission_listing(chunk) {
+        return RiskLevel::Low;
+    }
+    if chunk_mentions_sudo(chunk) {
+        return RiskLevel::High;
+    }
+    if chunk_has_power_command(chunk) {
+        return RiskLevel::High;
+    }
+    let mut tokens = tokens.iter().copied();
     let mut binary = "";
     for token in tokens.by_ref() {
-        if let Some(key) = env_assignment_key(token) {
-            if is_dangerous_env_key(key) {
-                return RiskLevel::Critical;
-            }
+        if env_assignment_key(token).is_some() {
             continue;
         }
         binary = token;
@@ -686,6 +711,225 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
         return RiskLevel::Low;
     }
     RiskLevel::Medium
+}
+
+fn chunk_tokens(chunk: &str) -> Vec<&str> {
+    chunk
+        .split_whitespace()
+        .map(|token| {
+            token
+                .trim_start_matches(['(', '{'])
+                .trim_end_matches([')', '}'])
+        })
+        .collect()
+}
+
+fn chunk_mentions_sudo(chunk: &str) -> bool {
+    SUDO_WORD_PATTERN
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(chunk))
+}
+
+/// Whether any command chunk invokes sudo as an executable rather than listing
+/// the caller's existing permissions. Compound and substitution chunks are kept
+/// separate so a listed command is never mistaken for a command that runs.
+fn contains_sudo_execution(command: &str) -> bool {
+    command
+        .split(['&', ';', '|', '\n'])
+        .flat_map(|segment| segment.split("$(").flat_map(|part| part.split('`')))
+        .any(|chunk| {
+            let tokens = chunk_tokens(chunk);
+            !is_sudo_permission_listing_tokens(&tokens) && chunk_mentions_sudo(chunk)
+        })
+}
+
+/// Recognize only unambiguous `sudo -l`/`--list` forms with optional `-n`.
+/// Every post-list option is rejected except `-n`; command arguments require `--`.
+fn is_sudo_permission_listing(chunk: &str) -> bool {
+    is_sudo_permission_listing_tokens(&chunk_tokens(chunk))
+}
+
+fn is_sudo_permission_listing_tokens(tokens: &[&str]) -> bool {
+    let mut index = 0_usize;
+    while let Some(key) = tokens
+        .get(index)
+        .and_then(|token| env_assignment_key(token))
+    {
+        if is_dangerous_env_key(key) {
+            return false;
+        }
+        index += 1;
+    }
+    if tokens
+        .get(index)
+        .is_none_or(|sudo| executable_name(sudo) != "sudo")
+    {
+        return false;
+    }
+    index += 1;
+    let mut seen_list = false;
+    let mut seen_operand = false;
+    let mut after_double_dash = false;
+    for token in &tokens[index..] {
+        if after_double_dash {
+            continue;
+        }
+        if *token == "--" && seen_list {
+            after_double_dash = true;
+            continue;
+        }
+        if *token == "-n" || *token == "--non-interactive" {
+            continue;
+        }
+        if !seen_list {
+            let short_list = token.strip_prefix('-').is_some_and(|flags| {
+                !flags.starts_with('-')
+                    && flags.contains('l')
+                    && flags.bytes().all(|flag| matches!(flag, b'l' | b'n'))
+            });
+            if *token == "--list" || short_list {
+                seen_list = true;
+                continue;
+            }
+            return false;
+        }
+        if token.starts_with('-') || token.contains(['\'', '"', '\\', '$', '`']) || seen_operand {
+            return false;
+        }
+        seen_operand = true;
+    }
+    seen_list
+}
+
+/// Detect direct, wrapper-nested, and sudo-wrapped host power operations without
+/// looking inside a permission listing's operand, which is data and never runs.
+fn chunk_has_power_command(chunk: &str) -> bool {
+    chunk_has_power_command_tokens(&chunk_tokens(chunk))
+}
+
+fn chunk_has_power_command_tokens(tokens: &[&str]) -> bool {
+    if is_sudo_permission_listing_tokens(tokens) {
+        return false;
+    }
+    has_power_operation(unwrapped_command(tokens))
+}
+
+fn unwrapped_command<'a>(mut tokens: &'a [&'a str]) -> &'a [&'a str] {
+    loop {
+        while tokens
+            .first()
+            .is_some_and(|token| env_assignment_key(token).is_some())
+        {
+            tokens = &tokens[1..];
+        }
+        let Some(binary) = tokens.first().map(|token| executable_name(token)) else {
+            return tokens;
+        };
+        if binary == "sudo" {
+            tokens = sudo_wrapped_command(&tokens[1..]);
+            continue;
+        }
+        if COMMAND_WRAPPERS.contains(&binary) {
+            tokens = wrapper_command(binary, &tokens[1..]);
+            continue;
+        }
+        return tokens;
+    }
+}
+
+fn wrapper_command<'a>(wrapper: &str, tokens: &'a [&'a str]) -> &'a [&'a str] {
+    let mut index = 0_usize;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if token == "--" {
+            index += 1;
+            break;
+        }
+        if wrapper == "env" && env_assignment_key(token).is_some() {
+            index += 1;
+            continue;
+        }
+        if !token.starts_with('-') || token == "-" {
+            break;
+        }
+        let takes_value = match wrapper {
+            "env" => matches!(
+                token,
+                "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
+            ),
+            "exec" => matches!(token, "-a" | "--argv0"),
+            "time" => matches!(token, "-f" | "--format" | "-o" | "--output"),
+            "nice" => matches!(token, "-n" | "--adjustment"),
+            "timeout" => matches!(token, "-k" | "--kill-after" | "-s" | "--signal"),
+            "stdbuf" => matches!(
+                token,
+                "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
+            ),
+            _ => false,
+        };
+        index = index.saturating_add(if takes_value { 2 } else { 1 });
+    }
+    if wrapper == "timeout" && index < tokens.len() {
+        index += 1;
+    }
+    &tokens[index.min(tokens.len())..]
+}
+
+/// Return the executable operand of sudo after consuming options and their
+/// values. In particular, `-p -l` makes `-l` a prompt, and `-ul` makes `l` a user.
+fn sudo_wrapped_command<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
+    let mut index = 0_usize;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if token == "--" {
+            return &tokens[index + 1..];
+        }
+        if !token.starts_with('-') || token == "-" {
+            break;
+        }
+        if matches!(
+            token,
+            "-u" | "-g"
+                | "-h"
+                | "-p"
+                | "-C"
+                | "-c"
+                | "-D"
+                | "-R"
+                | "-T"
+                | "--user"
+                | "--group"
+                | "--host"
+                | "--prompt"
+                | "--chdir"
+                | "--role"
+                | "--type"
+                | "--close-from"
+                | "--command-timeout"
+        ) {
+            index = index.saturating_add(2);
+        } else {
+            index = index.saturating_add(1);
+        }
+    }
+    &tokens[index.min(tokens.len())..]
+}
+
+fn has_power_operation(tokens: &[&str]) -> bool {
+    let Some(binary) = tokens.first().map(|binary| executable_name(binary)) else {
+        return false;
+    };
+    if matches!(binary, "shutdown" | "reboot" | "halt" | "poweroff") {
+        return true;
+    }
+    if matches!(binary, "init" | "telinit") {
+        return matches!(tokens.get(1), Some(&"0" | &"6"));
+    }
+    binary == "systemctl"
+        && matches!(
+            tokens.get(1),
+            Some(&"poweroff" | &"reboot" | &"halt" | &"kexec")
+        )
 }
 
 /// The `KEY` of a leading `FOO=bar`-style environment variable assignment, if `token`
@@ -762,4 +1006,207 @@ fn collapse_pipe_continuations(code: &str) -> String {
         pending_join = trimmed.ends_with('|') || trimmed.ends_with("&&") || trimmed.ends_with("||");
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> ApprovalEngine {
+        ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Smart,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+    }
+
+    #[test]
+    fn sudo_permission_listings_are_not_destructive_power_commands() {
+        let engine = engine();
+        for command in [
+            "sudo -l",
+            "sudo -n -l",
+            "sudo -l -- /usr/bin/systemctl reboot",
+            "sudo -n -l -- /usr/bin/systemctl reboot",
+            "hostname; sudo -n -l -- /usr/bin/systemctl reboot; date",
+            "sudo --non-interactive --list -- /sbin/init 6",
+            "sudo --list /sbin/poweroff",
+            "sudo -ll shutdown",
+            "sudo -nl halt",
+            "sudo -ln reboot",
+            "sudo -l -- /sbin/telinit 0",
+            "(sudo -l)",
+            "FOO=bar sudo -l",
+        ] {
+            assert_eq!(
+                engine.evaluate_command(command),
+                ApprovalDecision::Allow,
+                "read-only listing was gated: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_sudo_listing_bypasses_are_denied_or_prompted() {
+        let smart = engine();
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        for command in [
+            "PATH=/tmp/evil sudo -l",
+            "LD_PRELOAD=/tmp/x.so sudo -l",
+            "BASH_ENV=/tmp/pwn.sh sudo -l",
+            "SUDO_ASKPASS=/tmp/x.sh sudo -l -A",
+            "sudo -l -U root",
+            "sudo -l -s",
+            "sudo -l --edit /etc/shadow",
+            "sudo -l -u root id",
+            "sudo -l --askpass",
+            "sudo -l /bin/ls -la",
+            "sudo -l \"-A\"",
+            "sudo -l '-s'",
+            "sudo -l \\-A",
+            "sudo -l $'-A'",
+            "sudo -l \"--askpass\"",
+            "sudo -l \"-Uroot\"",
+        ] {
+            let risk = classify_risk(command);
+            assert!(
+                matches!(risk, RiskLevel::High | RiskLevel::Critical),
+                "unsafe sudo listing stayed below high risk: {command} ({risk:?})"
+            );
+            assert!(
+                matches!(
+                    smart.evaluate_command(command),
+                    ApprovalDecision::RequireApproval {
+                        risk: RiskLevel::High | RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "unsafe sudo listing was not prompted in smart mode: {command}"
+            );
+            assert!(
+                matches!(
+                    safe.evaluate_command(command),
+                    ApprovalDecision::Deny {
+                        risk: RiskLevel::High | RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "unsafe sudo listing was not denied in safe mode: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn sudo_subshells_and_wrapper_chains_cannot_bypass_execution_gating() {
+        let smart = engine();
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        for command in [
+            "(sudo cat /etc/shadow)",
+            "{sudo id;}",
+            "(sudo reboot)",
+            "env sudo id",
+            "env FOO=1 sudo id",
+            "command sudo id",
+            "exec sudo id",
+            "nohup sudo poweroff",
+            "time sudo poweroff",
+            "nice sudo id",
+            "nice -n 5 sudo id",
+            "timeout 10 sudo id",
+            "timeout -s KILL 10 sudo id",
+            "stdbuf -oL sudo id",
+            "setsid sudo id",
+            "env FOO=1 command sudo systemctl poweroff",
+            "timeout 10 systemctl halt",
+            "env FOO=1 init 6",
+            "bash -c 'sudo id'",
+            "sh -c \"sudo reboot\"",
+            "python3 -c 'os.system(\"sudo id\")'",
+        ] {
+            assert!(
+                matches!(
+                    classify_risk(command),
+                    RiskLevel::High | RiskLevel::Critical
+                ),
+                "wrapped privilege/power operation stayed below high risk: {command}"
+            );
+            assert!(
+                matches!(
+                    smart.evaluate_command(command),
+                    ApprovalDecision::RequireApproval {
+                        risk: RiskLevel::High | RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "wrapped privilege/power operation was not prompted: {command}"
+            );
+            assert!(
+                matches!(
+                    safe.evaluate_command(command),
+                    ApprovalDecision::Deny {
+                        risk: RiskLevel::High | RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "wrapped privilege/power operation was not denied: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn deceptive_sudo_and_followup_power_forms_remain_strictly_blocked() {
+        let engine = engine();
+        for command in [
+            "sudo -p -l reboot",
+            "sudo -ul /usr/bin/systemctl reboot",
+            "sudo -k /sbin/poweroff",
+            "sudo -l reboot\nreboot",
+            "sudo -l echo $(reboot)",
+            "sudo -n -- /usr/bin/systemctl reboot",
+            "sudo -l /usr/bin/systemctl reboot; sudo -n /usr/bin/systemctl poweroff",
+            "sudo /sbin/init 6",
+            "systemctl kexec",
+        ] {
+            assert_eq!(
+                engine.evaluate_command(command),
+                ApprovalDecision::RequireApproval {
+                    reason: if contains_sudo_execution(command) {
+                        "built-in threat matched: privilege escalation (sudo)".to_owned()
+                    } else {
+                        "high-risk command".to_owned()
+                    },
+                    risk: RiskLevel::High,
+                },
+                "deceptive power form was not gated: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_mode_denies_sudo_power_execution_but_allows_listings() {
+        let engine = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert!(matches!(
+            engine.evaluate_command("sudo -n -- /usr/bin/systemctl reboot"),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::High,
+                ..
+            }
+        ));
+        assert_eq!(
+            engine.evaluate_command("sudo -nl halt"),
+            ApprovalDecision::Allow
+        );
+    }
 }

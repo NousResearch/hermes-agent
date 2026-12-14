@@ -26,12 +26,15 @@ use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::stream::PrefixStableStreamer;
 
 /// HMAC-SHA256 hasher used for webhook signatures.
 type HmacSha256 = Hmac<Sha256>;
 
 /// Platform label for Telegram.
-const TELEGRAM_PLATFORM: &str = "telegram";
+pub(crate) const TELEGRAM_PLATFORM: &str = "telegram";
 
 /// Platform label for Discord.
 const DISCORD_PLATFORM: &str = "discord";
@@ -236,17 +239,62 @@ impl SenderAuth {
     }
 }
 
+/// Maximum Telegram Bot API response-body size accepted by polling and sends.
+pub const TELEGRAM_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// One Telegram update returned by `getUpdates`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramUpdate {
+    /// Monotonically increasing Bot API update identifier.
+    pub update_id: i64,
+    /// New incoming message, when this update is a message event.
+    pub message: Option<TelegramIncomingMessage>,
+}
+
+/// Telegram sender identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramUser {
+    /// Numeric Telegram user identifier.
+    pub id: i64,
+    /// Whether this sender is another bot.
+    #[serde(default)]
+    pub is_bot: bool,
+}
+
+/// Telegram chat identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramChat {
+    /// Numeric chat identifier (negative for most group chats).
+    pub id: i64,
+}
+
+/// Incoming Telegram message accepted by the long-polling worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramIncomingMessage {
+    /// Bot API message identifier.
+    pub message_id: i64,
+    /// Sender, absent for anonymous/channel-style messages.
+    pub from: Option<TelegramUser>,
+    /// Chat to which replies are sent.
+    pub chat: TelegramChat,
+    /// UTF-8 message text; non-text updates carry `None`.
+    pub text: Option<String>,
+}
+
 /// Telegram Bot API adapter.
 #[derive(Clone)]
 pub struct TelegramAdapter {
-    /// Bot token; never included in Debug output.
-    bot_token: String,
+    /// Bot token; zeroized on drop and never included in Debug output.
+    bot_token: Zeroizing<String>,
 
     /// Validated Bot API base URL without a trailing slash.
     api_base: String,
 
     /// Inbound sender authorization.
     auth: SenderAuth,
+
+    /// Whether the explicitly configured base URL may target loopback/private IP.
+    allow_private: bool,
 }
 
 impl TelegramAdapter {
@@ -293,7 +341,26 @@ impl TelegramAdapter {
         api_base: impl Into<String>,
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
-        let bot_token = bot_token.into();
+        Self::build(bot_token, api_base, pairing, false)
+    }
+
+    /// Construct an adapter for loopback-only mock Bot API tests.
+    #[cfg(test)]
+    pub(crate) fn with_loopback_api_base(
+        bot_token: impl Into<String>,
+        api_base: impl Into<String>,
+        pairing: impl IntoPairingGate,
+    ) -> HermesResult<Self> {
+        Self::build(bot_token, api_base, pairing, true)
+    }
+
+    fn build(
+        bot_token: impl Into<String>,
+        api_base: impl Into<String>,
+        pairing: impl IntoPairingGate,
+        allow_private: bool,
+    ) -> HermesResult<Self> {
+        let bot_token = Zeroizing::new(bot_token.into());
         if bot_token.trim().is_empty() {
             return Err(HermesError::Validation(
                 "telegram bot token must not be empty".to_owned(),
@@ -305,12 +372,13 @@ impl TelegramAdapter {
             ));
         }
 
-        let api_base = normalize_endpoint(api_base, false)?;
+        let api_base = normalize_endpoint(api_base, allow_private)?;
         let api_base = api_base.trim_end_matches('/').to_owned();
         Ok(Self {
             bot_token,
             api_base,
             auth: SenderAuth::new(pairing)?,
+            allow_private,
         })
     }
 
@@ -344,6 +412,91 @@ impl TelegramAdapter {
     pub fn pair_sender(&self, sender_id: &str, code: &str) -> HermesResult<()> {
         self.auth.pair(TELEGRAM_PLATFORM, sender_id, code)
     }
+
+    /// Fetch updates using outbound-only Telegram long-polling.
+    ///
+    /// `timeout_secs` is capped at Telegram's 50-second long-poll maximum. The
+    /// decoded response body is strictly capped at [`TELEGRAM_MAX_RESPONSE_BYTES`].
+    pub async fn get_updates(
+        &self,
+        offset: Option<i64>,
+        timeout_secs: u16,
+    ) -> HermesResult<Vec<TelegramUpdate>> {
+        let payload = TelegramGetUpdates {
+            offset,
+            timeout: timeout_secs.min(50),
+            limit: 100,
+            allowed_updates: &["message"],
+        };
+        self.api_request("getUpdates", &payload, timeout_secs).await
+    }
+
+    /// Send a Telegram chat action such as the `typing` indicator.
+    pub async fn send_chat_action(&self, chat_id: &str, action: &str) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        if !matches!(
+            action,
+            "typing"
+                | "upload_photo"
+                | "record_video"
+                | "upload_video"
+                | "record_voice"
+                | "upload_voice"
+                | "upload_document"
+                | "choose_sticker"
+                | "find_location"
+                | "record_video_note"
+                | "upload_video_note"
+        ) {
+            return Err(HermesError::Validation(format!(
+                "unsupported Telegram chat action '{action}'"
+            )));
+        }
+        let payload = TelegramSendChatAction { chat_id, action };
+        let _: serde_json::Value = self.api_request("sendChatAction", &payload, 0).await?;
+        Ok(())
+    }
+
+    /// Deliver a complete response with Telegram-safe UTF-8 chunking.
+    pub async fn send_chunked(&self, chat_id: &str, text: &str) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        let mut streamer = PrefixStableStreamer::for_telegram();
+        let mut chunks = Vec::new();
+        if let Some(chunk) = streamer.push_delta(text) {
+            chunks.push(chunk);
+        }
+        chunks.extend(streamer.flush());
+        for chunk in chunks {
+            self.send(OutboundMessage::new(TELEGRAM_PLATFORM, chat_id, chunk))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn api_request<R, B>(
+        &self,
+        method: &str,
+        payload: &B,
+        long_poll_secs: u16,
+    ) -> HermesResult<R>
+    where
+        R: serde::de::DeserializeOwned,
+        B: Serialize + ?Sized,
+    {
+        let target = format!("{}/bot{}/{method}", self.api_base, self.bot_token.as_str());
+        telegram_api_post(
+            &target,
+            self.allow_private,
+            payload,
+            method,
+            long_poll_secs,
+            self.bot_token.as_str(),
+        )
+        .await
+    }
 }
 
 impl fmt::Debug for TelegramAdapter {
@@ -365,15 +518,27 @@ impl PlatformAdapter for TelegramAdapter {
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, TELEGRAM_PLATFORM, 4_096)?;
-        normalize_endpoint(&self.api_base, false)?;
-
-        let url = format!("{}/bot{}/sendMessage", self.api_base, self.bot_token);
         let payload = TelegramSendMessage {
             chat_id: &msg.channel_id,
             text: &msg.text,
         };
-        post_validated_json(&url, false, &payload, "telegram sendMessage").await
+        let _: serde_json::Value = self.api_request("sendMessage", &payload, 0).await?;
+        Ok(())
     }
+}
+
+#[derive(Serialize)]
+struct TelegramGetUpdates<'a> {
+    offset: Option<i64>,
+    timeout: u16,
+    limit: u16,
+    allowed_updates: &'a [&'a str],
+}
+
+#[derive(Serialize)]
+struct TelegramSendChatAction<'a> {
+    chat_id: &'a str,
+    action: &'a str,
 }
 
 /// Telegram `sendMessage` payload.
@@ -384,6 +549,15 @@ struct TelegramSendMessage<'a> {
 
     /// Message text.
     text: &'a str,
+}
+
+fn ensure_chat_id(chat_id: &str) -> HermesResult<()> {
+    if chat_id.trim().is_empty() || chat_id.chars().any(char::is_control) {
+        return Err(HermesError::Validation(
+            "Telegram chat id must be non-empty and contain no control characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Discord webhook adapter.
@@ -739,7 +913,7 @@ fn verify_hmac_sha256(secret: &[u8], payload: &[u8], supplied: &[u8]) -> bool {
 
 /// Build the default HTTP client with redirects disabled.
 fn default_http_client() -> HermesResult<reqwest::Client> {
-    reqwest::Client::builder()
+    hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
@@ -754,7 +928,7 @@ fn default_http_client() -> HermesResult<reqwest::Client> {
 /// Build a redirect-disabled client whose DNS answer is pinned to SSRF-vetted
 /// addresses, closing the rebinding window between validation and connection.
 fn pinned_http_client(domain: Option<&str>, addrs: &[SocketAddr]) -> HermesResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30));
     if let Some(domain) = domain {
@@ -880,4 +1054,167 @@ async fn post_json<B: Serialize>(
     Err(HermesError::Provider(format!(
         "{operation} returned HTTP {status}: {preview}"
     )))
+}
+
+#[derive(Deserialize)]
+struct TelegramApiEnvelope<T> {
+    ok: bool,
+    result: Option<T>,
+    description: Option<String>,
+    error_code: Option<i64>,
+}
+
+async fn telegram_api_post<R, B>(
+    target: &str,
+    allow_private: bool,
+    payload: &B,
+    operation: &str,
+    long_poll_secs: u16,
+    bot_token: &str,
+) -> HermesResult<R>
+where
+    R: serde::de::DeserializeOwned,
+    B: Serialize + ?Sized,
+{
+    let result =
+        telegram_api_post_inner(target, allow_private, payload, operation, long_poll_secs).await;
+    result.map_err(|error| redact_telegram_error(error, bot_token))
+}
+
+async fn telegram_api_post_inner<R, B>(
+    target: &str,
+    allow_private: bool,
+    payload: &B,
+    operation: &str,
+    long_poll_secs: u16,
+) -> HermesResult<R>
+where
+    R: serde::de::DeserializeOwned,
+    B: Serialize + ?Sized,
+{
+    let owned_target = target.to_owned();
+    let (url, addrs) = tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&owned_target, allow_private)
+    })
+    .await
+    .map_err(|error| HermesError::Protocol(format!("Telegram DNS task failed: {error}")))??;
+    let request_timeout = Duration::from_secs(u64::from(long_poll_secs.min(50)) + 15);
+    let client = telegram_http_client(url.domain(), &addrs, request_timeout)?;
+    let response = client
+        .post(url)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|error| {
+            HermesError::Provider(format!(
+                "Telegram {operation} transport failure: {}",
+                error.without_url()
+            ))
+        })?;
+    let status = response.status();
+    let body = read_telegram_body(response, operation).await?;
+    if !status.is_success() {
+        let preview = String::from_utf8_lossy(&body);
+        let preview: String = preview.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        return Err(HermesError::Provider(format!(
+            "Telegram {operation} returned HTTP {status}: {preview}"
+        )));
+    }
+    let envelope: TelegramApiEnvelope<R> = serde_json::from_slice(&body).map_err(|error| {
+        HermesError::Protocol(format!(
+            "Telegram {operation} returned malformed JSON: {error}"
+        ))
+    })?;
+    if !envelope.ok {
+        return Err(HermesError::Provider(format!(
+            "Telegram {operation} failed (code {}): {}",
+            envelope
+                .error_code
+                .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
+            envelope
+                .description
+                .unwrap_or_else(|| "Bot API rejected the request".to_owned())
+        )));
+    }
+    envelope.result.ok_or_else(|| {
+        HermesError::Protocol(format!(
+            "Telegram {operation} succeeded without a result payload"
+        ))
+    })
+}
+
+fn telegram_http_client(
+    domain: Option<&str>,
+    addrs: &[SocketAddr],
+    timeout: Duration,
+) -> HermesResult<reqwest::Client> {
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(timeout);
+    if let Some(domain) = domain {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder.build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build Telegram HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+async fn read_telegram_body(
+    mut response: reqwest::Response,
+    operation: &str,
+) -> HermesResult<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > TELEGRAM_MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(HermesError::Protocol(format!(
+            "Telegram {operation} response exceeds {TELEGRAM_MAX_RESPONSE_BYTES} bytes"
+        )));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        HermesError::Provider(format!(
+            "Telegram {operation} response read failed: {}",
+            error.without_url()
+        ))
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > TELEGRAM_MAX_RESPONSE_BYTES {
+            return Err(HermesError::Protocol(format!(
+                "Telegram {operation} response exceeds {TELEGRAM_MAX_RESPONSE_BYTES} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
+    fn scrub(text: String, token: &str) -> String {
+        if token.is_empty() {
+            text
+        } else {
+            text.replace(token, "[REDACTED]")
+        }
+    }
+    match error {
+        HermesError::Config(message) => HermesError::Config(scrub(message, token)),
+        HermesError::Io(error) => HermesError::Io(std::io::Error::new(
+            error.kind(),
+            scrub(error.to_string(), token),
+        )),
+        HermesError::Serialization(message) => HermesError::Serialization(scrub(message, token)),
+        HermesError::NotFound(message) => HermesError::NotFound(scrub(message, token)),
+        HermesError::Security(message) => HermesError::Security(scrub(message, token)),
+        HermesError::Provider(message) => HermesError::Provider(scrub(message, token)),
+        HermesError::Tool(message) => HermesError::Tool(scrub(message, token)),
+        HermesError::Storage(message) => HermesError::Storage(scrub(message, token)),
+        HermesError::Protocol(message) => HermesError::Protocol(scrub(message, token)),
+        HermesError::Validation(message) => HermesError::Validation(scrub(message, token)),
+        HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message, token)),
+        HermesError::Timeout(message) => HermesError::Timeout(scrub(message, token)),
+    }
 }

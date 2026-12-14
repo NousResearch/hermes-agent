@@ -59,6 +59,8 @@ ratatui = "0.30"
 regex = "1.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false }
+rustls-pki-types = "1.16"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10"
@@ -74,6 +76,7 @@ unicode-width = "0.2"
 url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 walkdir = "2.5"
+webpki-roots = "1.0"
 zeroize = { version = "1.9", features = ["derive"] }
 
 hermes-core = { path = "crates/hermes-core" }
@@ -137,5 +140,6 @@ hermes-platforms.workspace = true
 hermes-tui.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
 zeroize.workspace = true

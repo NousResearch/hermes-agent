@@ -368,6 +368,62 @@ impl Tool for SkillsTool {
     }
 }
 
+/// Load a complete skill rulebook without preview or result-budget truncation.
+#[derive(Debug, Clone, Default)]
+pub struct SkillViewTool;
+
+impl SkillViewTool {
+    /// Construct a whole-skill loading tool.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+#[async_trait]
+impl Tool for SkillViewTool {
+    fn name(&self) -> &str {
+        "skill_view"
+    }
+
+    fn description(&self) -> &str {
+        "Load the complete body and metadata of one skill by its declared name."
+    }
+
+    fn toolset(&self) -> &str {
+        "skills"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "minLength": 1}
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let name = required_string(&args, "name")?;
+        match ctx.skills.get(name)? {
+            Some((skill, body)) => json_output(json!({
+                "success": true,
+                "name": skill.name,
+                "skill": skill,
+                "content": body,
+                "truncated": false
+            })),
+            None => json_output(json!({
+                "success": false,
+                "name": name,
+                "error": "skill not found"
+            })),
+        }
+    }
+}
+
 /// Create, list, and delete durable cron job definitions.
 #[derive(Debug, Clone, Default)]
 pub struct CronTool;

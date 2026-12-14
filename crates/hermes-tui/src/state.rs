@@ -478,6 +478,7 @@ impl AppState {
                 self.scroll_offset = 0;
                 self.auto_follow = true;
             }
+            AgentEvent::ReplySegmentSealed { .. } => {}
             AgentEvent::TurnFailed { session_id, error } => {
                 if session_id != self.session_id {
                     return;

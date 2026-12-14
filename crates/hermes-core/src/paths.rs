@@ -68,9 +68,13 @@ impl HermesHome {
         &self.root
     }
 
-    /// Path to `config.yaml`.
+    /// Path to the configuration file, honoring a nonblank `HERMES_CONFIG_PATH` override.
     pub fn config_file(&self) -> PathBuf {
-        self.root.join("config.yaml")
+        std::env::var("HERMES_CONFIG_PATH")
+            .ok()
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| self.root.join("config.yaml"), PathBuf::from)
     }
 
     /// Path to the profile-scoped `.env` secrets file.

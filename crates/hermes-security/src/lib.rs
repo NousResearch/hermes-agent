@@ -20,6 +20,7 @@ pub mod pairing;
 pub mod path;
 pub mod redact;
 pub mod ssrf;
+pub mod tls;
 
 use hermes_core::HermesError;
 use thiserror::Error;
@@ -29,6 +30,7 @@ pub use pairing::{DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS, PairingGate};
 pub use path::PathPolicy;
 pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;
+pub use tls::reqwest_client_builder_with_extra_ca;
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

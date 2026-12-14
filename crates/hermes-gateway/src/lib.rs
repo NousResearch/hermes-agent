@@ -12,6 +12,7 @@ pub mod guard;
 pub mod protocol;
 pub mod server;
 pub mod stream;
+pub mod telegram_poller;
 
 pub use acp::*;
 pub use adapters::*;
@@ -19,6 +20,7 @@ pub use guard::*;
 pub use protocol::*;
 pub use server::*;
 pub use stream::*;
+pub use telegram_poller::*;
 
 /// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -304,6 +306,30 @@ mod tests {
         )
         .await;
         assert_eq!(response.status, 200);
+    }
+
+    #[tokio::test]
+    async fn readyz_checks_sqlite_publicly_and_returns_503_when_unhealthy() {
+        let response = request(
+            fixture(Some("secret"), None).router,
+            "GET",
+            "/readyz",
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json()["sqlite"], "ready");
+
+        let fixture = fixture(None, None);
+        let store = Arc::clone(&fixture.store);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            store.poison_lock_for_test();
+        }));
+        assert!(fixture.store.check_ready().is_err());
+        let response = request(fixture.router, "GET", "/readyz", "", &[]).await;
+        assert_eq!(response.status, 503);
+        assert_eq!(response.json()["status"], "unavailable");
     }
 
     #[tokio::test]

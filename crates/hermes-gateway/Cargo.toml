@@ -33,4 +33,5 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+hermes-storage = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

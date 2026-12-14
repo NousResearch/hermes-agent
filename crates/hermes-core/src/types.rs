@@ -281,6 +281,13 @@ pub enum AgentEvent {
         /// Incremental UTF-8 text fragment.
         delta: String,
     },
+    /// Seal the currently open streamed reply before an in-band follow-up.
+    ReplySegmentSealed {
+        /// Active session ID.
+        session_id: SessionId,
+        /// One-based segment identifier owned by the follow-up reply.
+        next_segment: u64,
+    },
     /// Streamed reasoning/thinking chunk.
     ReasoningDelta {
         /// Incremental reasoning fragment.

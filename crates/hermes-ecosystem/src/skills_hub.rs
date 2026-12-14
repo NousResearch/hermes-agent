@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::support::{
-    DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, http_get_bounded, normalize_sha256_hex,
-    read_file_bounded, read_to_string_bounded, reject_symlink, validate_safe_relative_path,
-    validate_slug, verify_sha256_hex,
+    DEFAULT_HTTP_TIMEOUT_SECS, atomic_write_private, http_get_bounded_with_policy,
+    normalize_sha256_hex, read_file_bounded, read_to_string_bounded, reject_symlink,
+    validate_safe_relative_path, validate_slug, verify_sha256_hex,
 };
 
 /// Default maximum response size for a remote skills index JSON document (2 MiB).
@@ -725,6 +725,7 @@ enum IndexPayload {
 pub struct SkillsHubClient {
     sources: BTreeMap<SkillHubSource, String>,
     allow_private: bool,
+    require_https_downloads: bool,
     max_index_bytes: usize,
     max_skill_bytes: usize,
     timeout_secs: u64,
@@ -748,6 +749,7 @@ impl SkillsHubClient {
         Self {
             sources,
             allow_private: false,
+            require_https_downloads: false,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
             max_skill_bytes: DEFAULT_MAX_SKILL_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -760,6 +762,7 @@ impl SkillsHubClient {
         Self {
             sources,
             allow_private: false,
+            require_https_downloads: false,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
             max_skill_bytes: DEFAULT_MAX_SKILL_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
@@ -776,6 +779,12 @@ impl SkillsHubClient {
     /// Allow or forbid private/loopback network destinations (for loopback tests only).
     pub const fn with_allow_private(mut self, allow_private: bool) -> Self {
         self.allow_private = allow_private;
+        self
+    }
+
+    /// Require HTTPS downloads except for explicitly permitted loopback mirrors.
+    pub const fn with_require_https_downloads(mut self, required: bool) -> Self {
+        self.require_https_downloads = required;
         self
     }
 
@@ -798,11 +807,12 @@ impl SkillsHubClient {
                 "skills hub source '{source}' is not configured"
             )));
         };
-        let bytes = http_get_bounded(
+        let bytes = http_get_bounded_with_policy(
             index_url,
             self.allow_private,
             self.timeout_secs,
             self.max_index_bytes,
+            self.require_https_downloads,
         )
         .await?;
         let payload: IndexPayload = serde_json::from_slice(&bytes)?;
@@ -878,11 +888,12 @@ impl SkillsHubClient {
             }
         }
 
-        let skill_bytes = http_get_bounded(
+        let skill_bytes = http_get_bounded_with_policy(
             &entry.download_url,
             self.allow_private,
             self.timeout_secs,
             self.max_skill_bytes,
+            self.require_https_downloads,
         )
         .await?;
         let verified_sha = verify_sha256_hex(&skill_bytes, &expected_sha)?;
@@ -892,11 +903,12 @@ impl SkillsHubClient {
 
         for extra in &entry.extra_files {
             validate_safe_relative_path(&extra.relative_path, "bundled skill file")?;
-            let extra_bytes = http_get_bounded(
+            let extra_bytes = http_get_bounded_with_policy(
                 &extra.download_url,
                 self.allow_private,
                 self.timeout_secs,
                 self.max_skill_bytes,
+                self.require_https_downloads,
             )
             .await?;
             let _ = verify_sha256_hex(&extra_bytes, &extra.sha256)?;

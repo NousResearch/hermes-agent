@@ -8,6 +8,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-util = []
+
 [dependencies]
 chrono.workspace = true
 hermes-core.workspace = true

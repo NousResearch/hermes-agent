@@ -551,6 +551,7 @@ pub(crate) async fn run_eval(
 
 /// Dispatch `hermes update` subcommands.
 pub(crate) async fn run_update(
+    cli: &Cli,
     command: &UpdateCommand,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
@@ -560,6 +561,10 @@ pub(crate) async fn run_update(
             manifest_file,
             allow_downgrade,
         } => {
+            let require_https = Environment::load(cli)?
+                .effective_config(cli)?
+                .security
+                .require_https_downloads;
             let current = SemVer::parse(env!("CARGO_PKG_VERSION"))?;
             let url = manifest_url
                 .clone()
@@ -569,7 +574,9 @@ pub(crate) async fn run_update(
                         .filter(|value| !value.trim().is_empty())
                 })
                 .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_owned());
-            let checker = UpdateChecker::new(current, &url).with_allow_downgrade(*allow_downgrade);
+            let checker = UpdateChecker::new(current, &url)
+                .with_allow_downgrade(*allow_downgrade)
+                .with_require_https_downloads(require_https);
 
             let decision = if let Some(path) = manifest_file {
                 let meta = std::fs::symlink_metadata(path)?;
@@ -629,9 +636,13 @@ pub(crate) async fn run_skills_hub(
     command: &SkillsHubCommand,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
+    let require_https = Environment::load(cli)?
+        .effective_config(cli)?
+        .security
+        .require_https_downloads;
     match command {
         SkillsHubCommand::Search { query, source } => {
-            let client = SkillsHubClient::new();
+            let client = SkillsHubClient::new().with_require_https_downloads(require_https);
             let entries = client
                 .search(query, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;
@@ -702,7 +713,7 @@ pub(crate) async fn run_skills_hub(
         SkillsHubCommand::Install { name, source } => {
             let environment = Environment::load(cli)?;
             environment.home.ensure_layout()?;
-            let client = SkillsHubClient::new();
+            let client = SkillsHubClient::new().with_require_https_downloads(require_https);
             let entries = client
                 .search(name, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;

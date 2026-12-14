@@ -14,6 +14,7 @@ hermes-core.workspace = true
 hex.workspace = true
 hmac.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -23,4 +24,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rustls.workspace = true
+rustls-pki-types.workspace = true
 tempfile.workspace = true
+webpki-roots.workspace = true

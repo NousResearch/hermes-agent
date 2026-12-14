@@ -12,7 +12,10 @@ use hermes_core::{
     ApprovalMode, HermesConfig, HermesError, HermesResult, SecretScope, SessionId, ThemeName,
 };
 use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
-use hermes_gateway::{GatewayApprovalBroker, GatewayState, SessionTurnCoordinator};
+use hermes_gateway::{
+    GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter, TelegramPoller,
+    TelegramPollerConfig,
+};
 use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::PairingGate;
 use hermes_skills::SkillFrontmatter;
@@ -58,7 +61,9 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
             commands_extra::run_worktree(cli, command, &mut printer).await
         }
         Some(Command::Eval(command)) => commands_extra::run_eval(cli, command, &mut printer).await,
-        Some(Command::Update(command)) => commands_extra::run_update(command, &mut printer).await,
+        Some(Command::Update(command)) => {
+            commands_extra::run_update(cli, command, &mut printer).await
+        }
         Some(Command::Voice(command)) => commands_extra::run_voice(cli, command, &mut printer),
         Some(Command::Web(command)) => commands_extra::run_web(cli, command, &mut printer).await,
         Some(Command::Doctor) => doctor::execute(cli, &mut printer),
@@ -745,6 +750,20 @@ async fn run_gateway(
     }
 }
 
+pub(crate) fn build_telegram_poller_config(
+    allowed_users: &str,
+    allowed_chats: &str,
+    chat_restriction_configured: bool,
+) -> HermesResult<TelegramPollerConfig> {
+    if chat_restriction_configured && allowed_chats.split(',').all(|chat| chat.trim().is_empty()) {
+        return Err(HermesError::Config(
+            "TELEGRAM_ALLOWED_CHATS must contain at least one numeric Telegram chat ID when configured"
+                .to_owned(),
+        ));
+    }
+    TelegramPollerConfig::from_lists(allowed_users, allowed_chats)
+}
+
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
 pub(crate) async fn serve_gateway(
     cli: &Cli,
@@ -782,22 +801,57 @@ pub(crate) async fn serve_gateway(
         CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
             .with_secret_scope((*environment.secrets).clone()),
     );
+    let pairing = Arc::new(Mutex::new(build_pairing_gate(&environment)?));
     let state = Arc::new(GatewayState {
         agent: Arc::clone(&runtime.agent),
         store: Arc::clone(&runtime.store),
         cron: Arc::clone(&cron),
         coordinator: Arc::new(SessionTurnCoordinator::new()),
-        pairing: Arc::new(Mutex::new(build_pairing_gate(&environment)?)),
+        pairing: Arc::clone(&pairing),
         bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
         webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
         whatsapp_app_secret: environment.secrets.get("WHATSAPP_APP_SECRET"),
         whatsapp_verify_token: environment.secrets.get("WHATSAPP_VERIFY_TOKEN"),
         msgraph_client_state: environment.secrets.get("MSGRAPH_CLIENT_STATE"),
-        approval_broker: Some(approval_broker),
+        approval_broker: Some(Arc::clone(&approval_broker)),
         web_dist_dir: web_dist_dir.clone(),
         config: config.clone(),
     });
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let telegram_task = match environment.secrets.get("TELEGRAM_BOT_TOKEN") {
+        Some(token) if !token.trim().is_empty() => {
+            let allowed_users = environment
+                .secrets
+                .get("TELEGRAM_ALLOWED_USERS")
+                .map_or_else(String::new, |value| value.as_str().to_owned());
+            let allowed_chats_value = environment.secrets.get("TELEGRAM_ALLOWED_CHATS");
+            let chat_restriction_configured = allowed_chats_value.is_some()
+                || std::env::var_os("TELEGRAM_ALLOWED_CHATS").is_some()
+                || std::env::var_os("TELEGRAM_ALLOWED_CHATS_FILE").is_some();
+            let allowed_chats =
+                allowed_chats_value.map_or_else(String::new, |value| value.as_str().to_owned());
+            let poller_config = build_telegram_poller_config(
+                &allowed_users,
+                &allowed_chats,
+                chat_restriction_configured,
+            )?;
+            let adapter = Arc::new(TelegramAdapter::new(
+                token.as_str(),
+                build_pairing_gate(&environment)?,
+            )?);
+            let poller = Arc::new(TelegramPoller::new(
+                adapter,
+                Arc::clone(&runtime.agent),
+                Arc::clone(&runtime.store),
+                Arc::clone(&pairing),
+                Arc::clone(&approval_broker),
+                poller_config,
+            ));
+            tracing::info!("starting outbound-only Telegram long-polling");
+            Some(tokio::spawn(poller.run(shutdown_rx.clone())))
+        }
+        _ => None,
+    };
     let cron_task = tokio::spawn({
         let cron = Arc::clone(&cron);
         let shutdown = shutdown_rx.clone();
@@ -838,7 +892,13 @@ pub(crate) async fn serve_gateway(
         .await
         .map_err(|error| HermesError::Protocol(format!("cron scheduler task failed: {error}")))?;
     result?;
-    cron_result
+    cron_result?;
+    if let Some(task) = telegram_task {
+        task.await.map_err(|error| {
+            HermesError::Protocol(format!("Telegram poller task failed: {error}"))
+        })??;
+    }
+    Ok(())
 }
 
 fn config_port_is_valid(port: u16) -> HermesResult<()> {

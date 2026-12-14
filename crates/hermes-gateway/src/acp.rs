@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::server::{GatewayAgent, TurnControls, redact_json_value, run_controlled_turn_prebooked};
+use crate::stream::ReplySegmentTracker;
 
 /// Serve Agent Client Protocol JSON-RPC over arbitrary asynchronous I/O.
 ///
@@ -229,13 +230,15 @@ async fn handle_request(
                     prebooked,
                 );
                 tokio::pin!(turn);
+                let mut reply_stream = ReplySegmentTracker::default();
+                let reply_prefix = uuid::Uuid::new_v4().to_string();
                 let mut events_closed = false;
                 let result = loop {
                     tokio::select! {
                         event = events_rx.recv(), if !events_closed => {
                             match event {
                                 Some(event) => {
-                                    if let Some(notification) = session_update(&session_id, &event)
+                                    if let Some(notification) = session_update(&session_id, &event, &mut reply_stream, &reply_prefix)
                                         && outgoing.send(notification).is_err()
                                     {
                                         break Err(HermesError::Cancelled("ACP writer closed".to_owned()));
@@ -248,7 +251,9 @@ async fn handle_request(
                     }
                 };
                 while let Ok(event) = events_rx.try_recv() {
-                    if let Some(notification) = session_update(&session_id, &event) {
+                    if let Some(notification) =
+                        session_update(&session_id, &event, &mut reply_stream, &reply_prefix)
+                    {
                         let _ = outgoing.send(notification);
                     }
                 }
@@ -327,12 +332,32 @@ fn prompt_text(params: &Value) -> Result<String, String> {
     Ok(text)
 }
 
-fn session_update(session_id: &SessionId, event: &AgentEvent) -> Option<Value> {
+fn session_update(
+    session_id: &SessionId,
+    event: &AgentEvent,
+    stream: &mut ReplySegmentTracker,
+    reply_prefix: &str,
+) -> Option<Value> {
     let update = match event {
-        AgentEvent::TextDelta { delta } => json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": delta }
-        }),
+        AgentEvent::TextDelta { delta } => {
+            let streamed = stream.record_delta(delta);
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": format!("{reply_prefix}-reply-{}", streamed.segment),
+                "segment": streamed.segment,
+                "offset": streamed.offset,
+                "content": { "type": "text", "text": delta }
+            })
+        }
+        AgentEvent::ReplySegmentSealed { next_segment, .. } => {
+            let sealed = stream.seal_before_follow_up(*next_segment)?;
+            json!({
+                "sessionUpdate": "agent_message_complete",
+                "messageId": format!("{reply_prefix}-reply-{}", sealed.sealed_segment),
+                "segment": sealed.sealed_segment,
+                "nextSegment": sealed.next_segment
+            })
+        }
         AgentEvent::ReasoningDelta { delta } => json!({
             "sessionUpdate": "agent_thought_chunk",
             "content": { "type": "text", "text": delta }

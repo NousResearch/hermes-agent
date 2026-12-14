@@ -831,6 +831,7 @@ name = "hermes"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "clap",
  "hermes-agent",
@@ -1093,6 +1094,9 @@ dependencies = [
  "hex",
  "hmac",
  "regex",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
@@ -1100,6 +1104,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "url",
+ "webpki-roots",
  "zeroize",
 ]
 
@@ -1177,6 +1182,7 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]

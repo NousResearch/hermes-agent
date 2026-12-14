@@ -400,7 +400,7 @@ def test_assemble_api_request_keeps_renditions_through_select_context_omission(s
 
     from agent import conversation_loop
     from agent.conversation_compression_image_shrink import (
-        _part_image_url, fit_turn_uploads, fitted_renditions,
+        _iter_image_urls, fit_turn_uploads, fitted_renditions,
     )
     from agent.turn_request_assembly import assemble_api_request
 
@@ -423,16 +423,16 @@ def test_assemble_api_request_keeps_renditions_through_select_context_omission(s
         ).api_messages
 
     def _drop_image_turns(_agent, api_messages, _messages, _incoming, *, logger):
-        return [m for m in api_messages if not (
-            isinstance(m.get("content"), list) and any(_part_image_url(p) for p in m["content"])
-        )]
+        with_images = {id(m) for m, _i, _u in _iter_image_urls(api_messages)}
+        return [m for m in api_messages if id(m) not in with_images]
 
     monkeypatch.setattr(conversation_loop, "_apply_context_engine_selection", _drop_image_turns)
     _assemble()
     assert len(fitted_renditions(agent)) == len(shots)
 
     monkeypatch.undo()
-    sent = [u for m in _assemble() if isinstance(m.get("content"), list)
-            for p in m["content"] if (u := _part_image_url(p))]
+    sent = _image_urls(_assemble(), "user")
     assert len(sent) == len(shots)
     assert all(u.startswith("data:image/jpeg;base64,") for u in sent)
+    # Swaps land on the per-call copy only; persisted history keeps the originals.
+    assert _image_urls(history, "user") == list(shots)

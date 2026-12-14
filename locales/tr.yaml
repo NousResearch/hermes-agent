@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Kendini geliştirme incelemesi: {summary}"
     summary_callback: "💾 Kendini geliştirme incelemesi: {summary}"
     aux_failure_label: "arka plan incelemesi"
+    refine:
+      scope: "/refine yalnızca bu sohbeti okudu ({count} mesaj); diğer sohbetler okunmadı."
+      saved: "Kaydedildi: {summary}. Yeni sohbetler bu değişiklikleri yükler; bu sohbet başladığı belleği korur."
+      staged_one: "{count} değişiklik onayını bekliyor ({command})."
+      staged_other: "{count} değişiklik onayını bekliyor ({command})."
+      no_changes: "Değişiklik olmadan bitti: burada kaydetmeye değer bir şey yoktu."
+      failed: "Refine başarısız oldu: {error}"
+      stopped: "Yeni bir tur başladığı için bitmeden durdu."
+      no_tool_calls: "geçerli model bellek veya beceri araçlarını çağıramıyor (auxiliary.background_review.provider ve model ayarlayın)"
   notice:
     uncompressed_context_overflow: "⚠️ Oturum bağlamı (~{tokens} token) sıkıştırma devre dışıyken (compression.enabled: false) modelin bağlam penceresini (~{context_length} token) aşıyor. Geçmişi sıkıştırmak için /compact kullanın veya config.yaml içinde sıkıştırmayı etkinleştirin."
 explainer:

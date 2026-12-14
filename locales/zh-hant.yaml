@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 自我改進檢閱：{summary}"
     summary_callback: "💾 自我改進檢閱：{summary}"
     aux_failure_label: "背景檢閱"
+    refine:
+      scope: "/refine 只讀取了這個對話（{count} 則訊息）；沒有讀取其他對話。"
+      saved: "已儲存：{summary}。新對話會載入這些變更；這個對話保留開始時的記憶。"
+      staged_one: "{count} 項變更等待你的核准（{command}）。"
+      staged_other: "{count} 項變更等待你的核准（{command}）。"
+      no_changes: "已完成，無變更：這裡沒有值得儲存的內容。"
+      failed: "Refine 失敗：{error}"
+      stopped: "因為新的回合開始，已在完成前停止。"
+      no_tool_calls: "目前的模型無法呼叫記憶或技能工具（請設定 auxiliary.background_review.provider 和 model）"
   notice:
     uncompressed_context_overflow: "⚠️ 工作階段上下文（約 {tokens} 個 token）在壓縮已停用（compression.enabled: false）的情況下超出了模型上下文視窗（約 {context_length} 個 token）。請使用 /compact 壓縮歷史記錄，或在 config.yaml 中啟用壓縮。"
 explainer:

@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Selfverbetering-hersiening: {summary}"
     summary_callback: "💾 Selfverbetering-hersiening: {summary}"
     aux_failure_label: "agtergrond-hersiening"
+    refine:
+      scope: "/refine het net hierdie klets gelees ({count} boodskappe); ander kletse is nie gelees nie."
+      saved: "Gestoor: {summary}. Nuwe kletse laai hierdie veranderinge; hierdie klets hou die geheue waarmee dit begin het."
+      staged_one: "{count} verandering wag vir jou goedkeuring ({command})."
+      staged_other: "{count} veranderinge wag vir jou goedkeuring ({command})."
+      no_changes: "Klaar sonder veranderinge: niks hier was die moeite werd om te stoor nie."
+      failed: "Refine het misluk: {error}"
+      stopped: "Gestop voor dit klaar was omdat 'n nuwe beurt begin het."
+      no_tool_calls: "die huidige model kan nie geheue- of vaardigheidsgereedskap roep nie (stel auxiliary.background_review.provider en model)"
   notice:
     uncompressed_context_overflow: "⚠️ Die sessiekonteks (~{tokens} tokens) oorskry die model se konteksvenster (~{context_length} tokens) terwyl kompressie gedeaktiveer is (compression.enabled: false). Gebruik /compact om die geskiedenis te komprimeer of aktiveer kompressie in config.yaml."
 explainer:

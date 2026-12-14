@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Revisión de automejora: {summary}"
     summary_callback: "💾 Revisión de automejora: {summary}"
     aux_failure_label: "revisión en segundo plano"
+    refine:
+      scope: "/refine leyó solo este chat ({count} mensajes); no se leyeron otros chats."
+      saved: "Guardado: {summary}. Los chats nuevos cargan estos cambios; este chat conserva la memoria con la que empezó."
+      staged_one: "{count} cambio espera tu aprobación ({command})."
+      staged_other: "{count} cambios esperan tu aprobación ({command})."
+      no_changes: "Terminado sin cambios: nada aquí merecía guardarse."
+      failed: "Refine falló: {error}"
+      stopped: "Se detuvo antes de terminar porque empezó un nuevo turno."
+      no_tool_calls: "el modelo actual no puede llamar herramientas de memoria o habilidades (configura auxiliary.background_review.provider y model)"
   notice:
     uncompressed_context_overflow: "⚠️ El contexto de la sesión (~{tokens} tokens) supera la ventana de contexto del modelo (~{context_length} tokens) con la compresión desactivada (compression.enabled: false). Usa /compact para comprimir el historial o activa la compresión en config.yaml."
 explainer:

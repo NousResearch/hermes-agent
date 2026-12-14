@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 مراجعة التحسين الذاتي: {summary}"
     summary_callback: "💾 مراجعة التحسين الذاتي: {summary}"
     aux_failure_label: "المراجعة في الخلفية"
+    refine:
+      scope: "قرأ /refine هذه المحادثة فقط ({count} رسالة)؛ لم تُقرأ محادثات أخرى."
+      saved: "تم الحفظ: {summary}. تحمّل المحادثات الجديدة هذه التغييرات؛ وتحتفظ هذه المحادثة بالذاكرة التي بدأت بها."
+      staged_one: "{count} تغيير بانتظار موافقتك ({command})."
+      staged_other: "{count} تغييرات بانتظار موافقتك ({command})."
+      no_changes: "انتهى دون تغييرات: لا شيء هنا يستحق الحفظ."
+      failed: "فشل Refine: {error}"
+      stopped: "توقف قبل الانتهاء لأن دورًا جديدًا بدأ."
+      no_tool_calls: "النموذج الحالي لا يستطيع استدعاء أدوات الذاكرة أو المهارات (اضبط auxiliary.background_review.provider و model)"
   notice:
     uncompressed_context_overflow: "⚠️ سياق الجلسة (~{tokens} رمزًا) يتجاوز نافذة سياق النموذج (~{context_length} رمزًا) مع تعطيل الضغط (compression.enabled: false). استخدم /compact لضغط السجل أو فعّل الضغط في config.yaml."
 explainer:

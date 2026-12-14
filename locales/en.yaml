@@ -3669,6 +3669,15 @@ display:
     summary_cli: "  💾 Self-improvement review: {summary}"
     summary_callback: "💾 Self-improvement review: {summary}"
     aux_failure_label: "background review"
+    refine:
+      scope: "/refine read this chat only ({count} messages); other chats were not read."
+      saved: "Saved: {summary}. New chats load these changes; this chat keeps the memory it started with."
+      staged_one: "{count} change waiting for your approval ({command})."
+      staged_other: "{count} changes waiting for your approval ({command})."
+      no_changes: "Finished with no changes: nothing here was worth saving."
+      failed: "Refine failed: {error}"
+      stopped: "Stopped before finishing because a new turn started."
+      no_tool_calls: "the current model cannot call memory or skill tools (set auxiliary.background_review.provider and model)"
   notice:
     uncompressed_context_overflow: "⚠️ Session context (~{tokens} tokens) exceeds the model context window (~{context_length} tokens) with compression disabled (compression.enabled: false). Use /compact to compress history or enable compression in config.yaml."
 

@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Ревью самосовершенствования: {summary}"
     summary_callback: "💾 Ревью самосовершенствования: {summary}"
     aux_failure_label: "фоновое ревью"
+    refine:
+      scope: "/refine прочитал только этот чат ({count} сообщ.); другие чаты не читались."
+      saved: "Сохранено: {summary}. Новые чаты загрузят эти изменения; этот чат сохраняет память, с которой начался."
+      staged_one: "{count} изменение ждёт вашего одобрения ({command})."
+      staged_other: "Изменений, ждущих вашего одобрения: {count} ({command})."
+      no_changes: "Завершено без изменений: здесь не нашлось ничего, что стоит сохранить."
+      failed: "Refine не удался: {error}"
+      stopped: "Остановлено до завершения, потому что начался новый ход."
+      no_tool_calls: "текущая модель не может вызывать инструменты памяти или навыков (задайте auxiliary.background_review.provider и model)"
   notice:
     uncompressed_context_overflow: "⚠️ Контекст сеанса (~{tokens} токенов) превышает контекстное окно модели (~{context_length} токенов), а сжатие отключено (compression.enabled: false). Используйте /compact, чтобы сжать историю, или включите сжатие в config.yaml."
 explainer:

@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Athbhreithniú féinfheabhsúcháin: {summary}"
     summary_callback: "💾 Athbhreithniú féinfheabhsúcháin: {summary}"
     aux_failure_label: "athbhreithniú cúlra"
+    refine:
+      scope: "Níor léigh /refine ach an comhrá seo ({count} teachtaireacht); níor léadh comhráite eile."
+      saved: "Sábháilte: {summary}. Lódálann comhráite nua na hathruithe seo; coinníonn an comhrá seo an chuimhne lenar thosaigh sé."
+      staged_one: "Tá {count} athrú ag fanacht le do cheadú ({command})."
+      staged_other: "Tá {count} athrú ag fanacht le do cheadú ({command})."
+      no_changes: "Críochnaithe gan athruithe: ní raibh aon rud anseo fiú a shábháil."
+      failed: "Theip ar Refine: {error}"
+      stopped: "Stopadh sular críochnaíodh é mar gur thosaigh seal nua."
+      no_tool_calls: "ní féidir leis an tsamhail reatha uirlisí cuimhne nó scileanna a ghlaoch (socraigh auxiliary.background_review.provider agus model)"
   notice:
     uncompressed_context_overflow: "⚠️ Sáraíonn comhthéacs an tseisiúin (~{tokens} comhartha) fuinneog chomhthéacs an mhúnla (~{context_length} comhartha) agus an comhbhrú díchumasaithe (compression.enabled: false). Úsáid /compact chun an stair a chomhbhrú nó cumasaigh an comhbhrú i config.yaml."
 explainer:

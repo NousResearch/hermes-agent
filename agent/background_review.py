@@ -806,9 +806,17 @@ def summarize_background_review_actions(
     if mode == "off":
         return []
     verbose = mode == "verbose"
+    actions: list[str] = []
+    for data, detail in _new_successful_results(review_messages, prior_snapshot):
+        actions.extend(_action_lines(data, detail, verbose))
+    return actions
+
+
+def _new_successful_results(review_messages: list[dict], prior_snapshot: list[dict]) -> Iterator[tuple[dict, dict]]:
+    """``(payload, call detail)`` of each successful tool result the review itself produced; results
+    inherited from ``prior_snapshot`` are skipped."""
     existing_tool_call_ids, existing_tool_contents = _prior_tool_keys(prior_snapshot)
     all_tool_call_ids, call_details = _collect_review_call_details(review_messages)
-    actions: list[str] = []
     for msg in _tool_messages(review_messages):
         tcid = msg.get("tool_call_id")
         if tcid:
@@ -822,10 +830,21 @@ def summarize_background_review_actions(
             continue
         # Wrapper MCP servers may return a top-level list/scalar; only dict payloads carry
         # ``success``/``_change``.
-        if not isinstance(data, dict) or not data.get("success"):
-            continue
-        actions.extend(_action_lines(data, call_details.get(tcid) or {}, verbose))
-    return actions
+        if isinstance(data, dict) and data.get("success"):
+            yield data, call_details.get(tcid) or {}
+
+
+def _staged_review_writes(review_messages: list[dict], prior_snapshot: list[dict]) -> tuple[dict[str, int], set]:
+    """Writes the review left waiting for approval: counts per pending-list command, and their
+    messages (a staged consolidation proposal also reaches the action summary, as a proposal)."""
+    counts: dict[str, int] = {}
+    messages: set = set()
+    for data, detail in _new_successful_results(review_messages, prior_snapshot):
+        if data.get("staged"):
+            command = "/skills pending" if detail.get("tool") == "skill_manage" else "/memory pending"
+            counts[command] = counts.get(command, 0) + 1
+            messages.add(data.get("message"))
+    return counts, messages
 
 
 def build_memory_write_metadata(
@@ -1366,6 +1385,32 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
             agent.background_review_callback(t("display.review.summary_callback", summary=summary))
 
 
+def _refine_report(message_count: int, actions: list[str], staged: dict[str, int],
+                   ending: Optional[str] = None, error: Any = None) -> str:
+    """The one line a ``/refine`` ends with: what it read (this chat only), then its outcome.
+    ``ending`` is ``stopped`` or ``failed``; otherwise the review ran to completion."""
+    parts = [t("display.review.refine.scope", count=message_count)]
+    if actions:
+        parts.append(t("display.review.refine.saved", summary=" · ".join(dict.fromkeys(actions))))
+    for command, count in staged.items():
+        key = "staged_one" if count == 1 else "staged_other"
+        parts.append(t(f"display.review.refine.{key}", count=count, command=command))
+    if ending == "failed":
+        parts.append(t("display.review.refine.failed", error=error))
+    elif ending == "stopped":
+        parts.append(t("display.review.refine.stopped"))
+    elif not actions and not staged:
+        parts.append(t("display.review.refine.no_changes"))
+    return " ".join(parts)
+
+
+def _publish_refine_report(agent: Any, report: str) -> None:
+    agent._safe_print(f"  {report}")
+    if agent.background_review_callback:
+        with suppress(Exception):
+            agent.background_review_callback(report)
+
+
 def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
@@ -1380,6 +1425,8 @@ def _run_review_in_thread(
     """
     if review_run is not None and review_run.cancel_requested.is_set():
         finish_background_review_run(agent, review_run)
+        if explicit:
+            _publish_refine_report(agent, _refine_report(len(messages_snapshot), [], {}, "stopped"))
         return
     _set_thread_approval_callback(_bg_review_auto_deny)
     # A client that can't carry Hermes tool calls back would spawn a fork that cannot write
@@ -1393,6 +1440,9 @@ def _run_review_in_thread(
             getattr(agent, "provider", "?"),
         )
         _set_thread_approval_callback(None)
+        if explicit:
+            _publish_refine_report(agent, _refine_report(
+                len(messages_snapshot), [], {}, "failed", t("display.review.refine.no_tool_calls")))
         return
     st = _ReviewForkState()
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
@@ -1425,9 +1475,11 @@ def _run_review_in_thread(
             # every successful action the fork DID complete before the crash. Coerce an exception into an
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
+            mode = getattr(agent, "memory_notifications", "on")
             actions = summarize_background_review_actions(
                 st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                # /refine was asked for: its report lists what it saved even with notifications off.
+                notification_mode="on" if explicit and str(mode).lower() == "off" else mode,
             )
         except Exception as e:
             logger.warning(
@@ -1438,13 +1490,22 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+        if explicit:
+            stopped = review_run is not None and review_run.cancel_requested.is_set()
+            staged, proposals = _staged_review_writes(st.review_messages, messages_snapshot)
+            _publish_refine_report(agent, _refine_report(
+                len(messages_snapshot), [a for a in actions if a not in proposals], staged,
+                "stopped" if stopped else None))
+        elif actions:
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)
         if st.review_usage:
             _log_review_completion(st.review_usage, "error")
-        agent._emit_auxiliary_failure(t("display.review.aux_failure_label"), e)
+        if explicit:
+            _publish_refine_report(agent, _refine_report(len(messages_snapshot), [], {}, "failed", e))
+        else:
+            agent._emit_auxiliary_failure(t("display.review.aux_failure_label"), e)
     finally:
         # Safety net for the exception path (setup failures before the request-phase finally).
         # Both cleanups are identity-scoped and idempotent; re-enter thread-scoped silence so

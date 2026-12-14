@@ -3870,6 +3870,15 @@ display:
     summary_cli: "  💾 Revue d'auto-amélioration : {summary}"
     summary_callback: "💾 Revue d'auto-amélioration : {summary}"
     aux_failure_label: "revue en arrière-plan"
+    refine:
+      scope: "/refine n'a lu que cette conversation ({count} messages) ; les autres conversations n'ont pas été lues."
+      saved: "Enregistré : {summary}. Les nouvelles conversations chargent ces changements ; celle-ci garde la mémoire avec laquelle elle a commencé."
+      staged_one: "{count} modification attend votre approbation ({command})."
+      staged_other: "{count} modifications attendent votre approbation ({command})."
+      no_changes: "Terminé sans modification : rien ici ne méritait d'être enregistré."
+      failed: "Échec de Refine : {error}"
+      stopped: "Arrêté avant la fin car un nouveau tour a commencé."
+      no_tool_calls: "le modèle actuel ne peut pas appeler les outils de mémoire ou de compétences (définissez auxiliary.background_review.provider et model)"
   notice:
     uncompressed_context_overflow: "⚠️ Le contexte de session (~{tokens} tokens) dépasse la fenêtre de contexte du modèle (~{context_length} tokens) alors que la compression est désactivée (compression.enabled: false). Utilisez /compact pour compresser l'historique ou activez la compression dans config.yaml."
 explainer:

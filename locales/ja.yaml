@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 自己改善レビュー: {summary}"
     summary_callback: "💾 自己改善レビュー: {summary}"
     aux_failure_label: "バックグラウンドレビュー"
+    refine:
+      scope: "/refine はこのチャットのみを読みました（{count} 件のメッセージ）。他のチャットは読んでいません。"
+      saved: "保存しました: {summary}。新しいチャットはこの変更を読み込みます。このチャットは開始時のメモリを使い続けます。"
+      staged_one: "{count} 件の変更が承認待ちです（{command}）。"
+      staged_other: "{count} 件の変更が承認待ちです（{command}）。"
+      no_changes: "変更なしで完了しました: 保存する価値のある内容はありませんでした。"
+      failed: "Refine に失敗しました: {error}"
+      stopped: "新しいターンが始まったため、完了前に停止しました。"
+      no_tool_calls: "現在のモデルはメモリやスキルのツールを呼び出せません（auxiliary.background_review.provider と model を設定してください）"
   notice:
     uncompressed_context_overflow: "⚠️ セッションのコンテキスト（約{tokens}トークン）が、圧縮が無効（compression.enabled: false）の状態でモデルのコンテキストウィンドウ（約{context_length}トークン）を超えています。/compact で履歴を圧縮するか、config.yaml で圧縮を有効にしてください。"
 explainer:

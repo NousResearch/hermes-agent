@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 자기 개선 리뷰: {summary}"
     summary_callback: "💾 자기 개선 리뷰: {summary}"
     aux_failure_label: "백그라운드 리뷰"
+    refine:
+      scope: "/refine는 이 채팅만 읽었습니다({count}개 메시지). 다른 채팅은 읽지 않았습니다."
+      saved: "저장됨: {summary}. 새 채팅은 이 변경 사항을 불러옵니다. 이 채팅은 시작할 때의 메모리를 유지합니다."
+      staged_one: "{count}개 변경 사항이 승인을 기다립니다({command})."
+      staged_other: "{count}개 변경 사항이 승인을 기다립니다({command})."
+      no_changes: "변경 없이 완료됨: 저장할 만한 내용이 없었습니다."
+      failed: "Refine 실패: {error}"
+      stopped: "새 턴이 시작되어 완료 전에 중지되었습니다."
+      no_tool_calls: "현재 모델은 메모리 또는 스킬 도구를 호출할 수 없습니다(auxiliary.background_review.provider와 model을 설정하세요)"
   notice:
     uncompressed_context_overflow: "⚠️ 세션 컨텍스트(약 {tokens} 토큰)가 압축이 비활성화된 상태(compression.enabled: false)에서 모델 컨텍스트 창(약 {context_length} 토큰)을 초과했어요. /compact로 기록을 압축하거나 config.yaml에서 압축을 활성화해 주세요."
 explainer:

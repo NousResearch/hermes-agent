@@ -3582,6 +3582,15 @@ display:
     summary_cli: "  💾 Önfejlesztési áttekintés: {summary}"
     summary_callback: "💾 Önfejlesztési áttekintés: {summary}"
     aux_failure_label: "háttér-áttekintés"
+    refine:
+      scope: "A /refine csak ezt a csevegést olvasta el ({count} üzenet); más csevegéseket nem olvasott."
+      saved: "Mentve: {summary}. Az új csevegések betöltik ezeket a változásokat; ez a csevegés megtartja azt a memóriát, amellyel indult."
+      staged_one: "{count} változás vár a jóváhagyásodra ({command})."
+      staged_other: "{count} változás vár a jóváhagyásodra ({command})."
+      no_changes: "Változtatás nélkül befejeződött: semmi sem volt itt menthető."
+      failed: "A Refine sikertelen: {error}"
+      stopped: "Befejezés előtt leállt, mert új kör indult."
+      no_tool_calls: "a jelenlegi modell nem tud memória- vagy képességeszközöket hívni (állítsd be: auxiliary.background_review.provider és model)"
   notice:
     uncompressed_context_overflow: "⚠️ A munkamenet kontextusa (~{tokens} token) meghaladja a modell kontextusablakát (~{context_length} token), miközben a tömörítés ki van kapcsolva (compression.enabled: false). Használd a /compact parancsot az előzmények tömörítéséhez, vagy kapcsold be a tömörítést a config.yaml fájlban."
 explainer:

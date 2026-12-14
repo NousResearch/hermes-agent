@@ -3565,6 +3565,15 @@ display:
     summary_cli: "  💾 Selbstverbesserungs-Review: {summary}"
     summary_callback: "💾 Selbstverbesserungs-Review: {summary}"
     aux_failure_label: "Hintergrund-Review"
+    refine:
+      scope: "/refine hat nur diesen Chat gelesen ({count} Nachrichten); andere Chats wurden nicht gelesen."
+      saved: "Gespeichert: {summary}. Neue Chats laden diese Änderungen; dieser Chat behält das Gedächtnis, mit dem er begonnen hat."
+      staged_one: "{count} Änderung wartet auf deine Freigabe ({command})."
+      staged_other: "{count} Änderungen warten auf deine Freigabe ({command})."
+      no_changes: "Ohne Änderungen beendet: Hier war nichts speichernswert."
+      failed: "Refine fehlgeschlagen: {error}"
+      stopped: "Vor dem Ende gestoppt, weil ein neuer Zug begonnen hat."
+      no_tool_calls: "das aktuelle Modell kann keine Gedächtnis- oder Skill-Werkzeuge aufrufen (setze auxiliary.background_review.provider und model)"
   notice:
     uncompressed_context_overflow: "⚠️ Der Sitzungskontext (~{tokens} Tokens) überschreitet das Kontextfenster des Modells (~{context_length} Tokens), während die Komprimierung deaktiviert ist (compression.enabled: false). Verwenden Sie /compact, um den Verlauf zu komprimieren, oder aktivieren Sie die Komprimierung in config.yaml."
 explainer:

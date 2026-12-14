@@ -27,11 +27,13 @@ Signed in to Nous Portal? The hosted Gmail, Google Calendar, Drive, Docs, Sheets
 
 - `references/gmail-search-syntax.md` — Gmail search operators (is:unread, from:, newer_than:, etc.)
 - `references/daily-brief.md` — daily/morning brief procedure: schedule + conflicts + meeting prep + urgent mail from Gmail and Calendar. Load it when the user asks for a morning brief, meeting preparation, or "what's on my calendar and what email needs attention."
+- `references/watchlist-brief.md` — brief about the companies, products or people the user monitors, grouped by entity: merges one event reported by several outlets into one item with every citation, keeps event dates apart from retrieval dates (an undated page is never "new today"), marks changes since the last brief and flags possibly promotional sources (`scripts/watchlist_brief.py`; Sheet export optional). Load it for competitor, vendor or market watchlists.
 
 ## Scripts
 
 - `scripts/setup.py` — OAuth2 setup (run once to authorize)
 - `scripts/google_api.py` — compatibility wrapper CLI. It prefers `gws` for operations when available, while preserving Hermes' existing JSON output contract.
+- `scripts/watchlist_brief.py` — groups watchlist findings by entity for `references/watchlist-brief.md` (stdlib only; no Google access).
 
 ## First-Time Setup
 

@@ -491,15 +491,15 @@ describe('durable projection', () => {
       await disbandGroupChat('Live', [])
       expect(room.chat.$groupChats.get().Live?.log ?? []).toEqual([])
 
-      release({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': snapshot } }] })
+      release({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': snapshot } }, { name: 'a' }, { name: 'b' }] })
       await pull
       expect(room.chat.$groupChats.get().Live).toBeUndefined()
       expect(durable(room).Live).toBeUndefined()
       expect(room.chat.groupChatSyncSnapshot(room.chat.$groupChats.get()).rooms).toEqual({})
       room.chat.stopGroupChatServerSync()
       // After pending jobs end, the name fence must not block a fresh identity.
-      const recreated = room.chat.groupChatSyncSnapshot({ Live: { roomId: 'fresh-room', log: [{ at: 2, from: { kind: 'user', name: 'You' }, text: 'New group chat' }], members: [], watermarks: {} } })
-      host.requestProfile = async () => ({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': recreated } }] })
+      const recreated = room.chat.groupChatSyncSnapshot({ Live: { roomId: 'fresh-room', log: [{ at: 2, from: { kind: 'user', name: 'You' }, text: 'New group chat' }], members: [{ name: 'a' }], watermarks: {} } })
+      host.requestProfile = async () => ({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': recreated } }, { name: 'a' }] })
       await room.chat.pullGroupChatServerState('gw-b')
       expect(room.chat.$groupChats.get().Live?.roomId).toBe('fresh-room')
     } finally {
@@ -1221,6 +1221,87 @@ describe('sync worker', () => {
 
     expect(configured.has('gw-a')).toBe(true)
     expect(configured.has('gw-b')).toBe(true)
+  })
+
+  /** Two gateways: the user's own (hosts their bots) and a team's shared
+   *  one whose mirror already holds a room an older Desktop leaked there. */
+  function scopedGateways() {
+    const leak = { name: 'Raul private', roomId: 'leak', revision: 1, members: [{ name: 'raul-finance' }, { name: 'raul-ops' }],
+      log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'l1', text: 'private numbers' }] }
+    const teamRoom = { name: 'Support', roomId: 'team-room', revision: 1, members: [{ name: 'support' }, { name: 'default' }],
+      log: [{ at: 2, from: { kind: 'user', name: 'You' }, id: 't1', text: 'ticket' }] }
+    const gateways: Record<string, { installId: string; profiles: string[]; meta: Record<string, unknown>; revision: number }> = {
+      mine: { installId: 'i-mine', profiles: ['default', 'raul-finance', 'raul-ops'], meta: {}, revision: 0 },
+      team: { installId: 'i-team', profiles: ['default', 'support'], revision: 1,
+        meta: { version: 3, rooms: { 'id:leak': leak, 'id:team-room': teamRoom } } }
+    }
+    host.profileRoutes = async () => Object.keys(gateways).map(connectionId => ({ connectionId, profile: 'default' }))
+    host.requestProfile = async (route: { connectionId: string }, method: string, params: Record<string, any>) => {
+      const gateway = gateways[route.connectionId]
+      if (method === 'profiles.list') {
+        return { install_id: gateway.installId, profiles: gateway.profiles.map(name => name === 'default'
+          ? { name, ui_meta: { 'hermes-bots-groups': gateway.meta }, ui_meta_revisions: { 'hermes-bots-groups': gateway.revision } }
+          : { name }) }
+      }
+      if (method === 'profiles.configure') {
+        gateway.meta = params.ui_meta['hermes-bots-groups']
+        gateway.revision += 1
+
+        return { applied: { ui_meta: true, ui_meta_revisions: { 'hermes-bots-groups': gateway.revision } } }
+      }
+
+      return {}
+    }
+
+    return gateways
+  }
+
+  const roomKeys = (meta: Record<string, any>) => Object.keys(meta?.rooms || {}).sort()
+
+  it("mirrors a room only to gateways hosting a member, and drops another Desktop's leaked copy", async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    host.state = { ...host.state as object, connectionId: { get: () => 'mine', listen: () => () => undefined } }
+
+    room.chat.$groupChats.set({
+      Private: { roomId: 'p1', log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: 'p1:1', text: 'budget' }],
+        members: [{ name: 'raul-finance', installId: 'i-mine' }, { name: 'raul-ops', installId: 'i-mine' }],
+        sessions: {}, syncRevision: 0, watermarks: {} }
+    } as unknown as Record<string, GroupChat>)
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private'] })
+    await drain(() => gateways.mine.revision < 1 || gateways.team.revision < 2, 80)
+
+    expect(roomKeys(gateways.mine.meta)).toEqual(['id:p1'])
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
+    // Reading the team mirror adopted its own room, never the leaked one.
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Private', 'Support'])
+  })
+
+  it('stops holding a leaked room it adopted, only with every gateway answering', async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    const adopted = (members: object[]) => ({ log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'x' }],
+      members: members.map(member => ({ ...member, remoteSource: true })), sessions: {}, watermarks: {} })
+
+    room.chat.$groupChats.set({
+      'Raul private': adopted([{ name: 'raul-finance' }, { name: 'default' }]),
+      Support: adopted([{ name: 'support' }]),
+      Theirs: adopted([{ name: 'default', installId: 'i-mine' }]),
+      // Seated on this Desktop: the user's own room, whatever is reachable.
+      Mine: { ...adopted([]), members: [{ name: 'offline-bot' }] }
+    } as unknown as Record<string, GroupChat>)
+    delete (gateways as Record<string, unknown>).mine
+    const before = room.chat.$groupChats.get()
+    const list = host.requestProfile as (...args: any[]) => Promise<any>
+    host.requestProfile = async () => { throw new Error('unreachable') }
+
+    expect(await room.chat.dropForeignGroupChats()).toBe(false)
+    expect(room.chat.$groupChats.get()).toBe(before)
+
+    host.requestProfile = list
+    expect(await room.chat.dropForeignGroupChats()).toBe(true)
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support'])
+    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support'])
   })
 
   it('a remembered disband re-tombstones a mirror that still projects the room (#105275)', async () => {

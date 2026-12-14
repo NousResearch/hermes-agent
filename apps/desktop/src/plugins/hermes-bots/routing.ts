@@ -485,10 +485,34 @@ export function botRosterMeta(bot: RosterRow, metaByName: Record<string, BotMeta
 type TranscriptEntry = { from?: GroupMessageAuthor } | null | undefined
 
 function speaksAs(from: GroupMessageAuthor, bot: Partial<RosterRow>): boolean {
-  return (
-    bot.name === from.name &&
-    (from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource)
-  )
+  if (bot.name !== from.name) {
+    return false
+  }
+
+  // install_id names the same gateway on every Desktop; `source` is only the
+  // writer's label for it. Decisive when both sides carry it.
+  if (from.gateway && bot.installId) {
+    return from.gateway === bot.installId
+  }
+
+  return from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource
+}
+
+/** The seated member a line was spoken by. An unattributed line in a room
+ *  mirrored from another Desktop was written by one of the room's own
+ *  members, so a single seat with that name is the speaker: resolving it
+ *  against this Desktop's roster first made every bare `default` reply look
+ *  like the reader's own agent. */
+function seatedSpeaker(from: GroupMessageAuthor, members: RosterRow[]): RosterRow | undefined {
+  const exact = members.find(bot => speaksAs(from, bot))
+
+  if (exact || from.source || from.gateway) {
+    return exact
+  }
+
+  const named = members.filter(bot => bot.name === from.name)
+
+  return named.length === 1 ? named[0] : undefined
 }
 
 /** The row a transcript line's speaker is named from. Seated members first; a
@@ -507,7 +531,7 @@ export function groupTranscriptSpeaker(
     return null
   }
 
-  const known = members.find(bot => speaksAs(from, bot)) || roster.find(bot => speaksAs(from, bot))
+  const known = seatedSpeaker(from, members) || roster.find(bot => speaksAs(from, bot))
 
   if (known) {
     return known
@@ -531,7 +555,7 @@ export function groupTranscriptSpeakerMeta(
     return null
   }
 
-  const known = members.find(bot => speaksAs(from, bot)) || roster.find(bot => speaksAs(from, bot))
+  const known = seatedSpeaker(from, members) || roster.find(bot => speaksAs(from, bot))
 
   if (known) {
     return botRosterMeta(known, allMeta)

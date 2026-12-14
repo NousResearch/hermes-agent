@@ -45,19 +45,23 @@ _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
     "/auth/login", "/auth/callback", "/auth/native/authorize", "/auth/native/token",
     "/auth/native/refresh", "/auth/password-login", "/auth/logout", "/login",
     "/api/auth/providers", "/api/mcp/oauth/callback/",
+    # A saved gateway's sign-in redirect: its one-use state is the credential (gateway_connections_oauth).
+    "/webapp/gateway-connections/oauth/callback",
     "/assets/", "/dashboard-plugins/", "/favicon.ico", "/ds-assets/", "/fonts/", "/fonts-terminal/")
 
-# Page icons, matched exactly. Browsers fetch them without cookies (the Webapp's page icon and
+# Root files matched exactly. Browsers fetch the page icons without cookies (the Webapp's page icon and
 # home-screen icon are ``/apple-touch-icon.png``), so behind the gate they hit the sign-in redirect
-# and log an auto-SSO ``login_start`` with no sign-in behind it.
-_GATE_PUBLIC_ICONS: frozenset[str] = frozenset({"/apple-touch-icon.png"})
+# and log an auto-SSO ``login_start`` with no sign-in behind it. The browser fetches the Webapp's
+# notification worker again for each update check, which a notification click can start long after
+# the sign-in expired; a redirect there fails the update and starts the same stray ``login_start``.
+_GATE_PUBLIC_FILES: frozenset[str] = frozenset({"/apple-touch-icon.png", "/notification-worker.js"})
 
 
 def _path_is_public(path: str) -> bool:
-    """:data:`PUBLIC_API_PATHS` (shared with the legacy middleware) and :data:`_GATE_PUBLIC_ICONS`
+    """:data:`PUBLIC_API_PATHS` (shared with the legacy middleware) and :data:`_GATE_PUBLIC_FILES`
     matched exactly so ``/api/status`` never exposes ``/api/status/extension``;
     :data:`_GATE_PUBLIC_PREFIXES` prefix-matched."""
-    return path in PUBLIC_API_PATHS or path in _GATE_PUBLIC_ICONS or any(
+    return path in PUBLIC_API_PATHS or path in _GATE_PUBLIC_FILES or any(
         path == p or path.startswith(p) for p in _GATE_PUBLIC_PREFIXES)
 
 
@@ -90,6 +94,9 @@ _OTHER_PAGE_WRITE_DETAIL = "Cookie-authenticated writes must come from this dash
 #: ``Sec-Fetch-Site`` verdicts naming a request another page made. ``same-site`` is a sibling
 #: (another port or subdomain) that ``SameSite=Lax`` still sends the session cookies from.
 _OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
+#: GET routes that run git with revisions taken from the query string: a cookie request to them
+#: that the browser says another page made is refused like a write.
+_OTHER_PAGE_REFUSED_READS = frozenset({"/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse"})
 
 
 def _own_origin_writes(request: Request) -> bool:
@@ -169,6 +176,54 @@ def _verify_access_token(
         phase="verify" if audit else "bearer verify", log=_log, on_unreachable=_audit_unreachable)
 
 
+def verify_bearer(request: Request, token: str):
+    """The verified Session for access token *token* presented on its own (a bearer header, a
+    socket's ``?token=``), or ``None``. A token that works alone on this listener
+    (``webapp_sign_in.access_token_works_alone``) is verified across the provider stack; on the
+    gateway's Webapp any other token works only as a pass its provider's IdP issued straight to a
+    native app (``DashboardAuthProvider.issued_to_native_app``), verified by that same provider, so
+    no provider vouches for a token another one accepts. One ``verify_session`` per provider tried;
+    a ``ProviderError`` (``scan_session_providers``: raised only when no provider admits the token,
+    naming the first unreachable one) means answer 503."""
+    if webapp_sign_in.access_token_works_alone(request, token):
+        return _verify_access_token(request, access_token=token, audit=False)
+
+    def _native_app_session(provider):
+        try:
+            admitted = provider.issued_to_native_app(token=token)
+        except Exception:  # health: allow BLE001 -- a broken hook answers no (a 401), not a 500 or 503
+            _log.warning("dashboard auth provider %s failed its native-app check", provider.name, exc_info=True)
+            return None
+        return provider.verify_session(access_token=token) if admitted else None
+
+    return scan_session_providers(None, _native_app_session, phase="native-app bearer verify", log=_log)
+
+
+#: The header Hermes Desktop's "Session token" connection presents its token in, and the provider
+#: that alone may verify it there: the deployment session token (``HERMES_DASHBOARD_SESSION_TOKEN``).
+_SESSION_TOKEN_HEADER = "x-hermes-session-token"
+_SESSION_TOKEN_PROVIDER = "session-token"
+
+
+def _session_token_header_session(request: Request):
+    """The Session for the deployment session token in ``X-Hermes-Session-Token``, or ``None``.
+
+    The gate consults it only when no bearer was sent (a bearer wins). Only the registered
+    session-token provider verifies the value (constant time), so no other provider's token opens
+    anything through this header; on the gateway's Webapp it works only where that token would
+    work alone as a bearer. ``None`` leaves the request to the cookie path exactly as before."""
+    token = request.headers.get(_SESSION_TOKEN_HEADER, "")
+    if not token:
+        return None
+    provider = next(
+        (p for p in list_session_providers() if p.name == _SESSION_TOKEN_PROVIDER), None)
+    # Main's rule, never the native-app leg: only this provider verifies the header, so no other
+    # provider's token (nor its IdP's outage) reaches anything through it.
+    if provider is None or not webapp_sign_in.access_token_works_alone(request, token):
+        return None
+    return provider.verify_session(access_token=token)
+
+
 def peek_session(request: Request):
     """The verified Session a request to a PUBLIC path carries, or ``None``, with the gate's own
     checks (Webapp sign-in binding, bearers only a native app was given) and none of its side
@@ -176,15 +231,17 @@ def peek_session(request: Request):
     decide how much to show; an expired or unverifiable session reads as signed out."""
     bearer = _extract_bearer(request)
     if bearer:
-        if not webapp_sign_in.token_works_alone(request, bearer):
+        try:
+            return verify_bearer(request, bearer)
+        except ProviderError:
             return None
-        access_token, provider_hint = bearer, None
-    else:
-        gateway = webapp_sign_in.cookie_gateway(request)
-        access_token, _rt = read_session_cookies(request, gateway)
-        if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
-            return None
-        provider_hint = read_session_provider(request, gateway)
+    gateway = webapp_sign_in.cookie_gateway(request)
+    access_token, _rt = read_session_cookies(request, gateway)
+    if not access_token and not _rt:
+        return _session_token_header_session(request)
+    if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
+        return None
+    provider_hint = read_session_provider(request, gateway)
     try:
         return _verify_access_token(
             request, access_token=access_token, provider_hint=provider_hint, audit=False)
@@ -220,10 +277,46 @@ def _session_expired_response(request: Request) -> Response:
     return response
 
 
+def _cookie_write_refusal(
+        request: Request, *, own_origin: bool, other_page: bool, has_cookies: bool) -> Response | None:
+    """The 403 for a cookie write from the wrong page, or ``None``. Where writes must come from the
+    listener's own origin, any other origin is refused. Elsewhere main's rule stands (a
+    Host-rewriting plain-HTTP proxy's page sends no Fetch Metadata and still writes), but a write
+    the browser itself says another page made is refused."""
+    if not has_cookies:
+        return None
+    if request.method in _SAFE_METHODS:
+        if request.url.path in _OTHER_PAGE_REFUSED_READS and _browser_says_other_page(request):
+            return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
+        return None
+    if own_origin and not cookie_origin_is_allowed(request):
+        return JSONResponse(status_code=403, content={"detail": _CROSS_ORIGIN_WRITE_DETAIL})
+    if other_page:
+        return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
+    return None
+
+
+async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitable[Response]],
+                        bearer: str, cookie_logout: bool) -> Response:
+    if cookie_logout:
+        return await call_next(request)
+    try:
+        bearer_session = verify_bearer(request, bearer)
+    except ProviderError as e:
+        return unreachable_response(str(e))
+    if bearer_session is not None:
+        request.state.session = bearer_session
+        return await call_next(request)
+    return _unauth_response(request, reason="invalid_or_expired_session")
+
+
 async def gated_auth_middleware(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     """Engaged only when ``app.state.auth_required is True``."""
     if not getattr(request.app.state, "auth_required", False):
+        return await call_next(request)
+    from hermes_cli.dashboard_auth.plugin_activation import has_plugin_activation_token
+    if has_plugin_activation_token(request):
         return await call_next(request)
     # Already authenticated by the token-auth seam (service caller on a registered token
     # route): not a cookie session, must not bounce to /login.
@@ -242,36 +335,31 @@ async def gated_auth_middleware(
     # RFC 8252 native-app bearer path: the same provider-minted access token the cookie flow
     # stores, verified with the same provider stack, no cookie read or set. A presented-but-
     # invalid bearer gets the structured 401 so the desktop refreshes/re-logs instead of
-    # following a cookie redirect. On the gateway's Webapp only tokens it gave a native app's
-    # sign-in work here: a browser login's tokens work only as its cookies, which sign-out ends.
+    # following a cookie redirect. On the gateway's Webapp only tokens no browser login there can
+    # hold work here (``verify_bearer``: ones it gave a native app's sign-in, the deployment session
+    # token, a Portal machine pass): a browser login's tokens work only as its cookies, which
+    # sign-out ends.
     bearer = _extract_bearer(request)
     if bearer:
-        if cookie_logout:
-            return await call_next(request)
-        if not webapp_sign_in.token_works_alone(request, bearer):
-            return _unauth_response(request, reason="invalid_or_expired_session")
-        try:
-            bearer_session = _verify_access_token(request, access_token=bearer, audit=False)
-        except ProviderError as e:
-            return unreachable_response(str(e))
-        if bearer_session is not None:
-            request.state.session = bearer_session
-            return await call_next(request)
-        return _unauth_response(request, reason="invalid_or_expired_session")
+        return await _serve_bearer(request, call_next, bearer, cookie_logout)
 
     gateway = webapp_sign_in.cookie_gateway(request)
     at, _rt = read_session_cookies(request, gateway)
     provider_hint = read_session_provider(request, gateway)
-    if (own_origin and (at or _rt) and request.method not in _SAFE_METHODS
-            and not cookie_origin_is_allowed(request)):
-        return JSONResponse(status_code=403, content={"detail": _CROSS_ORIGIN_WRITE_DETAIL})
-    # Elsewhere main's rule stands (a Host-rewriting plain-HTTP proxy's page sends no Fetch
-    # Metadata and still writes), but a write the browser itself says another page made is refused.
-    if other_page and (at or _rt) and request.method not in _SAFE_METHODS:
-        return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
+    refusal = _cookie_write_refusal(
+        request, own_origin=own_origin, other_page=other_page, has_cookies=bool(at or _rt))
+    if refusal is not None:
+        return refusal
     if cookie_logout:
         return await call_next(request)
     if not at and not _rt:
+        # Hermes Desktop's "Session token" connection sends the deployment session token in its
+        # own header, not as a bearer. It is tried only with no session cookie at all, so a cookie
+        # session is served exactly as before; anything else gets main's no-cookie handling.
+        header_session = _session_token_header_session(request)
+        if header_session is not None:
+            request.state.session = header_session
+            return await call_next(request)
         # No session at all: try the silent portal bounce before /login.
         auto = _auto_sso_response(request)
         return auto if auto is not None else _unauth_response(request, reason="no_cookie")

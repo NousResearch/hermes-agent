@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=')
 
@@ -34,8 +36,6 @@ async def test_restart_recovery_keeps_every_profiles_held_images_and_collects_ea
     from gateway.session_api_turn import recover_api_turns
     from gateway.session_authorities import SessionAuthorities
     from gateway.session_authority import SessionAuthority
-    from hermes_state import SessionDB
-    from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, settle_session_input
 
     launch = tmp_path / '.hermes'
     beta = launch / 'profiles' / 'beta'
@@ -49,11 +49,10 @@ async def test_restart_recovery_keeps_every_profiles_held_images_and_collects_ea
                              config=SimpleNamespace(multiplex_profiles=True))
     authorities = {}
     for name, home in (('default', launch), ('beta', beta)):
-        db = SessionDB(home / 'state.db')
-        authorities[name] = SessionAuthority(runner, profile_id=str(home), instance_id='first', db=db,
-                                             epoch=begin_runtime_epoch(db, instance_id='first'))
+        db = storage_handle(home)
+        authorities[name] = SessionAuthority(runner, profile_id=str(home), instance_id='first', persistence=db,
+                                             epoch=db.runtime.begin_epoch(instance_id='first'))
         registry.add(home, authorities[name], name=name)
-    store._db = authorities['default'].db
     runner.session_authority = authorities['default']
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
     adapter.gateway_runner = runner
@@ -62,15 +61,15 @@ async def test_restart_recovery_keeps_every_profiles_held_images_and_collects_ea
     def completed_image_turn(authority, data):
         # The committed shape ``admit_api_turn`` writes (bytes captured under the active scope).
         content = _image(data)
-        authority.db.create_session('chat', source='api_server')
-        row = admit_session_input(authority.db, epoch=authority.epoch, principal_id='api', session_id='chat',
+        seed_session(authority.persistence, 'chat', 'api_server')
+        row, _ = authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='api', session_id='chat',
             request_id='image', payload={'text': content, 'api_turn_v1': {
                 'history': [], 'settings': {}, 'media': commit_api_images(content)}})
-        started = claim_session_input(authority.db, epoch=authority.epoch, session_id='chat')
-        settle_session_input(authority.db, epoch=authority.epoch, admission_id=row['admission_id'],
-                             generation=started['generation'], outcome='completed')
+        started = authority.persistence.admissions.claim(epoch=authority.epoch, session_id='chat')
+        authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=row.admission_id,
+                                                generation=started.generation, outcome='completed')
         # A completed API turn's image stays as history context for later turns.
-        return Path(row['payload']['api_turn_v1']['media'][0]['path'])
+        return Path(row.payload['api_turn_v1']['media'][0]['path'])
 
     try:
         launch_held = completed_image_turn(authorities['default'], PNG + b'launch')
@@ -80,6 +79,7 @@ async def test_restart_recovery_keeps_every_profiles_held_images_and_collects_ea
         assert beta_orphan.is_relative_to(beta) and launch_held.is_relative_to(launch / 'cache')
 
         recover_api_turns(adapter)  # the gateway's unscoped startup pass over every served profile
+        _join_startup_sweeps()
 
         assert launch_held.read_bytes() == PNG + b'launch', 'a secondary profile collected the launch image'
         assert not launch_orphan.exists()
@@ -87,10 +87,20 @@ async def test_restart_recovery_keeps_every_profiles_held_images_and_collects_ea
         with _profile_runtime_scope(beta, hydrate_secrets=False):
             beta_held = completed_image_turn(authorities['beta'], PNG + b'beta')
         recover_api_turns(adapter)
+        _join_startup_sweeps()
         assert beta_held.read_bytes() == PNG + b'beta'
         assert launch_held.read_bytes() == PNG + b'launch'
     finally:
         adapter._response_store.close()
         adapter._run_idempotency_store.close()
         for authority in authorities.values():
-            authority.db.close()
+            authority.persistence.close()
+
+
+def _join_startup_sweeps(timeout=30.0):
+    """Startup image collection runs off the event loop; wait for it before asserting on files."""
+    import threading
+    for thread in threading.enumerate():
+        if thread.name == 'api-image-startup-sweep':
+            thread.join(timeout)
+            assert not thread.is_alive(), 'startup image sweep did not finish'

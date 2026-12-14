@@ -385,11 +385,46 @@ python3 "$SCRIPT" ai-call "+15551230000" "You are calling to make a dinner reser
 python3 "$SCRIPT" ai-status <call_id> --provider vapi
 ```
 
+### I. 代用户办事的电话（预约、改期、询问）— 需审核
+
+只要 AI 代表用户致电商家或个人，就使用此流程，而不是直接用 `ai-call`。辅助脚本是与 `telephony.py` 同目录的 `scripts/errand.py`：
+
+```bash
+ERRAND="$(dirname "$SCRIPT")/errand.py"
+```
+
+1. 生成通话计划。此步骤绝不拨号：
+```bash
+python3 "$ERRAND" errand-plan "+12025550143" --business "Riverside Dental" \
+  --on-behalf-of "Sam Rivera" --purpose "Book a cleaning next Tuesday afternoon; Wednesday or Thursday afternoon also works" \
+  --permitted-info "Sam's name" --permitted-info "Existing patient" --callback "+12025550100"
+```
+2. 把计划中的 `review` 文本原样展示给用户：拨打对象、开场白（"Hi, this is an AI assistant calling on behalf of …"，总是最先说出）、目的、助手唯一可以透露的信息、由哪个账户计费以及时长上限。按用户意见增删 `--permitted-info`；每次修改都会生成新计划和新确认码。
+3. 如果用户拒绝，运行 `errand-decline <plan_id>`。该计划将永远无法拨出。
+4. 如果用户同意，使用该计划的确认码和同一号码拨号：
+```bash
+python3 "$ERRAND" errand-call <plan_id> "+12025550143" --confirm <confirmation_code>
+```
+   缺少或错误的确认码、不同的号码、或已拒绝的计划，都会在向服务商发出任何请求之前被拒绝。
+5. 通话结束后记录结果。脚本会先读取服务商的通话记录：
+```bash
+python3 "$ERRAND" errand-outcome <plan_id> --claim confirmed --details "Tue 12 Jan 3:00 PM, ref 4471"
+```
+   `--claim` 是通话记录所显示的内容：`confirmed`（需要 `--details`）、`tentative` 或 `none`。结果含义：
+   - `confirmed`：对方本人同意并给出了细节。
+   - `tentative`：对方提出或暂定了时间，但未确认。服务商无法确认是真人接听时，`confirmed` 声明会降级为此结果。
+   - `spoke_no_agreement`：有人接听，但未达成任何约定。
+   - `voicemail`、`no_answer`、`failed`：无论声明如何，都没有预约成功。此时声明 `confirmed` 会以非零状态退出，并记录真实结果。
+   - `in_progress`：稍后再运行一次。
+6. 用这些措辞告诉用户记录的结果。除非结果是 `confirmed`，否则绝不说"已预约"。
+
+如果未配置任何通话服务商，`errand-plan` 会返回 `status: script_only`，其 review 以 "No call has been placed" 开头。把该脚本交给用户自己照读，不要暗示已经打过电话。确认码只是把用户的同意绑定到某一个确切计划的审核步骤，不是安全控制。
+
 ## 建议的 agent 操作流程
 
 当用户请求通话或发送短信时：
 
-1. 通过决策树确定适合请求的路径。
+1. 通过决策树确定适合请求的路径。代用户办事的电话使用工作流 I。
 2. 如果配置状态不明确，运行 `diagnose`。
 3. 收集完整的任务详情。
 4. 在拨号或发送短信前与用户确认。
@@ -425,6 +460,7 @@ python3 "$SCRIPT" ai-status <call_id> --provider vapi
 5. 之后轮询已拥有号码的入站短信
 6. 拨打直接 Twilio 电话
 7. 通过 Bland 或 Vapi 发起 AI 外呼
+8. 生成办事电话计划、拒绝它（不拨号）、批准它，并记录一个语音信箱无法变成"已预约"的结果
 
 ## 参考资料
 

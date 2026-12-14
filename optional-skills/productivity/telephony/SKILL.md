@@ -1,7 +1,7 @@
 ---
 name: telephony
-description: Provision Twilio numbers, SMS/MMS, and AI outbound calls.
-version: 1.0.0
+description: Twilio numbers, SMS/MMS, and reviewed AI errand calls.
+version: 1.1.0
 author: Nous Research
 license: MIT
 platforms: [linux, macos, windows]
@@ -25,6 +25,8 @@ It ships with a helper script, `scripts/telephony.py`, that can:
 - make direct Twilio calls using TwiML `<Say>` or `<Play>`
 - import the owned Twilio number into Vapi
 - place outbound AI calls through Bland.ai or Vapi
+
+A second helper, `scripts/errand.py`, turns a call made on the user's behalf into a reviewed errand: the user approves the exact plan before dialing, and voicemail can never be reported as a booking (workflow I).
 
 ## What this solves
 
@@ -368,11 +370,46 @@ python "$SCRIPT" ai-call "+15551230000" "You are calling to make a dinner reserv
 python "$SCRIPT" ai-status <call_id> --provider vapi
 ```
 
+### I. Errand call for the user (book, reschedule, ask) — reviewed
+
+Use this, not bare `ai-call`, whenever the AI phones a business or person on the user's behalf. The helper is `scripts/errand.py` next to `telephony.py`:
+
+```bash
+ERRAND="$(dirname "$SCRIPT")/errand.py"
+```
+
+1. Build the plan. It never dials:
+```bash
+python "$ERRAND" errand-plan "+12025550143" --business "Riverside Dental" \
+  --on-behalf-of "Sam Rivera" --purpose "Book a cleaning next Tuesday afternoon; Wednesday or Thursday afternoon also works" \
+  --permitted-info "Sam's name" --permitted-info "Existing patient" --callback "+12025550100"
+```
+2. Show the user the plan's `review` text verbatim: who is called, the opening line ("Hi, this is an AI assistant calling on behalf of …", always spoken first), the purpose, the only facts the assistant may share, which account is charged and the duration cap. Add or remove `--permitted-info` items until the user is happy; each change makes a new plan with a new code.
+3. If the user declines, run `errand-decline <plan_id>`. That plan can never be dialed.
+4. If the user approves, dial with the plan's code and the same number:
+```bash
+python "$ERRAND" errand-call <plan_id> "+12025550143" --confirm <confirmation_code>
+```
+   A missing or wrong code, a different number, or a declined plan refuses before any provider request.
+5. After the call, record the outcome. The script reads the provider's call record first:
+```bash
+python "$ERRAND" errand-outcome <plan_id> --claim confirmed --details "Tue 12 Jan 3:00 PM, ref 4471"
+```
+   `--claim` is what the transcript shows: `confirmed` (needs `--details`), `tentative`, or `none`. Outcomes:
+   - `confirmed`: a person agreed and gave the details.
+   - `tentative`: a time was offered or pencilled in, not confirmed. A `confirmed` claim on a call the provider could not attribute to a person is downgraded to this.
+   - `spoke_no_agreement`: a person answered, nothing agreed.
+   - `voicemail`, `no_answer`, `failed`: nothing is booked, whatever the claim. A `confirmed` claim here exits non-zero and records the real outcome.
+   - `in_progress`: run it again later.
+6. Tell the user the recorded outcome in those words. Never say "booked" unless it is `confirmed`.
+
+If no call provider is configured, `errand-plan` returns `status: script_only` and a review that starts "No call has been placed". Give the user that script to read themselves, and do not suggest a call happened. The confirmation code ties the user's yes to one exact plan; it is a review step, not a security control.
+
 ## Suggested agent procedure
 
 When the user asks for a call or text:
 
-1. Determine which path fits the request via the decision tree.
+1. Determine which path fits the request via the decision tree. Errands on the user's behalf use workflow I.
 2. Run `diagnose` if configuration state is unclear.
 3. Gather the full task details.
 4. Confirm with the user before dialing or texting.
@@ -408,6 +445,7 @@ After setup, you should be able to do all of the following with just this skill:
 5. poll inbound texts for the owned number later
 6. place a direct Twilio call
 7. place an AI call via Bland or Vapi
+8. plan an errand call, decline it (no dial), approve it, and record an outcome that voicemail cannot turn into a booking
 
 ## References
 

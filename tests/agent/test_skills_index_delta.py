@@ -3,8 +3,11 @@
 The ``<available_skills>`` index is frozen in the system prompt for the prefix cache, so the change
 is delivered on the per-turn note channel (cloudflare/cloudflare-os#267 port).
 """
+import os
 import subprocess
 import sys
+
+import pytest
 from types import SimpleNamespace
 
 from agent import prompt_builder as pb
@@ -105,3 +108,40 @@ def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_
     _write_skill(skills, "ops-3", "Plan infra.")  # a different size: changed even within one mtime tick
     assert "    - ops-3: Plan infra." in pb.build_skills_system_prompt()
     assert [r for r in reads if "ops-3" in r] and not [r for r in reads if "ops-1" in r]
+
+
+def _rewrite_keeping_timestamps(path, text):
+    st = os.stat(path)
+    with open(path, "r+", encoding="utf-8") as f:  # in place: same inode, same length
+        f.write(text)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _assert_timestamp_preserving_rewrite_is_seen(skills):
+    path = skills / "devops" / "ops-a" / "SKILL.md"
+    _write_skill(skills, "ops-a", "Alpha.")
+    assert "- ops-a: Alpha." in pb.build_skills_system_prompt()
+    assert "- ops-a: Alpha." in pb.build_skills_system_prompt()  # settled digest reused (POSIX)
+    _rewrite_keeping_timestamps(path, path.read_text(encoding="utf-8").replace("Alpha.", "Bravo."))
+    assert "- ops-a: Bravo." in pb.build_skills_system_prompt()
+
+
+@pytest.mark.platforms("windows")
+def test_timestamp_preserving_rewrite_is_seen_on_windows(tmp_path, monkeypatch):
+    """Windows st_ctime is the creation time: an equal-length in-place rewrite that restores the mtime
+    leaves the stat signature unchanged, so no digest may be reused from it."""
+    import utils.files as uf
+    skills = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)
+    _assert_timestamp_preserving_rewrite_is_seen(skills)
+
+
+def test_timestamp_preserving_rewrite_is_seen_under_windows_stat_contract(tmp_path, monkeypatch):
+    """The same rewrite under a simulated Windows stat (ctime never changes on write): the index still
+    picks up the new content, because digests are only reused where ctime is a change time."""
+    import utils.files as uf
+    skills = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)
+    monkeypatch.setattr(pb, "_CTIME_IS_CHANGE_TIME", False)
+    monkeypatch.setattr(pb, "file_signature", lambda st: (st.st_mtime_ns, st.st_size, st.st_ino, 0))
+    _assert_timestamp_preserving_rewrite_is_seen(skills)

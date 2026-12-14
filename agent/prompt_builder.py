@@ -1113,6 +1113,10 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
 # Content digests of settled skill files, per scanned root: ``{path: (file_signature, digest)}``. The index is
 # re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
 _MANIFEST_DIGESTS: dict[str, dict[str, tuple[tuple, str]]] = {}
+# Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
+# Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
+# restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.
+_CTIME_IS_CHANGE_TIME = os.name != "nt"
 
 
 def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dict) -> list:
@@ -1124,7 +1128,7 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     if hit is not None and hit[0] == sig:
         seen[path] = hit
         return [*sig, hit[1]]
-    settled = not mtime_is_racy(max(sig[0], sig[3]))
+    settled = _CTIME_IS_CHANGE_TIME and not mtime_is_racy(max(sig[0], sig[3]))
     version = list(file_cache_version(path, st, always_digest=True))
     if settled:
         seen[path] = (sig, version[-1])

@@ -56,6 +56,9 @@ def _ledger(leg, job_id: str) -> str:
 
 
 def run(leg):
+    # An earlier shoot can leave the sheet open on its own routine.
+    leg.eval("""(async () => { const s = await import('/src/app/routines/routines-store.ts');
+        s.closeRoutineSheet(); s.selectRoutine(null); return true })()""")
     leg.goto("/")
     leg.dismiss_first_run()
     scripts = _home(leg) / "scripts"
@@ -104,17 +107,24 @@ def run(leg):
     marks = leg.eval("document.querySelectorAll('.routines-runs-freshness').length")
     leg.record("marks", marks)
     if marks:
-        leg.eval("document.querySelector('.routines-runs-freshness[data-freshness=\"stale\"]').focus()")
-        leg.wait_for("!!document.querySelector('[role=tooltip]')", 10, "the source tooltip")
-        leg.record("tooltip", leg.eval("document.querySelector('[role=tooltip]').innerText.trim()"))
+        point = leg.eval("""(() => { const r = document.querySelector('.routines-runs-freshness[data-freshness="stale"]')
+            .getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()""")
+        for dx in (-3, 0):  # a move onto the mark, as a pointer arriving
+            leg.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=point[0] + dx, y=point[1])
+        leg.wait_for("!!document.querySelector('[data-slot=\"tooltip-content\"], [role=tooltip]')", 10, "the source tooltip")
+        time.sleep(0.6)
+        leg.record("tooltip", leg.eval("""(document.querySelector('[data-slot="tooltip-content"]')
+            || document.querySelector('[role=tooltip]')).innerText.trim()"""))
         leg.shot("source-tooltip")
-        leg.eval("document.activeElement.blur()")
+        leg.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
 
-    leg.eval(f"""(async () => {{ const s = await import('/src/app/routines/routines-store.ts');
-        s.openRoutineSheet({{ mode: 'edit', ref: {{ id: {json.dumps(job_id)}, profile: {json.dumps(profile)} }} }}); return true }})()""")
-    leg.wait_text("Advanced", 20)
-    leg.click("Advanced")
-    time.sleep(0.8)
+    leg.click("Edit routine")
+    summary = "[role=dialog] .routines-advanced-disclosure > summary"
+    leg.wait_for(f"!!document.querySelector('{summary}')", 20, "the sheet's Advanced section")
+    time.sleep(0.8)  # the sheet slides in
+    leg.click(selector=summary)
+    leg.wait_for("document.querySelector('[role=dialog] .routines-advanced-disclosure').open", 10, "Advanced open")
+    time.sleep(0.5)
     has_field = bool(leg.eval("!!document.querySelector('#routine-freshness')"))
     leg.record("sheet_has_freshness", has_field)
     if has_field:

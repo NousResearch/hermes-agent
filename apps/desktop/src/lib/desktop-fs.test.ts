@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection } from '@/api/client'
+import { setApiRequestConnection, setSessionOwnerResolver } from '@/api/client'
 import { $connection } from '@/store/session'
 
 import {
@@ -213,6 +213,43 @@ describe('desktop filesystem facade', () => {
       path: '/api/fs/read-data-url?path=%2Fsrv%2Fproject%2Fimage.png',
       profile: 'default'
     })
+  })
+
+  it('reads a file owned by another connection through that connection from a local-primary window', async () => {
+    // HADESK-780: retrying a turn whose image was staged on connection B must read B's copy,
+    // never this machine's disk (a missing path fails; a matching one uploads unrelated bytes).
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setApiRequestConnection('local')
+    setSessionOwnerResolver(id => (id === 'remote-chat' ? { connectionId: 'box-b', profile: 'ops' } : null))
+
+    try {
+      await expect(
+        readDesktopFileDataUrl('/srv/cache/img.png', { owner: { connectionId: 'box-b', profile: 'ops' } })
+      ).resolves.toBe('data:text/plain;base64,cmVtb3Rl')
+      await expect(readDesktopFileDataUrl('/srv/cache/img.png', { sessionId: 'remote-chat' })).resolves.toBe(
+        'data:text/plain;base64,cmVtb3Rl'
+      )
+      await expect(readDesktopFileText('/srv/cache/notes.md', { sessionId: 'remote-chat' })).resolves.toMatchObject({
+        text: 'remote'
+      })
+      expect(readFileDataUrl).not.toHaveBeenCalled()
+      expect(readFileText).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith({
+        connectionId: 'box-b',
+        path: '/api/fs/read-data-url?path=%2Fsrv%2Fcache%2Fimg.png&session_id=remote-chat',
+        profile: 'ops'
+      })
+
+      // The owner is this machine: the local disk is still the source.
+      api.mockClear()
+      await expect(
+        readDesktopFileDataUrl('/work/img.png', { owner: { connectionId: 'local', profile: 'default' } })
+      ).resolves.toBe('data:text/plain;base64,bG9jYWw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith('/work/img.png')
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      setSessionOwnerResolver(null)
+    }
   })
 
   it('pins remote filesystem requests to the active registry connection', async () => {

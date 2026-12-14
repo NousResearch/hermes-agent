@@ -101,6 +101,15 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
 }
 
+/** Whether a file request reads this machine's disk: only when the window's primary is local AND the
+ *  owner route is too. A session owned by another registry connection keeps its files there, so its
+ *  reads go through that connection even from a local-primary window. */
+function readsThisMachine(route: FsRoute): boolean {
+  const connectionId = route.owner.connectionId
+
+  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+}
+
 /** Canonical key for the exact filesystem backend + profile that a read, write,
  *  or rename request actually targets. Used to coordinate concurrent spot-editor
  *  saves and renames on the same host/profile while keeping genuinely distinct
@@ -195,9 +204,9 @@ export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope
 ): Promise<HermesReadFileTextResult> {
-  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
+  const route = fsRoute(scope)
 
-  if (!isDesktopFsRemoteMode() && !remoteOwner) {
+  if (readsThisMachine(route)) {
     const result = await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
@@ -206,8 +215,6 @@ export async function readDesktopFileText(
 
     return result
   }
-
-  const route = fsRoute(scope)
 
   return remoteFsApi<HermesReadFileTextResult>(fsPath('read-text', path, route.sessionId), undefined, route.owner)
 }
@@ -252,7 +259,9 @@ export async function createRemoteDir(path: string): Promise<string> {
 }
 
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
-  if (!isDesktopFsRemoteMode()) {
+  const route = fsRoute(scope)
+
+  if (readsThisMachine(route)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {
@@ -261,8 +270,6 @@ export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSess
 
     return result
   }
-
-  const route = fsRoute(scope)
 
   const result = await remoteFsApi<string | { dataUrl?: string }>(
     fsPath('read-data-url', path, route.sessionId),

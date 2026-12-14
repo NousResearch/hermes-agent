@@ -1525,6 +1525,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.run_turn_prepare import resolve_turn_runtime
             model, runtime_kwargs = resolve_turn_runtime(  # the hygiene check's resolution, when it made one
                 runner, source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
+                turn=getattr(ctx, "run_generation", None),  # unknown turn: never reuses
             )
             # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
             # a fallback was resolved before any agent exists (#74349); one-shot per turn.

@@ -110,7 +110,7 @@ class GatewayTurnHygieneMixin:
             self._hmwa_hygiene_read_config(hs, data)
         return hs.max_turn_hold_seconds
 
-    async def _hmwa_hygiene_settings(self, source, session_key):
+    async def _hmwa_hygiene_settings(self, source, session_key, run_generation=None):
         """Resolve model/provider/context-length + hygiene knobs (fail-soft: errors keep defaults).
 
         The 0.85 threshold is deliberately HIGHER than the agent's compressor (0.50): a safety net
@@ -128,7 +128,7 @@ class GatewayTurnHygieneMixin:
                 # Off the event loop, and the turn's worker reuses it (one resolution per turn).
                 from gateway.run_turn_prepare import resolve_turn_runtime_off_loop
                 hs.model, _hyg_runtime = await resolve_turn_runtime_off_loop(
-                    self, source=source, session_key=session_key,
+                    self, source=source, session_key=session_key, turn=run_generation,
                     user_config=hs.data if isinstance(hs.data, dict) else None,
                 )
                 hs.provider = _hyg_runtime.get("provider") or hs.provider
@@ -800,7 +800,7 @@ class GatewayTurnHygieneMixin:
         if not history or len(history) < 4:
             return history
 
-        hs = await self._hmwa_hygiene_settings(source, session_key)
+        hs = await self._hmwa_hygiene_settings(source, session_key, run_generation)
         # Hygiene can never land with compression disabled; a sub-limit transcript is the identity (#111988).
         if not hs.compression_enabled:
             return self._bound_hygiene_payload(history, hs, session_entry)
@@ -812,6 +812,9 @@ class GatewayTurnHygieneMixin:
 
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
+            # Compression resolves on its own: the parked resolution must not outlive it.
+            from gateway.run_turn_prepare import discard_turn_runtime
+            discard_turn_runtime()
             _hyg_model, _hyg_runtime = await asyncio.to_thread(
                 self._resolve_session_agent_runtime, source=source, session_key=session_key,
                 user_config=hs.data if isinstance(hs.data, dict) else None,

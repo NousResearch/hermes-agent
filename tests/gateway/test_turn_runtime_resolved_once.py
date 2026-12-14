@@ -2,8 +2,8 @@
 
 Before: the hygiene pre-check resolved it synchronously on the event loop (an auth-store lock and,
 for Nous, a new TLS client: every other session's frames waited), and the turn's worker resolved it
-again moments later. The reuse must never outlive a route switch: a session that moved to another
-provider between the check and the worker must run on the new provider's credentials.
+again moments later. The reuse is the turn's alone: exactly one worker takes it, and a session that
+moved to another provider between the check and the worker runs on the new provider's credentials.
 """
 import asyncio
 import contextvars
@@ -14,7 +14,7 @@ from gateway.run import GatewayRunner
 from gateway.run_turn_hygiene import GatewayTurnHygieneMixin
 
 
-def test_hygiene_resolves_off_the_loop_and_the_turn_worker_reuses_it_until_the_route_moves(monkeypatch):
+def test_hygiene_resolves_off_the_loop_and_exactly_one_worker_reuses_it_until_the_route_moves(monkeypatch):
     import gateway.run as gateway_run
 
     config = {"model": {"provider": "custom", "default": "m", "base_url": "http://127.0.0.1:9/v1"}}
@@ -47,33 +47,46 @@ def test_hygiene_resolves_off_the_loop_and_the_turn_worker_reuses_it_until_the_r
     runner = _Runner()
     source = SimpleNamespace(platform=None, chat_id="c")
 
-    async def turn(between=lambda: None):
-        hs = await runner._hmwa_hygiene_settings(source, "sk")
-        assert (hs.api_key, hs.base_url) == ("k", "http://127.0.0.1:9/v1")
-        between()
-        # The worker runs in a copy of the turn's context, on another thread, as run_sync does.
+    def worker(ctx):
+        """The turn's worker: a copy of the turn's context, on another thread, as run_sync runs."""
         out = {}
-        ctx = contextvars.copy_context()
 
-        def worker():
+        def run():
             try:
                 from gateway.run_turn_prepare import resolve_turn_runtime
             except ImportError:  # base: run_sync resolved afresh; let the call count be what fails
-                def resolve_turn_runtime(r, **kw):
-                    return r._resolve_session_agent_runtime(**kw)
-            out["r"] = ctx.run(resolve_turn_runtime, runner, source=source, session_key="sk", user_config=config)
-        t = threading.Thread(target=worker)
+                def resolve_turn_runtime(r, *, source, session_key, user_config):
+                    return r._resolve_session_agent_runtime(source=source, session_key=session_key,
+                                                            user_config=user_config)
+            import inspect
+            turn_kw = {"turn": 7} if "turn" in inspect.signature(resolve_turn_runtime).parameters else {}
+            out["r"] = ctx.copy().run(resolve_turn_runtime, runner, source=source, session_key="sk",
+                                      user_config=config, **turn_kw)
+        t = threading.Thread(target=run)
         t.start()
         t.join()
         return out["r"]
 
-    model, runtime = asyncio.run(turn())
+    async def turn(between=lambda: None):
+        import inspect
+        turn_arg = (7,) if "run_generation" in inspect.signature(runner._hmwa_hygiene_settings).parameters else ()
+        hs = await runner._hmwa_hygiene_settings(source, "sk", *turn_arg)  # older heads: no turn identity
+        assert (hs.api_key, hs.base_url) == ("k", "http://127.0.0.1:9/v1")
+        between()
+        return contextvars.copy_context()
+
+    ctx = asyncio.run(turn())
+    model, runtime = worker(ctx)
     assert calls == [False], f"resolutions (True = on the event loop): {calls}"
     assert (model, runtime["api_key"]) == ("m", "k")
+    # A second worker dispatched from the same turn context (a queued follow-up) resolves afresh.
+    worker(ctx)
+    assert calls == [False, False], "the parked resolution was handed to a second worker"
 
     # The session switches provider after the check: the worker must not run on the old credentials.
     calls.clear()
-    model, runtime = asyncio.run(turn(lambda: setattr(
+    ctx = asyncio.run(turn(lambda: setattr(
         session.conversation, "model_override", {"provider": "local-test", "model": "local-model"})))
+    model, runtime = worker(ctx)
     assert calls == [False, False], f"resolutions (True = on the event loop): {calls}"
     assert (model, runtime["api_key"]) == ("local-model", "new-provider-key")

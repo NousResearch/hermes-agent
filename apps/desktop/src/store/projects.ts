@@ -13,6 +13,7 @@ import {
 import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
+import type { DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
@@ -1902,12 +1903,16 @@ export async function copyPath(path: null | string): Promise<void> {
 // browses the backend filesystem (seeded at its default cwd) where sessions
 // run; local mode opens the native dialog. Returns the absolute path, or null
 // if cancelled.
-export async function pickProjectFolder(): Promise<null | string> {
-  const [dir] = await selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: false
-  })
+type ProjectFolderOwner = { connectionId: null | string; profile: string }
+
+/** `owner` is the machine + agent the folder is for (a sidebar agent's New project or Attach
+ *  folder), so the picker lists, starts in and creates folders on that machine (HADESK-814). */
+export async function pickProjectFolder(owner?: ProjectFolderOwner): Promise<null | string> {
+  const scope: DesktopFsSessionScope | undefined = owner
+    ? { owner: { ...(owner.connectionId ? { connectionId: owner.connectionId } : {}), profile: owner.profile } }
+    : undefined
+  const options = { defaultPath: (await desktopDefaultCwd(scope))?.cwd, directories: true, multiple: false }
+  const [dir] = await (scope ? selectDesktopPaths(options, scope) : selectDesktopPaths(options))
 
   return dir || null
 }

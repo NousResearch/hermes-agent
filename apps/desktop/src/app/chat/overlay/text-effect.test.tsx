@@ -109,6 +109,24 @@ describe('playTextEffect', () => {
     expect(surface.querySelector('canvas')).toBeNull()
   })
 
+  it('seeks past offscreen lines of unbroken prose before probing scatter glyphs', () => {
+    mockCanvas()
+    const prefix = '風'.repeat(5400)
+    const surface = mount(`<div class="aui-md">${prefix}か\u3099月${'水'.repeat(3500)}</div>`)
+    const measure = vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      // The first in-band UTF-16 offset falls on the combining mark.
+      const row = (offset: number) => Math.floor((offset - prefix.length - 1) / 24) * 20
+      const top = row(this.startOffset) + 100
+      const bottom = row(this.endOffset - 1) + 116
+      return rect(100, top, 16, bottom - top)
+    })
+    const cancel = playTextEffect(surface, { mode: 'scatter', x: 108, y: 108, radius: 10 }, 320)
+    vi.advanceTimersByTime(400)
+    expect(painted()).toEqual(expect.arrayContaining(['月', 'か\u3099']))
+    expect(measure.mock.calls.length).toBeLessThan(1100)
+    cancel()
+  })
+
   it('scatters whole graphemes above the composer without rewriting prose, then restores them', () => {
     const text = 'Ae\u0301👩‍🚀'
     const surface = mount(

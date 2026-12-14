@@ -352,6 +352,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "claimed_at": _iso_to_epoch(row.get("claimed_at")) or 0.0,
             "finished_at": _iso_to_epoch(row.get("finished_at")),
             "status": str(row.get("status") or ""),
+            "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
@@ -610,7 +611,7 @@ def _reconcile_cron_runs(
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
     paired: set = set()
-    merged = _with_cancel_reasons(session_runs, terminal)
+    merged = _with_execution_outcomes(session_runs, terminal)
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
@@ -646,21 +647,30 @@ def _reconcile_cron_runs(
     return merged[:limit]
 
 
-def _with_cancel_reasons(
+def _with_execution_outcomes(
     session_runs: list[dict[str, Any]], terminal: list[tuple[int, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Session rows, with a stopped agent run's title naming the stop and its reason.
+    """Attach a terminal attempt's verdict to the session that represents it.
 
-    The session stands in for its ledger attempt (richer record), so the attempt's own row is
-    dropped; without this, a cancelled agent run would read like any finished one.
+    Unlike output deduplication, verdicts require an exact execution ID; a legacy
+    session can overlap another attempt without belonging to it.
     """
-    cancelled = {a["id"]: a for _, a in terminal if a["status"] == "cancelled"}
-    return [
-        {**s, "title": _execution_status_title(
-            "cancelled", cancelled[s["cron_execution_id"]]["error"], s.get("title") or "")}
-        if s.get("cron_execution_id") in cancelled else s
-        for s in session_runs
-    ]
+    by_id = {a["id"]: a for _, a in terminal if a["id"]}
+    enriched = []
+    for session in session_runs:
+        attempt = by_id.get(session.get("cron_execution_id"))
+        if attempt is None:
+            enriched.append(session)
+            continue
+        status = attempt["status"]
+        outcome = {"status": status}
+        if delivery := attempt.get("delivery_outcome"):
+            outcome["delivery_outcome"] = delivery
+        row = {**session, "execution_outcome": outcome}
+        if status == "cancelled":  # keep the existing cancellation reason in the title
+            row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")
+        enriched.append(row)
+    return enriched
 
 
 def _doc_writer(doc_ts: float, attempt: dict[str, Any], session: Optional[dict[str, Any]]) -> tuple:

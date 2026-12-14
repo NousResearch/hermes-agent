@@ -3,7 +3,7 @@
 A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its own line, when
 ``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, or when the
 ``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
-``hermes_cli/goals.py``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
+``hermes_cli/goals/``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
 """
 
 from __future__ import annotations
@@ -217,7 +217,7 @@ def _get_session_db() -> Optional[Any]:
     write (the /goal bug class, #88965).
     """
     try:
-        from hermes_cli.goals import _get_session_db as _goals_db
+        from hermes_cli.goals.manager import _get_session_db as _goals_db
     except Exception as exc:  # pragma: no cover
         logger.debug("LoopManager: store bootstrap failed (%s)", exc)
         return None
@@ -263,7 +263,7 @@ def save_loop(session_id: str, state: LoopState) -> None:
         return
     db = _get_session_db()
     if db is None:
-        from hermes_cli.goals import _warn_dropped_write
+        from hermes_cli.goals.manager import _warn_dropped_write
 
         _warn_dropped_write("LoopManager", "loop", session_id)
         return
@@ -591,8 +591,8 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict == "blocked":
-                # Unachievable stop condition: pause so the user can re-scope, don't spin.
+            if verdict in ("blocked", "needs_user"):
+                # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")

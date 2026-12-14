@@ -36,6 +36,10 @@ _WHATSAPP_NATIVE_KEYS = frozenset({'video', 'audio', 'sticker', 'location', 'con
                                    'reaction', 'poll', 'pollUpdate'})
 _WHATSAPP_NATIVE_MAX_BYTES = 16 * 1024
 _MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames')
+# A Grok Voice hand-off (``gateway/run_voice.py``): the queued turn must still hand its answer back to
+# the voice model, and stay out of the text channel unless mirrored. Written only when set, so every
+# other admission keeps its fingerprint.
+_VOICE_FIELDS = ('voice_consult', 'voice_text_mirror')
 
 
 def _native_metadata(event):
@@ -170,6 +174,9 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
         _refuse(event, 'invalid_params', 'reply_expected')
+    for name in _VOICE_FIELDS:
+        if type(getattr(event, name)) is not bool:
+            _refuse(event, 'invalid_params', name)
     skill = event.auto_skill
     if not (skill is None or isinstance(skill, str)
             or isinstance(skill, list) and all(isinstance(item, str) for item in skill)):
@@ -276,6 +283,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         delivery = snapshot_destination(adapter, adapter._delivery_info.get(event.source.chat_id))
         envelope['webhook_delivery'] = delivery
         envelope['webhook_route'] = route_digest(adapter, event.source.chat_id)
+        # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
+        # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
+        envelope['webhook_identity'] = 1
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:
@@ -286,6 +296,7 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                               if getattr(event, name) is not None})
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
+    envelope['event'].update({name: True for name in _VOICE_FIELDS if getattr(event, name) is True})
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
     # COMMAND that passed admission is path text (``/Users/x is broken``): replay it as text.
@@ -346,8 +357,16 @@ def restore_native(payload, runner=None):
                         **deepcopy(envelope['event']))
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
+    if 'webhook_delivery' in envelope:
+        # Only the validated target names the committed destination carries, never its extras.
+        event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))
+    if source.platform.value == 'webhook':
+        event.allow_gateway_control = False  # a row an earlier build committed stores the flag on
     if 'automation' in envelope:
         event.internal = True
+        # A producer's text is never a gateway command. The row keeps no flag; admission already
+        # refused command-shaped text from producers that left it on.
+        event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
         event.metadata = {'gateway_session_key': envelope['route'],

@@ -27,31 +27,54 @@ from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
 logger = logging.getLogger(__name__)
 
 
+def _implicit_provider_feature(home: Path, get_provider_profile: Callable[[str], Any]) -> Optional[LeftCoreFeature]:
+    """A left-core provider row *home* uses implicitly (env-key auto-detection or a custom route on its
+    native host) whose plugin is absent and unserved."""
+    return next((
+        f for f in table.LEFT_CORE
+        if f.providers and not plugin_present(f.plugin, home)
+        and all(get_provider_profile(p) is None for p in f.providers)
+        and feature_in_use(f, home, process_env=True)
+    ), None)
+
+
 def recover_for_provider(name: Optional[str]) -> None:
     """Runtime resolution of *name*, a provider a left-core plugin supplies, in a home that uses it and lacks
     the plugin: run :func:`recover_at_startup` now. The CLI and Desktop resolve the provider before the agent
     (whose start runs the migration) exists, so they would otherwise stop at "unknown provider" on a home no
     ``hermes update`` migrated. Outcomes print in a declared terminal front end (:func:`serve_notices_on_stderr`),
     else wait for the home's next turn someone sees."""
+    from agent.safe_worker_policy import worker_config_snapshot
     from hermes_constants import get_hermes_home, hermes_home_key
     from providers import get_provider_profile
+    if _installs_held.get() or worker_config_snapshot() is not None:  # held or frozen worker: read no profile YAML
+        return
     home = Path(get_hermes_home())
-    name = str(name or "").strip().lower()
-    if name in ("", "auto"):  # the auto rung follows auth.json's active_provider (a core-era choice)
-        name = str(_auth_store(home).get("active_provider") or "").strip().lower()
-    feature = _provider_feature(name)
-    if feature is None or _installs_held.get():  # held: a read-only diagnostic consumes no kept notice either
+    raw = str(name or "").strip().lower()
+    resolved = str(_auth_store(home).get("active_provider") or "").strip().lower() if raw in ("", "auto") else raw
+    feature = _provider_feature(resolved)
+    implicit = feature is None and raw in ("", "auto", "custom")
+    if feature is None and not implicit:
         return
     # A terminal front end shows outcomes now, also those another process (the gateway this CLI started) kept;
     # otherwise (Desktop, gateway, a detached turn) the home's next watched turn in any process gets them. Never
     # inferred from a TTY: a foreground `hermes gateway run` has one, and its resolutions serve the chat user.
     say = (lambda message: print(message, file=sys.stderr)) if _terminal_front_end else None
-    if say is not None:
+    if feature is not None and say is not None:
         for message in _claim_notices(home):
             say(message)
     if hermes_home_key(home) in _attempted:  # this process already tried: skip the config/auth/.env reads
         return
-    if plugin_present(feature.plugin, home) or get_provider_profile(name) is not None:
+    if feature is None:
+        feature = _implicit_provider_feature(home, get_provider_profile)
+        if feature is None:
+            return
+        if say is not None:
+            for message in _claim_notices(home):
+                say(message)
+        recover_at_startup(say=say)
+        return
+    if plugin_present(feature.plugin, home) or get_provider_profile(resolved) is not None:
         return
     if feature_in_use(feature, home, process_env=True):
         recover_at_startup(say=say)
@@ -241,10 +264,8 @@ def _stamp_created(home: Path, config: dict) -> None:
     """A missing config.yaml reads as the current schema, so no config step ever ran on this home: the file
     the conversion creates carries that stamp (unstamped, every boot warns it predates the support floor)
     and, as a plain save's first stamp does, the rows in use, or the stamp makes the home look post-split."""
-    from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.config_version_stamp import note_first_stamp
-    config["_config_version"] = DEFAULT_CONFIG["_config_version"]
-    note_first_stamp(home, {}, config)
+    from hermes_cli.config_version_stamp import stamp_new_config
+    stamp_new_config(home, config)
 
 
 def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = False,

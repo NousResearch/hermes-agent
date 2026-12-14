@@ -26,9 +26,10 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.dashboard_auth import DashboardAuthProvider, InvalidCredentialsError, RefreshExpiredError, Session
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from plugins.dashboard_auth._shared import (
-    NonInteractiveMixin, SkipRegistration, load_config_section, register_provider, resolve_env_or_cfg)
+    NonInteractiveMixin, SkipRegistration, load_config_section, process_fallback_secret, process_unsaved_revocations,
+    register_provider, resolve_env_or_cfg)
 from utils import atomic_json_write, read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         self._ttl = max(60, int(ttl_seconds))
         self._revoked_path = get_hermes_home() / _REVOKED_PATH
         self._revoked: dict[str, int] = {}
+        self._unsaved_revoked = process_unsaved_revocations(hermes_home_key())
 
     # ---- password login ----------------------------------------------------
 
@@ -235,19 +237,27 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # (``session_ttl_seconds`` may exceed the refresh TTL).
         self._revoked = {sid: exp for sid, exp in self._revoked.items() if exp > now}
         self._revoked[str(payload["sid"])] = now + max(self._ttl, _REFRESH_TTL_SECONDS)
+        snapshot = dict(self._revoked)
         try:
-            atomic_json_write(self._revoked_path, self._revoked, mode=0o600)
+            atomic_json_write(self._revoked_path, snapshot, mode=0o600)
         except OSError as exc:
+            self._unsaved_revoked.record(snapshot, now)
             logger.warning("dashboard-auth-basic: could not persist the revoked session (%s); "
                            "it stays revoked until this process exits", exc)
+        else:
+            self._unsaved_revoked.discard_persisted(snapshot)
 
     def _load_revoked(self) -> None:
         """Merge the revocation file (another process sharing the secret, or this one before a
-        restart, may have written it). Read every time: a replacement can keep the old mtime on a
-        coarse-timestamp filesystem, and skipping it would also let this process's next write drop
-        that revocation. The file only holds unexpired logouts, so the read is small."""
+        restart, may have written it) plus any in-process revocations whose disk write failed.
+        Read every time: a replacement can keep the old mtime on a coarse-timestamp filesystem,
+        and skipping it would also let this process's next write drop that revocation. The file
+        only holds unexpired logouts, so the read is small."""
         stored = read_json_or_empty(self._revoked_path)
         self._revoked.update({str(k): v for k, v in stored.items() if isinstance(v, int)})
+        for sid, exp in self._unsaved_revoked.snapshot(int(time.time())).items():
+            if exp > self._revoked.get(sid, 0):
+                self._revoked[sid] = exp
 
     def _is_revoked(self, payload: dict) -> bool:
         sid = payload.get("sid")
@@ -305,7 +315,7 @@ def _resolve_secret(cfg_section: dict) -> bytes:
             "per-process signing key. Sessions will not survive a restart or span "
             "multiple workers. Set dashboard.basic_auth.secret (or "
             "HERMES_DASHBOARD_BASIC_AUTH_SECRET) for stable sessions.")
-        return secrets.token_bytes(32)
+        return process_fallback_secret(hermes_home_key())
     if any(marker in raw for marker in _UNEXPANDED_SHELL_MARKERS):
         logger.error(
             "dashboard-auth-basic: the configured signing secret contains unexpanded shell "
@@ -321,7 +331,7 @@ def _resolve_secret(cfg_section: dict) -> bytes:
                 "dashboard.basic_auth.secret) holds shell text instead of a random value; "
                 "using a per-process key, so sessions end on restart. Replace it with the "
                 "output of: openssl rand -base64 32", file=sys.stderr, flush=True)
-        return secrets.token_bytes(32)
+        return process_fallback_secret(hermes_home_key())
     for decoder in (base64.b64decode, bytes.fromhex):
         try:
             decoded = decoder(raw)
@@ -346,9 +356,9 @@ def _settings() -> dict:
     if not username:
         raise SkipRegistration(
             "dashboard.basic_auth.username is not set (and HERMES_DASHBOARD_BASIC_AUTH_USERNAME "
-            "is empty). Set a username and a password (or password_hash) under "
-            "dashboard.basic_auth in config.yaml to enable username/password dashboard "
-            "login, or use the OAuth provider, or pass --insecure to skip the auth gate.")
+            "is empty). Run `hermes webapp password` (or set dashboard.basic_auth.username and "
+            "password_hash in config.yaml) to enable username/password sign-in, or configure an "
+            "OAuth provider.")
     if not password_hash and not plaintext:
         raise SkipRegistration(
             "dashboard.basic_auth.username is set but neither password_hash nor password "
@@ -390,7 +400,7 @@ def _settings() -> dict:
 
 def register(ctx) -> None:
     """Register ``BasicAuthProvider`` when username + (password or
-    password_hash) are configured; a no-op for OAuth / ``--insecure`` setups."""
+    password_hash) are configured."""
     global LAST_SKIP_REASON
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(ctx, logger, _TAG, BasicAuthProvider, _settings)

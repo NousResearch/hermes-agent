@@ -1,5 +1,6 @@
 import type {
   AppHandoffStatus,
+  CliLoginAccount,
   ConfigSchemaResponse,
   CustomEndpointsResponse,
   CustomEndpointUpdate,
@@ -166,8 +167,9 @@ export function getHermesConfigRecord(
   })
 }
 
-export function getHermesConfigDefaults(): Promise<HermesConfigRecord> {
-  return fetchBoundConfigRecord(undefined, {
+/** `profile` binds the read to the backend a following saveHermesConfig (reset) writes to. */
+export function getHermesConfigDefaults(profile?: ProfileScope): Promise<HermesConfigRecord> {
+  return fetchBoundConfigRecord(profile, {
     path: '/api/config/defaults',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
@@ -180,16 +182,31 @@ export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSch
   })
 }
 
+export interface ConfigIssue {
+  severity: 'error' | 'warning'
+  message: string
+  hint: string
+}
+
+/** The config.yaml structure warnings the gateway prints to stderr at launch. */
+export function getConfigIssues(profile?: ProfileScope): Promise<{ issues: ConfigIssue[] }> {
+  return hermesApi<{ issues: ConfigIssue[] }>({
+    ...capabilityScoped(profile),
+    path: '/api/config/issues'
+  })
+}
+
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
-  { preserveLanguage = false }: { preserveLanguage?: boolean } = {}
+  { preserveLanguage = false, unset = [] }: { preserveLanguage?: boolean; unset?: readonly string[][] } = {}
 ): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: preserveLanguage ? '/api/config?preserve_language=true' : '/api/config',
     method: 'PUT',
-    body: { config }
+    // `unset` names keys to remove: the backend deep-merges `config`, which never drops one.
+    body: unset.length > 0 ? { config, unset } : { config }
   })
 }
 
@@ -356,12 +373,35 @@ export function disconnectOAuthProvider(
   })
 }
 
-export function startOAuthLogin(providerId: string, profile?: ProfileScope): Promise<OAuthStartResponse> {
+/** `account` is for an external CLI's sign-in only: `new` adds an account, a pool row id signs it in again. */
+export function startOAuthLogin(
+  providerId: string,
+  profile?: ProfileScope,
+  account?: string
+): Promise<OAuthStartResponse> {
   return window.hermesDesktop.api<OAuthStartResponse>({
     ...capabilityScoped(profile),
     path: `/api/providers/oauth/${encodeURIComponent(providerId)}/start`,
     method: 'POST',
-    body: {}
+    body: account ? { account } : {}
+  })
+}
+
+export function listCliLoginAccounts(
+  providerId: string,
+  profile?: ProfileScope
+): Promise<{ accounts: CliLoginAccount[]; provider: string }> {
+  return window.hermesDesktop.api<{ accounts: CliLoginAccount[]; provider: string }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts`
+  })
+}
+
+export function removeCliLoginAccount(providerId: string, entryId: string, profile?: ProfileScope) {
+  return hermesApi<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(entryId)}`,
+    method: 'DELETE'
   })
 }
 

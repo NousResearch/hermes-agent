@@ -148,6 +148,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with self._store.holder()._read_ctx_with_timeout(LEDGER_PATIENCE_S) as conn:
             return read(conn)
 
+    def _ledger_probe_read(self, read):
+        """``read(conn)`` on a read connection keeping the handle's own lock wait (no table setup)."""
+        with self._store.holder()._read_ctx() as conn:
+            return read(conn)
+
     def _ledger_setup(self, step) -> None:
         """``step(conn)`` (a ledger's table step) once per writer connection of the store, outside any transaction,
         waiting out lock contention for the ledgers' lock wait. A writer reopened on a file restored in place runs it
@@ -314,6 +319,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 (_session_turn_lease_key_on_conn(store, conn, session_id), holder),
             ).fetchone()
         return float(row[0]) if row else None
+
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        now = time.time()
+        try:
+            store = self._store.holder()
+            with translated(), store._read_ctx() as conn:
+                rows = conn.execute(
+                    "SELECT conversation_id, holder FROM session_turn_leases WHERE expires_at > ?",
+                    (now,),
+                ).fetchall()
+            return tuple(
+                SessionId(str(conv_id))
+                for conv_id, holder in rows
+                if conv_id and not holder_process_is_dead(str(holder or ""))
+            )
+        except Exception:
+            logger.warning("list_active_turn_lease_ids failed; returning empty set", exc_info=True)
+            return ()
 
     # ── hygiene streak ──────────────────────────────────────────────────────
 

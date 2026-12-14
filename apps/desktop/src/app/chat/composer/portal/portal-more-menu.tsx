@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
-import { agentSettingsHref } from '@/app/agent-settings/settings-routes'
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -24,10 +24,11 @@ import { $activeConnectionId } from '@/store/connections'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle, recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile } from '@/store/profile'
 import { setModelPickerOpen } from '@/store/session'
-import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
+import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
 import type { ChatBarState } from '../types'
+import { useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -39,8 +40,8 @@ interface PortalMoreMenuProps {
   profile?: null | string
 }
 
-/** The narrow width's `…`: the model slot and the voice options fold here, so the toolbar never
- *  stacks and Send plus the text field never move. */
+/** The narrow width's `…`: the effort pill and the voice options fold here, so the model name and
+ *  its picker keep their room in the lane. */
 export function PortalMoreMenu({
   autoSpeak,
   disabled,
@@ -54,7 +55,10 @@ export function PortalMoreMenu({
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
   const wake = useStore($wakeWord)
-  const wakeOn = wake.listening || wake.enabled
+  // On only while the ear listens; a wake word that could not arm reads off and says why.
+  const wakeOn = wake.listening
+  const unheard = useWakeUnheardNotice()
+  const wakeProblem = unheard || wakeWordProblem(wake)
   const phrase = wake.phrase || 'hey hermes'
 
   return (
@@ -91,7 +95,7 @@ export function PortalMoreMenu({
               const landed = $wakeWord.get()
 
               // Metrics describe what actually happened: a failed start or stop changes nothing.
-              if ((landed.enabled || landed.listening) !== next) {
+              if (landed.listening !== next) {
                 return
               }
 
@@ -105,7 +109,10 @@ export function PortalMoreMenu({
           }}
         >
           {wakeOn ? <Ear className={iconSize.sm} /> : <EarOff className={iconSize.sm} />}
-          <span>{c.wakeWord(phrase)}</span>
+          <span className="flex min-w-0 flex-col">
+            <span>{c.wakeWord(phrase)}</span>
+            {wakeProblem ? <span className="portal-composer-voice-hint truncate">{wakeProblem}</span> : null}
+          </span>
         </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem
           checked={autoSpeak}
@@ -137,7 +144,7 @@ export function PortalMoreMenu({
                 <Codicon name="brain" size="0.875rem" />
                 <span>{t.shell.modelOptions.effort}</span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-52 p-0">
+              <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true">
                 {model.reasoningMenuContent}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -148,7 +155,7 @@ export function PortalMoreMenu({
           className={dropdownMenuRow}
           onSelect={() => {
             void navigate(
-              agentSettingsHref(
+              agentSettingsFullHref(
                 { connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' },
                 'voice'
               )

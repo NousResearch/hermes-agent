@@ -71,7 +71,7 @@ function Harness() {
   const navigate = useNavigate()
   useFreshSessionRequest(options => {
     if (!options?.preserveRoute) {
-      navigate('/')
+      void navigate('/')
     }
   })
   const params = new URLSearchParams(location.search)

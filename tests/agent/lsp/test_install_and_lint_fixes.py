@@ -10,8 +10,6 @@ Covers:
    LSP semantic tier on TypeScript files when the user doesn't also
    have a project-level ``tsc``.
 """
-from __future__ import annotations
-
 import io
 from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
@@ -54,7 +52,7 @@ def test_check_lint_returns_error_for_real_ts_type_errors(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ts_file = tmp_path / "bad.ts"
     ts_file.write_text("const x: string = 42;\n")
@@ -75,10 +73,10 @@ def test_check_lint_returns_error_for_real_ts_type_errors(tmp_path, monkeypatch)
         result.stdout = real_tsc_error
         return result
 
-    # Local .ts lint runs PM's npx directly, not through the terminal shell's _exec.
-    with patch.object(fops, "_run_managed_node_linter", side_effect=lambda ext, path: fake_exec(path)), \
-         patch.object(fops, "_local_workspace_untrusted", return_value=False):
-        lint = fops._check_lint(str(ts_file))
+    # Local .ts lint runs PM's npx directly, not through the terminal shell's run.
+    with patch.object(fops.linter, "_run_managed_node_linter", side_effect=lambda ext, path: fake_exec(path)), \
+         patch.object(fops.linter, "_local_workspace_untrusted", return_value=False):
+        lint = fops.linter.check(str(ts_file))
 
     assert lint.skipped is False
     assert lint.success is False

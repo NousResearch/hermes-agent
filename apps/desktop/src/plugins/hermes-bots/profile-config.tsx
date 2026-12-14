@@ -21,7 +21,7 @@ import {
 import { useState } from 'react'
 
 import { $lastRoster, ROSTER_KEY } from './data'
-import { labeled, ResizableFrame } from './dialog-parts'
+import { CapabilitiesFrame, labeled } from './dialog-parts'
 import { botsText, useBots } from './i18n'
 import { ModelPicker } from './model-picker'
 import { botBackendProfileScope, requestForBot, resolveBotConnectionRoute } from './routing'
@@ -249,7 +249,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
         />
         {labeled(
           b.editor.liveCapabilities,
-          <ResizableFrame>
+          <CapabilitiesFrame>
             <CapabilitiesView
               embedded
               fixedProfile={backendProfile}
@@ -259,7 +259,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
                   }
                 : {})}
             />
-          </ResizableFrame>
+          </CapabilitiesFrame>
         )}
         {labeled(
           b.editor.editSoul,

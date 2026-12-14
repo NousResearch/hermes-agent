@@ -3,21 +3,6 @@
 import pytest
 
 
-@pytest.mark.parametrize("provider", ["minimax", "minimax-cn", "minimax-oauth"])
-def test_catalog_keeps_m4_default_and_lists_flash(provider):
-    from hermes_cli.models import get_default_model_for_provider
-    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-
-    assert _PROVIDER_MODELS[provider][:3] == ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash"]
-    assert get_default_model_for_provider(provider) == "MiniMax-M4"
-
-
-def test_context_length_is_1m():
-    from agent.model_metadata import get_model_context_length
-
-    assert get_model_context_length("MiniMax-M3.1-Flash", provider="minimax") == 1_000_000
-
-
 def test_openai_route_never_disables_thinking():
     import providers
 

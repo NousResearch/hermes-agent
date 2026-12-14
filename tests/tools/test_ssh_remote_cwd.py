@@ -13,10 +13,10 @@ from unittest.mock import patch
 import pytest
 
 import terminal_backends.workspace_paths as paths
-import tools.file_tools_write_guards as write_guards
+import tools.builtin.files.guards as write_guards
 from tools import terminal_tool
-from tools import file_tools
-from tools.file_tools_write_guards import _check_sensitive_path
+from tools.builtin.files import tool as file_tools
+from tools.builtin.files.guards import _check_sensitive_path
 from hermes_cli._startup_fast import project_root_str
 from terminal_backends import config as terminal_tool_config
 from terminal_backends.config import coerce_ssh_remote_cwd

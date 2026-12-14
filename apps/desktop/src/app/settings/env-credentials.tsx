@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -57,6 +57,18 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState<string | null>(null)
+  // One token per target profile, closed when the target changes: a reply that lands after the
+  // switch belongs to the previous profile and must not paint onto the new one's same-named row.
+  // Custom names that are not on disk: unsaved add-key drafts and custom keys removed this
+  // session. Tracked by name, not `is_set` — a stored `NAME=` with an empty value is unset yet
+  // still exists and must stay listed.
+  const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set())
+  const [scopeToken, setScopeToken] = useState({ closed: false })
+  // Per-key write counter: a reveal that resolves after a later save, removal or hide of the same
+  // key would otherwise repaint the old (or deleted) value.
+  const writes = useRef<Record<string, number>>({})
+
+  const bumpWrite = (key: string) => (writes.current[key] = (writes.current[key] ?? 0) + 1)
 
   // Best-effort cleanup of a retired localStorage flag (global "Show
   // advanced" toggle) — everything in these views is configuration-level.
@@ -70,15 +82,18 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
 
   useEffect(() => {
     let cancelled = false
+    const token = { closed: false }
 
     // Everything keyed by var name is dropped together with the reload: the
     // cached `vars`, plus any in-flight edit or revealed value. Those maps are
     // keyed by name alone, so leaving a draft behind after the target profile
     // changed left its Save button live — writing the value into the profile
     // now being targeted instead of the one it was typed for.
+    setScopeToken(token)
     setVars(null)
     setEdits({})
     setRevealed({})
+    setDrafts(new Set())
 
     void (async () => {
       try {
@@ -92,12 +107,39 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
     })()
 
-    return () => void (cancelled = true)
+    return () => {
+      cancelled = true
+      token.closed = true
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
   }, [profile])
 
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
+  }
+
+  // Settings search caches its own GET /api/env; custom keys enter and leave it on every write.
+  function invalidateEnvConsumers() {
+    void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+    void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
+  }
+
+  function markDraft(key: string, draft: boolean) {
+    setDrafts(c => {
+      if (c.has(key) === draft) {
+        return c
+      }
+
+      const next = new Set(c)
+
+      if (draft) {
+        next.add(key)
+      } else {
+        next.delete(key)
+      }
+
+      return next
+    })
   }
 
   function clearLocalState(key: string, editKey = key) {
@@ -113,12 +155,20 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await setEnvVar(key, value, profile)
-      patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
-      clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+
+      // The write landed in the profile it was typed for; a switch since then owns the rows.
+      if (!requested.closed) {
+        patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
+        markDraft(key, false)
+        clearLocalState(key, editKey)
+      }
+
+      invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -138,12 +188,19 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await setEnvVar(key, trimmed, profile)
-      patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
-      clearLocalState(key)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+
+      if (!requested.closed) {
+        patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
+        markDraft(key, false)
+        clearLocalState(key)
+      }
+
+      invalidateEnvConsumers()
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -156,18 +213,60 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
   }
 
+  // Register a user-added custom key: insert a pending, not-yet-persisted row
+  // shaped exactly like the backend's `custom` rows (GET /api/env synthesises
+  // those for .env keys outside every catalog) and open it for editing. The
+  // value is NOT written yet — the user types one and saves, and the normal
+  // handleSave → setEnvVar path persists it; the row then round-trips back
+  // from the backend as a durable custom row. An unsaved row is a draft: the
+  // Keys page lists it only while its editor is open (see isListed).
+  function addKey(key: string) {
+    if (!key || (vars?.[key] && !drafts.has(key))) {
+      return
+    }
+
+    markDraft(key, true)
+
+    setVars(c =>
+      c && c[key]
+        ? c
+        : {
+            ...(c ?? {}),
+            [key]: {
+              advanced: false,
+              category: 'custom',
+              description: '',
+              is_password: true,
+              is_set: false,
+              redacted_value: null,
+              tools: [],
+              url: null
+            }
+          }
+    )
+    setEdits(c => ({ ...c, [key]: '' }))
+  }
+
   async function handleClear(key: string, editKey = key) {
     if (!(await confirm({ destructive: true, title: toolsets.removeConfirm(key) }))) {
       return
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await deleteEnvVar(key, profile)
-      patchVar(key, { is_set: false, redacted_value: null })
-      clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+
+      if (!requested.closed) {
+        patchVar(key, { is_set: false, redacted_value: null })
+        // The backend lists custom keys only while they are on disk, so a removed one goes too.
+        markDraft(key, asText(vars?.[key]?.category) === 'custom')
+        clearLocalState(key, editKey)
+      }
+
+      invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))
@@ -177,21 +276,45 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   }
 
   async function handleReveal(key: string) {
-    if (revealed[key]) {
+    if (revealed[key] !== undefined) {
+      bumpWrite(key)
       setRevealed(c => withoutKey(c, key))
 
       return
     }
 
+    const requested = scopeToken
+    const write = writes.current[key] ?? 0
+
     try {
       const result = await revealEnvVar(key, profile)
-      setRevealed(c => ({ ...c, [key]: result.value }))
+
+      if (!requested.closed && (writes.current[key] ?? 0) === write) {
+        setRevealed(c => ({ ...c, [key]: result.value }))
+      }
     } catch (err) {
       notifyError(err, toolsets.failedReveal(key))
     }
   }
 
+  // A draft is listed only while its editor is open, so Esc on a mistaken name leaves no row.
+  const isListed = useCallback((key: string) => !drafts.has(key) || edits[key] !== undefined, [drafts, edits])
+
+  // On disk, so Remove has something to delete: a set key, or a custom row that is no draft (the
+  // backend lists custom keys only while they are in .env, an empty `NAME=` included).
+  const isStored = useCallback(
+    (key: string) => {
+      const info = vars?.[key]
+
+      return Boolean(info && (info.is_set || (asText(info.category) === 'custom' && !drafts.has(key))))
+    },
+    [drafts, vars]
+  )
+
   return {
+    addKey,
+    isListed,
+    isStored,
     saveValue,
     vars,
     rowProps: {
@@ -213,6 +336,9 @@ interface CategoryHeadingProps {
 }
 
 interface UseEnvCredentials {
+  addKey: (key: string) => void
+  isListed: (key: string) => boolean
+  isStored: (key: string) => boolean
   rowProps: Omit<EnvRowProps, 'varKey' | 'info'>
   saveValue: (key: string, value: string) => Promise<{ message?: string; ok: boolean }>
   vars: Record<string, EnvVarInfo> | null

@@ -47,6 +47,94 @@ export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly):
   return measured > 0 ? measured : storedUiScale()
 }
 
+export interface LayoutRect {
+  bottom: number
+  height: number
+  left: number
+  right: number
+  top: number
+  width: number
+}
+
+/** Convert a measured `DOMRectReadOnly` (screen pixels) into layout CSS pixels under `scale`. */
+export function toLayoutRect(rect: DOMRectReadOnly, scale: number): LayoutRect {
+  if (scale === 1) {
+    return {
+      bottom: rect.bottom,
+      height: rect.height,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      width: rect.width
+    }
+  }
+
+  return {
+    bottom: rect.bottom / scale,
+    height: rect.height / scale,
+    left: rect.left / scale,
+    right: rect.right / scale,
+    top: rect.top / scale,
+    width: rect.width / scale
+  }
+}
+
+/** `element.getBoundingClientRect()` converted to layout CSS pixels for `position: fixed` styling. */
+export function layoutRect(element: Element): LayoutRect {
+  const box = element.getBoundingClientRect()
+
+  return toLayoutRect(box, browserUiScale(element, box))
+}
+
+/** Visual viewport dimensions (`window.innerWidth/Height` or `documentElement.clientWidth/Height`)
+ *  converted into layout CSS pixels for fixed-position clamping under Webapp CSS zoom. */
+export function layoutViewport(
+  viewport: { height: number; width: number } = { height: window.innerHeight, width: window.innerWidth },
+  element?: Element | null
+): { height: number; width: number } {
+  const scale = browserUiScale(element)
+
+  return scale === 1 ? viewport : { height: viewport.height / scale, width: viewport.width / scale }
+}
+
+/** Subscribe to live Webapp UI-scale changes. Runs `callback` immediately and again across two
+ *  animation frames because Blink can lag `getBoundingClientRect()` inside CSS `container`
+ *  subtrees for up to two frames after `documentElement.style.zoom` changes. */
+export function onBrowserZoomSettled(callback: () => void): () => void {
+  let raf1 = 0
+  let raf2 = 0
+
+  const cancel = () => {
+    if (raf1) {
+      window.cancelAnimationFrame(raf1)
+      raf1 = 0
+    }
+
+    if (raf2) {
+      window.cancelAnimationFrame(raf2)
+      raf2 = 0
+    }
+  }
+
+  const unsubscribe = window.hermesDesktop?.zoom?.onChanged?.(() => {
+    cancel()
+    callback()
+    raf1 = window.requestAnimationFrame(() => {
+      raf1 = 0
+      callback()
+      raf2 = window.requestAnimationFrame(() => {
+        raf2 = 0
+        callback()
+      })
+    })
+  })
+
+  return () => {
+    cancel()
+    unsubscribe?.()
+  }
+}
+
 /** App scale is independent of browser zoom and monitor pixel density. */
 export function createBrowserZoom(basePath: string): NonNullable<Window['hermesDesktop']['zoom']> {
   const storageKey = `hermes:browser:ui-scale:${basePath || '/'}`

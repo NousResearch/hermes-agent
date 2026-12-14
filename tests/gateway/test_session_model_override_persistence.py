@@ -212,7 +212,8 @@ def test_codex_override_never_runs_on_the_default_providers_endpoint(store_facto
 
     expected_model, expected = ("gpt-6-luna-900k", codex) if codex_on_turn == "recovers" else ("openai/gpt-6-luna", nous)
     assert (model, {k: runtime[k] for k in expected}) == (expected_model, expected)
-    assert bool(runner._pre_agent_fallback_notice) is (codex_on_turn == "still_unavailable")
+    from agent.primary_auth_fallback import take_pending_fallback
+    assert bool(take_pending_fallback()[0]) is (codex_on_turn == "still_unavailable")
 
 
 def test_sanitize_model_override():

@@ -31,6 +31,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.portalArtwork.v1',
   'hermes.desktop.portalDensity.v1',
   'hermes.desktop.portalReadingWidth.v1',
+  'hermes.desktop.portalSidebarStyle.v1',
   'hermes.desktop.textDirection',
   'hermes.desktop.translucency.v2',
   'hermes.desktop.user-bubble-transparency.v1',
@@ -48,12 +49,14 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sidebarCardRows',
   'hermes.desktop.sidebarGrouping',
   'hermes.desktop.sidebarGrouping.allProfiles',
+  'hermes.desktop.sidebarHideMessaging',
   'hermes.desktop.sidebarRowMeta',
   'hermes.desktop.sidebarShowAllSessions',
   'hermes.desktop.sidebarShowArchived',
   'hermes.desktop.sidebarSortKey',
   // Status bar.
   'hermes.desktop.statusbarHidden.v2',
+  'hermes.desktop.statusbarOrder.v1',
   'hermes.desktop.statusbarVisible.v2',
   // Transcript and tools.
   'hermes.desktop.hideThreadTimeline',

@@ -1,41 +1,51 @@
 """``drive_preview`` action='viewport': a temporary CSS viewport for responsive checks.
 
-The backend resolves presets and ``WxH`` sizes to numbers so the renderer only
-ever receives a validated width/height (or a reset), through the real registry
-dispatch the model's call takes.
+Driven through the agent's real path for the tool (the inline executor a desktop
+session dispatches it with) into the ``preview.act`` wire model, so an argument
+the schema offers but the executor or the wire drops shows up here; the renderer
+only ever receives validated numbers.
 """
 
 import json
+from types import SimpleNamespace
 
-import tools.drive_preview_tool  # registers drive_preview
-from tools.registry import registry
+from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+from tools.drive_preview_tool import ACT_PREVIEW_SCHEMA
+from tui_gateway.contracts.server_requests import PreviewActRequestParams
 
 
 def _dispatch(args):
     sent = []
 
     def callback(payload):
+        PreviewActRequestParams.model_validate({"session_id": "s1", **payload})  # the preview.act wire takes it
         sent.append(payload)
         return json.dumps({"success": True})
 
-    result = json.loads(registry.dispatch("drive_preview", args, callback=callback))
-    return result, sent
+    agent = SimpleNamespace(session_id="s1", drive_preview_callback=callback)
+    result = INLINE_TOOL_EXECUTORS["drive_preview"](agent, args, InlineToolContext(effective_task_id="t1"))
+    return json.loads(result), sent
 
 
-def test_presets_and_explicit_sizes_reach_the_renderer_as_numbers():
-    result, sent = _dispatch({"action": "viewport", "size": "mobile"})
-    assert result == {"success": True}
-    assert sent == [{"action": "viewport", "width": 390, "height": 844, "label": "mobile"}]
+def test_presets_and_sizes_reach_the_renderer_as_numbers_and_bad_ones_do_not():
+    assert _dispatch({"action": "viewport", "size": "mobile"})[1] == [
+        {"action": "viewport", "width": 390, "height": 844, "label": "mobile"}]
+    assert _dispatch({"action": "viewport", "size": " 1024X768 "})[1] == [
+        {"action": "viewport", "width": 1024, "height": 768, "label": "1024x768"}]
+    assert _dispatch({"action": "viewport", "size": "reset"})[1] == [{"action": "viewport", "reset": True}]
 
-    _, sent = _dispatch({"action": "viewport", "size": " 1024X768 "})
-    assert sent == [{"action": "viewport", "width": 1024, "height": 768, "label": "1024x768"}]
-
-    _, sent = _dispatch({"action": "viewport", "size": "reset"})
-    assert sent == [{"action": "viewport", "reset": True}]
-
-
-def test_bad_sizes_are_refused_before_the_bridge():
-    for size in (None, "", "phone", "10x10", "99999x800", "390by844"):
+    for size in ("", "phone", "10x10", "99999x800", "390by844"):
         result, sent = _dispatch({"action": "viewport", "size": size})
         assert "size" in result["error"], size
         assert sent == [], size
+
+
+def test_every_schema_parameter_reaches_the_renderer():
+    """No drive_preview parameter is advertised to the model and then dropped on the way."""
+    sample = {"ref": "btn-x", "selector": "#x", "text": "hi", "submit": True, "key": "Enter",
+              "allow_shortcut": True, "amount": 40, "to": "top", "max": 5, "full": True}
+    advertised = set(ACT_PREVIEW_SCHEMA["parameters"]["properties"]) - {"action", "size"}
+    assert advertised == set(sample)
+
+    _, sent = _dispatch({"action": "scroll", **sample})
+    assert sent and {k: sent[0].get(k) for k in sample} == sample

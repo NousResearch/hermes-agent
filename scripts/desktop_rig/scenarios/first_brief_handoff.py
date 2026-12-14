@@ -3,10 +3,9 @@
 On a fresh rig home this sends one brief from the empty chat (no team, agent or role named first)
 and waits for the result (the rig's fake model answers a packing list). It then creates a second
 agent ("researcher") the way a person does: the machine heading's "+" opens New agent, the name is
-typed and Create agent pressed. It starts a chat with that agent from its sidebar card's "+"
-(reached by keyboard focus: the rig has no hover), drags the finished chat's sidebar row onto that
-composer (the `@session` link the sidebar drag makes), adds one line and sends. The specialist's
-turn reads the linked chat through the real `session_search` tool and answers from what it read.
+typed and Create agent pressed, which opens a chat with the new agent. It drags the finished
+chat's sidebar row onto that chat's composer (the `@session` link the sidebar drag makes), adds one
+line and sends. The specialist's turn reads the linked chat through the real `session_search` tool and answers from what it read.
 It records what the first-run landing said, both results, which list items the specialist's answer
 quotes from the first result, the tool call in the specialist's stored transcript, and that the
 brief itself was typed once:
@@ -121,16 +120,9 @@ def run(leg):
     leg.wait_for(f"!!{heading} && !document.querySelector('[role=dialog]')", 120, "the researcher card")
     leg.record("specialist_created_in_ui", True)
     time.sleep(1.5)
-    card = f"{heading}.querySelector('.portal-agent-new')"
-    # The card's "+" shows on hover or keyboard focus; the rig has no hover, so it is reached by
-    # keyboard focus and pressed with Enter, the same path a keyboard user takes.
-    leg.eval(f"{card}.focus({{ focusVisible: true }})")
-    time.sleep(0.4)
-    leg.record("specialist_button", leg.eval(f"{card}.getAttribute('aria-label')"))
-    leg.record("specialist_button_visible", leg.eval(f"getComputedStyle({card}).opacity") == "1")
-    _enter(leg)
-    # The card's "+" opens the agent's new chat as a tab: the focused chat now belongs to it.
-    leg.wait_for(f"(async () => (await {FOCUSED}) === {json.dumps(SPECIALIST)})()", 60, "a new chat with the researcher")
+    # Create agent opens a chat with the new agent (it sends the agent's built-in greeting first), so
+    # the specialist's chat comes from the dialog itself; the card's hover-only "+" is not needed.
+    leg.wait_for(f"(async () => (await {FOCUSED}) === {json.dumps(SPECIALIST)})()", 60, "the researcher's chat")
     leg.wait_for(f"!!{VISIBLE_EDITOR}", 60, "the specialist's composer")
     time.sleep(1.5)
     leg.record("specialist_chat", leg.eval(FOCUSED) == SPECIALIST)

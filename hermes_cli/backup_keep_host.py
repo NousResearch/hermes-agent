@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_text, resolve_dotenv_assignments
+from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_constants import clear_named_profile_deleted, named_profile_delete_incomplete, named_profile_is_deleted
@@ -283,10 +283,11 @@ def messaging_off(cfg: dict[str, Any], env_text: str | bytes,
     gateway's merge, so a ``false`` left there would outvote the page's switch. Tokens and every other
     setting are left as they are."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
+    from hermes_cli.env_loader import dotenv_text_for_load
     from utils import is_truthy_value
     bots = _bot_platforms() if bots is None else bots
     raw = env_text.encode("utf-8") if isinstance(env_text, str) else env_text
-    assignments = parse_dotenv_text(decode_dotenv_bytes(raw))
+    assignments = parse_dotenv_text(dotenv_text_for_load(raw))
     # Only interpret switch values, and never against the importing process's environment.
     values = resolve_dotenv_assignments(assignments, lookup_env={})
 
@@ -466,8 +467,7 @@ class KeepHostImport:
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
-        self.root_env_published = False
-        self.env_members: dict[str, str] = {}
+        self.config_members: set[str] = set()
         self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
@@ -491,13 +491,11 @@ class KeepHostImport:
             self.rels.add("/".join(parts))
             if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
-            # Config may precede either file. Use the restore path, not the ZIP spelling.
-            if messaging_off and _home_parts(tuple(parts)) in (("gateway.json",), (".env",)):
+            if messaging_off and _home_parts(tuple(parts)) == ("config.yaml",):
+                self.config_members.add(member)
+            if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
-                if parts[-1] == ".env":
-                    self.env_members[label] = member
-                else:
-                    self.legacy_flags[label] = _legacy_flags(zf.read(member))
+                self.legacy_flags[label] = _legacy_flags(zf.read(member))
         before, introduced = _undo_profiles(zf, prefix)
         # Absence from the snapshot alone says nothing about who added a profile later.
         self.created = (_profile_names(root) & introduced) - before - self.profiles if introduced else set()
@@ -513,9 +511,13 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(*args, **kwargs):
+        def run(zf, members, *args, **kwargs):
             self.begin()
-            result = restore(*args, self, **kwargs)
+            # Keep each config's single atomic publication and normal error path, but only
+            # after all writes to its .env (including aliases) have run in archive order.
+            if self.config_members:
+                members = sorted(members, key=self.config_members.__contains__)
+            result = restore(zf, members, *args, self, **kwargs)
             self.errors = result[2]
             self.errors.extend(self.finish(self.errors))
             return result
@@ -616,17 +618,23 @@ class KeepHostImport:
             raise OSError(str(exc)) from exc
         return True
 
-    def archive_env(self, zf: zipfile.ZipFile, home: str) -> bytes:
-        member = self.env_members.get(home)
-        return zf.read(member) if member is not None else b""
-
-    def bots_off(self, home: str, cfg: dict[str, Any], env_text: str | bytes) -> dict[str, Any]:
-        """``cfg`` with its bots switched off under ``--messaging-off`` (as it is without the flag)."""
+    def bots_off(self, home: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+        """Use the final published dotenv, without running the gateway's on-disk rewrite."""
         if not self.messaging_off:
             return cfg
-        out, off = messaging_off(cfg, env_text, legacy=self.legacy_flags.get(home))
+        label = "root" if home == self.root else f"profile {home.name}"
+        env = home / ".env"
+        # An omitted .env has no publication. Ignore the stale destination copy that
+        # success-only cleanup removes, except for the root's retained host assignments.
+        if env.relative_to(self.root).as_posix() in self.rels:
+            raw = _live(env)
+        elif home == self.root:
+            raw = merge_env("", _live(env).decode("utf-8", "replace")).encode("utf-8")
+        else:
+            raw = b""
+        out, off = messaging_off(cfg, raw, legacy=self.legacy_flags.get(label))
         if off:
-            self.switched_off[home] = off
+            self.switched_off[label] = off
         return out
 
     def report_messaging_off(self) -> None:
@@ -665,8 +673,6 @@ class KeepHostImport:
 
     def record_published(self, parts: tuple[str, ...]) -> None:
         from hermes_constants import _PROFILE_IDENTITY_MARKERS
-        if parts == (".env",):
-            self.root_env_published = True
         if len(parts) == 3 and parts[0] == "profiles" and parts[2] in _PROFILE_IDENTITY_MARKERS:
             self.published_identities.add(parts[1])
 
@@ -712,11 +718,6 @@ class KeepHostImport:
         _prune_prefixed_zips(self.root / "backups", _UNDO_PREFIX, _UNDO_KEEP, "pre-transfer backup")
         return []
 
-    def _root_env(self, incoming: str = "") -> str:
-        """Use the published .env or preview the same merge when config.yaml comes first."""
-        live = _live(self.root / ".env").decode("utf-8", "replace")
-        return live if self.root_env_published else merge_env(incoming, live)
-
     def _profiles_without_config_bots_off(self) -> list[str]:
         """A profile the archive brings without a config.yaml runs the bots its .env has tokens for."""
         from hermes_cli.config import atomic_config_replace
@@ -725,8 +726,8 @@ class KeepHostImport:
             home = self.root / "profiles" / name
             if f"profiles/{name}/config.yaml" in self.rels:
                 continue
-            cfg = self.bots_off(f"profile {name}", {}, _live(home / ".env"))
             try:
+                cfg = self.bots_off(home, {})
                 if cfg:
                     atomic_config_replace(home / "config.yaml", cfg)
                     self.record_published(("profiles", name, "config.yaml"))
@@ -780,7 +781,7 @@ class KeepHostImport:
                     # Even with no config on either side, a transferred .env can start a bot.
                     current = _live(config)
                     kept = merge_config({}, _yaml_map(current, "config.yaml"))
-                    merged = self.bots_off("root", kept, self._root_env())
+                    merged = self.bots_off(self.root, kept)
                     if current or merged:
                         atomic_config_replace(config, merged)
                 elif target is env:
@@ -824,18 +825,14 @@ def _publish_profile_config(zf: zipfile.ZipFile, member: str, target: Path, mode
                             policy: KeepHostImport) -> None:
     """A named profile's config.yaml, whole, with its bots switched off (``--messaging-off``)."""
     archive = _yaml_map(zf.read(member), "the backup's config.yaml")
-    home = f"profile {target.parent.name}"
-    _write_config_member(zf, member, target, mode, archive, policy.bots_off(home, archive, policy.archive_env(zf, home)))
+    _write_config_member(zf, member, target, mode, archive, policy.bots_off(target.parent, archive))
 
 
 def _publish_config(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
                     policy: KeepHostImport) -> None:
     archive = _yaml_map(zf.read(member), "the backup's config.yaml")
     merged = merge_config(archive, _yaml_map(_live(target), "this agent's config.yaml"))
-    if policy.messaging_off:
-        incoming = policy.archive_env(zf, "root").decode("utf-8", "replace")
-        merged = policy.bots_off("root", merged, policy._root_env(incoming))
-    _write_config_member(zf, member, target, mode, archive, merged)
+    _write_config_member(zf, member, target, mode, archive, policy.bots_off(target.parent, merged))
 
 
 def _write_config_member(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int],

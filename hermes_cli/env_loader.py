@@ -18,6 +18,7 @@ from pathlib import Path
 # The parser internals live in ``hermes_cli.dotenv_parser`` because gateway tests stub ``sys.modules["dotenv"]``.
 import dotenv  # dotenv-reader: ok — #57828 early-recovery import sentinel
 from hermes_cli.dotenv_parser import (
+    decode_dotenv_bytes,
     dotenv_assigned,
     dotenv_has_quoted_name as _quoted_name,
     dotenv_multiline,
@@ -826,6 +827,34 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
             os.environ[name] = value
 
 
+def _dotenv_rewrite(raw: bytes) -> str | None:
+    """The gateway's UTF-8 replacement text, or None to parse the original bytes instead."""
+    from hermes_cli.config import _sanitize_env_lines
+
+    # UTF-32 LE shares its prefix with UTF-16 LE. Never rewrite a UTF-32 file.
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return None
+    utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16" if utf16 else "utf-8-sig",
+                              errors="strict" if utf16 else "replace", newline=None) as stream:
+            original = stream.readlines()
+    except UnicodeDecodeError:
+        return None
+    if not utf16 and original and original[0].startswith("\ufffd"):
+        return None  # Don't persist undecodable leading bytes as part of the first key.
+    sanitized = _sanitize_env_lines([line.replace("\x00", "") for line in original])
+    return "".join(sanitized) if utf16 or sanitized != original else None
+
+
+def dotenv_text_for_load(raw: bytes) -> str:
+    """Read-only equivalent of sanitizing the file before the gateway's dotenv parser reads it."""
+    replacement = _dotenv_rewrite(raw)
+    if replacement is not None:
+        raw = replacement.replace("\n", os.linesep).encode("utf-8")
+    return decode_dotenv_bytes(raw)
+
+
 def _sanitize_env_file_if_needed(path: Path) -> None:
     """Pre-sanitize a .env file before python-dotenv reads it. Sniffs a leading BOM *before* any text
     decode: UTF-16 (Notepad "Unicode") is rewritten as clean UTF-8; UTF-32 is refused (left untouched) so
@@ -833,56 +862,23 @@ def _sanitize_env_file_if_needed(path: Path) -> None:
     if not path.exists():
         return
     try:
-        from hermes_cli.config import _sanitize_env_lines
-    except ImportError:
-        return  # early bootstrap — config module not available yet
-
-    try:
         raw = path.read_bytes()
+        sanitized = _dotenv_rewrite(raw)
     except Exception:
-        return
-
-    # ORDER MATTERS: BOM_UTF32_LE (FF FE 00 00) startswith BOM_UTF16_LE (FF FE); UTF-16 first would mangle it.
-    force_utf8_rewrite = False
-    if raw.startswith(codecs.BOM_UTF32_LE) or raw.startswith(codecs.BOM_UTF32_BE):
-        # Lazy import keeps the module import block identical to #65124's codecs/io additions so the two PRs
-        # auto-merge either order.
+        return  # best effort, including early bootstrap before config is available
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         path_key = str(path.resolve())
         if path_key not in _WARNED_UTF32_PATHS:
             _WARNED_UTF32_PATHS.add(path_key)
             logger.warning("Skipping .env sanitize for %s: UTF-32 BOM detected; "
                            "leaving file untouched to avoid corruption", path)
         return
-    if raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE):
-        # "utf-16" uses the BOM for endianness and strips it; newline=None matches open()'s universal
-        # newlines (not splitlines()'s extra boundaries like U+2028) so sanitize sees the same lines.
-        try:
-            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
-                original = f.readlines()
-        except UnicodeDecodeError:
-            return
-        force_utf8_rewrite = True  # always rewrite UTF-16 as UTF-8 so the dotenv load sees a canonical file
-    else:
-        # utf-8-sig strips a UTF-8 BOM; errors=replace so embedded NULs can be stripped below.
-        try:
-            with open(path, encoding="utf-8-sig", errors="replace") as f:
-                original = f.readlines()
-        except Exception:
-            return
-        # errors=replace turns undecodable leading bytes into U+FFFD; persisting would glue them onto
-        # the first key name permanently — leave the file untouched instead.
-        if original and original[0].startswith("\ufffd"):
-            return
-
     try:
-        # Strip NULs (os.environ raises ValueError on them); also repairs BOM-less UTF-16 (NUL-padded ASCII).
-        stripped = [line.replace("\x00", "") for line in original]
-        sanitized = _sanitize_env_lines(stripped)
-        if sanitized != original or force_utf8_rewrite:
+        if sanitized is not None:
             fd, tmp = mkstemp_beside(path, suffix=".tmp", prefix=".env_")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.writelines(sanitized)
+                    f.write(sanitized)
                     f.flush()
                     os.fsync(f.fileno())
                 atomic_replace(tmp, path)

@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import zipfile
 from argparse import Namespace
 from pathlib import Path
@@ -1193,6 +1195,7 @@ def test_transfer_dotenv_spelling_arrives_off(homes, monkeypatch, profile, key):
     _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
     home = dst / rel
     assert (home / ".env").read_bytes() == (src / rel / ".env").read_bytes()
+    assert _fresh_telegram(home, tmp) == (False, "telegram-token")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", load_dotenv_dict(home / ".env", lookup_env={})["TELEGRAM_BOT_TOKEN"])
     assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
@@ -1220,23 +1223,16 @@ def test_root_switch_uses_only_transferred_env(homes, monkeypatch, capsys, value
     ("${BOT_ENABLED}", True), ("${env:BOT_ENABLED}", True), ("${BOT_ENABLED}", False),
 ])
 def test_root_switch_uses_merged_env(homes, monkeypatch, capsys, env_first, ref, host_on):
-    from gateway.config import Platform, load_gateway_config
-    from hermes_cli.dotenv_parser import load_dotenv_dict
-
-    _, dst, tmp = homes
+    src, dst, tmp = homes
     _write(dst, ".env", f"HERMES_BOT_ENABLED={str(host_on).lower()}\n")
     incoming = str(not host_on).lower()
     monkeypatch.setenv("HERMES_BOT_ENABLED", incoming)
     env = f"HERMES_BOT_ENABLED={incoming}\nBOT_ENABLED=${{HERMES_BOT_ENABLED}}\nBOT_TOKEN=kept\n"
     cfg = json.dumps({"platforms": {"telegram": {"enabled": ref, "token": "${BOT_TOKEN}"}}})
-    members = [(".env", env), ("config.yaml", cfg)]
-    with zipfile.ZipFile(tmp / "src.zip", "w") as archive:
-        for name, text in members if env_first else reversed(members):
-            archive.writestr(name, text)
-    _import(monkeypatch, dst, tmp / "src.zip", keep_host=True, messaging_off=True)
-    for key, value in load_dotenv_dict(dst / ".env", lookup_env={}).items():
-        monkeypatch.setenv(key, value)
-    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+    archive = _ordered_config_backup(monkeypatch, src, tmp, ".env", env.encode(), cfg, env_first)
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+    assert (dst / ".env").read_bytes() == env.replace(incoming, str(host_on).lower()).encode()
+    assert _fresh_telegram(dst, tmp) == (False, "kept")
     assert ("Messaging switched off: Telegram" in capsys.readouterr().out) == host_on
     assert _yaml(dst / "config.yaml")["platforms"]["telegram"]["token"] == "${BOT_TOKEN}"
 
@@ -1247,29 +1243,87 @@ def test_root_switch_uses_merged_env(homes, monkeypatch, capsys, env_first, ref,
     (".env", b"BOT_ENABLED=tr\x00ue\n", "platforms: {telegram: {enabled: '${BOT_ENABLED}', token: dummy-token}}"),
     ("./.env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}"),
     ("profiles/work/./.env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}"),
-], ids=["nul-token", "nul-switch", "dot-root", "dot-profile"])
-def test_messaging_preview_matches_restored_dotenv(homes, monkeypatch, capsys, env_first, path, raw, cfg):
-    from gateway.config import Platform, load_gateway_config
-    from hermes_cli.dotenv_parser import load_dotenv_dict
-
-    _, dst, tmp = homes
+    (".env", b'NOTE="first\nsecond"\nTELEGRAM_BOT_TOKEN=dummy-token\n', "{}"),
+], ids=["nul-token", "nul-switch", "dot-root", "dot-profile", "multiline"])
+def test_messaging_matches_restored_dotenv(homes, monkeypatch, capsys, env_first, path, raw, cfg):
+    src, dst, tmp = homes
     (dst / ".env").unlink()
-    prefix = "profiles/work/" if path.startswith("profiles/") else ""
-    members = [(path, raw), (prefix + "config.yaml", cfg)]
-    with zipfile.ZipFile(tmp / "src.zip", "w") as archive:
-        if prefix:
-            archive.writestr("config.yaml", "{}")
-        for name, data in members if env_first else reversed(members):
-            archive.writestr(name, data)
-    _import(monkeypatch, dst, tmp / "src.zip", keep_host=True, messaging_off=True)
-    home = dst / prefix
+    archive = _ordered_config_backup(monkeypatch, src, tmp, path, raw, cfg, env_first)
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+    home = (dst / path).parent
     assert (home / ".env").read_bytes() == raw
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    for key, value in load_dotenv_dict(home / ".env", lookup_env={}).items():
-        monkeypatch.setenv(key, value)
-    bot = load_gateway_config().platforms[Platform.TELEGRAM]
-    assert bot.token == "dummy-token"
-    assert not bot.enabled
+    assert _fresh_telegram(home, tmp) == (False, "dummy-token")
+    assert "Messaging switched off: Telegram" in capsys.readouterr().out
+
+
+def _ordered_config_backup(monkeypatch, src, tmp, path, raw, cfg, env_first):
+    home = (src / path).parent
+    _write(home, "config.yaml", cfg)
+    (home / ".env").write_bytes(raw)
+    config = (home / "config.yaml").relative_to(src).as_posix()
+    with zipfile.ZipFile(_backup(monkeypatch, src, tmp / "src.zip")) as backup:
+        members = [(path, backup.read(Path(path).as_posix())), (config, backup.read(config))]
+        with zipfile.ZipFile(tmp / "ordered.zip", "w") as archive:
+            if home != src:
+                archive.writestr("config.yaml", "{}")
+            for name, data in members if env_first else reversed(members):
+                archive.writestr(name, data)
+    return tmp / "ordered.zip"
+
+
+def _fresh_telegram(home: Path, tmp: Path) -> tuple[bool, str]:
+    # Startup can rewrite .env. Call only after checking the bytes left by the import.
+    script = """
+import json
+from hermes_cli.env_loader import load_hermes_dotenv
+load_hermes_dotenv(load_external_secrets=False)
+from gateway.config import Platform, load_gateway_config
+bot = load_gateway_config().platforms[Platform.TELEGRAM]
+print(json.dumps([bot.enabled, bot.token]))
+"""
+    env = {**os.environ, "HOME": str(tmp), "HERMES_HOME": str(home)}
+    for key in ("BOT_ENABLED", "HERMES_BOT_ENABLED", "TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "OTHER"):
+        env.pop(key, None)
+    output = subprocess.check_output([sys.executable, "-B", "-c", script], env=env, encoding="utf-8")
+    enabled, token = json.loads(output.splitlines()[-1])
+    return enabled, token
+
+
+@pytest.mark.parametrize("config_position", [0, 1, 2])
+@pytest.mark.parametrize("dot_first", [False, True])
+def test_messaging_reads_last_published_dotenv(homes, monkeypatch, capsys, config_position, dot_first):
+    src, dst, tmp = homes
+    (dst / ".env").unlink()
+    _write(src, "config.yaml", "{}")
+    _write(src, ".env", "TELEGRAM_BOT_TOKEN=dummy-token\n")
+    names = ("./.env", ".env") if dot_first else (".env", "./.env")
+    with zipfile.ZipFile(_backup(monkeypatch, src, tmp / "src.zip")) as backup:
+        members = [(names[0], b"X=y\n"), (names[1], backup.read(".env"))]
+        members.insert(config_position, ("config.yaml", backup.read("config.yaml")))
+        with zipfile.ZipFile(tmp / "ordered.zip", "w") as archive:
+            for name, data in members:
+                archive.writestr(name, data)
+    _import(monkeypatch, dst, tmp / "ordered.zip", keep_host=True, messaging_off=True)
+    assert (dst / ".env").read_bytes() == (src / ".env").read_bytes()
+    assert _fresh_telegram(dst, tmp) == (False, "dummy-token")
+    assert "Messaging switched off: Telegram" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("with_config", [False, True])
+def test_messaging_reads_sanitized_profile_without_rewriting(homes, monkeypatch, capsys, with_config):
+    src, dst, tmp = homes
+    _write(src, "config.yaml", "{}")
+    (src / ".env").unlink()
+    raw = b"# \xff\nTELEGRAM_BOT_TOKEN\xc2\xa0=dummy-token"
+    work = src / "profiles/work"
+    _write(work, "SOUL.md", "work")
+    if with_config:
+        _write(work, "config.yaml", "{}")
+    (work / ".env").write_bytes(raw)
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+    home = dst / "profiles/work"
+    assert (home / ".env").read_bytes() == raw
+    assert _fresh_telegram(home, tmp) == (False, "dummy-token")
     assert "Messaging switched off: Telegram" in capsys.readouterr().out
 
 

@@ -5639,7 +5639,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
         # Track participation so follow-ups in this thread don't need @mention (a mention undoes /leave).
         if thread_id:
-            await self._threads.mark_async(thread_id, rejoin=self._self_is_explicitly_mentioned(message))
+            await self._threads.mark_async(thread_id, rejoin=mention_prefix)  # set before the mention is stripped
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
             self._enqueue_text_event(event)

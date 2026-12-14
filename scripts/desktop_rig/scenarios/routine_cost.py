@@ -186,9 +186,13 @@ def _history(leg, job: str, prefix: str) -> None:
 
 
 def _back_to_routines(leg) -> None:
+    """The routine list, by the page's own breadcrumb when a routine's detail is still showing."""
     leg.goto("/cron")
     leg.dismiss_first_run()
-    leg.wait_text("Inbox check", 60)
+    time.sleep(1.5)
+    if _tag(leg, "document.querySelector('button.portal-page-breadcrumb-link')", "crumb"):
+        _tap(leg, "crumb", 0.4)
+    leg.wait_for("!!document.querySelector('.routines-row')", 60, "the routine list")
 
 
 def _runs(leg) -> None:
@@ -261,9 +265,7 @@ def _job_clock(leg) -> dict:
 
 
 def _sheets(leg) -> None:
-    leg.goto("/cron")
-    leg.dismiss_first_run()
-    leg.wait_text("Inbox check", 60)
+    _back_to_routines(leg)
     _row(leg, "inbox_big")
     _open_sheet(leg)
     leg.record("sheet_big", leg.eval(PREVIEW))
@@ -277,6 +279,7 @@ def _sheets(leg) -> None:
     _shot(leg, "sheet-small")
     # A run-limit change before saving: Advanced ▸ Run limit 3.
     _tag(leg, "[...document.querySelectorAll('.routines-advanced-disclosure button, .routines-advanced-disclosure summary')][0]", "advanced")
+    leg.eval("document.querySelector('[data-rig=\"advanced\"]').scrollIntoView({ block: 'center' })")
     _tap(leg, "advanced", 0.4)
     leg.wait_for("!!document.getElementById('routine-run-limit')", 10, "the run limit field")
     _tag(leg, "document.getElementById('routine-run-limit')", "limit")

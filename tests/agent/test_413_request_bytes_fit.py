@@ -371,9 +371,11 @@ def test_select_context_omit_then_restore_preserves_fitted_renditions(shots):
         {"role": "assistant", "content": "noted"},
         {"role": "user", "content": "follow up without images"},
     ]
-    fit = fit_turn_uploads(agent, [retained[0]], f"limit is {_LIMIT} bytes")
+    # Fit a per-call copy, as production does, so retained history still holds the originals.
+    fit = fit_turn_uploads(agent, [copy.deepcopy(retained[0])], f"limit is {_LIMIT} bytes")
     assert fit is not None and fit.verdict is Fit.SHRUNK
     assert len(fitted_renditions(agent)) == len(shots)
+    assert _image_urls(retained, "user") == list(shots)
 
     # Request 1: select_context() omits the older image message, sending only the latest text turn.
     selected_subset = [retained[2]]
@@ -388,3 +390,49 @@ def test_select_context_omit_then_restore_preserves_fitted_renditions(shots):
     ]
     assert apply_fitted_renditions(agent, restored, retained_messages=restored) == len(shots)
     assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(restored, "user"))
+
+
+def test_assemble_api_request_keeps_renditions_through_select_context_omission(shots, monkeypatch):
+    """Wiring for Greptile P1 #4909870891: assemble_api_request must hand the pre-selection list to
+    apply_fitted_renditions, so an engine that drops the image turn for one request does not evict
+    the fitted copies, and the next full request still sends JPEGs instead of the originals."""
+    import logging
+
+    from agent import conversation_loop
+    from agent.conversation_compression_image_shrink import (
+        _part_image_url, fit_turn_uploads, fitted_renditions,
+    )
+    from agent.turn_request_assembly import assemble_api_request
+
+    agent = _make_agent()
+    agent._current_turn_timestamp = 1.0
+    history = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]},
+        {"role": "assistant", "content": "noted"},
+        {"role": "user", "content": "follow up without images"},
+    ]
+    assert fit_turn_uploads(agent, [copy.deepcopy(history[0])], f"limit is {_LIMIT} bytes") is not None
+    assert len(fitted_renditions(agent)) == len(shots)
+
+    def _assemble():
+        return assemble_api_request(
+            agent, messages=history, current_turn_user_idx=len(history) - 1, _ext_prefetch_cache="",
+            _plugin_user_context="", moa_config=None, active_system_prompt="sys",
+            original_user_message=history[-1]["content"], pending_moa_prepared_request=None,
+            request_logger=logging.getLogger(__name__),
+        ).api_messages
+
+    def _drop_image_turns(_agent, api_messages, _messages, _incoming, *, logger):
+        return [m for m in api_messages if not (
+            isinstance(m.get("content"), list) and any(_part_image_url(p) for p in m["content"])
+        )]
+
+    monkeypatch.setattr(conversation_loop, "_apply_context_engine_selection", _drop_image_turns)
+    _assemble()
+    assert len(fitted_renditions(agent)) == len(shots)
+
+    monkeypatch.undo()
+    sent = [u for m in _assemble() if isinstance(m.get("content"), list)
+            for p in m["content"] if (u := _part_image_url(p))]
+    assert len(sent) == len(shots)
+    assert all(u.startswith("data:image/jpeg;base64,") for u in sent)

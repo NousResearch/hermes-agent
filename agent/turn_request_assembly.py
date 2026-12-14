@@ -144,7 +144,7 @@ def assemble_api_request(
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     # Uploads a 413 already fitted go out as their fitted renditions, before eviction counts bytes.
-    # Prune against pre-selection retained history so request-only select_context() omissions keep renditions.
+    # Pruning also checks the pre-selection list, so select_context() omissions keep renditions.
     apply_fitted_renditions(agent, api_messages, retained_messages=_retained_api_messages)
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 

@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -132,10 +132,16 @@ BEGIN
 END;
 ";
 
+const MIGRATION_V2: &str = "
+DROP INDEX IF EXISTS idx_sessions_updated_at;
+CREATE INDEX idx_sessions_updated_at
+    ON sessions(updated_at DESC, id DESC);
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
-/// processes opening a fresh database concurrently cannot both apply version 1.
+/// processes opening the same database concurrently cannot both apply a migration.
 pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
     conn.execute_batch(PRAGMAS)
         .map_err(|error| HermesError::Storage(error.to_string()))?;
@@ -164,7 +170,17 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
             .map_err(|error| HermesError::Storage(error.to_string()))?;
         tx.execute(
             "INSERT INTO schema_version(version) VALUES (?1)",
-            params![SCHEMA_VERSION],
+            params![1],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 2 {
+        tx.execute_batch(MIGRATION_V2)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![2],
         )
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }

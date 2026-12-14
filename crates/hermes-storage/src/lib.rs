@@ -33,6 +33,13 @@ mod tests {
 
     use super::*;
 
+    fn test_result<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("test operation failed: {error:?}"),
+        }
+    }
+
     fn test_session(id: &str) -> SessionMetadata {
         let now = Utc::now();
         SessionMetadata {
@@ -116,7 +123,7 @@ mod tests {
         let versions: i64 = connection
             .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(versions, 1);
+        assert_eq!(versions, SCHEMA_VERSION);
     }
 
     #[cfg(unix)]
@@ -226,6 +233,124 @@ mod tests {
         assert_eq!(second_page.len(), 1);
         assert_eq!(second_page[0].id.as_str(), "oldest");
         assert_eq!(store.list_sessions(0, 0).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn schema_v2_upgrades_session_ordering_index_idempotently() {
+        let directory = test_result(tempdir());
+        let database = directory.path().join("legacy.db");
+        let connection = test_result(Connection::open(&database));
+        test_result(connection.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version(version) VALUES (1);
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL);
+             INSERT INTO sessions(id, updated_at) VALUES ('kept', '2026-01-01T00:00:00Z');
+             CREATE INDEX idx_sessions_updated_at ON sessions(updated_at DESC);",
+        ));
+        drop(connection);
+
+        let store = test_result(StateStore::open(&database));
+        drop(store);
+        let connection = test_result(Connection::open(&database));
+        let index_sql: String = test_result(connection.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index'
+                 AND name = 'idx_sessions_updated_at'",
+            [],
+            |row| row.get(0),
+        ));
+        assert!(index_sql.contains("updated_at DESC, id DESC"));
+        let version: i64 = test_result(connection.query_row(
+            "SELECT MAX(version) FROM schema_version",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(connection);
+
+        let store = test_result(StateStore::open(&database));
+        drop(store);
+        let connection = test_result(Connection::open(&database));
+        let versions: i64 =
+            test_result(
+                connection.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0)),
+            );
+        let retained: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE id = 'kept'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(versions, 2);
+        assert_eq!(retained, 1);
+    }
+
+    #[test]
+    fn large_profiles_use_indexed_recent_pages_without_losing_old_writes() {
+        const SESSION_COUNT: i64 = 10_001;
+        let directory = test_result(tempdir());
+        let database = directory.path().join("large.db");
+        let store = test_result(StateStore::open(&database));
+        drop(store);
+
+        let Some(base) = chrono::DateTime::from_timestamp(1_600_000_000, 0) else {
+            panic!("invalid fixed test timestamp");
+        };
+        let mut connection = test_result(Connection::open(&database));
+        let transaction = test_result(connection.transaction());
+        for index in 0..SESSION_COUNT {
+            let id = format!("session-{index:05}");
+            let updated_at = (base + Duration::seconds(index / 2)).to_rfc3339();
+            test_result(transaction.execute(
+                "INSERT INTO sessions (
+                     id, title, platform, provider, model, cwd, created_at, updated_at
+                 ) VALUES (?1, 'bulk', 'cli', 'test', 'test', '/workspace', ?2, ?2)",
+                rusqlite::params![id, updated_at],
+            ));
+        }
+        test_result(transaction.commit());
+
+        let plan = {
+            let mut statement = test_result(connection.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, title, platform, provider, model, cwd, parent_session_id,
+                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, message_count, created_at, updated_at
+                 FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 100 OFFSET 0",
+            ));
+            let rows = test_result(statement.query_map([], |row| row.get::<_, String>(3)));
+            test_result(rows.collect::<rusqlite::Result<Vec<_>>>())
+        };
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_sessions_updated_at")),
+            "query plan did not use the session ordering index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "large-profile listing required a temporary sort: {plan:?}"
+        );
+        drop(connection);
+
+        let store = test_result(StateStore::open(&database));
+        let recent = test_result(store.list_sessions(100, 0));
+        assert_eq!(recent.len(), 100);
+        assert_eq!(recent[0].id.as_str(), "session-10000");
+        assert_eq!(recent[99].id.as_str(), "session-09901");
+        let next = test_result(store.list_sessions(1, 100));
+        assert_eq!(next[0].id.as_str(), "session-09900");
+
+        let oldest = SessionId("session-00000".to_owned());
+        assert!(test_result(
+            store.rename_session(&oldest, "Old session reopened")
+        ));
+        let promoted = test_result(store.list_sessions(1, 0));
+        assert_eq!(promoted[0].id, oldest);
+        assert_eq!(promoted[0].title, "Old session reopened");
+        assert!(test_result(store.delete_session(&oldest)));
+        assert!(
+            !test_result(store.list_sessions(100, 0))
+                .iter()
+                .any(|session| session.id == oldest)
+        );
     }
 
     #[test]

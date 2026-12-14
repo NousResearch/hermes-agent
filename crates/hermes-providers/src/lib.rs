@@ -782,6 +782,35 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_1214_is_discoverable_through_openrouter_and_nous() {
+        const MODEL_ID: &str = "deepseek/deepseek-v4.1-flash-1214";
+        let catalog = ModelCatalog::default();
+
+        for provider in ["openrouter", "nous"] {
+            let models = catalog.list(Some(provider));
+            let matching: Vec<_> = models
+                .into_iter()
+                .filter(|model| model.id == MODEL_ID)
+                .collect();
+            assert_eq!(matching.len(), 1, "missing {provider} catalog entry");
+            let model = matching[0];
+            assert_eq!(model.provider, provider);
+            assert_eq!(model.context_window, 1_048_576);
+            assert!(model.supports_tools);
+            assert!(model.supports_reasoning);
+            assert_eq!(model.input_cost_per_mtok, 0.0);
+            assert_eq!(model.output_cost_per_mtok, 0.0);
+
+            let qualified = format!("{provider}/{MODEL_ID}");
+            let Some(discovered) = catalog.lookup(&qualified) else {
+                panic!("failed to look up {qualified}");
+            };
+            assert_eq!(discovered, model);
+        }
+        assert_eq!(catalog.context_window_for(MODEL_ID), 1_048_576);
+    }
+
+    #[test]
     fn auxiliary_routes_honor_provider_and_model_overrides() {
         let mut cfg = HermesConfig::default();
         cfg.auxiliary.insert(

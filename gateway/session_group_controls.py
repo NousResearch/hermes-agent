@@ -166,6 +166,7 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
                     if not bot.problem and not bot.retiring]
 
     newest: dict[str, dict[str, Any]] = {}
+    unread: list[str] = []
     for profile, sibling in profiles:
         store = getattr(sibling, 'persistence', None)
         if store is None:
@@ -174,6 +175,7 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
             result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
         except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
             logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
+            unread.append(profile)
             continue
         for room in result:
             room_id = room['room_id']
@@ -182,7 +184,8 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
                 newest[room_id] = {**room, 'profile': profile}
     ordered = sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id']))
     end = offset + limit
-    return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None}
+    return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None,
+            'unread_profiles': unread}
 
 
 def _group(authority, actor, method, params, *, host_scope=False):

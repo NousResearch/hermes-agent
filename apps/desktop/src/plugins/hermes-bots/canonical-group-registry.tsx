@@ -17,9 +17,10 @@ const $canonicalGroupListRevision = atom(0)
 // disband (or a failed re-read keeping the last good list) never lists them again.
 export const $disbandedGatewayRooms = atom<ReadonlySet<string>>(new Set())
 
-// Connections whose last good room read was `groups.list_all`: every profile's rooms, so a room
-// of another profile it no longer lists is gone, not merely unread (an older gateway lists one).
-export const $hostWideGatewayRoomConnections = atom<ReadonlySet<string>>(new Set())
+// Connections whose last good room read was `groups.list_all`, each with the profiles that read
+// could not reach. Any other profile's room it no longer lists is gone, not merely unread (an
+// older gateway's `groups.list` answers for one profile, so it is not recorded here).
+export const $hostWideGatewayRoomReads = atom<ReadonlyMap<string, readonly string[]>>(new Map())
 
 export function refreshGatewayGroupRooms(): void {
   $canonicalGroupListRevision.set($canonicalGroupListRevision.get() + 1)
@@ -211,16 +212,22 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
 /** The host's rooms, or the active profile's list on an older gateway. */
 async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
   let rooms: CanonicalRoom[]
-  // Which keys this read answers for: every profile on the connection, or (older gateway) one.
-  let prefix = canonicalGroupKey(route, '').replace(/[^:]*:$/, '')
+  // The profiles this read could not reach (host-wide reads), or null for a one-profile read.
+  let unread: null | string[] = null
 
   try {
-    rooms = await listAllCanonicalRooms(route).catch(error => {
-      if (!rpcMethodMissing(error)) {throw error}
-      prefix = canonicalGroupKey(route, '')
+    rooms = await listAllCanonicalRooms(route).then(
+      answer => {
+        unread = answer.unreadProfiles
 
-      return listCanonicalRooms(route)
-    })
+        return answer.rooms
+      },
+      error => {
+        if (!rpcMethodMissing(error)) {throw error}
+
+        return listCanonicalRooms(route)
+      }
+    )
   } catch (error) {
     if (rpcMethodMissing(error)) {return []}
     throw error
@@ -239,21 +246,25 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
     }
   })
 
-  // A disbanded room this read no longer lists is gone at the gateway: stop hiding it.
+  // A disbanded room this read no longer lists is gone at the gateway: stop hiding it. The read
+  // answers for every profile on the connection it reached, or (older gateway) the active one.
+  const answered = (key: string) =>
+    unread
+      ? key.startsWith(canonicalGroupKey(route, '').replace(/[^:]*:$/, '')) &&
+        !unread.some(profile => key.startsWith(canonicalGroupKey({ ...route, profile }, '')))
+      : key.startsWith(canonicalGroupKey(route, ''))
   const keys = new Set(listed.map(room => room.key))
   const hidden = $disbandedGatewayRooms.get()
-  const kept = [...hidden].filter(key => !key.startsWith(prefix) || keys.has(key))
+  const kept = [...hidden].filter(key => !answered(key) || keys.has(key))
 
   if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
 
-  const hostWide = new Set($hostWideGatewayRoomConnections.get())
-  const wasHostWide = hostWide.has(route.connectionId)
-  const isHostWide = prefix !== canonicalGroupKey(route, '')
+  const reads = new Map($hostWideGatewayRoomReads.get())
+  const before = reads.get(route.connectionId)
 
-  if (wasHostWide !== isHostWide) {
-    if (isHostWide) {hostWide.add(route.connectionId)} else {hostWide.delete(route.connectionId)}
-    $hostWideGatewayRoomConnections.set(hostWide)
-  }
+  if (unread) {reads.set(route.connectionId, unread)} else {reads.delete(route.connectionId)}
+
+  if (before !== undefined || unread) {$hostWideGatewayRoomReads.set(reads)}
 
   return listed
 }

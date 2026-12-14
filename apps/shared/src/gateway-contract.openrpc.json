@@ -21488,6 +21488,21 @@
               }
             ],
             "title": "Next Offset"
+          },
+          "unread_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread Profiles"
           }
         },
         "required": [

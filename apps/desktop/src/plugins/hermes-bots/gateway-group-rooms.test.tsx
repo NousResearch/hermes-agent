@@ -38,7 +38,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 import {
   $canonicalGroupBindings,
   $disbandedGatewayRooms,
-  $hostWideGatewayRoomConnections,
+  $hostWideGatewayRoomReads,
   forgetCanonicalGroup,
   refreshGatewayGroupRooms
 } from './canonical-group-registry'
@@ -63,7 +63,7 @@ afterEach(() => {
   cleanup()
   $canonicalGroupBindings.set({})
   $disbandedGatewayRooms.set(new Set())
-  $hostWideGatewayRoomConnections.set(new Set())
+  $hostWideGatewayRoomReads.set(new Map())
   vi.clearAllMocks()
   gatewayState().set('connecting')
   connectionId().set('local')
@@ -85,7 +85,7 @@ it('opens a host-listed room through its owning profile, not the active profile'
   gatewayState().set('open')
   requestProfile.mockImplementation(async (_route, method) => {
     if (method === 'groups.list_all') {
-      return { rooms: [{ ...room, profile: ' writer ' }], next_offset: null }
+      return { rooms: [{ ...room, profile: ' writer ' }], next_offset: null, unread_profiles: ['ops'] }
     }
 
     if (method === 'groups.state') {return { room }}
@@ -101,7 +101,7 @@ it('opens a host-listed room through its owning profile, not the active profile'
   fireEvent.click(row)
 
   expect(onOpen).toHaveBeenCalledWith('canonical:local:writer:room-1', 'key')
-  expect([...$hostWideGatewayRoomConnections.get()]).toEqual(['local'])
+  expect([...$hostWideGatewayRoomReads.get()]).toEqual([['local', ['ops']]])
   expect(requestProfile.mock.calls).toEqual([
     [expect.objectContaining({ targetProfile: 'default' }), 'groups.list_all', { profile: 'default', limit: 100, offset: 0 }],
     [expect.objectContaining({ targetProfile: 'writer' }), 'groups.state', { profile: 'writer', room_id: 'room-1' }]
@@ -124,7 +124,7 @@ it('falls back to the active profile when the gateway does not know groups.list_
   expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list'])
   expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
   // One profile's list: the sidebar must keep remembering rooms it saw under the others.
-  expect($hostWideGatewayRoomConnections.get().size).toBe(0)
+  expect($hostWideGatewayRoomReads.get().size).toBe(0)
 })
 
 it('keeps the last good list when a re-read fails', async () => {

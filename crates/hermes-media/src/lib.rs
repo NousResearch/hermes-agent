@@ -110,6 +110,7 @@ mod tests {
     struct MockReply {
         status: StatusCode,
         content_type: String,
+        extra_headers: Vec<(String, String)>,
         body: Vec<u8>,
     }
 
@@ -118,6 +119,7 @@ mod tests {
             Self {
                 status,
                 content_type: "application/json".to_owned(),
+                extra_headers: Vec::new(),
                 body: body.to_string().into_bytes(),
             }
         }
@@ -130,8 +132,14 @@ mod tests {
             Self {
                 status: StatusCode::OK,
                 content_type: content_type.to_owned(),
+                extra_headers: Vec::new(),
                 body,
             }
+        }
+
+        fn with_header(mut self, name: &str, value: &str) -> Self {
+            self.extra_headers.push((name.to_owned(), value.to_owned()));
+            self
         }
     }
 
@@ -195,11 +203,13 @@ mod tests {
                     json!({"error": "mock server ran out of replies"}),
                 )
             });
-        Response::builder()
+        let mut builder = Response::builder()
             .status(reply.status)
-            .header("content-type", reply.content_type.as_str())
-            .body(Body::from(reply.body))
-            .unwrap()
+            .header("content-type", reply.content_type.as_str());
+        for (name, value) in &reply.extra_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        builder.body(Body::from(reply.body)).unwrap()
     }
 
     struct MockServer {
@@ -491,6 +501,7 @@ mod tests {
     async fn openai_tts_http_roundtrip() {
         let server = MockServer::start().await;
         server.push_bytes("audio/mpeg", b"ID3fake-mp3".to_vec());
+        server.push_bytes("audio/mpeg", b"ID3second-mp3".to_vec());
         let provider =
             OpenAiTtsProvider::new_with_loopback("tts-secret-key", server.base_url()).unwrap();
         let request = TtsRequest {
@@ -501,24 +512,102 @@ mod tests {
             speed: Some(1.25),
             instructions: Some("cheerful".to_owned()),
         };
-        let response = provider.synthesize(&request).await.unwrap();
-        assert_eq!(response.audio, b"ID3fake-mp3");
-        assert_eq!(response.format, AudioFormat::Mp3);
-        assert_eq!(response.provider, "openai-tts");
+        let first = provider.synthesize(&request).await.unwrap();
+        let second = provider.synthesize(&request).await.unwrap();
+        assert_eq!(first.audio, b"ID3fake-mp3");
+        assert_eq!(second.audio, b"ID3second-mp3");
+        assert_eq!(first.format, AudioFormat::Mp3);
+        assert_eq!(first.sample_rate, None);
+        assert_eq!(first.provider, "openai-tts");
         let requests = server.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, "POST");
-        assert_eq!(requests[0].path, "/v1/audio/speech");
-        assert_eq!(
-            requests[0].header("authorization"),
-            Some("Bearer tts-secret-key")
+        assert_eq!(requests.len(), 2);
+        let mut idempotency_keys = Vec::new();
+        for captured in &requests {
+            assert_eq!(captured.method, "POST");
+            assert_eq!(captured.path, "/v1/audio/speech");
+            assert_eq!(
+                captured.header("authorization"),
+                Some("Bearer tts-secret-key")
+            );
+            let key = captured.header("x-idempotency-key").unwrap();
+            assert!(uuid::Uuid::parse_str(key).is_ok());
+            idempotency_keys.push(key.to_owned());
+            let body: Value = serde_json::from_str(&captured.body_text()).unwrap();
+            assert_eq!(body["input"], "hello");
+            assert_eq!(body["voice"], "nova");
+            assert_eq!(body["model"], "tts-1-hd");
+            assert_eq!(body["response_format"], "mp3");
+            assert_eq!(body["speed"], 1.25);
+        }
+        assert_ne!(idempotency_keys[0], idempotency_keys[1]);
+    }
+
+    #[tokio::test]
+    async fn openai_pcm_uses_reported_rate_or_default_for_headerless_audio() {
+        let server = MockServer::start().await;
+        server.push_bytes("audio/L16", vec![0, 1]);
+        server.push_bytes("audio/L16; rate=32000; channels=1", vec![2, 3]);
+        let provider =
+            OpenAiTtsProvider::new_with_loopback("tts-secret-key", server.base_url()).unwrap();
+        let mut request = TtsRequest::new("raw pcm");
+        request.format = AudioFormat::Pcm16;
+
+        let default_rate = provider.synthesize(&request).await.unwrap();
+        let reported_rate = provider.synthesize(&request).await.unwrap();
+        assert_eq!(default_rate.sample_rate, Some(24_000));
+        assert_eq!(reported_rate.sample_rate, Some(32_000));
+        assert_eq!(default_rate.audio, [0, 1]);
+        assert_eq!(reported_rate.audio, [2, 3]);
+        for captured in server.requests() {
+            let body: Value = serde_json::from_str(&captured.body_text()).unwrap();
+            assert_eq!(body["response_format"], "pcm");
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_pcm_sample_rate_header_precedence_and_bounds() {
+        let server = MockServer::start().await;
+        // 1. x-audio-sample-rate takes precedence over content-type rate.
+        server.push(
+            MockReply::bytes("audio/L16; rate=32000", vec![0, 1])
+                .with_header("x-audio-sample-rate", "48000"),
         );
-        let body: Value = serde_json::from_str(&requests[0].body_text()).unwrap();
-        assert_eq!(body["input"], "hello");
-        assert_eq!(body["voice"], "nova");
-        assert_eq!(body["model"], "tts-1-hd");
-        assert_eq!(body["response_format"], "mp3");
-        assert_eq!(body["speed"], 1.25);
+        // 2. Out-of-range x-audio-sample-rate falls through to case-insensitive quoted RATE.
+        server.push(
+            MockReply::bytes("audio/L16; RATE=\"32000\"", vec![0, 1])
+                .with_header("x-audio-sample-rate", "999999"),
+        );
+        // 3. Zero, below-min (1), above-max (999999), and non-numeric rates fall back to 24_000.
+        for content_type in [
+            "audio/L16; rate=0",
+            "audio/L16; rate=1",
+            "audio/L16; rate=999999",
+            "audio/L16; rate=garbage",
+        ] {
+            server.push(
+                MockReply::bytes(content_type, vec![0, 1]).with_header("x-audio-sample-rate", "1"),
+            );
+        }
+
+        let provider =
+            OpenAiTtsProvider::new_with_loopback("tts-secret-key", server.base_url()).unwrap();
+        let mut request = TtsRequest::new("raw pcm bounds");
+        request.format = AudioFormat::Pcm16;
+
+        assert_eq!(
+            provider.synthesize(&request).await.unwrap().sample_rate,
+            Some(48_000)
+        );
+        assert_eq!(
+            provider.synthesize(&request).await.unwrap().sample_rate,
+            Some(32_000)
+        );
+        for _ in 0..4 {
+            assert_eq!(
+                provider.synthesize(&request).await.unwrap().sample_rate,
+                Some(24_000)
+            );
+        }
     }
 
     #[tokio::test]

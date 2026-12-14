@@ -2,6 +2,7 @@
 //! `Zeroizing` secret handling, SSRF guards, and `SecretScope` persistence.
 
 use std::fmt;
+use std::future::Future;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -441,6 +442,21 @@ impl OAuthClient {
         max_attempts: usize,
         poll_interval_override: Option<Duration>,
     ) -> HermesResult<OAuthTokenSet> {
+        self.poll_device_token_with_cancellation(device, max_attempts, poll_interval_override, None)
+            .await
+    }
+
+    /// Poll a device flow while honoring an explicit cancellation watch.
+    ///
+    /// Cancellation interrupts both token requests and authorization backoff. Dropping
+    /// the sender while its value is false leaves polling cancellation unavailable.
+    pub async fn poll_device_token_with_cancellation(
+        &self,
+        device: &DeviceCodeResponse,
+        max_attempts: usize,
+        poll_interval_override: Option<Duration>,
+        mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> HermesResult<OAuthTokenSet> {
         if max_attempts == 0 {
             return Err(HermesError::Validation(
                 "device flow max_attempts must be >= 1".to_owned(),
@@ -462,13 +478,19 @@ impl OAuthClient {
         ];
 
         for attempt in 0..max_attempts {
+            ensure_oauth_not_cancelled(cancel.as_ref())?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(HermesError::Timeout(
                     "OAuth device authorization code expired before completion".to_owned(),
                 ));
             }
 
-            let (status, body) = self.post_form(&self.config.token_url, &form).await?;
+            let (status, body) = await_with_oauth_cancellation(
+                &mut cancel,
+                self.post_form(&self.config.token_url, &form),
+            )
+            .await??;
+            ensure_oauth_not_cancelled(cancel.as_ref())?;
             if status.is_success() {
                 return parse_token_response(status, &body, None);
             }
@@ -477,14 +499,22 @@ impl OAuthClient {
                 match err_payload.error.as_str() {
                     "authorization_pending" => {
                         if attempt + 1 < max_attempts {
-                            tokio::time::sleep(interval).await;
+                            await_with_oauth_cancellation(
+                                &mut cancel,
+                                tokio::time::sleep(interval),
+                            )
+                            .await?;
                         }
                         continue;
                     }
                     "slow_down" => {
                         interval = interval.saturating_add(slow_down_step);
                         if attempt + 1 < max_attempts {
-                            tokio::time::sleep(interval).await;
+                            await_with_oauth_cancellation(
+                                &mut cancel,
+                                tokio::time::sleep(interval),
+                            )
+                            .await?;
                         }
                         continue;
                     }
@@ -588,6 +618,45 @@ impl OAuthClient {
         let status = response.status();
         let body = read_bounded_bytes(response, MAX_OAUTH_RESPONSE_BYTES).await?;
         Ok((status, body))
+    }
+}
+
+fn ensure_oauth_not_cancelled(
+    cancel: Option<&tokio::sync::watch::Receiver<bool>>,
+) -> HermesResult<()> {
+    if cancel.is_some_and(|receiver| *receiver.borrow()) {
+        Err(hermes_oauth_cancelled_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn hermes_oauth_cancelled_error() -> HermesError {
+    HermesError::Cancelled("OAuth device authorization cancelled by user".to_owned())
+}
+
+async fn await_with_oauth_cancellation<T>(
+    cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    future: impl Future<Output = T>,
+) -> HermesResult<T> {
+    tokio::pin!(future);
+    loop {
+        ensure_oauth_not_cancelled(cancel.as_ref())?;
+        let Some(receiver) = cancel.as_mut() else {
+            return Ok(future.await);
+        };
+        tokio::select! {
+            biased;
+            changed = receiver.changed() => {
+                if *receiver.borrow() {
+                    return Err(hermes_oauth_cancelled_error());
+                }
+                if changed.is_err() {
+                    return Ok(future.await);
+                }
+            }
+            result = &mut future => return Ok(result),
+        }
     }
 }
 

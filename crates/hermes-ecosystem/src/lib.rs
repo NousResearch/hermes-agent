@@ -771,6 +771,161 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_device_polling_honors_pre_cancellation() {
+        let cfg = OAuthConfig {
+            provider: "pre-cancel".to_owned(),
+            authorize_url: "http://127.0.0.1/authorize".to_owned(),
+            token_url: "http://127.0.0.1/token".to_owned(),
+            device_authorization_url: Some("http://127.0.0.1/device".to_owned()),
+            client_id: "hermes-cli".to_owned(),
+            scopes: Vec::new(),
+            redirect_uri: None,
+        };
+        let client = OAuthClient::new_with_allow_private(cfg, true).unwrap();
+        let device = DeviceCodeResponse {
+            device_code: Zeroizing::new("unused".to_owned()),
+            user_code: "1111".to_owned(),
+            verification_uri: "http://127.0.0.1/verify".to_owned(),
+            verification_uri_complete: None,
+            expires_in: 60,
+            interval: 60,
+        };
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(true);
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.poll_device_token_with_cancellation(&device, 2, None, Some(cancel_rx)),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+    }
+
+    #[tokio::test]
+    async fn oauth_device_polling_cancellation_interrupts_backoff() {
+        async fn pending_token(State(attempts): State<Arc<AtomicUsize>>) -> impl IntoResponse {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "authorization_pending"})),
+            )
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let base = serve(
+            Router::new()
+                .route("/token", post(pending_token))
+                .with_state(attempts.clone()),
+        )
+        .await;
+        let cfg = OAuthConfig {
+            provider: "sleep-cancel".to_owned(),
+            authorize_url: format!("{base}/authorize"),
+            token_url: format!("{base}/token"),
+            device_authorization_url: Some(format!("{base}/device")),
+            client_id: "hermes-cli".to_owned(),
+            scopes: Vec::new(),
+            redirect_uri: None,
+        };
+        let client = OAuthClient::new_with_allow_private(cfg, true).unwrap();
+        let device = DeviceCodeResponse {
+            device_code: Zeroizing::new("device-code".to_owned()),
+            user_code: "1111".to_owned(),
+            verification_uri: format!("{base}/verify"),
+            verification_uri_complete: None,
+            expires_in: 600,
+            interval: 60,
+        };
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let polling = tokio::spawn(async move {
+            client
+                .poll_device_token_with_cancellation(&device, 3, None, Some(cancel_rx))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while attempts.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        cancel_tx.send(true).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(1), polling)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn oauth_device_polling_dropping_false_cancel_sender_does_not_cancel() {
+        async fn pending_then_ok(State(attempts): State<Arc<AtomicUsize>>) -> impl IntoResponse {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "authorization_pending"})),
+                )
+                    .into_response()
+            } else {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "device_tok_after_drop",
+                        "token_type": "Bearer",
+                        "expires_in": 600
+                    })),
+                )
+                    .into_response()
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let base = serve(
+            Router::new()
+                .route("/token", post(pending_then_ok))
+                .with_state(Arc::clone(&attempts)),
+        )
+        .await;
+        let cfg = OAuthConfig {
+            provider: "drop-cancel".to_owned(),
+            authorize_url: format!("{base}/authorize"),
+            token_url: format!("{base}/token"),
+            device_authorization_url: Some(format!("{base}/device")),
+            client_id: "hermes-cli".to_owned(),
+            scopes: Vec::new(),
+            redirect_uri: None,
+        };
+        let client = OAuthClient::new_with_allow_private(cfg, true).unwrap();
+        let device = DeviceCodeResponse {
+            device_code: Zeroizing::new("device-code".to_owned()),
+            user_code: "1111".to_owned(),
+            verification_uri: format!("{base}/verify"),
+            verification_uri_complete: None,
+            expires_in: 600,
+            interval: 1,
+        };
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        drop(cancel_tx);
+
+        let tokens = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.poll_device_token_with_cancellation(
+                &device,
+                3,
+                Some(Duration::from_millis(5)),
+                Some(cancel_rx),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(tokens.access_token.as_str(), "device_tok_after_drop");
+    }
+
+    #[tokio::test]
     async fn oauth_mock_axum_refresh_token_rotates_and_preserves_refresh() {
         async fn refresh_handler(
             Form(params): Form<BTreeMap<String, String>>,

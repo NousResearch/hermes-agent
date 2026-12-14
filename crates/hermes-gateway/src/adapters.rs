@@ -1212,6 +1212,7 @@ fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
         HermesError::Provider(message) => HermesError::Provider(scrub(message, token)),
         HermesError::Tool(message) => HermesError::Tool(scrub(message, token)),
         HermesError::Storage(message) => HermesError::Storage(scrub(message, token)),
+        HermesError::Conflict(message) => HermesError::Conflict(scrub(message, token)),
         HermesError::Protocol(message) => HermesError::Protocol(scrub(message, token)),
         HermesError::Validation(message) => HermesError::Validation(scrub(message, token)),
         HermesError::Cancelled(message) => HermesError::Cancelled(scrub(message, token)),

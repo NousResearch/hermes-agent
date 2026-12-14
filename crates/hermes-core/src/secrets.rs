@@ -7,11 +7,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
 
 use zeroize::Zeroizing;
 
 use crate::error::{HermesError, HermesResult};
+
+const SECRET_REVISION_PREFIX: &str = "# hermes-secret-revision-v1:";
 
 /// Process-environment keys whose values are treated as secrets by
 /// [`SecretScope::redact`] whenever the process-env fallback is active.
@@ -76,6 +80,7 @@ const MAX_SECRET_FILE_BYTES: u64 = 64 * 1024;
 pub struct SecretScope {
     path: Option<PathBuf>,
     entries: BTreeMap<String, Zeroizing<String>>,
+    revisions: BTreeMap<String, u64>,
     fallback_process_env: bool,
 }
 
@@ -87,6 +92,7 @@ impl fmt::Debug for SecretScope {
             .field("path", &self.path)
             .field("keys", &self.entries.keys().collect::<Vec<_>>())
             .field("count", &self.entries.len())
+            .field("revisions", &self.revisions)
             .field("fallback_process_env", &self.fallback_process_env)
             .finish()
     }
@@ -104,6 +110,7 @@ impl SecretScope {
         Self {
             path: None,
             entries: BTreeMap::new(),
+            revisions: BTreeMap::new(),
             fallback_process_env: false,
         }
     }
@@ -123,18 +130,47 @@ impl SecretScope {
     where
         F: Fn(&str) -> Option<std::ffi::OsString>,
     {
+        reject_symlink_path_or_parent(path)?;
+        let normalized_path = canonical_lock_key(path);
+        reject_symlink_path_or_parent(&normalized_path)?;
         let mut entries = BTreeMap::new();
-        match std::fs::symlink_metadata(path) {
+        let mut revisions = BTreeMap::new();
+        match std::fs::symlink_metadata(&normalized_path) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
                     return Err(HermesError::Security(format!(
                         "refusing symlink .env file: {}",
-                        path.display()
+                        normalized_path.display()
                     )));
                 }
-                let raw = Zeroizing::new(std::fs::read_to_string(path)?);
+                let raw = Zeroizing::new(std::fs::read_to_string(&normalized_path)?);
                 for (line_no, line) in raw.lines().enumerate() {
                     let trimmed = line.trim();
+                    if let Some(encoded) = trimmed.strip_prefix(SECRET_REVISION_PREFIX) {
+                        let Some((name, raw_revision)) = encoded.split_once('=') else {
+                            return Err(HermesError::Config(format!(
+                                "malformed secret revision at {}:{}",
+                                normalized_path.display(),
+                                line_no + 1
+                            )));
+                        };
+                        let key = validate_env_key(name)?;
+                        let revision = raw_revision.parse::<u64>().map_err(|_| {
+                            HermesError::Config(format!(
+                                "invalid secret revision for '{key}' at {}:{}",
+                                normalized_path.display(),
+                                line_no + 1
+                            ))
+                        })?;
+                        if revisions.insert(key.clone(), revision).is_some() {
+                            return Err(HermesError::Config(format!(
+                                "duplicate secret revision for '{key}' at {}:{}",
+                                normalized_path.display(),
+                                line_no + 1
+                            )));
+                        }
+                        continue;
+                    }
                     if trimmed.is_empty() || trimmed.starts_with('#') {
                         continue;
                     }
@@ -142,7 +178,7 @@ impl SecretScope {
                     let Some((k, v)) = stripped.split_once('=') else {
                         return Err(HermesError::Config(format!(
                             "malformed .env entry at {}:{}",
-                            path.display(),
+                            normalized_path.display(),
                             line_no + 1
                         )));
                     };
@@ -155,8 +191,9 @@ impl SecretScope {
             Err(err) => return Err(err.into()),
         }
         let mut scope = Self {
-            path: Some(path.to_path_buf()),
+            path: Some(normalized_path),
             entries,
+            revisions,
             fallback_process_env,
         };
         if fallback_process_env {
@@ -233,7 +270,7 @@ impl SecretScope {
         None
     }
 
-    /// Insert or update a secret value in memory.
+    /// Insert or update a secret value in memory, advancing its revision.
     pub fn set(&mut self, key: &str, value: impl Into<String>) -> HermesResult<()> {
         let key = validate_env_key(key)?;
         let value = value.into();
@@ -242,13 +279,32 @@ impl SecretScope {
                 "secret value for '{key}' must not contain NUL bytes"
             )));
         }
-        self.entries.insert(key, Zeroizing::new(value));
+        self.entries.insert(key.clone(), Zeroizing::new(value));
+        self.advance_revision(&key);
         Ok(())
     }
 
-    /// Remove a secret key from memory.
+    /// Remove a secret key from memory, retaining a revision tombstone.
     pub fn remove(&mut self, key: &str) -> bool {
-        self.entries.remove(key).is_some()
+        let removed = self.entries.remove(key).is_some();
+        if removed {
+            self.advance_revision(key);
+        }
+        removed
+    }
+
+    fn advance_revision(&mut self, key: &str) {
+        let next = self
+            .revisions
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.revisions.insert(key.to_owned(), next);
+    }
+
+    fn current_revision(&self, key: &str) -> u64 {
+        self.revisions.get(key).copied().unwrap_or(0)
     }
 
     /// List configured secret key names (never values).
@@ -289,6 +345,13 @@ impl SecretScope {
             buf.push_str(k);
             buf.push('=');
             buf.push_str(&quote_env_value(v));
+            buf.push('\n');
+        }
+        for (key, revision) in &self.revisions {
+            buf.push_str(SECRET_REVISION_PREFIX);
+            buf.push_str(key);
+            buf.push('=');
+            buf.push_str(&revision.to_string());
             buf.push('\n');
         }
         let tmp = path.with_extension(format!("env.tmp.{}", uuid::Uuid::new_v4()));
@@ -354,11 +417,27 @@ pub trait SecretStore: Send + Sync {
     /// Read one key from the bound profile.
     fn get(&self, name: &str) -> HermesResult<Option<Zeroizing<String>>>;
 
+    /// Read a key's current revision, or `None` when the key is absent.
+    fn revision(&self, name: &str) -> HermesResult<Option<u64>>;
+
+    /// Read a key's monotonic CAS revision, including delete tombstones (`0` if never written).
+    fn current_revision(&self, name: &str) -> HermesResult<u64>;
+
     /// List key names visible in the bound profile, sorted and unique.
     fn names(&self) -> HermesResult<Vec<String>>;
 
     /// Create or replace a key at `level` in the bound profile.
     fn set(&self, name: &str, value: Zeroizing<String>, level: SecretLevel) -> HermesResult<()>;
+
+    /// Replace a key when `expected_revision` still matches and return its new revision.
+    /// Passing `None` performs a legacy write that still advances the revision.
+    fn set_with_revision(
+        &self,
+        name: &str,
+        value: Zeroizing<String>,
+        level: SecretLevel,
+        expected_revision: Option<u64>,
+    ) -> HermesResult<u64>;
 
     /// Delete a key at `level`, returning whether this store contained it.
     fn delete(&self, name: &str, level: SecretLevel) -> HermesResult<bool>;
@@ -372,6 +451,7 @@ pub trait SecretStore: Send + Sync {
 #[derive(Clone)]
 pub struct ScopeBoundSecretStore {
     scope: Arc<RwLock<SecretScope>>,
+    file_mutation_lock: Option<Arc<Mutex<()>>>,
 }
 
 impl fmt::Debug for ScopeBoundSecretStore {
@@ -385,8 +465,12 @@ impl fmt::Debug for ScopeBoundSecretStore {
 }
 
 impl ScopeBoundSecretStore {
-    fn from_shared(scope: Arc<RwLock<SecretScope>>) -> Self {
-        Self { scope }
+    fn from_scope(scope: SecretScope) -> Self {
+        let file_mutation_lock = scope.path.as_deref().map(file_mutation_lock);
+        Self {
+            scope: Arc::new(RwLock::new(scope)),
+            file_mutation_lock,
+        }
     }
 
     fn read_scope(&self) -> RwLockReadGuard<'_, SecretScope> {
@@ -402,11 +486,44 @@ impl ScopeBoundSecretStore {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+
+    fn lock_file_mutation(&self) -> Option<MutexGuard<'_, ()>> {
+        self.file_mutation_lock
+            .as_ref()
+            .map(|lock| match lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            })
+    }
+
+    fn latest_scope(scope: &SecretScope) -> HermesResult<SecretScope> {
+        match scope.path.as_deref() {
+            Some(path) => SecretScope::load(path, false),
+            None => Ok(scope.clone()),
+        }
+    }
+
+    fn refresh_if_file_backed(scope: &mut SecretScope) -> HermesResult<()> {
+        if scope.path.is_some() {
+            *scope = Self::latest_scope(scope)?;
+        }
+        Ok(())
+    }
 }
 
 impl SecretStore for ScopeBoundSecretStore {
     fn get(&self, name: &str) -> HermesResult<Option<Zeroizing<String>>> {
         let key = validate_env_key(name)?;
+        if self.file_mutation_lock.is_some() {
+            let mut scope = self.write_scope();
+            let _file_guard = self.lock_file_mutation();
+            Self::refresh_if_file_backed(&mut scope)?;
+            return Ok(scope
+                .entries
+                .get(&key)
+                .filter(|value| !value.is_empty())
+                .cloned());
+        }
         let scope = self.read_scope();
         Ok(scope
             .entries
@@ -415,28 +532,73 @@ impl SecretStore for ScopeBoundSecretStore {
             .cloned())
     }
 
+    fn revision(&self, name: &str) -> HermesResult<Option<u64>> {
+        let key = validate_env_key(name)?;
+        let mut scope = self.write_scope();
+        let _file_guard = self.lock_file_mutation();
+        Self::refresh_if_file_backed(&mut scope)?;
+        Ok(scope
+            .entries
+            .contains_key(&key)
+            .then(|| scope.current_revision(&key)))
+    }
+
+    fn current_revision(&self, name: &str) -> HermesResult<u64> {
+        let key = validate_env_key(name)?;
+        let mut scope = self.write_scope();
+        let _file_guard = self.lock_file_mutation();
+        Self::refresh_if_file_backed(&mut scope)?;
+        Ok(scope.current_revision(&key))
+    }
+
     fn names(&self) -> HermesResult<Vec<String>> {
+        if self.file_mutation_lock.is_some() {
+            let mut scope = self.write_scope();
+            let _file_guard = self.lock_file_mutation();
+            Self::refresh_if_file_backed(&mut scope)?;
+            return Ok(scope.keys());
+        }
         Ok(self.read_scope().keys())
     }
 
     fn set(&self, name: &str, value: Zeroizing<String>, level: SecretLevel) -> HermesResult<()> {
+        self.set_with_revision(name, value, level, None).map(|_| ())
+    }
+
+    fn set_with_revision(
+        &self,
+        name: &str,
+        value: Zeroizing<String>,
+        level: SecretLevel,
+        expected_revision: Option<u64>,
+    ) -> HermesResult<u64> {
         require_agent_level(level)?;
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let mut next = scope.clone();
+        let _file_guard = self.lock_file_mutation();
+        let mut next = Self::latest_scope(&scope)?;
+        let current_revision = next.current_revision(&key);
+        if expected_revision.is_some_and(|expected| expected != current_revision) {
+            return Err(HermesError::Conflict(format!(
+                "secret '{key}' changed before the edit; re-read it before saving"
+            )));
+        }
         next.set(&key, value.as_str())?;
+        let new_revision = next.current_revision(&key);
         persist_mutation(&next, "set", &key)?;
         *scope = next;
-        Ok(())
+        Ok(new_revision)
     }
 
     fn delete(&self, name: &str, level: SecretLevel) -> HermesResult<bool> {
         require_agent_level(level)?;
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let mut next = scope.clone();
+        let _file_guard = self.lock_file_mutation();
+        let mut next = Self::latest_scope(&scope)?;
         let removed = next.remove(&key);
         if !removed {
+            *scope = next;
             return Ok(false);
         }
         persist_mutation(&next, "delete", &key)?;
@@ -465,7 +627,7 @@ impl LocalSecretStore {
     /// Bind an existing scope without permitting later scope changes.
     pub fn from_scope(scope: SecretScope) -> Self {
         Self {
-            bound: ScopeBoundSecretStore::from_shared(Arc::new(RwLock::new(scope))),
+            bound: ScopeBoundSecretStore::from_scope(scope),
         }
     }
 
@@ -480,12 +642,31 @@ impl SecretStore for LocalSecretStore {
         self.bound.get(name)
     }
 
+    fn revision(&self, name: &str) -> HermesResult<Option<u64>> {
+        self.bound.revision(name)
+    }
+
+    fn current_revision(&self, name: &str) -> HermesResult<u64> {
+        self.bound.current_revision(name)
+    }
+
     fn names(&self) -> HermesResult<Vec<String>> {
         self.bound.names()
     }
 
     fn set(&self, name: &str, value: Zeroizing<String>, level: SecretLevel) -> HermesResult<()> {
         self.bound.set(name, value, level)
+    }
+
+    fn set_with_revision(
+        &self,
+        name: &str,
+        value: Zeroizing<String>,
+        level: SecretLevel,
+        expected_revision: Option<u64>,
+    ) -> HermesResult<u64> {
+        self.bound
+            .set_with_revision(name, value, level, expected_revision)
     }
 
     fn delete(&self, name: &str, level: SecretLevel) -> HermesResult<bool> {
@@ -531,6 +712,107 @@ impl SecretStoreProvider for LocalSecretStoreProvider {
     fn open(&self, profile_home: &Path) -> HermesResult<ScopeBoundSecretStore> {
         Ok(LocalSecretStore::load(&profile_home.join(".env"))?.bind())
     }
+}
+
+fn reject_symlink_path_or_parent(path: &Path) -> HermesResult<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink .env file: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(HermesError::Security(format!(
+                    "refusing symlink parent directory for .env file: {}",
+                    parent.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+fn canonical_lock_key(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    };
+    if let Ok(canonical) = std::fs::canonicalize(&absolute) {
+        return canonical;
+    }
+    let mut resolved = PathBuf::new();
+    let mut missing_prefix = false;
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !missing_prefix {
+                    let candidate = resolved.join(component.as_os_str());
+                    if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+                        resolved = canonical;
+                        continue;
+                    }
+                    missing_prefix = true;
+                }
+                if !matches!(
+                    resolved.components().next_back(),
+                    None | Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    resolved.pop();
+                    if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                        resolved = canonical;
+                        missing_prefix = false;
+                    }
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => {
+                resolved.push(component.as_os_str());
+            }
+            Component::Normal(segment) => {
+                resolved.push(segment);
+                if !missing_prefix {
+                    if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                        resolved = canonical;
+                    } else {
+                        missing_prefix = true;
+                    }
+                }
+            }
+        }
+    }
+    resolved
+}
+
+fn file_mutation_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let key = canonical_lock_key(path);
+    let locks = LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut locks = match locks.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 fn require_agent_level(level: SecretLevel) -> HermesResult<()> {
@@ -926,6 +1208,301 @@ mod tests {
     }
 
     #[test]
+    fn secret_updates_check_revisions_and_preserve_delete_tombstones() {
+        use super::{HermesError, LocalSecretStore, SecretLevel, SecretStore};
+        use zeroize::Zeroizing;
+
+        let store = LocalSecretStore::in_memory();
+        let first = store
+            .set_with_revision(
+                "TOKEN",
+                Zeroizing::new("first".to_owned()),
+                SecretLevel::Agent,
+                None,
+            )
+            .unwrap();
+        assert_eq!(first, 1);
+        assert_eq!(
+            store
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("second".to_owned()),
+                    SecretLevel::Agent,
+                    Some(first),
+                )
+                .unwrap(),
+            2
+        );
+        let stale = store
+            .set_with_revision(
+                "TOKEN",
+                Zeroizing::new("stale".to_owned()),
+                SecretLevel::Agent,
+                Some(first),
+            )
+            .unwrap_err();
+        assert!(matches!(stale, HermesError::Conflict(_)));
+        assert!(stale.to_string().contains("revision conflict"));
+        assert!(!stale.to_string().contains("second"));
+        assert_eq!(store.get("TOKEN").unwrap().unwrap().as_str(), "second");
+
+        store
+            .set(
+                "TOKEN",
+                Zeroizing::new("legacy".to_owned()),
+                SecretLevel::Agent,
+            )
+            .unwrap();
+        assert_eq!(store.revision("TOKEN").unwrap(), Some(3));
+        assert!(store.delete("TOKEN", SecretLevel::Agent).unwrap());
+        assert_eq!(store.revision("TOKEN").unwrap(), None);
+        let tombstone_revision = store.current_revision("TOKEN").unwrap();
+        assert_eq!(tombstone_revision, 4);
+        assert!(
+            store
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("stale recreation".to_owned()),
+                    SecretLevel::Agent,
+                    Some(3),
+                )
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("recreated".to_owned()),
+                    SecretLevel::Agent,
+                    Some(tombstone_revision),
+                )
+                .unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn secret_revisions_survive_atomic_file_reloads() {
+        use super::{LocalSecretStore, SecretLevel, SecretStore};
+        use zeroize::Zeroizing;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scope.env");
+        let store = LocalSecretStore::load(&path).unwrap();
+        for (expected, value) in [(None, "first"), (Some(1), "second")] {
+            store
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new(value.to_owned()),
+                    SecretLevel::Agent,
+                    expected,
+                )
+                .unwrap();
+        }
+        assert_eq!(store.revision("TOKEN").unwrap(), Some(2));
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("# hermes-secret-revision-v1:TOKEN=2"));
+
+        let reopened = LocalSecretStore::load(&path).unwrap();
+        assert_eq!(reopened.revision("TOKEN").unwrap(), Some(2));
+        assert_eq!(
+            reopened
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("third".to_owned()),
+                    SecretLevel::Agent,
+                    Some(2),
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            LocalSecretStore::load(&path)
+                .unwrap()
+                .get("TOKEN")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "third"
+        );
+    }
+
+    #[test]
+    fn only_one_independent_file_handle_saves_a_revision() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use super::{HermesError, LocalSecretStore, SecretLevel, SecretStore};
+        use zeroize::Zeroizing;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.env");
+        let first = LocalSecretStore::load(&path).unwrap();
+        first
+            .set(
+                "TOKEN",
+                Zeroizing::new("initial".to_owned()),
+                SecretLevel::Agent,
+            )
+            .unwrap();
+        let second = LocalSecretStore::load(&path).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let writers = [(first.clone(), "first"), (second, "second")].map(|(store, value)| {
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                match store.set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new(value.to_owned()),
+                    SecretLevel::Agent,
+                    Some(1),
+                ) {
+                    Ok(revision) => revision,
+                    Err(HermesError::Conflict(_)) => 0,
+                    Err(error) => panic!("unexpected write failure: {error}"),
+                }
+            })
+        });
+        let mut revisions = writers.map(|writer| writer.join().unwrap());
+        revisions.sort_unstable();
+        assert_eq!(revisions, [0, 2]);
+        assert_eq!(first.revision("TOKEN").unwrap(), Some(2));
+        assert!(["first", "second"].contains(&first.get("TOKEN").unwrap().unwrap().as_str()));
+    }
+
+    #[test]
+    fn independent_file_handles_observe_cross_handle_updates_and_deletes_immediately() {
+        use super::{LocalSecretStore, SecretLevel, SecretStore};
+        use zeroize::Zeroizing;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.env");
+        let handle_a = LocalSecretStore::load(&path).unwrap();
+        let handle_b = LocalSecretStore::load(&path).unwrap();
+
+        handle_b
+            .set(
+                "TOKEN",
+                Zeroizing::new("from-b".to_owned()),
+                SecretLevel::Agent,
+            )
+            .unwrap();
+        assert_eq!(handle_a.get("TOKEN").unwrap().unwrap().as_str(), "from-b");
+        assert_eq!(handle_a.names().unwrap(), vec!["TOKEN".to_owned()]);
+
+        assert!(handle_b.delete("TOKEN", SecretLevel::Agent).unwrap());
+        assert_eq!(handle_a.get("TOKEN").unwrap(), None);
+        assert_eq!(handle_a.names().unwrap(), Vec::<String>::new());
+        assert!(!handle_a.delete("TOKEN", SecretLevel::Agent).unwrap());
+        let tombstone_rev = handle_a.current_revision("TOKEN").unwrap();
+        assert_eq!(tombstone_rev, 2);
+        assert_eq!(
+            handle_a
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("recreated-by-a".to_owned()),
+                    SecretLevel::Agent,
+                    Some(tombstone_rev),
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            handle_b.get("TOKEN").unwrap().unwrap().as_str(),
+            "recreated-by-a"
+        );
+    }
+
+    #[test]
+    fn aliased_paths_and_symlinked_parents_share_file_mutation_lock() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use super::{HermesError, LocalSecretStore, SecretLevel, SecretStore, file_mutation_lock};
+        use zeroize::Zeroizing;
+
+        let directory = tempfile::tempdir().unwrap();
+        let real_root = directory.path().join("real");
+        let profile_dir = real_root.join("profile");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let canonical_path = profile_dir.join("shared.env");
+        let dotdot_path = profile_dir.join("sub").join("..").join("shared.env");
+
+        let lock_canonical = file_mutation_lock(&canonical_path);
+        let lock_dotdot = file_mutation_lock(&dotdot_path);
+        assert!(Arc::ptr_eq(&lock_canonical, &lock_dotdot));
+
+        #[cfg(unix)]
+        {
+            let link_root = directory.path().join("link");
+            std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+            // Direct symlink parent directory is refused symmetrically on load.
+            let direct_symlink_parent = link_root.join("direct.env");
+            let err = LocalSecretStore::load(&direct_symlink_parent).unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+
+            // Symlinked ancestor containing a real profile directory shares the canonical lock
+            // and both handles can persist cleanly without materializing phantom `sub/`.
+            let linked_profile_path = link_root.join("profile").join("shared.env");
+            let lock_linked = file_mutation_lock(&linked_profile_path);
+            assert!(Arc::ptr_eq(&lock_canonical, &lock_linked));
+
+            let first = LocalSecretStore::load(&dotdot_path).unwrap();
+            let second = LocalSecretStore::load(&linked_profile_path).unwrap();
+
+            // Verify both handles can persist individually.
+            let rev1 = first
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("from-dotdot".to_owned()),
+                    SecretLevel::Agent,
+                    Some(0),
+                )
+                .unwrap();
+            assert_eq!(rev1, 1);
+            assert!(!profile_dir.join("sub").exists());
+            let rev2 = second
+                .set_with_revision(
+                    "TOKEN",
+                    Zeroizing::new("from-linked".to_owned()),
+                    SecretLevel::Agent,
+                    Some(1),
+                )
+                .unwrap();
+            assert_eq!(rev2, 2);
+
+            // Verify concurrent CAS races across aliased paths serialize cleanly on every round.
+            for expected in 2..7 {
+                let barrier = Arc::new(Barrier::new(2));
+                let writers = [(first.clone(), "dotdot"), (second.clone(), "linked")].map(
+                    |(store, value)| {
+                        let barrier = Arc::clone(&barrier);
+                        thread::spawn(move || {
+                            barrier.wait();
+                            match store.set_with_revision(
+                                "TOKEN",
+                                Zeroizing::new(format!("{value}-{expected}")),
+                                SecretLevel::Agent,
+                                Some(expected),
+                            ) {
+                                Ok(revision) => revision,
+                                Err(HermesError::Conflict(_)) => 0,
+                                Err(error) => panic!("unexpected write failure: {error}"),
+                            }
+                        })
+                    },
+                );
+                let mut revisions = writers.map(|writer| writer.join().unwrap());
+                revisions.sort_unstable();
+                assert_eq!(revisions, [0, expected + 1]);
+            }
+            assert_eq!(first.revision("TOKEN").unwrap(), Some(7));
+            assert_eq!(second.revision("TOKEN").unwrap(), Some(7));
+            assert!(!profile_dir.join("sub").exists());
+        }
+    }
+
+    #[test]
     fn isolated_scopes_ignore_ambient_file_env_and_reject_dangling_symlinks_and_preserve_cr() {
         use super::{SecretScope, quote_env_value, unquote_env_value};
 
@@ -983,6 +1560,7 @@ mod tests {
             let scope_to_symlink = SecretScope {
                 path: Some(dangling.clone()),
                 entries: std::collections::BTreeMap::new(),
+                revisions: std::collections::BTreeMap::new(),
                 fallback_process_env: false,
             };
             let save_err = scope_to_symlink.save_atomic().unwrap_err();

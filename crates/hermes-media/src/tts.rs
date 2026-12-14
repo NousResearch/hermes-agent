@@ -163,6 +163,9 @@ pub struct TtsResponse {
     pub format: AudioFormat,
     /// Upstream `Content-Type` header when one was supplied.
     pub content_type: Option<String>,
+    /// PCM sample rate reported by the provider, or the OpenAI-compatible 24 kHz default.
+    /// This is `None` for container formats and providers without a known raw-PCM rate.
+    pub sample_rate: Option<u32>,
     /// Stable provider identifier that produced the audio.
     pub provider: String,
 }
@@ -257,9 +260,11 @@ impl TtsProvider for OpenAiTtsProvider {
         }
         let (endpoint, client) =
             build_pinned_client(self.endpoint.as_str(), self.allow_loopback, TTS_TIMEOUT).await?;
+        let idempotency_key = uuid::Uuid::new_v4().to_string();
         let response = client
             .post(endpoint)
             .bearer_auth(self.api_key.as_str())
+            .header("x-idempotency-key", idempotency_key)
             .json(&Value::Object(body))
             .send()
             .await
@@ -274,6 +279,8 @@ impl TtsProvider for OpenAiTtsProvider {
                 Some(self.api_key.as_str()),
             ));
         }
+        let sample_rate = (request.format == AudioFormat::Pcm16)
+            .then(|| response_sample_rate(&response).unwrap_or(24_000));
         let content_type = header_string(&response, CONTENT_TYPE);
         let audio = read_bounded_response(response, MAX_AUDIO_BYTES, "OpenAI TTS").await?;
         ensure_audio_size(audio.len())?;
@@ -281,6 +288,7 @@ impl TtsProvider for OpenAiTtsProvider {
             audio,
             format: request.format,
             content_type,
+            sample_rate,
             provider: self.name().to_owned(),
         })
     }
@@ -296,6 +304,33 @@ const fn openai_response_format(format: AudioFormat) -> &'static str {
         AudioFormat::M4a => "aac",
         AudioFormat::Pcm16 => "pcm",
     }
+}
+
+fn response_sample_rate(response: &reqwest::Response) -> Option<u32> {
+    if let Some(rate) = header_string(
+        response,
+        reqwest::header::HeaderName::from_static("x-audio-sample-rate"),
+    )
+    .as_deref()
+    .and_then(parse_sample_rate)
+    {
+        return Some(rate);
+    }
+    let content_type = header_string(response, CONTENT_TYPE)?;
+    content_type.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.trim().split_once('=')?;
+        (name.trim().eq_ignore_ascii_case("rate"))
+            .then(|| parse_sample_rate(value))
+            .flatten()
+    })
+}
+
+fn parse_sample_rate(raw: &str) -> Option<u32> {
+    raw.trim()
+        .trim_matches('"')
+        .parse::<u32>()
+        .ok()
+        .filter(|rate| (8_000..=192_000).contains(rate))
 }
 
 /// Extract a response header as an owned UTF-8 string.
@@ -525,6 +560,7 @@ impl TtsProvider for ElevenLabsTtsProvider {
             // ElevenLabs defaults to MP3 when no output_format query is supplied.
             format: AudioFormat::Mp3,
             content_type,
+            sample_rate: None,
             provider: self.name().to_owned(),
         })
     }
@@ -634,6 +670,7 @@ impl TtsProvider for CommandTtsProvider {
             audio,
             format: self.format,
             content_type: Some(self.format.mime_type().to_owned()),
+            sample_rate: None,
             provider: self.name().to_owned(),
         })
     }

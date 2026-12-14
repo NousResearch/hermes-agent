@@ -180,6 +180,42 @@ mod tests {
     }
 
     #[test]
+    fn failed_durable_row_reads_are_errors_not_missing_rows() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("state.db");
+        let store = StateStore::open(&database).unwrap();
+        store.create_session(&test_session("broken")).unwrap();
+        store.upsert_cron_job(&test_job("broken-job")).unwrap();
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET created_at = 'not-a-timestamp' WHERE id = 'broken'",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE cron_jobs SET created_at = 'not-a-timestamp' WHERE id = 'broken-job'",
+                [],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.get_session(&SessionId("broken".to_owned())),
+            Err(hermes_core::HermesError::Storage(_))
+        ));
+        assert!(matches!(
+            store.get_cron_job("broken-job"),
+            Err(hermes_core::HermesError::Storage(_))
+        ));
+        assert!(matches!(
+            store.get_session(&SessionId("missing".to_owned())),
+            Ok(None)
+        ));
+        assert!(matches!(store.get_cron_job("missing-job"), Ok(None)));
+    }
+
+    #[test]
     fn duplicate_session_creation_is_rejected() {
         let store = StateStore::open_in_memory().unwrap();
         let session = test_session("duplicate");
@@ -245,7 +281,22 @@ mod tests {
              INSERT INTO schema_version(version) VALUES (1);
              CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL);
              INSERT INTO sessions(id, updated_at) VALUES ('kept', '2026-01-01T00:00:00Z');
-             CREATE INDEX idx_sessions_updated_at ON sessions(updated_at DESC);",
+             CREATE INDEX idx_sessions_updated_at ON sessions(updated_at DESC);
+             CREATE TABLE cron_jobs (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 schedule TEXT NOT NULL,
+                 prompt TEXT NOT NULL,
+                 platform TEXT NOT NULL,
+                 target TEXT NULL,
+                 enabled INTEGER NOT NULL DEFAULT 1,
+                 next_run_at TEXT NULL,
+                 last_run_at TEXT NULL,
+                 last_status TEXT NULL,
+                 created_at TEXT NOT NULL
+             );
+             INSERT INTO cron_jobs(id, name, schedule, prompt, platform, enabled, created_at)
+             VALUES ('legacy-job', 'legacy', '* * * * *', 'ping', 'cli', 1, '2026-01-01T00:00:00Z');",
         ));
         drop(connection);
 
@@ -259,6 +310,12 @@ mod tests {
             |row| row.get(0),
         ));
         assert!(index_sql.contains("updated_at DESC, id DESC"));
+        let generation: i64 = test_result(connection.query_row(
+            "SELECT schedule_generation FROM cron_jobs WHERE id = 'legacy-job'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(generation, 0);
         let version: i64 = test_result(connection.query_row(
             "SELECT MAX(version) FROM schema_version",
             [],
@@ -279,7 +336,7 @@ mod tests {
             [],
             |row| row.get(0),
         ));
-        assert_eq!(versions, 2);
+        assert_eq!(versions, SCHEMA_VERSION);
         assert_eq!(retained, 1);
     }
 
@@ -748,6 +805,78 @@ mod tests {
 
         assert!(store.delete_cron_job(&job.id).unwrap());
         assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn cron_generation_guards_stale_completions_and_deleted_or_stale_failures() {
+        let store = StateStore::open_in_memory().unwrap();
+        let now = Utc::now();
+        let next = now + Duration::hours(1);
+        let job = CronJobRecord {
+            id: "cron-gen-guard".to_owned(),
+            name: "Gen Guard".to_owned(),
+            schedule: "0 * * * *".to_owned(),
+            prompt: "ping".to_owned(),
+            platform: "cli".to_owned(),
+            target: None,
+            enabled: true,
+            next_run_at: Some(now),
+            last_run_at: None,
+            last_status: None,
+            created_at: now,
+        };
+        store.upsert_cron_job(&job).unwrap();
+
+        let claim_gen = store
+            .claim_scheduled_cron_job(&job.id, now, next)
+            .unwrap()
+            .expect("first claim succeeds");
+        assert!(
+            store
+                .scheduled_cron_job_is_current(&job.id, claim_gen)
+                .unwrap()
+        );
+        // Re-upserting with identical `next_run_at` advances generation and invalidates old claim.
+        let mut re_upserted = store.get_cron_job(&job.id).unwrap().unwrap();
+        re_upserted.next_run_at = Some(next);
+        store.upsert_cron_job(&re_upserted).unwrap();
+        assert!(
+            !store
+                .scheduled_cron_job_is_current(&job.id, claim_gen)
+                .unwrap()
+        );
+
+        // Stale fail_scheduled_cron_job does not insert spurious cron_runs rows.
+        let stale_fail = CronRunRecord {
+            id: 0,
+            job_id: job.id.clone(),
+            started_at: now,
+            finished_at: Some(now),
+            status: "failed".to_owned(),
+            summary: "stale invalid schedule".to_owned(),
+        };
+        assert_eq!(
+            store.fail_scheduled_cron_job(&stale_fail, now).unwrap(),
+            None
+        );
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 0);
+
+        // Deleting an in-flight job returns Ok(None) cleanly instead of NotFound.
+        assert!(store.delete_cron_job(&job.id).unwrap());
+        let completed_after_delete = CronRunRecord {
+            id: 0,
+            job_id: job.id.clone(),
+            started_at: now,
+            finished_at: Some(now),
+            status: "success".to_owned(),
+            summary: "finished after delete".to_owned(),
+        };
+        assert_eq!(
+            store
+                .complete_scheduled_cron_run(&completed_after_delete, claim_gen)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

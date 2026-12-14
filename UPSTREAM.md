@@ -2,9 +2,76 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `e39b831343cd1828848ba7df15e64415e855a161`
+Pinned commit: `023cbfb9ad50f3b915826ad93fd1584b33943ce7`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `023cbfb9ad`
+
+The tables below account for all 45 commits in `e39b831343cd1828848ba7df15e64415e855a161..023cbfb9ad50f3b915826ad93fd1584b33943ce7`: 20 commits touch non-desktop code and 25 are wholly desktop-only. Desktop UI, skins, dictation, wake-word routing, renderer state, and Electron-only tests are skipped rather than recreated in Rust. Python-only subsystems without a Rust equivalent are likewise marked N/A instead of receiving dead compatibility shims.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `b6dea9fed1b22a2cba56eb66da77dcc48269ba27` | N/A | Upstream combines every admitting slash grant before logging one denial. The Rust gateway, CLI, and TUI have no `user_allowed_commands` policy or denial logger; Telegram's operator commands use pairing/allowlists instead. There is no admitting-key loop to repair. |
+| `1cc306ee629e56d9186cbee28d0866fe0731df07` | N/A | The localized restricted-help line for `reload-skills` belongs to upstream's folded slash help. Rust has no restricted `/reload skills` grant or corresponding help line. `HermesHome::skills_dir()` already represents profile-specific skill paths where Rust exposes them. |
+| `4eed4852118e483bc986349b4a4560045048ab2b` | N/A worker routes; lifecycle invariant ported | Upstream's resumed nested-worker completion walk has no Rust route/delegation counterpart. The actual Rust gateway slots in `server.rs` now carry monotonically increasing generations: `ActiveTurn::drop` removes only its own generation, so a stale worker cannot clear a newer turn. |
+| `6a64afc01e49f6073d45bf3235fa6db2e6b4cb17` | N/A provider handoff; stop invariant covered | Chronos identity fallback and profile-rescan scheduler replacement do not exist here. Rust has one built-in scheduler whose watch receiver stops it. Queued cron work now observes that shutdown before execution as well. |
+| `283fb476cd10192c696f8a05123708ea9607af9f` | N/A | Legacy `reload-mcp` / `reload-skills` grants, folded slash confirmations, and their help text have no implementation in the Rust gateway, CLI, or TUI. No permission keys or `/reload` handlers were invented for this port. |
+| `c492a88c4dacad7cf9cb45fca593c68a866e4cae` | Already native; regression added | Rust has no shutdown spool recovery or peer-row fallback. `StateStore` uses `OptionalExtension` only for genuine no-row results, then propagates decoding/connection errors. A corrupt durable timestamp test proves `get_session` and `get_cron_job` return `Err` rather than `Ok(None)`. |
+| `6f092bd8d8c8d67c897e9ad960a5c52c9a546dd0` | Ported to the Rust wait path | There is no profile-scope sign-in lock, but OAuth device authorization does wait and poll. `poll_device_token_with_cancellation` interrupts token requests and backoff; the original method delegates to it without changing callers. Explicit `true` cancels and a dropped false sender does not. Tests cover pre-cancellation and cancellation during a 60-second wait. |
+| `41c6b1f0c3815fd6f00e6e0ee900342437e1a929` | N/A | Team-specific cloud machine listing, cached install-login organization claims, and the Machines card do not exist in this workspace. |
+| `f44bb774cd8855072ee244be6335c9da97b98ddf` | N/A provider handoff | The built-in Rust scheduler is always constructed with the gateway; there is no external Chronos ticker that remains disarmed until a second profile appears. No profile-rescan provider switch is needed. |
+| `6f967a4c50e21f4de1857a15417b964fc3eaf4c4` | N/A | Disarming external triggers under a launch profile's secret scope requires the absent external registry and multiplexed cancellation thread. Rust scheduler shutdown does not issue credential-bearing external cancellations. |
+| `6460838be79d855b80757f9756bcd06bb8e9ffd4` | N/A interval-loop claims; pause invariant ported | Rust has no `/loop` manager or slash-tick claim metadata. The corresponding cron race is closed instead: an occurrence is claimed atomically, rechecked after the concurrency-semaphore wait, and never starts after its job was paused. It also remains due-state consistent with the newer pause operation. |
+| `49756b35040aeceec3e6d2dc46f8589d77d52124` | N/A interval-loop claims; ownership invariant ported | There is no slash-command tick that can complete a later tick. Generation-owned `ActiveTurn` cleanup and conditional cron run completion provide the equivalent protection against an old completion clearing a newer claim or status. |
+| `a230ac2c566cec4877ead726bd2557f59a1e964a` | Ported to Rust PCM metadata | `TtsResponse.sample_rate` now honors `X-Audio-Sample-Rate` or `Content-Type`'s `rate=` and defaults headerless OpenAI-compatible PCM16 output to 24,000 Hz. Tests cover 24 kHz default and 32 kHz reported output. No managed-gateway selector was added. |
+| `5c125a6f6e539ed8d3e67f05f8a7691481946b29` | Already native; coverage strengthened | The Rust OpenAI-compatible request already serializes `TtsRequest.speed` with its `0.25..=4.0` validation. The two-request HTTP test now proves the configured speed survives successive sentence-level synthesis calls. |
+| `cc3d9161fe2b2ab0cb84150f6116064a81dcc2db` | Ported to the actual Rust transport | Each OpenAI-compatible synthesis call generates and sends a fresh UUID `x-idempotency-key`. Two successive sentence-level syntheses are asserted to have distinct valid keys. The generic provider has no managed flag, so this header applies uniformly to its validated route. |
+| `3ed44a33ea02b68f20acd284f7301db209521327` | Desktop compatibility; invariant ported | `expected_revision: Option<u64>` is omitted semantically by passing `None`, retaining the legacy write path for callers with no revisions. Legacy writes still advance revisions. There is no Electron vault editor or gateway-parameter negotiation to copy. |
+| `d888d6983dc1db91771a85547fd1149a8458a61a` | N/A | Counting standalone and parked profiles matters only to the external Chronos registry fallback. Rust has no external registry, parked-profile ticker selection, or cross-process trigger disarm operation. |
+| `4cb8a59409977889741efcb9880490a5b7e614fa` | Ported to the Rust secret store | `SecretStore::set_with_revision` checks an optional expected revision and returns `HermesError::Conflict` without writing on staleness. Every write advances a durable per-key revision; deletion tombstones prevent stale recreation. Same-process file handles serialize compare/reload/write before the existing atomic `0600` save. Tests cover stale edits, legacy writes, reloads, and two racing independent handles. There is no separate autofill-vault GUI, but the local secret-update authority now has the same optimistic-concurrency protection. |
+| `60592ccbbe792aed383ff2a35c376f210dc4171e` | N/A route selection | The selected Nous managed audio route, rotating gateway token, and direct-route suppression do not exist here. Rust's OpenAI-compatible TTS endpoint is explicitly configured and SSRF-validated. Idempotency, speed, and PCM metadata are ported independently where that real transport exists. |
+| `032cf87c9ce11c42dffc3e3d8592669fa4531600` | N/A | Renderer-direct voice availability and optional host speech SDK probing require the Python host plus Electron renderer architecture. Rust has neither a renderer-direct voice client nor this availability flag. |
+
+### Wholly desktop-only commits in this range
+
+All of these changes are confined to Electron UI, styling, assets, dictation/wake handling, live-voice state, or their desktop tests. They have no counterpart in the 17-crate Rust workspace and are intentionally not ported.
+
+| Upstream commit | Desktop-only accounting |
+|---|---|
+| `8f790826abde7bba5860c991f19549e74aafa7d0` | Portal and Classic live-Browser mount test. |
+| `0a09a2e1fd24cf7f7bf5198aa5d75e846af70a7f` | Discard desktop CLI sign-in retries after onboarding moves on. |
+| `e56c4aaa16f4f740f06250e92d3ec93e1a38f45c` | Reclaim a late desktop wake-start route before opening the microphone. |
+| `ab5cbdb80e3689c33442d529beebc0f9d78363e9` | Settle late wake toggles on their issuing desktop gateway. |
+| `8017cd204413e558455379be0cc82dae49ef3d5e` | Desktop composer voice-hook adjustment only. |
+| `af900a90689d54b8eb5239005c7f4815bc819779` | Declare the desktop live-voice delegation completion callback type. |
+| `e27fdf577ac0003fae1432704d6c69727a26b392` | Expire desktop GPT-Live corrections without releasing newer utterance holds. |
+| `d6b9785c379078c039a3f16a46d5919ee9bc7f7c` | Keep desktop long-turn steps on their own side of stored steers. |
+| `00a0d55a922b04c270c451d85cca6c68500ef926` | Hold a desktop live-voice correction across status questions. |
+| `2c38459dea344ac256e52e6e715f7b7710534e58` | Draw a folded desktop long turn once when its final reply arrives. |
+| `90ecbf8a19207581ade3e599a12fdd23f58c6448` | Keep the first desktop Browser mounted when sibling previews open. |
+| `c10b4559a440d09c88294794a36cf44114752d75` | Preserve desktop pane bodies while refreshing chrome. |
+| `5c34dc9db43d68eede542bd2418cb80ac94e5a3c` | Discard desktop connection outcomes after scope changes. |
+| `da0a206490627d07dc2d5d401fc8be9cc50b466f` | Position the desktop Library lightbox header below window controls. |
+| `5e2eeb16d1f5040d169eedd92a048a6913450702` | Move the desktop Classic right-sheet close control below window controls. |
+| `5e89cd4e902125168d30437262fe81e3d286f1f4` | Retain window controls on the desktop crash screen. |
+| `c3c4c5eabf9572f18b43585e0dc94a3d3748bd2c` | Bound desktop GPT-Live aside holds and retire superseded decisions. |
+| `a3b84712884a69cfd733796254ec3da8f36b0cfd` | Wait for a busy desktop turn to accept or refuse a live aside. |
+| `7a9918fc112a86e76ff71fa65aae87e21702a5b7` | Keep the desktop dictation-off control available while disconnected. |
+| `43828ad355494847b1bf9829bc6491850d6185bd` | Open desktop Voice settings for the calling chat owner. |
+| `0f0cd44b1a2aa9562be2bac0242b6fbd04884ed3` | Hold queued desktop GPT-Live speech until corrections are judged. |
+| `0036e0e0dc7ad91dab3d1143a2666cdc5b68b6a7` | Join desktop dictation shutdown from microphone startup through transcription. |
+| `1f97f16afb798f598af0bb553771c19266cb0bdb` | Drop pending desktop Talk when its chat or dictation is dismissed. |
+| `9a8f5e4f4c97d445bf555fec11b80fecbc801f0b` | Disabled custom-skin artwork controls and upgraded desktop artwork assets. |
+| `335da455a0806b145df8222e45b1338380b746ae` | Desktop dark-theme hue ladder, agent pill, selected-row, card, and skin refinements. |
+
+### Revision, lifecycle, and cancellation invariants
+
+Secret revisions are stored as non-secret `# hermes-secret-revision-v1:<KEY>=<revision>` comments in the same atomically replaced `.env` file. Pre-revision entries start at zero; successful creation/update advances the value returned to the caller, and deletion preserves a tombstone revision. Legacy writes remain available through `SecretStore::set`. Conflict messages include only the key, never secret values. The file mutation registry uses weak references so unused path locks do not accumulate.
+
+Gateway turn handles own a generation. Removing a stale handle compares both session and generation while holding the turn-slot mutex. Cron occurrence claim/advance, current-claim checks after semaphore waits, and run/failure metadata updates are all conditional on the expected durable occurrence. A pause, resume, replacement tick, or shutdown therefore wins over stale snapshots without being overwritten by their completion.
+
+OAuth device polling retains its original API and adds the cancellation-aware variant. TTS retains the validated explicit endpoint model rather than inventing a managed provider selector. No Cargo dependency was added for any port.
 
 ## Synchronization through `e39b831343`
 

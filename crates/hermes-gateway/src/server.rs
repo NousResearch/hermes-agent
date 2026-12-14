@@ -520,8 +520,14 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
 
 #[derive(Default)]
 pub(crate) struct TurnControls {
-    active: Mutex<HashMap<SessionId, watch::Sender<bool>>>,
+    active: Mutex<HashMap<SessionId, ActiveTurnSlot>>,
+    next_generation: AtomicU64,
     steering: Mutex<HashMap<SessionId, Vec<String>>>,
+}
+
+struct ActiveTurnSlot {
+    generation: u64,
+    cancel: watch::Sender<bool>,
 }
 
 impl TurnControls {
@@ -537,14 +543,28 @@ impl TurnControls {
                 "session '{session_id}' already has a running turn"
             )));
         }
+        let previous = self
+            .next_generation
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
+                generation.checked_add(1)
+            })
+            .map_err(|_| HermesError::Storage("turn generation exhausted".to_owned()))?;
+        let generation = previous.saturating_add(1);
         let (sender, receiver) = watch::channel(false);
-        active.insert(session_id.clone(), sender);
+        active.insert(
+            session_id.clone(),
+            ActiveTurnSlot {
+                generation,
+                cancel: sender,
+            },
+        );
         drop(active);
         Ok((
             receiver,
             ActiveTurn {
                 controls: Arc::clone(self),
                 session_id,
+                generation,
             },
         ))
     }
@@ -553,10 +573,10 @@ impl TurnControls {
         let Ok(active) = self.active.lock() else {
             return false;
         };
-        let Some(sender) = active.get(session_id) else {
+        let Some(slot) = active.get(session_id) else {
             return false;
         };
-        sender.send(true).is_ok()
+        slot.cancel.send(true).is_ok()
     }
 
     fn steer(&self, session_id: SessionId, text: String) -> HermesResult<()> {
@@ -580,11 +600,20 @@ impl TurnControls {
 pub(crate) struct ActiveTurn {
     controls: Arc<TurnControls>,
     session_id: SessionId,
+    generation: u64,
 }
 
 impl Drop for ActiveTurn {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.controls.active.lock() {
+        let mut active = self
+            .controls
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active
+            .get(&self.session_id)
+            .is_some_and(|slot| slot.generation == self.generation)
+        {
             active.remove(&self.session_id);
         }
     }
@@ -2467,7 +2496,7 @@ fn hermes_error(error: &HermesError) -> Response {
         HermesError::Validation(_) | HermesError::Protocol(_) => StatusCode::BAD_REQUEST,
         HermesError::NotFound(_) => StatusCode::NOT_FOUND,
         HermesError::Security(_) => StatusCode::FORBIDDEN,
-        HermesError::Cancelled(_) => StatusCode::CONFLICT,
+        HermesError::Cancelled(_) | HermesError::Conflict(_) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     error_response(status, error.to_string())
@@ -2629,4 +2658,36 @@ pub(crate) fn build_router_for_test_with_options(
         ws_read_hook: options.ws_read_hook,
     });
     Ok((router_from_runtime(runtime), store, controls))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod turn_control_tests {
+    use super::*;
+
+    #[test]
+    fn stale_active_turn_drop_preserves_the_newer_generation() {
+        let controls = Arc::new(TurnControls::default());
+        let session_id = SessionId("shared-session".to_owned());
+        let (_first_cancel, first) = controls.begin(session_id.clone()).unwrap();
+
+        controls.active.lock().unwrap().remove(&session_id);
+        let (_second_cancel, second) = controls.begin(session_id.clone()).unwrap();
+        let newer_generation = second.generation;
+        assert_ne!(first.generation, newer_generation);
+
+        drop(first);
+        assert!(
+            controls
+                .active
+                .lock()
+                .unwrap()
+                .get(&session_id)
+                .is_some_and(|slot| slot.generation == newer_generation)
+        );
+        assert!(controls.cancel(&session_id));
+
+        drop(second);
+        assert!(!controls.active.lock().unwrap().contains_key(&session_id));
+    }
 }

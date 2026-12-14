@@ -711,7 +711,8 @@ impl StateStore {
                     enabled = excluded.enabled,
                     next_run_at = excluded.next_run_at,
                     last_run_at = excluded.last_run_at,
-                    last_status = excluded.last_status",
+                    last_status = excluded.last_status,
+                    schedule_generation = cron_jobs.schedule_generation + 1",
                 params![
                     job.id,
                     job.name,
@@ -759,6 +760,54 @@ impl StateStore {
         Ok(changed > 0)
     }
 
+    /// Atomically claim one enabled occurrence by advancing its schedule and generation.
+    ///
+    /// Returns the new `schedule_generation` token when this caller claimed the
+    /// occurrence, or `None` when the job was paused, deleted, or claimed elsewhere.
+    pub fn claim_scheduled_cron_job(
+        &self,
+        id: &str,
+        scheduled_at: DateTime<Utc>,
+        next_run_at: DateTime<Utc>,
+    ) -> HermesResult<Option<i64>> {
+        let scheduled_at = encode_time(scheduled_at);
+        let next_run_at = encode_time(next_run_at);
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let generation = transaction
+            .query_row(
+                "UPDATE cron_jobs
+                 SET next_run_at = ?3, schedule_generation = schedule_generation + 1
+                 WHERE id = ?1 AND enabled = 1 AND next_run_at IS ?2
+                 RETURNING schedule_generation",
+                params![id, scheduled_at, next_run_at],
+                |row| row.get(0),
+            )
+            .optional()
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(generation)
+    }
+
+    /// Whether a claimed occurrence is still enabled and owns its generation token.
+    pub fn scheduled_cron_job_is_current(
+        &self,
+        id: &str,
+        claim_generation: i64,
+    ) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cron_jobs \
+                 WHERE id = ?1 AND enabled = 1 AND schedule_generation = ?2)",
+                params![id, claim_generation],
+                |row| row.get(0),
+            )
+            .storage()
+    }
+
     /// Record a cron execution, update job status metadata, and return the row ID.
     pub fn record_cron_run(&self, run: &CronRunRecord) -> HermesResult<i64> {
         let mut connection = self.lock()?;
@@ -783,7 +832,7 @@ impl StateStore {
                 "INSERT INTO cron_runs (
                     job_id, started_at, finished_at, status, summary
                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![job_id, started_at, finished_at, run.status, run.summary,],
+                params![job_id, started_at, finished_at, run.status, run.summary],
             )
             .storage()?;
         let id = transaction.last_insert_rowid();
@@ -798,6 +847,97 @@ impl StateStore {
         }
         transaction.commit().storage()?;
         Ok(id)
+    }
+
+    /// Record a claimed occurrence without replacing any newer schedule or status.
+    ///
+    /// Returns `Ok(None)` cleanly if the job was deleted while in flight so a
+    /// concurrent deletion does not fail the scheduler loop.
+    pub fn complete_scheduled_cron_run(
+        &self,
+        run: &CronRunRecord,
+        claim_generation: i64,
+    ) -> HermesResult<Option<i64>> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let job_id = run.job_id.as_str();
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cron_jobs WHERE id = ?1)",
+                params![job_id],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            transaction.commit().storage()?;
+            return Ok(None);
+        }
+        let started_at = encode_time(run.started_at);
+        let finished_at = run.finished_at.map(encode_time);
+        transaction
+            .execute(
+                "INSERT INTO cron_runs (
+                    job_id, started_at, finished_at, status, summary
+                ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![job_id, started_at, finished_at, run.status, run.summary],
+            )
+            .storage()?;
+        let id = transaction.last_insert_rowid();
+        transaction
+            .execute(
+                "UPDATE cron_jobs SET last_run_at = ?2, last_status = ?3 \
+                 WHERE id = ?1 AND enabled = 1 AND schedule_generation = ?4",
+                params![job_id, started_at, run.status, claim_generation],
+            )
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(Some(id))
+    }
+
+    /// Record an unusable occurrence and disable only that still-current occurrence.
+    ///
+    /// Performs the conditional schedule update before inserting into `cron_runs`
+    /// so paused, deleted, edited, or already-failed jobs do not accrue duplicate
+    /// failure history rows.
+    pub fn fail_scheduled_cron_job(
+        &self,
+        run: &CronRunRecord,
+        scheduled_at: DateTime<Utc>,
+    ) -> HermesResult<Option<i64>> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let job_id = run.job_id.as_str();
+        let started_at = encode_time(run.started_at);
+        let finished_at = run.finished_at.map(encode_time);
+        let expected_occurrence = encode_time(scheduled_at);
+        let changed = transaction
+            .execute(
+                "UPDATE cron_jobs \
+                 SET last_run_at = ?2, last_status = ?3, next_run_at = NULL, \
+                     schedule_generation = schedule_generation + 1 \
+                 WHERE id = ?1 AND enabled = 1 AND next_run_at IS ?4",
+                params![job_id, started_at, run.status, expected_occurrence],
+            )
+            .storage()?;
+        if changed == 0 {
+            transaction.commit().storage()?;
+            return Ok(None);
+        }
+        transaction
+            .execute(
+                "INSERT INTO cron_runs (
+                    job_id, started_at, finished_at, status, summary
+                ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![job_id, started_at, finished_at, run.status, run.summary],
+            )
+            .storage()?;
+        let id = transaction.last_insert_rowid();
+        transaction.commit().storage()?;
+        Ok(Some(id))
     }
 
     /// List recent cron runs for a job, newest first.

@@ -40,6 +40,10 @@ pub enum HermesError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    /// Optimistic-concurrency conflict with a newer revision.
+    #[error("revision conflict: {0}")]
+    Conflict(String),
+
     /// Wire protocol, JSON-RPC, or gateway framing error.
     #[error("protocol error: {0}")]
     Protocol(String),

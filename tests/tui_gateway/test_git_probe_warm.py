@@ -77,7 +77,7 @@ def test_forked_child_can_warm_new_roots(counted):
     git_probe.warm_roots(["/repo/a", "/repo/b"])
     parent_pool = git_probe._warm_executor()
     with git_probe._warm_pool_lock, git_probe._cache._lock:
-        pid = os.fork()
+        pid = os.fork()  # windows-footgun: ok — Linux-only fork regression test
         if pid == 0:
             signal.alarm(15)  # Bound a deadlock if a parent lock or pool survives.
             status = 1

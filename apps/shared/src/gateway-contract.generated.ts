@@ -608,6 +608,7 @@ export interface Usage {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -616,6 +617,27 @@ export interface PlanGauge {
   label: string
   used_bp: number
   resets_at_ms?: number | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger. ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is ``main`` or ``child`` (a subagent's own agent). */
+export interface PromptCacheMiss {
+  scope: string
+  observed: string
+  requests: number
+  expected: number
+  surprises: number
+  recached_tokens: number
+  last?: PromptCacheMissReport | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free. ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` | ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed. */
+export interface PromptCacheMissReport {
+  at: number
+  kind: string
+  cause: string
+  confidence: string
+  read_tokens: number
+  write_tokens: number
+  prompt_tokens: number
+  diverged_at: string
 }
 export interface McpServerStatus {
   name?: string
@@ -4030,6 +4052,7 @@ export interface SessionUsageResult {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4051,6 +4074,7 @@ export interface SessionContextBreakdownResult {
   model: string
   context_files?: ContextFileSource[]
   prompt_cache?: PromptCacheWindow | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface ContextCategory {
   color: string
@@ -5446,6 +5470,7 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -6816,6 +6841,7 @@ export interface SessionUsagePayload {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {

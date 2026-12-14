@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
@@ -709,11 +710,20 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
             setup_needed = setup_needed or bool(missing_cred_files)
         except Exception:
             logger.debug("Could not register credential files for skill %s", skill_name, exc_info=True)
+    # Commands the skill declares it needs on PATH. Both fields used to be hardcoded empty,
+    # so a skill whose CLI was missing still reported `available` and only failed later, at
+    # command runtime, with no hint that a prerequisite was never installed.
+    required_commands_raw = frontmatter.get("required_commands", [])
+    required_commands = [
+        c for c in required_commands_raw if isinstance(c, str) and c.strip()
+    ] if isinstance(required_commands_raw, list) else []
+    missing_commands = [c for c in required_commands if shutil.which(c) is None]
+    setup_needed = setup_needed or bool(missing_commands)
     status = SkillReadinessStatus.SETUP_NEEDED if setup_needed else SkillReadinessStatus.AVAILABLE
     fields = {
-        "required_environment_variables": required_env_vars, "required_commands": [],
+        "required_environment_variables": required_env_vars, "required_commands": required_commands,
         "missing_required_environment_variables": remaining,
-        "missing_credential_files": missing_cred_files, "missing_required_commands": [],
+        "missing_credential_files": missing_cred_files, "missing_required_commands": missing_commands,
         "setup_needed": setup_needed, "setup_skipped": capture_result["setup_skipped"],
         "readiness_status": status.value}
     extras: dict = {}
@@ -725,7 +735,10 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         extras["env_passthrough_refused"] = (
             f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
             "terminal or execute_code; commands in this skill that need it will not see it.")
-    missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
+    missing_items = (
+        [f"env ${n}" for n in remaining]
+        + [f"file {p}" for p in missing_cred_files]
+        + [f"command {c}" for c in missing_commands])
     if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
         if _is_remote_env_backend(backend):
             setup_note = f"{setup_note} {backend.upper()}-backed skills need these requirements available inside the remote environment as well."

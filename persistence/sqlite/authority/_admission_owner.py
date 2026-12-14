@@ -20,6 +20,7 @@ from ._runtime import (
     _admission,
     _epoch,
     _json,
+    _sqlite_payload_json,
     _row,
     load_result,
     replacement_binding,
@@ -88,7 +89,7 @@ def _fold_queued(conn, admission_id, session_id, skip):
     _replace_queued(conn, admission_id, session_id)
     payload = folded_payload(json.loads(row[1]))
     conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
-                 (json.dumps(payload, separators=(',', ':'), ensure_ascii=False), admission_id))
+                 (_sqlite_payload_json(payload), admission_id))
 
 
 # The state_meta key prefix of an API session's stored turn settings.
@@ -353,12 +354,15 @@ def terminal_ids(holder, admission_ids):
     return frozenset(terminal)
 
 
-# Settled API admissions still carrying inline image data, or a stored history outside the Responses API.
-# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is.
+# Settled API admissions still carrying inline image data or an inline audio part (any request kind,
+# Responses included), or a stored history outside the Responses API.
+# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is. ``"input_audio"``
+# with its quotes matches only a JSON key/value: typed text keeps its quotes escaped.
 _CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' "
                "AND ((json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
                "AND payload_json LIKE '%data:image/%') OR (json_type(payload_json, '$.api_turn_v1.history')='array' "
-               "AND request_id NOT LIKE 'responses:%'))")
+               "AND request_id NOT LIKE 'responses:%') OR (json_type(payload_json, '$.api_turn_v1') IS NOT NULL "
+               "AND payload_json LIKE '%\"input_audio\"%'))")
 
 
 def api_compaction_candidates(holder):
@@ -383,7 +387,7 @@ def compact_api_payloads(holder, ids):
             payload = compacted_api_payload(json.loads(row[0]), row[1])
             if payload is not None:
                 conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
-                             (_json(payload), row_id))
+                             (_sqlite_payload_json(payload), row_id))
                 compacted += 1
         return compacted
     return holder._execute_write(write) if ids else 0

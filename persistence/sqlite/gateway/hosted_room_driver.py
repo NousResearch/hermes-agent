@@ -17,7 +17,7 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal, overload
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
@@ -271,6 +271,14 @@ def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
 
 
 # The stored task of ``identity``; refuses a task id bound to another turn, and a missing task when ``required``.
+@overload
+def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: Literal[True] = True) -> Row: ...
+
+
+@overload
+def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: Literal[False]) -> Row | None: ...
+
+
 def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: bool = True) -> Row | None:
     row = conn.execute(_SELECT_TASK, (identity.room_id, identity.task_id)).fetchone()
     if row is None:

@@ -340,3 +340,30 @@ def test_an_earlier_runs_live_pid_does_not_hide_the_current_dead_run(board):
     board.event("t_ghost", run - 1, "spawned", {"pid": os.getpid()}, NOW - 100_000)
     board.conn.commit()
     assert [d.kind for d in board.diagnostics("t_ghost") if d.kind == "stale_running"] == ["stale_running"]
+
+
+def test_started_owner_admission_without_worker_pid_holds_claim_until_settled(board):
+    """A live owner actively executing a started admission with no recorded submitter PID must
+    never be reclaimed on TTL expiry, then releases once the owner settles the admission."""
+    board.dead_attempt(
+        "t_nopid_live",
+        record_worker_pid=False,
+        owner_pid=os.getpid(),
+        owner_birth=worker_birth(psutil.Process()),
+        admission=("started", None),
+    )
+    assert owner_reclaim_paused(board.conn, "t_nopid_live") is True
+    assert owner_reclaim_blocked(board.conn, "t_nopid_live") is True
+    assert kb.release_stale_claims(board.conn) == 0
+    assert kbd.detect_stale_running(board.conn, stale_timeout_seconds=1) == []
+    assert board.state("t_nopid_live")["status"] == "running"
+
+    raw_holder(board.store)._execute_write(
+        lambda conn: conn.execute(
+            "UPDATE session_admissions SET status = 'terminal', outcome = 'interrupted' "
+            "WHERE request_id = ?",
+            ('kanban:["default","t_nopid_live",1]',),
+        )
+    )
+    assert kb.release_stale_claims(board.conn) == 1
+    assert board.state("t_nopid_live")["status"] == "ready"

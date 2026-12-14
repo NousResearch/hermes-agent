@@ -4,9 +4,11 @@ import type { PreviewSigninsResult } from '@/global'
 import { type ProfileScope, saveHermesConfigRecord } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { claimPreviewSigninsSync, syncPreviewSignins } from '@/lib/preview-signins'
+import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
 import { notify, notifyError } from '@/store/notifications'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
+import { useHostSupport } from '../hooks/use-host-support'
 
 import { RowFootnoteAction, ToggleRow } from './primitives'
 
@@ -51,6 +53,10 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
   const [busy, setBusy] = useState(false)
 
   const enabled = readUseRealProfile(config)
+  // No default Chromium (with a profile) where Hermes runs, e.g. a cloud agent: turning it on could
+  // only fail. A switch already on stays usable so it can be turned off.
+  const support = useHostSupport(profile)
+  const unsupported = !support.realBrowserProfile && !enabled
 
   const reportSignins = useCallback(
     (result: null | PreviewSigninsResult, announce: boolean) => {
@@ -124,8 +130,8 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
     <ToggleRow
       below={enabled ? <RowFootnoteAction onClick={() => void reimport()}>{copy.reimportSignins}</RowFootnoteAction> : undefined}
       checked={enabled}
-      description={copy.description}
-      disabled={busy || !config}
+      description={unsupported ? realProfileUnavailableText(copy, support.realBrowserProfileBlocker) : copy.description}
+      disabled={busy || !config || unsupported}
       label={copy.label}
       onChange={on => void toggle(on)}
     />

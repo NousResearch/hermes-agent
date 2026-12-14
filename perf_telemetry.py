@@ -355,12 +355,24 @@ def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
         _EMIT_FAILED += 1  # counted, not logged: a failing emit must not spawn a log-write loop
 
 
+# A value must be quoted when it can resplit the line. The unsafe class IS the
+# formatter's scrub class — the SAME imported object, not a copy: scrubbing runs
+# AFTER quoting, and these two whitespace classes drifting apart is exactly the
+# defect (card t_fade5292: a value whose only whitespace was one control char was
+# emitted unquoted, the scrub turned it into a real space, and a bare token rode
+# the line). Space/tab split bare tokens (tab also lives inside the scrub class;
+# named per the card), '=' confuses key/value scanners, '"' must reach the line
+# only as our own delimiter — an unquoted client quote could swallow later fields.
+_FORCE_QUOTE_RE = re.compile(r"[ \t=\"]")
+
+
 def _value(val: Any) -> str:
-    """logfmt value: whitespace-safe (quoted), never empty."""
+    """logfmt value: quoted on anything the line can resplit on, never empty."""
     text = str(val)
     if not text:
         return '"empty"'
-    if " " in text or "=" in text:
+    from agent.redact import _LOG_UNSAFE_CHARS  # lazy: circular at module load
+    if _LOG_UNSAFE_CHARS.search(text) or _FORCE_QUOTE_RE.search(text):
         return '"' + text.replace('"', "'") + '"'
     return text
 

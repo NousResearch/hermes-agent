@@ -238,6 +238,8 @@ gateway:
     paused: "⏸ Objectif en pause : {goal}"
     no_resume: "Aucun objectif à reprendre."
     resumed: "▶ Objectif repris : {goal}\nReprise immédiate — je passe tout de suite à l'étape suivante."
+    round_budget: "Encore {turns} tours avant une nouvelle pause."
+    continue_range: "/goal continue : N doit être compris entre 1 et {max} tours."
     invalid: "Objectif invalide : {error}"
     set: "⊙ Objectif défini (budget de {budget} tours) : {goal}\nJe continuerai jusqu'à ce que l'objectif soit terminé, que vous le mettiez en pause/effaciez, ou que le budget soit épuisé.\nContrôles : /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add nécessite un admin du gateway explicitement configuré (allow_admin_from pour les messages privés, group_allow_admin_from pour les groupes)."
@@ -687,6 +689,7 @@ gateway:
   voice:
     enabled_voice_only: "Mode vocal activé.\nJe répondrai en vocal quand vous envoyez des messages vocaux.\nUtilisez /voice tts pour obtenir des réponses vocales à tous les messages."
     disabled_text: "Mode vocal désactivé. Réponses uniquement textuelles."
+    reply_failed: "Échec de la réponse vocale : {error}"
     tts_enabled: "TTS automatique activé.\nToutes les réponses incluront un message vocal."
     status_mode: "Mode vocal : {label}"
     status_channel: "Canal vocal : #{channel}"
@@ -710,6 +713,8 @@ gateway:
     channel_joined: |-
       Canal vocal **{name}** rejoint.
       Je lirai mes réponses à voix haute et je vous écouterai. Utilisez /voice leave pour me déconnecter.
+    channel_pipeline_supervisor: "Pipeline vocal : **superviseur en temps réel (grok)** — réponses instantanées, le vrai travail est délégué à Hermes."
+    channel_pipeline_classic: "Pipeline vocal : **transcription classique** (enregistrement → STT → agent → TTS)."
     channel_not_joined: "Pas dans un canal vocal."
     channel_left: "Canal vocal quitté."
     transcript_echo: "**[Voix]** <@{user}> : {text}"
@@ -1416,6 +1421,7 @@ platform:
       ack_4: "Une seconde."
       ack_5: "Je m'en occupe."
       left_inactivity: "Canal vocal quitté (délai d'inactivité dépassé)."
+      realtime_lost: "*Voix en temps réel perdue — retour à la transcription classique.*"
     security:
       unauthorized_slash_alert: |-
         ⚠️ Tentative de commande slash Discord non autorisée
@@ -2419,6 +2425,8 @@ cli:
     redirected_turn: "↪ Tour en cours redirigé : '{preview}'"
     model_selection_failed: "✗ Échec de la sélection du modèle : {error}"
     auto_attached_image: "📎 Image jointe automatiquement : {name}"
+    auto_attached_audio: "📎 Audio joint automatiquement : {name} ({duration})"
+    auto_attached_video: "📎 Vidéo jointe automatiquement : {name} ({duration})"
     detected_file: "📄 Fichier détecté : {name}"
     images_attached_one: "📎 {count} image jointe"
     images_attached_other: "📎 {count} images jointes"
@@ -2510,6 +2518,31 @@ cli:
     label_recording: "  Enregistrement : {value}"
     label_record_key: "  Touche d'enregistrement : {shortcut}"
     label_requirements: "Prérequis :"
+    realtime:
+      enabled_suffix: " — temps réel (grok)"
+      auto_listen_hint: "L'écoute démarre automatiquement — parlez simplement"
+      record_key_hint: "{shortcut} pour mettre en pause/reprendre l'écoute"
+      start_failed: "Échec du démarrage de la voix en temps réel : {error}"
+      connecting: "Connexion de la voix en temps réel (grok)..."
+      input_unavailable: "Entrée vocale indisponible : {error}"
+      paused: "Écoute en temps réel en pause — {shortcut} pour reprendre."
+      idle_paused: "Aucune parole depuis un moment — écoute en temps réel en pause ({shortcut} pour reprendre)."
+      unsaid: "Non prononcé (le chat vocal s'est terminé pendant la pause) : {text}"
+      ready: "🎙 Voix en temps réel prête — parlez simplement."
+      ready_hint: "({shortcut} met en pause)"
+      reconnecting: "Reconnexion de la voix en temps réel…"
+      unavailable: "Voix en temps réel indisponible ({detail})."
+      configured_unavailable: "Voix en temps réel configurée mais indisponible : {detail}"
+      approval_spoken: "Hermes a besoin de votre approbation dans le terminal."
+      status_line: "  Temps réel : {state} — xAI grok S2S, brain : {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "connecté"
+      state_connecting: "connexion en cours"
+      state_listening: "en écoute"
+      state_paused: "en pause"
+      state_failed: "échec (repli classique actif)"
+      state_idle: "activé (inactif)"
+      brain_supervisor: "supervisor (grok discute, Hermes est consulté)"
   render:
     response_transformed: "[Réponse transformée après la diffusion en continu]"
     banner_tagline: "{name} - Framework d'agent IA"
@@ -2565,6 +2598,7 @@ cli:
     process_goal_label: "processus en arrière-plan"
     last_output: "dernier : {detail}"
     starting: "démarrage"
+    running: "en cours"
     exit_code: "sortie {code}"
     verdict_killed: "tué"
     verdict_lost: "perdu"
@@ -2781,13 +2815,14 @@ cli:
       Cela peut arriver avec certaines installations de Python (p. ex. cPython géré par uv sur macOS)
       où kqueue ne parvient pas à enregistrer le fd 0.
       Essayez de réinstaller Python via pyenv ou Homebrew, puis relancez : hermes setup
-    warning: "Avertissement : {warning}"
   chat:
     initializing_agent: "Initialisation de l'agent..."
     context_refs: "[@ contexte : {count} réf., {tokens} tokens]"
     context_injection_refused: "Injection de contexte refusée."
     skipped_unreadable_images: "⚠ {count} chemin(s) d'image illisible(s) ignoré(s)"
     attaching_images_natively: "📎 {count} image(s) jointe(s) nativement (le modèle prend en charge la vision) : {names}"
+    attaching_media_natively: "📎 envoi natif de {count} pièce(s) jointe(s) (le modèle prend l'audio/la vidéo) : {names}"
+    media_sent_as_path: "⚠ {name} envoyé comme chemin de fichier : {reason}"
     new_message_interrupting: "⚡ Nouveau message détecté, interruption..."
     unknown_error: "Erreur inconnue"
     continuous_voice_stopped: "Mode vocal continu arrêté à cause d'une erreur."
@@ -4270,6 +4305,13 @@ tips:
     p11: "Tapez / pour parcourir les commandes, ou Ctrl+P pour la palette"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label} : {used}% utilisé ({remaining}% restant)"
+    reset: "Réinitialisation {time}"
+    shares: "Part d'utilisation par modèle :"
+    unavailable: "Utilisation temporairement indisponible"
+
 plan_usage:
   level_free: "Gratuit"
   basis_line: "1× = prix de {model}"

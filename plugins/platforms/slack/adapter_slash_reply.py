@@ -70,6 +70,15 @@ def _raw_owner(raw: Any) -> Optional[dict[str, Any]]:
     return raw.get(REPLY_OWNER_KEY) if isinstance(raw, dict) else None
 
 
+def reply_is_private(event: Any) -> bool:
+    """True when *event* answers a channel slash invocation through its response_url, a lane only
+    this process holds; a DM is private on any lane. Keyed on the owner, not the text: a
+    prompt-rewrite command (/plan, /learn) no longer starts with "/" by the time it is ledgered. A row
+    the session drain runs is rebuilt from its admission: its owner is in ``_admission_raw``."""
+    owner = _owner_of(event) or _raw_owner(getattr(event, "_admission_raw", None))
+    return bool(owner) and not str(event.source.chat_id).startswith("D")
+
+
 def bind_reply_owner(event: Any) -> None:
     """Bind *event*'s owner (or none) for the rest of the current task: a follow-up the runner
     drains in-band is answered by the task that opened the chain, after this event's turn."""

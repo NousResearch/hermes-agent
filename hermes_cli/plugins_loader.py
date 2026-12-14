@@ -364,6 +364,19 @@ def adopt_published_dependencies() -> bool:
         return False
 
 
+def adopt_published_for(plugin_dir: Path) -> None:
+    """Before importing a user plugin by directory (memory, context engine, cron, computer use, model
+    providers), move onto a generation published since boot that carries its missing dependencies:
+    Desktop's start can stop waiting before the installer publishes them. Also on a module cache hit, since
+    a plugin may import its SDK only when first used. A probe for the load, never a reason to fail it."""
+    try:
+        missing = missing_dependencies_in(plugin_dir)
+        if missing and installed_in_selected_environment(missing):
+            adopt_published_dependencies()
+    except Exception:  # health: allow BLE001 -- a malformed declaration must not stop a usable plugin
+        logger.debug("dependency adoption check failed for %s", plugin_dir, exc_info=True)
+
+
 class PluginLoaderMixin:
     _plugins_reloaded_listeners: list[Callable]
 

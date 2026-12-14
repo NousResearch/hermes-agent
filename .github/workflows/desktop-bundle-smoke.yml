@@ -129,9 +129,12 @@ permissions:
 jobs:
   smoke:
     name: ${{ inputs.platform == 'darwin' && 'macOS' || inputs.platform == 'win32' && 'Windows' || 'Linux' }} install and chat
+    # Windows legs run on GitHub-hosted runners: Blacksmith Windows runners can deny CreateProcess
+    # on the installed MSIX exe under C:\Program Files\WindowsApps ("Access is denied."), which
+    # fails the launch before the app runs (rc.2-v1.0.4).
     runs-on: >-
       ${{ inputs.platform == 'darwin' && 'blacksmith-6vcpu-macos-15'
-          || inputs.platform == 'win32' && (inputs.arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025')
+          || inputs.platform == 'win32' && (inputs.arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-2025')
           || (inputs.arch == 'arm64' && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'blacksmith-4vcpu-ubuntu-2404') }}
     # windows-11-arm runners are much slower (the dependency install alone runs 12+ minutes and
     # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
@@ -181,8 +184,11 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || (inputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && inputs.controller-sha || inputs.sha }}
           persist-credentials: false
 
+      # Healthy setup takes under a minute and the fetch under two; a stalled download fails
+      # its step here instead of holding the job to its 30-45 minute limit.
       - name: Set up driver tools only
         id: tools
+        timeout-minutes: 15
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
@@ -193,11 +199,13 @@ jobs:
 
       - name: Install locked chat driver dependencies
         id: dependencies
+        timeout-minutes: 10
         shell: bash
         run: just js-install-tests
 
       - name: Fetch one exact downloadable artifact
         id: artifact
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
@@ -256,11 +264,12 @@ jobs:
 
       - name: Install Linux desktop runtime libraries
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
             fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64 \
             libsecret-1-0 libatomic1 dbus-x11

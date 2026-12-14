@@ -18,7 +18,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ AUTO_APPROVE_ASK = "ask"
 AUTO_APPROVE_WORKSPACE = "workspace_session"
 AUTO_APPROVE_SESSION = "session"
 
-# ``\s*`` after the stars as in tools/patch_parser.py: a header the parser applies must not escape approval.
+# ``\s*`` after the stars as in tools/builtin/files/v4a.py: a header the parser applies must not escape approval.
 _V4A_FILE_RE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$', re.MULTILINE)
 _V4A_MOVE_RE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
 
@@ -100,7 +100,7 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
     if old_text is None:
         raise ValueError(f"Failed to read file: {path}")
 
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 
     new_text, match_count, _strategy, error = fuzzy_find_and_replace(
         old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)))

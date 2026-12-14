@@ -99,6 +99,8 @@ export interface LinuxAppImageGuardDeps {
     payloadRoot: string,
     previousPayloadDir?: string | null
   ) => Promise<boolean | void> | boolean | void
+  /** Repair the active build's gateway unit if an earlier upgrade pointed it at a missing private launcher. */
+  repairGatewayService?: (payloadRoot: string) => Promise<boolean | void> | boolean | void
   /** Update complete.json's appImagePath and clear staged after adopting the target AppImage (overrideable in tests). */
   updateCompletedAppImagePath?: (buildDir: string, appImagePath: string) => Promise<boolean>
   /** Mark or unmark a build's complete.json as staged before stopping the prior AppImage (overrideable in tests). */
@@ -802,6 +804,23 @@ async function adoptStagedSoleInstall(
   return null
 }
 
+async function repairActiveGatewayService(
+  deps: LinuxAppImageGuardDeps,
+  existing: ExistingLinuxBundleInfo
+): Promise<LinuxAppImageGuardResult> {
+  if (existing.payloadDir && deps.repairGatewayService) {
+    try {
+      if ((await deps.repairGatewayService(existing.payloadDir)) === false) {
+        deps.log('[install] active build gateway systemd unit repair failed; will retry next launch')
+      }
+    } catch (error) {
+      deps.log(`[install] active build gateway systemd unit repair failed: ${String(error)}`)
+    }
+  }
+
+  return { action: 'continue', reason: 'already-active' }
+}
+
 export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Promise<LinuxAppImageGuardResult> {
   const platform = deps.platform ?? process.platform
 
@@ -845,7 +864,7 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
     }
 
     if (deps.runningBuildKey && existing.buildKey === deps.runningBuildKey) {
-      return { action: 'continue', reason: 'already-active' }
+      return await repairActiveGatewayService(deps, existing)
     }
 
     const cmp = compareBundleVersions(runningVersion, existing.version)
@@ -864,7 +883,7 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
 
     if (cmp === 0) {
       if (sameResolvedFile(existing.appImagePath, runningAppImage)) {
-        return { action: 'continue', reason: 'already-active' }
+        return await repairActiveGatewayService(deps, existing)
       }
 
       return await handleLinuxSameVersion(deps, existing, runningVersion)

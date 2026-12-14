@@ -73,7 +73,7 @@ export function PortalCreateProjectDialog() {
     setPickingFolder(true)
 
     try {
-      const picked = await pickProjectFolder()
+      const picked = await pickProjectFolder(activeRequest.owner)
 
       if (picked && $portalCreateProjectDialog.get() === activeRequest) {
         setFolder(picked)

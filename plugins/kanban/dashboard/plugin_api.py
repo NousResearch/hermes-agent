@@ -1315,10 +1315,13 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
 
 
 @router.post("/dispatch")
-def dispatch(dry_run: bool = Query(False), max_n: int = Query(8, alias="max"), board: Optional[str] = Query(None)):
-    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick."""
+def dispatch(dry_run: bool = Query(False), max_n: Optional[int] = Query(None, alias="max"),
+             board: Optional[str] = Query(None)):
+    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick. Desktop fires it after
+    every board edit, so it honours the configured caps; ``?max=`` replaces ``kanban.max_spawn`` only."""
+    caps = kbd.resolve_dispatch_caps(max_n)
     with _board_conn(board) as (board, conn):
-        result = kbd.dispatch_once(conn, dry_run=dry_run, max_spawn=max_n, board=board)
+        result = kbd.dispatch_once(conn, dry_run=dry_run, board=board, **caps)
         try:
             return asdict(result)  # DispatchResult is a dataclass
         except TypeError:
@@ -1357,6 +1360,9 @@ class CreateBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     # Project (id or slug) scoping the board: default_workdir mirrors its primary repo, tasks inherit it.
     project_id: Optional[str] = None
+    # Agent whose projects.db holds project_id (any agent's, from GET /projects?all_agents=1); omitted =
+    # the requesting agent's, unrecorded, as before.
+    project_profile: Optional[str] = None
     switch: bool = False
 
 
@@ -1368,6 +1374,7 @@ class RenameBoardBody(BaseModel):
     # For both fields: ``None`` = leave unchanged; "" = clear; value = validate/resolve + set.
     default_workdir: Optional[str] = None
     project_id: Optional[str] = None
+    project_profile: Optional[str] = None  # owner of project_id (see CreateBoardBody)
 
 
 # Board transfer exchanges filesystem PATHS, not bytes (same contract as profile export/import):
@@ -1390,28 +1397,47 @@ def _board_display_kwargs(p: BaseModel) -> dict[str, Any]:
     return {"name": p.name, "description": p.description, "icon": p.icon, "color": p.color}
 
 
-def _resolve_project(ref: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Resolve a project id/slug to ``(id, name, primary_path)``; ``(None,)*3``
-    for a falsy ref, 400 when a non-empty ref doesn't resolve."""
+def _resolve_project(
+    ref: Optional[str], owner: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Resolve a project id/slug to ``(id, name, primary_path, owner)`` in agent ``owner``'s store
+    (the requesting agent's, owner None, when not given); ``(None,)*4`` for a falsy ref, 400 when
+    it doesn't resolve or ``owner`` is not a valid agent name."""
     if not ref or not ref.strip():
-        return None, None, None
+        return None, None, None, None
     with _errors_to_500("projects unavailable"):
         from hermes_cli import projects_db as pdb
-        with pdb.connect_closing() as pconn:
-            proj = pdb.get_project(pconn, ref.strip())
+        with _value_error_400():
+            owner = pdb.canonical_agent(owner) if owner and owner.strip() else None
+        if owner:
+            proj = pdb.get_profile_project(owner, ref)
+        else:
+            with pdb.connect_closing() as pconn:
+                proj = pdb.get_project(pconn, ref.strip())
     if proj is None:
         raise HTTPException(status_code=400, detail=f"project {ref!r} does not exist")
-    return proj.id, proj.name, (proj.primary_path or None)
+    return proj.id, proj.name, (proj.primary_path or None), owner
 
 
-def _projects_by_id() -> dict[str, Any]:
-    """Map every project id -> Project (archived included) for annotation."""
+def _project_names() -> Callable[[Optional[str], Optional[str]], tuple[Optional[str], bool]]:
+    """``lookup(project_id, owner) -> (name, owner_missing)`` for board annotation: the recorded
+    owner's live project, else the requesting agent's (archived included). ``owner_missing``: the
+    recorded owner no longer has the project, so the board shows it and offers re-pointing."""
+    from hermes_cli import projects_db as pdb
     try:
-        from hermes_cli import projects_db as pdb
         with pdb.connect_closing() as pconn:
-            return {p.id: p for p in pdb.list_projects(pconn, include_archived=True)}
-    except Exception:
-        return {}
+            local = {p.id: p.name for p in pdb.list_projects(pconn, include_archived=True)}
+    except (sqlite3.Error, OSError):
+        local = {}
+
+    def lookup(project_id: Optional[str], owner: Optional[str]) -> tuple[Optional[str], bool]:
+        if not project_id:
+            return None, False
+        if not owner:
+            return local.get(project_id), False
+        proj = pdb.get_profile_project(owner, project_id)
+        return (proj.name, False) if proj else (None, True)
+    return lookup
 
 
 def _board_counts(slug: str) -> dict[str, int]:
@@ -1439,15 +1465,22 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 def _annotate_board_meta(meta: dict) -> dict:
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
-    _, meta["project_name"], _ = _resolve_project(meta.get("project_id"))
+    # Display only: an unresolved project (its owner agent gone) must not 400 a rename or re-point.
+    lookup = _project_names()
+    meta["project_name"], meta["project_owner_missing"] = lookup(meta.get("project_id"), meta.get("project_profile"))
     return meta
 
 
 @router.get("/projects")
-def list_kanban_projects():
-    """Live (non-archived) projects available for board scoping."""
+def list_kanban_projects(all_agents: bool = Query(False)):
+    """Live (non-archived) projects available for board scoping. ``all_agents``: every agent's,
+    each tagged with its owner (a board is shared by all agents while each keeps its own
+    projects; only id, slug, name and primary path are read from another agent's store)."""
     with _errors_to_500("failed to list projects"):
         from hermes_cli import projects_db as pdb
+        if all_agents:
+            return {"projects": [{"id": p.id, "name": p.name, "profile": agent}
+                                 for agent, p in pdb.list_agent_projects()]}
         with pdb.connect_closing() as pconn:
             projects = pdb.list_projects(pconn, include_archived=False)
     return {"projects": [
@@ -1461,7 +1494,7 @@ def list_boards(include_archived: bool = Query(False)):
     """Every board on disk with task counts and the active slug."""
     boards = kanban_db.list_boards(include_archived=include_archived)
     current = kanban_db.get_current_board()
-    proj_map = _projects_by_id()
+    project_name = _project_names()
     for b in boards:
         b["is_current"] = (b["slug"] == current)
         b["counts"] = _board_counts(b["slug"])
@@ -1470,8 +1503,7 @@ def list_boards(include_archived: bool = Query(False)):
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
-        proj = proj_map.get(pid) if pid else None
-        b["project_name"] = proj.name if proj else None
+        b["project_name"], b["project_owner_missing"] = project_name(pid, b.get("project_profile"))
     return {"boards": boards, "current": current}
 
 
@@ -1490,12 +1522,13 @@ def create_board_endpoint(payload: CreateBoardBody):
     """Create a board. Idempotent — ``slug`` collision returns the existing one."""
     default_workdir = _validate_workdir(payload.default_workdir) if payload.default_workdir else None
     # A chosen project's primary repo becomes the default workdir unless one was passed explicitly.
-    project_id, _pname, primary_path = _resolve_project(payload.project_id)
+    project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
     if primary_path and not default_workdir:
         default_workdir = primary_path
     with _value_error_400():
         meta = kanban_db.create_board(
-            payload.slug, default_workdir=default_workdir, project_id=project_id, **_board_display_kwargs(payload))
+            payload.slug, default_workdir=default_workdir, project_id=project_id,
+            project_profile=owner if project_id else None, **_board_display_kwargs(payload))
     if payload.switch:
         with _value_error_400():
             kanban_db.set_current_board(meta["slug"])
@@ -1513,15 +1546,17 @@ def rename_board(slug: str, payload: RenameBoardBody):
         default_workdir = _validate_workdir(raw) if raw else ""
     # A resolved project mirrors its repo into default_workdir unless the caller set it explicitly.
     project_id: Optional[str] = None
+    owner: Optional[str] = None
     if payload.project_id is not None:
         if payload.project_id.strip():
-            project_id, _pname, primary_path = _resolve_project(payload.project_id)
+            project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
             if primary_path and default_workdir is None:
                 default_workdir = primary_path
         else:
             project_id = ""  # clear the scope
     meta = kanban_db.write_board_metadata(
-        normed, default_workdir=default_workdir, project_id=project_id, **_board_display_kwargs(payload))
+        normed, default_workdir=default_workdir, project_id=project_id,
+        project_profile=owner if project_id else None, **_board_display_kwargs(payload))
     return {"board": _annotate_board_meta(meta)}
 
 

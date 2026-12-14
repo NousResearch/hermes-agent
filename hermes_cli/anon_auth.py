@@ -40,7 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
-from hermes_constants import profile_cli_selector
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -799,7 +799,8 @@ def clear_dead_guest(reason: str, *, dead_token: Optional[str] = None) -> None:
 MODEL_SWITCH_HEADER = "x-nous-model-switch"
 # Fairshare refusal reasons the welcome tier can answer with (api ``FairshareRefusalReason``).
 WELCOME_REFUSAL_REASONS = frozenset(
-    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited"})
+    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited",
+     "free_trial_used"})
 # Reasons that mean "not on this tier, ever": no retry helps, only a sign-in or another provider.
 WELCOME_TIER_GATE_REASONS = frozenset({"model_not_free", "feature_not_free"})
 # Gateway messages (lowercased substrings) for a request on the wrong host or a dark tier.
@@ -883,10 +884,48 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     if reason == "admission_closed":
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
-    if reason == "rate_limited":
+    if reason in ("rate_limited", "free_trial_used"):
+        card = FREE_TIER_RATE_LIMIT_CARD if reason == "rate_limited" else FREE_TRIAL_USED_COPY
         provider = free_tier_provider_door() if door else ""
-        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
+        return " ".join(part for part in (card, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
+
+
+# --- The free tier's message countdown (api DOCS/anon-tier/trial.md) -------------------------------
+# While the gateway enforces the lifetime allowance, each admitted free-tier response carries
+# ``x-nous-free-messages-remaining`` (already counting that request). From 10 left one sticky notice
+# counts down in place; a Nous response without it (signed in, or not enforcing) clears it.
+
+FREE_MESSAGES_NOTICE_KEY = "free_tier.messages_left"
+FREE_TRIAL_USED_COPY = ("You've used all your free messages for chatting without signing in. "
+                        "Sign in to keep going, it's free.")
+# The countdown each session's viewer shows, so a rebuilt agent (sign-in replaces it) still clears it.
+_countdown_shown: dict[tuple[str, Any], str] = {}
+
+
+def note_free_messages(agent: Any, headers: Any) -> None:
+    """Show, update or clear the countdown notice from a Nous response's *headers*."""
+    raw = str(headers.get("x-nous-free-messages-remaining") or "").strip()
+    left = int(raw) if raw.isdigit() else None
+    if left is None or left > 10:
+        text = None
+    elif left == 0:
+        text = "That was your last free message. Sign in to keep going, it's free."
+    else:
+        text = f"{left} free message{'' if left == 1 else 's'} left before you need to sign in. Signing in is free."
+    if text is None and not _countdown_shown:
+        return
+    slot = (str(get_hermes_home()), getattr(agent, "session_id", None) or id(agent))
+    if text == _countdown_shown.get(slot):
+        return
+    if text is None:
+        del _countdown_shown[slot]
+        agent._emit_notice_clear(FREE_MESSAGES_NOTICE_KEY, scope="session")
+        return
+    from agent.credits_tracker import AgentNotice
+    _countdown_shown[slot] = text
+    agent._emit_notice(AgentNotice(text=text, level="info", kind="sticky",
+                                   key=FREE_MESSAGES_NOTICE_KEY, id=FREE_MESSAGES_NOTICE_KEY))
 
 
 def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Optional[str]:

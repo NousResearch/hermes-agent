@@ -9,6 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -64,7 +65,7 @@ import {
 import { $selectedStoredSessionId } from '@/store/session'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
-import { ProjectAppearancePicker } from '../projects/project-appearance'
+import { drawableProjectIcon, ProjectAppearancePicker } from '../projects/project-appearance'
 import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
@@ -86,6 +87,8 @@ const DROP_TARGET = [
 /** The dragged row's dimmed state, so the source reads as lifted. */
 const DRAGGING = 'opacity-60'
 
+const DEFAULT_PROJECT_ICON = 'folder'
+
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -102,6 +105,7 @@ interface ProjectRowProps {
   sessions: SessionInfo[]
   worktreeTags?: PortalWorktreeTags
   open: boolean
+  onToggleOpen: () => void
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
@@ -164,10 +168,13 @@ function PortalProjectMenuItems({
       <kit.Separator />
       {project.path ? (
         <>
-          <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
-            <Codicon aria-hidden name="folder-opened" size="0.875rem" />
-            {p.reveal}
-          </kit.Item>
+          {/* A browser tab has no file manager: its folders are on the gateway serving it. */}
+          {hostHas('nativeHostFiles') && (
+            <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
+              <Codicon aria-hidden name="folder-opened" size="0.875rem" />
+              {p.reveal}
+            </kit.Item>
+          )}
           <kit.Item onSelect={() => void onCopyPath()}>
             <Codicon aria-hidden name="copy" size="0.875rem" />
             {p.copyPath}
@@ -186,6 +193,7 @@ function PortalProjectMenuItems({
         <kit.SubContent className="w-48 p-2.5">
           <ProjectAppearancePicker
             color={project.color ?? null}
+            defaultIcon={{ label: p.defaultIcon, name: DEFAULT_PROJECT_ICON }}
             icon={project.icon ?? null}
             noColorLabel={p.noColor}
             onColor={color => setPortalProjectAppearanceSynced(owner, project, { color })}
@@ -199,10 +207,17 @@ function PortalProjectMenuItems({
         {p.menuRename}
       </kit.Item>
       {project.backend ? (
-        <kit.Item disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
-          <Codicon aria-hidden name="target" size="0.875rem" />
-          {p.menuSetActive}
-        </kit.Item>
+        activeProjectId === project.id ? (
+          <kit.Item onSelect={() => void setActiveProject(null)}>
+            <Codicon aria-hidden name="circle-slash" size="0.875rem" />
+            {p.menuClearActive}
+          </kit.Item>
+        ) : (
+          <kit.Item onSelect={() => void setActiveProject(project.id)}>
+            <Codicon aria-hidden name="target" size="0.875rem" />
+            {p.menuSetActive}
+          </kit.Item>
+        )
       ) : null}
       {onMove && (
         <>
@@ -290,7 +305,7 @@ function ProjectRowHeader({
 }: ProjectRowHeaderProps) {
   const { t } = useI18n()
   const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
-  const iconName = project.icon || 'folder'
+  const iconName = drawableProjectIcon(project.icon) ?? DEFAULT_PROJECT_ICON
   const iconStyle = project.color ? { color: project.color } : undefined
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const labelSpan = (
@@ -439,9 +454,13 @@ function ProjectChats({
     return null
   }
 
+  // The armed draft's own row already renders here once its folder files it into
+  // this project; the placeholder only stands in until then.
+  const showDraftPlaceholder = hasDraftHere && !sessions.some(session => session.provisional)
+
   return (
     <div className="portal-project-chats">
-      {hasDraftHere && (
+      {showDraftPlaceholder && (
         <div className="portal-session-item">
           <div
             aria-current="page"
@@ -509,6 +528,7 @@ function PortalProjectRow({
   loadingMore = false,
   localFiledKey = '',
   open,
+  onToggleOpen,
   owner,
   project,
   renderChats,
@@ -594,7 +614,7 @@ function PortalProjectRow({
 
   const attachFolder = async () => {
     try {
-      const picked = await pickProjectFolder()
+      const picked = await pickProjectFolder(owner)
 
       if (picked) {
         addPortalProjectFolderSynced(owner, project, picked)
@@ -699,7 +719,7 @@ function PortalProjectRow({
             onCancelRename={cancelRename}
             onCommitRename={commitRename}
             onDraftChange={setDraft}
-            onToggle={() => setPortalProjectExpanded(project.id, !open)}
+            onToggle={onToggleOpen}
             open={open}
             project={project}
             renameLabel={copy.renameLabel(project.name)}
@@ -770,6 +790,32 @@ export interface PortalAgentProjectsProps {
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
 }
 
+/** A search or status filter opens every matching project; a click on one still collapses (and
+ *  reopens) it for that view without touching its saved expand state (HADESK-792). */
+function useResultsViewCollapse(active: boolean) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
+
+  useEffect(() => {
+    if (!active) {
+      setCollapsed(new Set())
+    }
+  }, [active])
+
+  return {
+    isOpen: (id: string) => !collapsed.has(id),
+    toggle: (id: string) =>
+      setCollapsed(current => {
+        const next = new Set(current)
+
+        if (!next.delete(id)) {
+          next.add(id)
+        }
+
+        return next
+      })
+  }
+}
+
 /** Projects nested inside an expanded agent block, above its loose chats (Figma 1701:9935). */
 export function PortalAgentProjects({
   agent,
@@ -801,6 +847,7 @@ export function PortalAgentProjects({
     snapshot => snapshot.node
   )
   const copy = usePortalProjectsCopy()
+  const resultsView = useResultsViewCollapse(searching)
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
@@ -936,7 +983,7 @@ export function PortalAgentProjects({
           return null
         }
 
-        const open = searching || (expanded[project.id] ?? false)
+        const open = searching ? resultsView.isOpen(project.id) : (expanded[project.id] ?? false)
         const order = orderFor(project.id, index)
         const localFiledKey = project.backend
           ? ''
@@ -977,6 +1024,9 @@ export function PortalAgentProjects({
             }}
             onMove={order.onMove}
             onNewSessionSplit={onNewSessionSplit}
+            onToggleOpen={() =>
+              searching ? resultsView.toggle(project.id) : setPortalProjectExpanded(project.id, !open)
+            }
             open={open}
             owner={owner}
             project={project}

@@ -753,3 +753,5 @@ export interface AppOverlaysProps {
 export type ComposerToken =
   | { index: number; kind: 'image'; label: string; path: string; mime?: string; text?: undefined }
   | { index?: undefined; kind: 'paste'; label: string; path?: string; text: string }
+  /** An audio file or video `media.attach` queued on the gateway; like an image, expands to nothing. */
+  | { index?: undefined; kind: 'media'; label: string; media: 'audio' | 'video'; path: string; mime?: undefined; text?: undefined }

@@ -67,21 +67,140 @@ from hermes_cli.doctor_state import (
 )
 
 
+def _normalize_routing_provider(raw: object) -> str:
+    """Resolve a configured provider name/alias to its canonical provider ID."""
+    if not isinstance(raw, str):
+        return ""
+    key = raw.strip().lower()
+    if not key or key == "auto":
+        return ""
+    try:
+        from hermes_cli.auth import _PROVIDER_ALIASES
+        if key in _PROVIDER_ALIASES:
+            return _PROVIDER_ALIASES[key]
+    except Exception:
+        pass
+    try:
+        from hermes_cli.providers import normalize_provider
+        return normalize_provider(key)
+    except Exception:
+        return key
+
+
+def _configured_oauth_providers() -> set[str]:
+    """Return canonical provider IDs referenced in config.yaml routing."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.config_effective import load_user_config_effective
+        config_path = HERMES_HOME / "config.yaml"
+        cfg = (load_user_config_effective(config_path) if config_path.exists() else load_config_readonly()) or {}
+    except Exception:
+        return set()
+    if not isinstance(cfg, dict):
+        return set()
+
+    found: set[str] = set()
+
+    def _add(val: object) -> None:
+        canon = _normalize_routing_provider(val)
+        if canon:
+            found.add(canon)
+
+    def _add_fallbacks(entries: object) -> None:
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if isinstance(entry, dict):
+                _add(entry.get("provider"))
+            elif isinstance(entry, str):
+                _add(entry)
+
+    model = cfg.get("model")
+    if isinstance(model, dict):
+        _add(model.get("provider"))
+    _add_fallbacks(cfg.get("fallback_providers"))
+
+    aux = cfg.get("auxiliary")
+    if isinstance(aux, dict):
+        for task_cfg in aux.values():
+            if isinstance(task_cfg, dict):
+                _add(task_cfg.get("provider"))
+                _add_fallbacks(task_cfg.get("fallback_providers"))
+
+    delegation = cfg.get("delegation")
+    if isinstance(delegation, dict):
+        _add(delegation.get("provider"))
+        _add_fallbacks(delegation.get("fallback_providers"))
+        backends = delegation.get("backends")
+        if isinstance(backends, dict):
+            for backend_cfg in backends.values():
+                if isinstance(backend_cfg, dict):
+                    _add(backend_cfg.get("provider"))
+
+    return found
+
+
+def _should_show_oauth_row(provider_id: str, status: dict, configured: set[str]) -> bool:
+    """Show an OAuth provider row only when configured in routing or holding non-anonymous state/errors."""
+    if provider_id in configured:
+        return True
+    if not isinstance(status, dict) or not status:
+        return False
+    is_anonymous = provider_id == "nous" and (
+        status.get("auth_method") == "anonymous" or bool(status.get("free_tier"))
+    )
+    if is_anonymous:
+        return bool(status.get("error") or status.get("relogin_required") or status.get("error_code"))
+    return any(
+        status.get(k)
+        for k in (
+            "logged_in",
+            "error",
+            "relogin_required",
+            "error_code",
+            "expires_at",
+            "access_expires_at",
+            "agent_key_expires_at",
+            "has_refresh_token",
+        )
+    )
+
+
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     """Refresh-free OAuth status snapshot (doctor must never trigger a token refresh)."""
+    configured = _configured_oauth_providers()
+    printed_header = False
+
+    def _ensure_header() -> None:
+        nonlocal printed_header
+        if not printed_header:
+            _section("Auth Providers")
+            printed_header = True
+
     with warn_on_error("Auth provider status", "(could not check: {e})"):
         from hermes_cli.auth import get_nous_auth_status_local, get_codex_auth_status, get_minimax_oauth_auth_status
-        _login_row("Nous Portal auth", get_nous_auth_status_local())
-        # Native OAuth is Hermes' own device-code flow; the Codex CLI only imports existing ~/.codex/auth.json
-        # tokens, so the hint sits under the Codex row (not as another provider's remedy).
-        if not _login_row("OpenAI Codex auth", get_codex_auth_status(), show_error=True) and not _safe_which("codex"):
-            check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
+        nous_status = get_nous_auth_status_local()
+        if _should_show_oauth_row("nous", nous_status, configured):
+            _ensure_header()
+            _login_row("Nous Portal auth", nous_status)
+        codex_status = get_codex_auth_status()
+        if _should_show_oauth_row("openai-codex", codex_status, configured):
+            _ensure_header()
+            # Native OAuth is Hermes' own device-code flow; the Codex CLI only imports existing ~/.codex/auth.json
+            # tokens, so the hint sits under the Codex row (not as another provider's remedy).
+            if not _login_row("OpenAI Codex auth", codex_status, show_error=True) and not _safe_which("codex"):
+                check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
         minimax_status = get_minimax_oauth_auth_status()
-        _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
+        if _should_show_oauth_row("minimax-oauth", minimax_status, configured):
+            _ensure_header()
+            _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
     with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
         from hermes_cli.auth import get_xai_oauth_auth_status
-        _login_row("xAI OAuth", get_xai_oauth_auth_status() or {}, show_error=True)
+        xai_status = get_xai_oauth_auth_status() or {}
+        if _should_show_oauth_row("xai-oauth", xai_status, configured):
+            _ensure_header()
+            _login_row("xAI OAuth", xai_status, show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:
@@ -119,7 +238,7 @@ DOCTOR_CHECKS = (
     ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
-    ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
+    (None, _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),

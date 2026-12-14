@@ -64,3 +64,43 @@ def test_settled_payload_drops_inline_audio_in_text_and_kept_history():
     assert out["text"] == [{"type": "text", "text": "beeps?"}, AUDIO_OMITTED]
     assert out["api_turn_v1"]["history"][0]["content"] == [{"type": "text", "text": "beeps?"}, AUDIO_OMITTED]
     assert WAV not in repr(out)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_stored_responses_snapshot_keeps_no_inline_audio_and_chains_the_marker(stream):
+    """The previous_response_id snapshot (response_store.db) follows the settled-admission rule:
+    the clip becomes the omission marker, and a chained follow-up replays that marker."""
+    from session_rules.api_payloads import AUDIO_OMITTED
+
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    calls = []
+
+    async def _stub(**kwargs):
+        calls.append(kwargs)
+        user = {"role": "user", "content": kwargs["user_message"]}
+        messages = [*kwargs.get("conversation_history", []), user, {"role": "assistant", "content": "4 beeps"}]
+        return {"final_response": "4 beeps", "messages": messages, "api_calls": 1}, {
+            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    audio = {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{WAV}"}
+    first = {"model": "hermes-agent", "stream": stream, "input": [
+        {"role": "user", "content": [{"type": "input_text", "text": "beeps?"}, audio]}]}
+    async with TestClient(TestServer(_app(adapter))) as cli:
+        with patch.object(adapter, "_run_agent", new=MagicMock(side_effect=_stub)), patch(
+                "gateway.platforms.api_server_media_parts.audio_input_native", return_value=True):
+            resp = await cli.post("/v1/responses", json=first)
+            assert resp.status == 200
+            body = await resp.text()
+            store = adapter._current_response_store()
+            rows = store._conn.execute("SELECT response_id, data FROM responses").fetchall()
+            assert rows and not any(WAV in data for _, data in rows)
+            response_id = next(rid for rid, _ in rows if not rid.startswith("idem:"))
+            assert response_id in body
+            resp = await cli.post("/v1/responses", json={
+                "model": "hermes-agent", "input": "how many?", "previous_response_id": response_id})
+            assert resp.status == 200
+    replayed = calls[-1]["conversation_history"]
+    assert {"role": "user", "content": [{"type": "text", "text": "beeps?"}, AUDIO_OMITTED]} in [
+        {"role": m["role"], "content": m["content"]} for m in replayed]
+    assert WAV not in repr(replayed)

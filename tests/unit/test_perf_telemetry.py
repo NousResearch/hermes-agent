@@ -1043,7 +1043,8 @@ def test_general_logs_keep_routing_after_the_perf_exemption(routed_logging):
 # t_e6042319 — it is the ONLY thing distinguishing the two daemons' series, and what
 # keeps the client_golang one-file-per-dir precondition true across per-daemon files).
 # The conn tag the raw log carries is deliberately absent. Buckets are the fixed
-# 1 ms..30 s ladder; the op cap is 500 with the tail folded into "unmatched"; the
+# 1 ms..300 s ladder (ceiling 30 s -> 300 s by the 2026-12-13 ADR-293 amendment,
+# card t_dae96861); the op cap is 500 with the tail folded into "unmatched"; the
 # textfile lands atomically in the collector dir.
 
 # Identity source of truth: the argv tails measured LIVE 2026-12-11 from
@@ -1132,8 +1133,10 @@ def test_exposition_shape_and_fixed_bucket_ladder(metrics):
     metrics.observe(kind="request", proto="ws", surface="s", op="ping", ms=0.05, status="ok")
     text = metrics.render()
     assert "# TYPE hermes_perf_request_duration_seconds histogram" in text
-    # Fixed buckets 1 ms..30 s, verbatim from the ADR — never deployment-configurable.
-    assert metrics.BUCKETS_S == (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+    # Fixed buckets 1 ms..300 s, verbatim from the ADR (ceiling raised from 30 s by
+    # the 2026-12-13 amendment, card t_dae96861) — never deployment-configurable.
+    assert metrics.BUCKETS_S == (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
+                                 5, 10, 30, 60, 120, 300)
     les = re.findall(r'hermes_perf_request_duration_seconds_bucket\{[^}]*,le="([^"]+)"\}', text)
     assert les[-1] == "+Inf"
     assert set(les[:-1]) <= {repr(b) for b in metrics.BUCKETS_S}
@@ -1141,7 +1144,10 @@ def test_exposition_shape_and_fixed_bucket_ladder(metrics):
 
 def test_bucket_assignment_inclusive_at_boundary_and_capped_at_inf(metrics):
     metrics.observe(kind="request", proto="ws", surface="s", op="exact", ms=1.0, status="ok")
-    metrics.observe(kind="request", proto="ws", surface="s", op="over", ms=45_000.0, status="ok")
+    metrics.observe(kind="request", proto="ws", surface="s", op="honest", ms=45_000.0,
+                    status="ok")
+    metrics.observe(kind="request", proto="ws", surface="s", op="over", ms=301_000.0,
+                    status="ok")
     text = metrics.render()
 
     def buckets_of(op):
@@ -1150,7 +1156,10 @@ def test_bucket_assignment_inclusive_at_boundary_and_capped_at_inf(metrics):
         return dict((m[0], int(m[1])) for m in re.findall(pat, text))
 
     assert buckets_of("exact")["0.001"] == 1  # le=boundary is INCLUSIVE: 0.001s lands in le=0.001
-    assert buckets_of("over") == {"+Inf": 1}  # >30 s lands only in +Inf
+    # 45 s used to land ONLY in +Inf — the 30 s ceiling could not see it (telemetry
+    # lying, card t_dae96861). The extended ladder measures it: le=60 and up.
+    assert buckets_of("honest") == {"60": 1, "120": 1, "300": 1, "+Inf": 1}
+    assert buckets_of("over") == {"+Inf": 1}  # >300 s lands only in +Inf
 
 
 def test_stream_families_get_one_observation_per_stream(metrics):

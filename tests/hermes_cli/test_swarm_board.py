@@ -1,7 +1,11 @@
 """Swarm ownership contracts and addressed blackboard posts."""
 
+import json
+from pathlib import Path
+
 import pytest
 
+from hermes_cli import kanban as kc
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm, latest_blackboard
@@ -81,3 +85,48 @@ def test_group_post_replay_wakes_each_waiting_member_once_and_nobody_else(conn):
     assert posts.inbox(conn, root, ui) == []
     with pytest.raises(ValueError, match="unknown swarm group"):
         posts.post_message(conn, root, author="lead", to=["@nobody"], text="x")
+
+
+def _plan_file(tmp_path, **overrides):
+    plan = {
+        "goal": "Ship a CSV export for the reports page",
+        "acceptance": "pytest tests/test_export.py passes",
+        "workers": [
+            {"profile": "backend", "title": "Export endpoint", "owns": ["src/export"]},
+            {"profile": "frontend", "title": "Export button", "owns": ["web/export"], "reads": ["src/export"]},
+        ],
+        "verifier": None,
+        "synthesizer": "default",
+        **overrides,
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    return path
+
+
+def test_outcome_plan_previews_missing_reviewer_creates_nothing_and_retry_is_idempotent(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    for name in ("backend", "frontend", "reviewer"):
+        (home / "profiles" / name).mkdir(parents=True)
+        (home / "profiles" / name / "config.yaml").write_text("model: {}\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    path = _plan_file(tmp_path)
+
+    missing = kc.run_slash(f"swarm --plan {path}")
+    assert "verifier      MISSING" in missing
+    assert "Missing reviewer" in missing
+    ready = kc.run_slash(f"swarm --plan {path} --verifier reviewer")
+    assert "Ready to dispatch." in ready and "7 cards" not in ready and "5 cards" in ready
+    assert "Nothing was created" in ready
+    with kbc.connect_closing() as conn:
+        assert kb.list_tasks(conn) == []
+
+    first = json.loads(kc.run_slash(f"swarm --plan {path} --verifier reviewer --yes --json"))
+    retry = json.loads(kc.run_slash(f"swarm --plan {path} --yes --json"))
+    assert retry == first
+    with kbc.connect_closing() as conn:
+        assert len(kb.list_tasks(conn)) == 5
+        verifier = kb.get_task(conn, first["verifier_id"])
+    assert verifier is not None and "pytest tests/test_export.py passes" in (verifier.body or "")

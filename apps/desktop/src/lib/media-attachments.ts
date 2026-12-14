@@ -59,6 +59,16 @@ const MEDIA_HINT_LINE_RE = /^\[(Audio|Video) attached at: (.+?)(?: \| [^\]|]*)?\
 const VIDEO_FRAMES_LINE_RE = /^\[Video frames from .+\]$/
 const AUDIO_OMITTED_LINE_RE = /^\[audio omitted: not kept in saved history\]$/
 const SCREENSHOT_LINE_RE = /^\[screenshot(?: detail=\w+)?\]$/
+// Text-mode path notes the model got instead of the clip: the CLI/TUI's, and the session owner's
+// inbound note (gateway/run_inbound.py::_prepend_inbound_media_file_notes). Never bubble prose.
+const MEDIA_NOTE_LINE_RE = /^\[The user attached (?:an audio file|a video) at: (.+)\]$/
+const INBOUND_MEDIA_NOTE_LINE_RE =
+  /^\[The user sent (?:an audio file|a video) attachment: '.*?'\. It is saved at: (.+?)\. Its content is not inlined here\..*\]$/
+
+/** The clip path a hint or text-mode note line names, else null. */
+function clipPathOf(line: string): null | string {
+  return (MEDIA_HINT_LINE_RE.exec(line)?.[2] ?? MEDIA_NOTE_LINE_RE.exec(line)?.[1] ?? INBOUND_MEDIA_NOTE_LINE_RE.exec(line)?.[1]) || null
+}
 
 /**
  * Lift a stored user turn's clip hint lines into `@file:` refs (the attachment row renders an
@@ -70,7 +80,7 @@ export function liftMediaHints(
   text: string,
   formatRef: (path: string) => string
 ): { refs: string[]; text: string } {
-  if (!text.includes(' attached at: ') && !text.includes('[Video frames from ')) {
+  if (!/ attached at: |\[Video frames from |\[The user (?:attached|sent) (?:an audio|a video)/.test(text)) {
     return { refs: [], text }
   }
 
@@ -80,10 +90,10 @@ export function liftMediaHints(
 
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
-    const hint = MEDIA_HINT_LINE_RE.exec(trimmed)
+    const clipPath = clipPathOf(trimmed)
 
-    if (hint) {
-      refs.push(`@file:${formatRef(hint[2])}`)
+    if (clipPath) {
+      refs.push(`@file:${formatRef(clipPath.trim())}`)
 
       continue
     }
@@ -110,5 +120,8 @@ export function liftMediaHints(
     return { refs: [], text }
   }
 
-  return { refs, text: kept.join('\n').replace(/\n+$/, '') }
+  const rest = kept.join('\n').trim()
+
+  // A clip-only turn's default caption is the gateway's, not something the user typed.
+  return { refs, text: refs.length && rest === "What's in this attachment?" ? '' : rest }
 }

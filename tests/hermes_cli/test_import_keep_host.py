@@ -1084,6 +1084,42 @@ def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     assert not bot.enabled
 
 
+def test_a_declared_profile_plugin_bot_enabled_by_its_shorthand_block_arrives_off(homes, monkeypatch):
+    """A later block wins in the gateway's merge: a ``<id>: {enabled: true}`` block beside the
+    ``platforms`` entry must lose its flag, or it outvotes the off switch the transfer writes."""
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.config import write_platform_config_field
+
+    src, dst, tmp = homes
+    work = src / "profiles/work"
+    _write(work, "plugins/workchat/plugin.yaml", "name: workchat\nkind: platform\nversion: '1.0'\n")
+    _write(work, "plugins/workchat/__init__.py",
+           "def register(ctx):\n"
+           "    ctx.register_platform('workchat', 'Work Chat', lambda cfg: object(), lambda: True)\n")
+    _write(work, "config.yaml", "plugins: {enabled: [workchat]}\n"
+           "workchat: {enabled: true}\nplatforms: {workchat: {token: work-token}}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
+    assert not load_gateway_config().platforms[Platform("workchat")].enabled
+    write_platform_config_field("workchat", "enabled", True)
+    assert load_gateway_config().platforms[Platform("workchat")].enabled
+
+
+def test_a_token_bot_a_legacy_gateway_json_disables_still_arrives_off(homes, monkeypatch):
+    """The gateway treats only a config.yaml ``false`` as explicit: a ``false`` in gateway.json does
+    not stop the env token from enabling the bot, so the transfer must still switch it off."""
+    from gateway.config import Platform, load_gateway_config
+
+    src, dst, tmp = homes
+    _write(src, "config.yaml", "display:\n  skin: ares\n")
+    _write(src, "gateway.json", json.dumps({"platforms": {"telegram": {"enabled": False}}}))
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "SRC-TG")
+    assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+
+
 def test_a_transfer_refuses_a_profile_whose_delete_did_not_finish(homes, monkeypatch):
     """As ``profile create`` does: a profile still being deleted (or whose delete was interrupted) is
     not brought back, or the delete's rmtree removes what the transfer just restored."""

@@ -236,12 +236,10 @@ def _env_on(text: str) -> set[str]:
     return on
 
 
-def _platform_blocks(cfg: dict[str, Any], pid: str, *, shorthand: bool) -> list[dict[str, Any]]:
+def _platform_blocks(cfg: dict[str, Any], pid: str) -> list[dict[str, Any]]:
     """Every block the gateway reads ``enabled`` from for ``pid`` (gateway/config_loader.py)."""
     gateway = cfg["gateway"] if isinstance(cfg.get("gateway"), dict) else {}
-    holders = [cfg.get("platforms"), gateway.get("platforms")]
-    if shorthand:
-        holders.extend((cfg, gateway))
+    holders = (cfg.get("platforms"), cfg, gateway, gateway.get("platforms"))
     return [h[pid] for h in holders if isinstance(h, dict) and isinstance(h.get(pid), dict)]
 
 
@@ -284,11 +282,13 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     extra = _declared_platforms(cfg, legacy) - bots.keys()
     for pid in [*bots, *sorted(extra)]:
         label, names = bots.get(pid, (pid, ()))
-        blocks = _platform_blocks(out, pid, shorthand=pid in bots)
+        blocks = _platform_blocks(out, pid)
         flags = [block["enabled"] for block in blocks if "enabled" in block]
-        if not flags and legacy and pid in legacy:
-            flags.append(legacy[pid])
-        if not (any(is_truthy_value(flag) for flag in flags) or (not flags and env.intersection(names))):
+        # gateway.json is the base layer: its ``true`` turns a bot on, but only a config.yaml
+        # ``false`` is explicit to the gateway, so an env token still enables over a legacy ``false``.
+        legacy_on = bool(legacy) and is_truthy_value(legacy.get(pid))
+        if not (any(is_truthy_value(flag) for flag in flags)
+                or (not flags and (legacy_on or env.intersection(names)))):
             continue
         for block in blocks:
             block.pop("enabled", None)

@@ -197,6 +197,17 @@ describe('rooms seen under an agent that was active earlier', () => {
     expect(listed()).toBe('Launch crew@default, Desk notes@writer')
   })
 
+  it("keep the active agent's rooms while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // The active agent's store failed this time: its rooms are unread, not gone.
+    coverage.unread = ['default']
+    show('default', [roomOf('writer', 'r9', 'Desk notes')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+  })
+
   it('stay listed when another agent becomes the active one', () => {
     $connection.set({ connectionId: 'local' } as never)
     const view = show('default', [roomOf('default', 'r1', 'Launch crew')])

@@ -4,18 +4,15 @@ one-use ticket each browser socket dial mints (``/api/webapp/socket-ticket?socke
 handoffs (child window, auto-opened launch tab) for the private, loopback Webapp session."""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
-import re
 import secrets
 import sys
 import threading
 import time
 from urllib.parse import urlencode
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -261,12 +258,12 @@ async def _read_bounded_body(request: Request, limit: int) -> bytes:
 
 @router.post("/api/webapp/experiments/evaluate")
 async def evaluate_experiments(request: Request) -> JSONResponse:
-    """Only a bound browser login on this Webapp can name a Portal viewer."""
-    from hermes_cli import webapp_sign_in
+    """Use the local login only on an authenticated native request, never a browser's."""
+    from hermes_cli import experiments, webapp_sign_in
     from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
-    from hermes_cli.cloud_agents.passes import actor_of
 
-    if not webapp_sign_in.applies(request) or not webapp_sign_in.sign_in_of(request):
+    native = getattr(request.state, "native_http_principal", None) is not None
+    if not native and not (webapp_sign_in.applies(request) and webapp_sign_in.sign_in_of(request)):
         raise HTTPException(404, "Not Found")
     raw = await _read_bounded_body(request, 2048)
     try:
@@ -274,28 +271,15 @@ async def evaluate_experiments(request: Request) -> JSONResponse:
     except (ValueError, RecursionError) as exc:
         raise HTTPException(400, "Invalid JSON") from exc
     keys = body.get("experiments") if isinstance(body, dict) and len(body) == 1 else None
-    if not (isinstance(keys, list) and 1 <= len(keys) <= 5 and all(
-            isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,79}", k) for k in keys)):
+    if not experiments.valid_experiments(keys):
         raise HTTPException(400, "Invalid experiments")
 
-    variants = dict.fromkeys(keys, "control")
-    session = request.state.session
-    token = actor_of(session) if session.issuer == DEFAULT_NOUS_PORTAL_URL else ""
-    if token:
-        try:
-            async with asyncio.timeout(4.5), httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
-                response = await client.post(
-                    f"{DEFAULT_NOUS_PORTAL_URL}/api/oauth/experiments/evaluate",
-                    headers={"Authorization": f"Bearer {token}"}, json={"experiments": list(variants)})
-            result = response.json() if response.status_code == 200 else None
-            values = result.get("variants") if isinstance(result, dict) else None
-            if isinstance(values, dict):
-                for key in variants:
-                    value = values.get(key)
-                    if isinstance(value, str) and value:
-                        variants[key] = value
-        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
-            _log.warning("Experiment evaluation unavailable; serving control")
+    if native:
+        variants = await experiments.evaluate_experiments(keys, surface="desktop")
+    else:
+        session = request.state.session
+        token = session.access_token if session.provider == "nous" and session.issuer == DEFAULT_NOUS_PORTAL_URL else None
+        variants = await experiments.evaluate_experiments(keys, surface="webapp", viewer_token=token)
     return JSONResponse({"variants": variants}, headers={"Cache-Control": "no-store"})
 
 

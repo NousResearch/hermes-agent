@@ -611,6 +611,43 @@ def record_response_usage(
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
 
+    # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
+    # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
+    if _agg_slot and _agg_slot.get("model"):
+        _agg_cost_model = _agg_slot["model"]
+        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
+        _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
+    from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_lifecycle.warmer import fold_reply
+    # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
+    _cache_event = fold_reply(agent, lambda: record_cache_response(
+        agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
+        api_mode=agent.api_mode, upstream=response_upstream(response)))
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    observe_cache_miss_response(agent, aggregator_usage)
+    cost_result = estimate_usage_cost(
+        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
+        base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
+    )
+    # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
+    # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
+    # token counts.
+    _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    if _moa_ref_cost is not None:
+        try:
+            _moa_cost = float(_moa_ref_cost)
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            _moa_cost = None
+        if _moa_cost is not None:
+            _cost_delta = (_cost_delta or 0.0) + _moa_cost
+    if _cost_delta is not None:
+        with session_totals_lock(agent):
+            agent.session_estimated_cost_usd += _cost_delta
+    agent.session_cost_status = cost_result.status
+    agent.session_cost_source = cost_result.source
+
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite
     # these deltas. Enqueued, not written (a cold state.db UPDATE here stalled the tool

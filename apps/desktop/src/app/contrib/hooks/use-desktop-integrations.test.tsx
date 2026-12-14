@@ -2,6 +2,8 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
@@ -20,6 +22,7 @@ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $selectedStoredSessionId,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
@@ -1311,6 +1314,36 @@ describe('useDesktopIntegrations', () => {
       render({ profileReady: true, sessions: [] })
       deepLink?.({ kind: 'index-network', name: 'intent/1', params: {} })
       expect(navigate).toHaveBeenCalledWith('/index-network/intent/1')
+    })
+
+    it('fronts the main pane when hermes://open/<id> names the chat main already holds (#168305)', () => {
+      let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
+      desktopWindow.hermesDesktop = {
+        ...desktopWindow.hermesDesktop,
+        onDeepLink: (cb: (payload: { kind: string; name: string; params: Record<string, string> }) => void) => {
+          deepLink = cb
+
+          return () => undefined
+        },
+        signalDeepLinkReady: vi.fn()
+      } as unknown as Window['hermesDesktop']
+
+      // Main holds the chat, but a Bot Chat tab sits in front of it in the same group.
+      $selectedStoredSessionId.set('thread-x')
+      $layoutTree.set(group(['workspace', 'session-tile:bot-chat'], { active: 'session-tile:bot-chat', id: 'main' }))
+
+      try {
+        render({ profileReady: true, sessions: [] })
+        deepLink?.({ kind: 'open', name: 'thread-x', params: {} })
+
+        const tree = $layoutTree.get()
+
+        expect(navigate).toHaveBeenCalledWith('/thread-x')
+        expect(tree?.type === 'group' ? tree.active : null).toBe('workspace')
+      } finally {
+        $layoutTree.set(null)
+        $selectedStoredSessionId.set(null)
+      }
     })
 
     it('routes hermes://mcp/install to the pending-install dialog, not navigation', () => {

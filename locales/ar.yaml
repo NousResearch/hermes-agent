@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ أُوقف الهدف مؤقتًا: {goal}"
     no_resume: "لا يوجد هدف لاستئنافه."
     resumed: "▶ استُؤنف الهدف: {goal}\nسأتابع الآن — سأتخذ الخطوة التالية فورًا."
+    round_budget: "{turns} جولة إضافية قبل أن يتوقف مؤقتًا مرة أخرى."
+    continue_range: "/goal continue: يجب أن يكون N بين 1 و{max} جولة."
     invalid: "هدف غير صالح: {error}"
     set: "⊙ حُدِّد الهدف (ميزانية {budget} دور): {goal}\nسأواصل العمل حتى يكتمل الهدف، أو توقفه/تمسحه، أو تنفد الميزانية.\nالتحكم: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ يتطلّب /goal gate add مشرف بوّابة مضبوطًا صراحةً (allow_admin_from للرسائل الخاصة، group_allow_admin_from للمجموعات)."
@@ -310,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 أُلغي /reload mcp. أدوات MCP دون تغيير."
     always_followup: "ℹ️ ستُشغَّل استدعاءات `/reload mcp` المستقبلية دون تأكيد. أعِد التفعيل عبر `approvals.mcp_reload_confirm: true` في config.yaml."
+    always_save_failed: "⚠️ تعذّر حفظ هذا التفضيل، لذا سيطلب `/reload mcp` التأكيد مرة أخرى في المرة القادمة. لإيقافه نهائيًا، اضبط `approvals.mcp_reload_confirm: false` في config.yaml."
     confirm_prompt: "⚠️ **تأكيد /reload mcp**\n\nإعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة و**تُبطل التخزين المؤقت لموجِّه المزوّد** — ستُعاد الرسالة التالية بكامل رموز الإدخال.  على النماذج ذات السياق الطويل أو التفكير العالي قد يكون ذلك مكلفًا.\n\nاختر:\n• **الموافقة مرة** — أعِد التحميل الآن\n• **الموافقة دائمًا** — أعِد التحميل الآن واكتم هذا التنبيه نهائيًا\n• **إلغاء** — اترك أدوات MCP دون تغيير\n\n_بديل نصي: رُدّ بـ `/approve` أو `/always` أو `/cancel`._"
     header: "🔄 **أُعيد تحميل خوادم MCP**\n"
     reconnected: "♻️ أُعيد الاتصال: {names}"
@@ -318,6 +321,7 @@ gateway:
     none_connected: "لا توجد خوادم MCP متصلة."
     tools_available: "\n🔧 {tools} أداة متاحة من {servers} خادم"
     failed: "❌ فشلت إعادة تحميل MCP: {error}"
+    not_connected: "⚠️ لم يتصل: {names}"
   reload_skills:
     header: "🔄 **أُعيد تحميل المهارات**\n"
     no_new: "لم تُكتشف مهارات جديدة."
@@ -600,6 +604,7 @@ gateway:
   voice:
     enabled_voice_only: "وضع الصوت مُفعّل.\nسأردّ بالصوت عندما ترسل رسائل صوتية.\nاستخدم /voice tts للحصول على ردود صوتية لكل الرسائل."
     disabled_text: "وضع الصوت مُعطّل. ردود نصّية فقط."
+    reply_failed: "فشل الرد الصوتي: {error}"
     tts_enabled: "TTS التلقائي مُفعّل.\nستتضمّن كل الردود رسالة صوتية."
     status_mode: "وضع الصوت: {label}"
     status_channel: "قناة الصوت: #{channel}"
@@ -621,6 +626,8 @@ gateway:
     channel_deps_missing: "اعتماديات الصوت مفقودة (PyNaCl / davey). شغّل: `{hint}`"
     channel_join_permissions: "فشل الانضمام إلى القناة الصوتية. تحقّق من صلاحيات البوت (Connect + Speak)."
     channel_joined: "انضممت إلى القناة الصوتية **{name}**.\nسأنطق ردودي وأستمع إليك. استخدم /voice leave لقطع الاتصال."
+    channel_pipeline_supervisor: "مسار الصوت: **المشرف الفوري (grok)** — ردود فورية، والعمل الفعلي يُفوَّض إلى Hermes."
+    channel_pipeline_classic: "مسار الصوت: **النسخ التقليدي** (تسجيل → STT → الوكيل → TTS)."
     channel_not_joined: "لست في قناة صوتية."
     channel_left: "خرجت من القناة الصوتية."
     transcript_echo: "**[صوت]** <@{user}>: {text}"
@@ -1221,6 +1228,7 @@ platform:
       ack_4: "أمهلني ثانية."
       ack_5: "أعمل عليه."
       left_inactivity: "تمت مغادرة القناة الصوتية (انتهت مهلة عدم النشاط)."
+      realtime_lost: "*انقطع الصوت في الوقت الفعلي — جارٍ الرجوع إلى النسخ التقليدي.*"
     security:
       unauthorized_slash_alert: "⚠️ محاولة أمر مائل غير مصرّح بها على Discord\nالمستخدم: {user_name} ({user_id})\nالقناة: {chan_id} (الخادم {guild_id})\nالأمر: {command_text}\nالسبب: {reason}"
     thread:
@@ -2167,6 +2175,8 @@ cli:
     redirected_turn: "↪ أُعيد توجيه الدور الحالي: '{preview}'"
     model_selection_failed: "✗ فشل اختيار النموذج: {error}"
     auto_attached_image: "📎 صورة مرفقة تلقائيًا: {name}"
+    auto_attached_audio: "📎 صوت مرفق تلقائيًا: {name} ({duration})"
+    auto_attached_video: "📎 فيديو مرفق تلقائيًا: {name} ({duration})"
     detected_file: "📄 تم اكتشاف ملف: {name}"
     images_attached_one: "📎 {count} صورة مرفقة"
     images_attached_other: "📎 {count} صور مرفقة"
@@ -2249,6 +2259,31 @@ cli:
     label_recording: "  التسجيل:    {value}"
     label_record_key: "  مفتاح التسجيل: {shortcut}"
     label_requirements: "المتطلبات:"
+    realtime:
+      enabled_suffix: " — الوقت الفعلي (grok)"
+      auto_listen_hint: "يبدأ الاستماع تلقائيًا — تحدّث فقط"
+      record_key_hint: "{shortcut} لإيقاف الاستماع مؤقتًا/استئنافه"
+      start_failed: "تعذّر بدء الصوت في الوقت الفعلي: {error}"
+      connecting: "جارٍ توصيل الصوت في الوقت الفعلي (grok)..."
+      input_unavailable: "الإدخال الصوتي غير متاح: {error}"
+      paused: "الاستماع في الوقت الفعلي متوقّف مؤقتًا — {shortcut} للاستئناف."
+      idle_paused: "لا كلام منذ مدة — الاستماع في الوقت الفعلي متوقّف مؤقتًا ({shortcut} للاستئناف)."
+      unsaid: "لم يُنطق (انتهت المحادثة الصوتية أثناء الإيقاف المؤقت): {text}"
+      ready: "🎙 الصوت في الوقت الفعلي جاهز — تحدّث فقط."
+      ready_hint: "({shortcut} للإيقاف المؤقت)"
+      reconnecting: "جارٍ إعادة توصيل الصوت في الوقت الفعلي…"
+      unavailable: "الصوت في الوقت الفعلي غير متاح ({detail})."
+      configured_unavailable: "الصوت في الوقت الفعلي مُعدّ لكنه غير متاح: {detail}"
+      approval_spoken: "يحتاج Hermes إلى موافقتك في الطرفية."
+      status_line: "  الوقت الفعلي: {state} — xAI grok S2S، brain: {brain}"
+      state_live: "{connection}، {listening}"
+      state_connected: "متصل"
+      state_connecting: "جارٍ الاتصال"
+      state_listening: "قيد الاستماع"
+      state_paused: "متوقّف مؤقتًا"
+      state_failed: "فشل (البديل الكلاسيكي نشط)"
+      state_idle: "مفعّل (غير نشط)"
+      brain_supervisor: "supervisor (يتحدث grok ويُستشار Hermes)"
   render:
     response_transformed: "[تم تحويل الرد بعد البث]"
     banner_tagline: "{name} - إطار عمل وكلاء الذكاء الاصطناعي"
@@ -2304,6 +2339,7 @@ cli:
     process_goal_label: "عملية في الخلفية"
     last_output: "الأخير: {detail}"
     starting: "جارٍ البدء"
+    running: "قيد التشغيل"
     exit_code: "خروج {code}"
     verdict_killed: "أُنهيت"
     verdict_lost: "مفقودة"
@@ -2515,13 +2551,14 @@ cli:
     provider_setup_incomplete: "لم يكتمل إعداد المزوّد. شغّل 'hermes model' لإعادة المحاولة."
     unknown_toolsets: "تحذير: مجموعات أدوات غير معروفة: {names}"
     stdin_unusable: "\nخطأ: stdin غير قابل للاستخدام ({error}).\nقد يحدث هذا مع بعض تثبيتات Python (مثل cPython المُدار عبر uv على macOS)\nحيث يتعذّر على kqueue تسجيل fd 0.\nجرّب إعادة تثبيت Python عبر pyenv أو Homebrew، ثم أعد التشغيل: hermes setup"
-    warning: "تحذير: {warning}"
   chat:
     initializing_agent: "جارٍ تهيئة الوكيل..."
     context_refs: "[@ السياق: {count} مرجع، {tokens} رمزًا]"
     context_injection_refused: "رُفض حقن السياق."
     skipped_unreadable_images: "⚠ تم تخطّي {count} مسار صورة غير قابل للقراءة"
     attaching_images_natively: "📎 جارٍ إرفاق {count} صورة أصلًا (النموذج يدعم الرؤية): {names}"
+    attaching_media_natively: "📎 جارٍ إرسال {count} مرفق أصلًا (النموذج يقبل الصوت/الفيديو): {names}"
+    media_sent_as_path: "⚠ أُرسل {name} كمسار ملف بدلًا من ذلك: {reason}"
     new_message_interrupting: "⚡ رُصدت رسالة جديدة، جارٍ المقاطعة..."
     unknown_error: "خطأ غير معروف"
     continuous_voice_stopped: "توقّف وضع الصوت المستمر بسبب خطأ."
@@ -3957,6 +3994,13 @@ tips:
     p11: "اكتب / لاستعراض الأوامر، أو Ctrl+P للوحة الأوامر"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% مستخدم ({remaining}% متبقي)"
+    reset: "إعادة التعيين {time}"
+    shares: "حصة الاستخدام حسب النموذج:"
+    unavailable: "الاستخدام غير متاح مؤقتًا"
+
 plan_usage:
   level_free: "مجاني"
   basis_line: "1× = سعر {model}"

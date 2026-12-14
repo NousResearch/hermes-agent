@@ -468,22 +468,27 @@ async def get_toolset_models(
         return _no_models(name)
 
     def _read():
+        from hermes_cli.tools_config import _is_provider_active
+
         with _profile_scope(profile):
             config = load_config()
             row = _find_toolset_provider_row(name, config, provider)
-            plugin = _resolve_toolset_model_plugin(name, row) if row else None
+            if not row:
+                return None
+            plugin = _resolve_toolset_model_plugin(name, row)
             if not plugin:
                 return None
 
             catalog, default_model = _toolset_model_catalog(name, plugin, config)
-            section_cfg = config.get(section)
             current = None
-            if isinstance(section_cfg, dict):
-                raw = section_cfg.get("model")
-                if isinstance(raw, str) and raw.strip():
-                    current = raw.strip()
-            if current not in catalog:
-                current = default_model if default_model in catalog else None
+            if _is_provider_active(row, config, force_fresh=True):
+                section_cfg = config.get(section)
+                if isinstance(section_cfg, dict):
+                    raw = section_cfg.get("model")
+                    if isinstance(raw, str) and raw.strip():
+                        current = raw.strip()
+                if current not in catalog:
+                    current = default_model if default_model in catalog else None
         models = [
             {
                 "id": model_id, "display": meta.get("display", model_id),

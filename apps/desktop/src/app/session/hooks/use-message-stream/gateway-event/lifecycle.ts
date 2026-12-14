@@ -1,5 +1,6 @@
 import {
   type GatewayEvent,
+  type GatewayEventName,
   type ProjectsChangedPayload,
   registryBackendScopeKey,
   type SessionsChangedPayload
@@ -174,6 +175,20 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   }
 }
 
+/** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
+ *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
+const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'cron.changed': () => notifyCronChanged(),
+  'model_catalog.changed': ({ deps: { queryClient } }) => {
+    // TanStack reuses a pending first read on invalidation when the query has no data yet.
+    const filters = { queryKey: ['model-options'] }
+    void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters))
+  },
+  'pairing.changed': () => notifyPairingChanged(),
+  'pet.changed': ({ payload }) => notifyPetChanged(payload as PetChangeMeta | undefined),
+  'platforms.changed': () => notifyPlatformsChanged()
+}
+
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
@@ -212,27 +227,13 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (
-    event.type === 'pet.changed' ||
-    event.type === 'cron.changed' ||
-    event.type === 'platforms.changed' ||
-    event.type === 'pairing.changed'
-  ) {
-    // Change-watcher broadcasts (server._broadcast_watched_changes): the
-    // backend's on-disk signature moved. Route to the live-sync ticks the
-    // former pollers now subscribe to. Only the active source+profile's
-    // changes apply — background profile sockets (and other connections'
-    // gateways) watch their own homes.
+  const onChangeNotice = CHANGE_NOTICES[event.type]
+
+  if (onChangeNotice) {
+    // Only the active source+profile's changes apply — background profile
+    // sockets (and other connections' gateways) watch their own homes.
     if (fromActiveSource()) {
-      if (event.type === 'pet.changed') {
-        notifyPetChanged(payload as PetChangeMeta | undefined)
-      } else if (event.type === 'cron.changed') {
-        notifyCronChanged()
-      } else if (event.type === 'platforms.changed') {
-        notifyPlatformsChanged()
-      } else {
-        notifyPairingChanged()
-      }
+      onChangeNotice(ctx)
     }
 
     return true

@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  createDesktopPrestageController,
   PrestageController,
   type PrestageIpcHost,
   type PrestageStatusPatch,
@@ -47,6 +48,36 @@ function makeStrategy(overrides: Partial<UpdaterStrategy> = {}): UpdaterStrategy
 }
 
 describe('PrestageController', () => {
+  it('sends staging and ready only to live recipients after a window and a renderer close', async () => {
+    const invalid = vi.fn()
+    const sent: string[] = []
+    const windows = [
+      {
+        isDestroyed: () => true,
+        get webContents() {
+          invalid()
+          return { isDestroyed: () => false, send: invalid }
+        }
+      },
+      { isDestroyed: () => false, webContents: { isDestroyed: () => true, send: invalid } },
+      {
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false,
+          send: (_channel: string, patch: PrestageStatusPatch) => sent.push(patch.prestageStatus)
+        }
+      }
+    ]
+    const controller = createDesktopPrestageController(makeConfigPath(), { getAllWindows: () => windows }, vi.fn())
+    controller.observeCheck(
+      { supported: true, mechanism: 'electron-updater', latestTag: 'v0.24.0', updateAvailable: true },
+      makeStrategy()
+    )
+    await controller.waitForIdle()
+    expect(sent).toEqual(['staging', 'ready'])
+    expect(invalid).not.toHaveBeenCalled()
+  })
+
   it('defaults to enabled, pre-stages an available update silently, and emits staging -> ready patches', async () => {
     const patches: PrestageStatusPatch[] = []
 

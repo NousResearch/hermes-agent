@@ -1303,6 +1303,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "List rooms across this backend's profiles, each tagged with the profile that stores it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.log",
       "summary": "A monotonic room-log delta after since_seq, bounded by count and page bytes.",
       "params": [
@@ -1664,7 +1682,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image before the turn is sent.",
+      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
       "params": [
         {
           "name": "params",
@@ -2055,6 +2073,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/McpServersTestResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach",
+      "summary": "Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach_bytes",
+      "summary": "Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachBytesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
         }
       }
     },
@@ -6020,6 +6074,133 @@
         "title": "AttachedImageResult",
         "type": "object"
       },
+      "AttachedMediaResult": {
+        "additionalProperties": false,
+        "description": "``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn\n(``agent/media_input.py`` decides native parts vs a path note at submit).",
+        "properties": {
+          "attached": {
+            "title": "Attached",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bytes"
+          },
+          "remainder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remainder"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          }
+        },
+        "required": [
+          "attached"
+        ],
+        "title": "AttachedMediaResult",
+        "type": "object"
+      },
       "AutoContinue": {
         "additionalProperties": false,
         "description": "A crash-interrupted turn was scheduled to continue right after this resume.",
@@ -8932,6 +9113,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -12233,6 +12425,17 @@
             "default": false,
             "title": "Voice Turn",
             "type": "boolean"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "display_kind": {
             "anyOf": [
@@ -20563,7 +20766,7 @@
       },
       "GoalContractSnapshot": {
         "additionalProperties": false,
-        "description": "``hermes_cli/goals.py::GoalContract.to_dict``.",
+        "description": "``hermes_cli/goals/manager.py::GoalContract.to_dict``.",
         "properties": {
           "outcome": {
             "default": "",
@@ -21426,6 +21629,50 @@
           "task"
         ],
         "title": "GroupsDiscardResult",
+        "type": "object"
+      },
+      "GroupsListAllResult": {
+        "additionalProperties": false,
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/ListedProfileRoom"
+            },
+            "title": "Rooms",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "unread_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread Profiles"
+          }
+        },
+        "required": [
+          "rooms",
+          "next_offset"
+        ],
+        "title": "GroupsListAllResult",
         "type": "object"
       },
       "GroupsListParams": {
@@ -24368,6 +24615,137 @@
         "title": "LegacyPluginRow",
         "type": "object"
       },
+      "ListedProfileRoom": {
+        "additionalProperties": false,
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "authority_gateway_id": {
+            "title": "Authority Gateway Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "number"
+          },
+          "idempotent": {
+            "default": false,
+            "title": "Idempotent",
+            "type": "boolean"
+          },
+          "disbanded_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disbanded At"
+          },
+          "latest_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Seq"
+          },
+          "adopted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adopted"
+          },
+          "claim_event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "authority_claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "name",
+          "members",
+          "authority_gateway_id",
+          "authority_epoch",
+          "revision",
+          "created_at",
+          "updated_at",
+          "profile"
+        ],
+        "title": "ListedProfileRoom",
+        "type": "object"
+      },
       "LiveSessionStatus": {
         "enum": [
           "idle",
@@ -25922,6 +26300,112 @@
         "title": "McpToolAnnotations",
         "type": "object"
       },
+      "MediaAttachBytesParams": {
+        "additionalProperties": false,
+        "description": "``content_base64`` (or the ``data`` alias) carries the bytes (\u2264 64 MiB decoded); ``filename`` /\n``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Base64"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filename"
+          },
+          "ext": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ext"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaAttachBytesParams",
+        "type": "object"
+      },
+      "MediaAttachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "MediaAttachParams",
+        "type": "object"
+      },
       "MessageCompletePayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``).",
@@ -26122,6 +26606,18 @@
             ],
             "default": null,
             "title": "Paused"
+          },
+          "unsaved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unsaved"
           }
         },
         "title": "MessageCompletePayload",
@@ -27099,6 +27595,12 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "picker_usage": {
+            "default": false,
+            "description": "Only the on-demand providers' usage rows; builds no catalog.",
+            "title": "Picker Usage",
+            "type": "boolean"
           },
           "session_id": {
             "anyOf": [
@@ -30174,7 +30676,7 @@
       },
       "PluginActivation": {
         "additionalProperties": false,
-        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).",
+        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).",
         "properties": {
           "name": {
             "title": "Name",
@@ -30240,6 +30742,13 @@
             ],
             "default": null,
             "title": "Load Error"
+          },
+          "dashboard_api_failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Api Failed",
+            "type": "array"
           }
         },
         "required": [
@@ -30551,6 +31060,13 @@
               "$ref": "#/components/schemas/PluginLiveSkill"
             },
             "title": "Skills",
+            "type": "array"
+          },
+          "dashboard_apis": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Apis",
             "type": "array"
           }
         },
@@ -31325,6 +31841,21 @@
             ],
             "default": null,
             "title": "Gateway Reloaded"
+          },
+          "platforms_restarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Platforms Restarted"
           },
           "activation": {
             "anyOf": [
@@ -35965,6 +36496,64 @@
         "title": "PromptCancelParams",
         "type": "object"
       },
+      "PromptHistoryAddParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PromptHistoryAddParams",
+        "type": "object"
+      },
+      "PromptHistoryAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PromptHistoryAddResult",
+        "type": "object"
+      },
+      "PromptHistoryListResult": {
+        "additionalProperties": false,
+        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "PromptHistoryListResult",
+        "type": "object"
+      },
       "PromptReceiptParams": {
         "additionalProperties": false,
         "properties": {
@@ -36225,6 +36814,17 @@
             ],
             "default": null,
             "title": "Voice Turn"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "title_preview": {
             "anyOf": [
@@ -36536,6 +37136,121 @@
             ],
             "default": null,
             "title": "Accounts"
+          },
+          "on_demand": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "On Demand"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unavailable"
+          },
+          "model_shares": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProviderUsageShare"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Shares"
+          },
+          "display_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low_only",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Mode"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Precision"
+          },
+          "warn_used_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warn Used Percent"
+          },
+          "danger_used_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Danger Used Percent"
+          },
+          "show_unavailable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Show Unavailable"
+          },
+          "summary_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary Label"
           }
         },
         "title": "ProviderUsage",
@@ -36589,6 +37304,26 @@
           "state"
         ],
         "title": "ProviderUsageAccount",
+        "type": "object"
+      },
+      "ProviderUsageShare": {
+        "additionalProperties": false,
+        "description": "One model's share of the usage so far: a proportion of one allowance, not a per-model cap.",
+        "properties": {
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "model_id",
+          "percent"
+        ],
+        "title": "ProviderUsageShare",
         "type": "object"
       },
       "ProviderUsageWindow": {
@@ -36930,7 +37665,7 @@
       },
       "ReloadMcpParams": {
         "additionalProperties": false,
-        "description": "Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\n``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing).",
+        "description": "Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\na typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after\n``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no\nclient keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing).",
         "properties": {
           "session_id": {
             "anyOf": [
@@ -36954,6 +37689,18 @@
             "title": "Always",
             "type": "boolean"
           },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer"
+          },
           "rev": {
             "anyOf": [
               {
@@ -36972,7 +37719,7 @@
       },
       "ReloadMcpResult": {
         "additionalProperties": false,
-        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs.",
+        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;\n``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:\nthe config revision the servers now hold, ``\"\"`` when the config changed during every pass so none is\nknown loaded (absent: the revision asked for).",
         "properties": {
           "status": {
             "$ref": "#/components/schemas/ReloadMcpStatus"
@@ -36988,6 +37735,18 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "opted_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opted Out"
           },
           "loaded_rev": {
             "anyOf": [
@@ -37095,6 +37854,7 @@
       "ReloadMcpStatus": {
         "enum": [
           "confirm_required",
+          "cancelled",
           "reloaded"
         ],
         "title": "ReloadMcpStatus",
@@ -40563,6 +41323,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -42229,7 +43000,7 @@
       },
       "SessionMutateParams": {
         "additionalProperties": false,
-        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
+        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no\nmessage) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -43334,6 +44105,18 @@
             ],
             "default": null,
             "title": "Title"
+          },
+          "voice_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Chat"
           }
         },
         "required": [
@@ -52151,6 +52934,37 @@
         "title": "VerificationStatusResult",
         "type": "object"
       },
+      "VoiceAside": {
+        "additionalProperties": false,
+        "description": "Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /\n``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live\nvoice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice\nChat, where Hermes still owes the spoken answer.",
+        "properties": {
+          "spoken": {
+            "title": "Spoken",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "live",
+                  "chained"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          }
+        },
+        "required": [
+          "spoken"
+        ],
+        "title": "VoiceAside",
+        "type": "object"
+      },
       "VoicePartialPayload": {
         "additionalProperties": false,
         "description": "``methods_voice`` voice.record ``on_partial`` \u2014 live STT text so far (``stt.streaming``).",
@@ -52434,10 +53248,17 @@
       },
       "VoiceTtsParams": {
         "additionalProperties": false,
+        "description": "``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off).",
         "properties": {
           "text": {
+            "default": "",
             "title": "Text",
             "type": "string"
+          },
+          "stop": {
+            "default": false,
+            "title": "Stop",
+            "type": "boolean"
           },
           "profile": {
             "anyOf": [
@@ -52452,9 +53273,6 @@
             "title": "Profile"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "VoiceTtsParams",
         "type": "object"
       },
@@ -53099,7 +53917,7 @@
       },
       "WakeStatusResult": {
         "additionalProperties": false,
-        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``).",
+        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure.",
         "properties": {
           "listening": {
             "title": "Listening",
@@ -53151,6 +53969,11 @@
           "audio_silent": {
             "title": "Audio Silent",
             "type": "boolean"
+          },
+          "engine_error": {
+            "default": "",
+            "title": "Engine Error",
+            "type": "string"
           },
           "capture": {
             "title": "Capture",
@@ -53926,6 +54749,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "Host scoped: list visible rooms across served local profiles, most recently changed first.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.invite",
       "summary": "Operator only: mint one room grant for a member of another gateway's room.",
       "params": [
@@ -54102,6 +54943,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/AdmissionStatus"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.add",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptHistoryAddParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryAddResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.list",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryListResult"
         }
       }
     },
@@ -55361,6 +56238,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/MoaReferencePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "model_catalog.changed",
+      "summary": "A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
           }
         }
       ]

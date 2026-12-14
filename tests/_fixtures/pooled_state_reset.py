@@ -17,6 +17,7 @@ import os
 import queue
 import ssl
 import sys
+import time
 import types
 from unittest.mock import MagicMock
 
@@ -461,17 +462,34 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
-def _reset_completion_queue() -> None:
-    """Start the next file on an empty ``process_registry.completion_queue``, as a solo process does.
+def _reset_process_registry() -> None:
+    """Start the next file on an empty ``process_registry``, as a solo process does.
 
     Background delegations, cron ``run`` dispatches and watched processes push their completion
     events onto this process-wide queue; most tests that dispatch one never drain it, so the next
-    file's ``completion_queue.empty()`` assertions read another file's events.
+    file's ``completion_queue.empty()`` assertions read another file's events. Sessions linger
+    the same way: a killed process stays in ``_finished`` (the CLI dock lists it for
+    ``RETAIN_SECONDS``) and a hand-injected fake stays in ``_running``, so the next file's dock
+    paints another file's Processes block. Cleared in place: tests hold the registry by import.
+
+    ``kill_process`` returns before the killed session's reader thread drains; that reader's own
+    ``_move_to_finished`` writes ``_finished`` unconditionally, so it is joined (bounded, outside
+    the registry lock it needs) before the clear. A live leaked process's reader is not waited on.
     """
     pr = sys.modules.get("terminal_backends.process_registry")
     registry = getattr(pr, "process_registry", None) if pr is not None else None
     if registry is not None:
+        with registry._lock:
+            sessions = [*registry._running.values(), *registry._finished.values()]
+        deadline = time.monotonic() + 2.0
+        for session in sessions:
+            reader = session._reader_thread
+            if session.exited and reader is not None:
+                reader.join(max(0.0, deadline - time.monotonic()))
         registry.completion_queue = queue.Queue()
+        with registry._lock:
+            registry._running.clear()
+            registry._finished.clear()
 
 
 def _reset_update_attempt() -> None:
@@ -594,6 +612,6 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
-        _reset_completion_queue()
+        _reset_process_registry()
         _reset_contextvars()
         _reset_truststore_injection()

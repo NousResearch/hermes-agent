@@ -191,6 +191,20 @@
   }
 }
 
+/* Compact frameless windows on Linux/Windows/WSLg (e.g. narrow tiled windows on Hyprland/Omarchy)
+   keep the 6px end inset on both route overlays and workspace panes so scrollbars never sit
+   inside Electron's 5px inside-resize band. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+    padding-inline-end: var(--portal-workspace-inset-end);
+  }
+
+  :root[data-shell='portal'][data-window-controls-end] [data-slot='layout-cover'] {
+    margin-inline-end: var(--portal-workspace-inset-end);
+  }
+}
+
 /* Full-page route overlays sit beneath the nav resize handle and z-50 sheets, menus and popovers. */
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
   z-index: var(--portal-layer-page);

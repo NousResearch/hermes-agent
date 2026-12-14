@@ -1,6 +1,6 @@
 import { gaugeTitle, type ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
@@ -9,6 +9,7 @@ import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
+import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
@@ -48,8 +49,6 @@ import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
@@ -477,24 +476,11 @@ export function useStatusbarItems({
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
 
-  // Dial the viewed route directly: the ambient `requestGateway` is the
-  // session-routed dispatcher, which re-scopes `params.profile` to the FOCUSED
-  // session's owner — a profile other than the one this menu shows.
-  const requestApprovalModeGateway = useCallback<ApprovalModeRequester>(
-    (method, params) => requestGatewayForActiveRoute(activeGatewayProfile, method, params),
-    [activeGatewayProfile]
-  )
-
   // The active socket is part of the route: `default` on Box and `default` on
   // This device share a name, so the profile alone would not re-read the mode.
   const activeSocket = useStore($gateway)
 
-  const approvalModeItem = useApprovalModeStatusbarItem(
-    activeGatewayProfile,
-    requestApprovalModeGateway,
-    gatewayState,
-    activeSocket
-  )
+  const approvalModeItem = useApprovalModeStatusbarItem(useFocusedApprovalOwner(), gatewayState, activeSocket)
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
   const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)

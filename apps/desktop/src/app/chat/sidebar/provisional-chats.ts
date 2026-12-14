@@ -9,6 +9,7 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -250,24 +251,29 @@ export function useProvisionalChats(): SessionInfo[] {
   const cron = useStore($cronSessions)
   const messaging = useStore($messagingSessions)
   const removed = useStore($removedSessionIds)
-  const freshDraftReady = useStore($freshDraftReady)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const activeSessionId = useStore($activeSessionId)
-  const workspaceIsPage = useStore($workspaceIsPage)
-  const freshDraftKey = useStore($freshDraftKey)
-  const dismissedMainDraftKey = useStore($dismissedMainDraftKey)
+  // One flag, not the selection itself: moving from one chat to another must not rebuild the
+  // sidebar's rows (and with them every agent card) when the draft row stays closed either way.
+  const mainDraftOpen = useStoresSelector(
+    [
+      $freshDraftReady,
+      $selectedStoredSessionId,
+      $activeSessionId,
+      $workspaceIsPage,
+      $freshDraftKey,
+      $dismissedMainDraftKey
+    ],
+    () =>
+      $freshDraftReady.get() &&
+      !$selectedStoredSessionId.get() &&
+      !$activeSessionId.get() &&
+      !$workspaceIsPage.get() &&
+      !mainDraftDismissed($dismissedMainDraftKey.get(), $freshDraftKey.get())
+  )
 
   return useMemo(() => {
     // The envelope (fresh draft, page, pin) lives in the same atoms the hook
     // subscribes to, so a session picked mid-render already closes the row.
-    const mainDraft =
-      freshDraftReady &&
-      !selectedStoredSessionId &&
-      !activeSessionId &&
-      !workspaceIsPage &&
-      !mainDraftDismissed(dismissedMainDraftKey, freshDraftKey)
-        ? { ...draftOwner, cwd: draftCwd }
-        : null
+    const mainDraft = mainDraftOpen ? { ...draftOwner, cwd: draftCwd } : null
 
     return collectProvisionalChats({
       mainDraft,
@@ -278,24 +284,7 @@ export function useProvisionalChats(): SessionInfo[] {
       tiles,
       untitledLabel
     })
-  }, [
-    activeSessionId,
-    cron,
-    dismissedMainDraftKey,
-    draftCwd,
-    draftOwner,
-    freshDraftKey,
-    freshDraftReady,
-    messaging,
-    removed,
-    selectedStoredSessionId,
-    sessions,
-    stubs,
-    tabFolders,
-    tiles,
-    untitledLabel,
-    workspaceIsPage
-  ])
+  }, [cron, draftCwd, draftOwner, mainDraftOpen, messaging, removed, sessions, stubs, tabFolders, tiles, untitledLabel])
 }
 
 /** Whether a provisional row's draft tab may have history: its live runtime

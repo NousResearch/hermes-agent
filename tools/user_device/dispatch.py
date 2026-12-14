@@ -17,9 +17,9 @@ from typing import Any, Callable
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.registry import tool_error
+from tools.registry import registry, tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import device_env_key, register_env_route, route_for_task
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
@@ -29,9 +29,9 @@ NOT_CONNECTED_ERROR = (
     "device=\"agent\".")
 WITHDRAWN_ERROR = (
     "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
-    "their computer right now. Tell them they can turn it back on in your agent settings (Safety ▸ Your "
-    "computer), or use device=\"agent\".")
-_AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
+    "their computer right now. Tell them they can turn it back on with the This computer switch on your "
+    "agent's page in the app, or use device=\"agent\".")
+_AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
 _SUMMARY_MAX = 500
@@ -77,20 +77,23 @@ def _describe(name: str, args: dict) -> tuple[str, str]:
 
 
 class _Refused(Exception):
-    def __init__(self, result: str) -> None:
-        self.result = result
+    def __init__(self, message: str) -> None:
+        self.message = message
+        self.result = _failure(message)
 
 
 def _failure(message: str) -> str:
     return json.dumps({"success": False, "error": message}, ensure_ascii=False)
 
 
-def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted) -> tuple[str, bool]:
-    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise."""
+def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted,
+               described: tuple[str, str] | None = None) -> tuple[str, bool]:
+    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise.
+    *described* is the card's ``(summary, detail)`` when the call is not a registry tool's (a file transfer)."""
     grant = route.grants.session_grant()
     if grant:
         return grant, False
-    summary, detail = _describe(name, args)
+    summary, detail = described or _describe(name, args)
     params = {"device_id": route.descriptor.get("device_id"), "tool": name, "summary": summary, "detail": detail}
     if tool_call_id:
         params["tool_call_id"] = str(tool_call_id)[:200]
@@ -98,16 +101,16 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
         answer = route.request("device.authorize", params, timeout=_AUTHORIZE_TIMEOUT_S, cancelled=cancelled)
     except DeviceRequestError as exc:
         if exc.code == 0 and not route.connected():
-            raise _Refused(_failure(NOT_CONNECTED_ERROR)) from exc
-        raise _Refused(_failure(f"The user's computer did not allow this action ({exc.message}).")) from exc
+            raise _Refused(NOT_CONNECTED_ERROR) from exc
+        raise _Refused(f"The user's computer did not allow this action ({exc.message}).") from exc
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
         why = (" because \"Execution on this computer\" is turned off for you in the Hermes Desktop app" if reason == "off"
                else f" ({reason})" if reason else "")
-        raise _Refused(_failure(
+        raise _Refused(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "
-            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\"."))
+            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\".")
     if answer.get("scope") == "session":
         route.grants.keep_session(grant, answer.get("expires_in_s"))
         return grant, False
@@ -127,6 +130,12 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
     if not isinstance(args, dict) or "device" not in args:
         return call(args, kwargs)
+    # Let the registry validate plugin and MCP arguments against their served schemas.
+    # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
+    if name not in DEVICE_TOOL_NAMES and name != "computer_use":
+        entry = registry.get_entry(name)
+        if entry is not None and not registry.is_builtin(entry):
+            return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
     if device in (None, "", "agent"):

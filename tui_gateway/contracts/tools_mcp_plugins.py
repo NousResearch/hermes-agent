@@ -114,17 +114,21 @@ method("reload.env", params=ReloadEnvParams, result=ReloadEnvResult,
 
 
 class ReloadMcpParams(Params):
-    """Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);
-    ``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing)."""
+    """Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);
+    a typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after
+    ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no
+    client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing)."""
 
     session_id: str | None = None
     confirm: bool = False
     always: bool = False
+    answer: str | None = None
     rev: str | None = None
 
 
 class ReloadMcpStatus(WireEnum):
     confirm_required = "confirm_required"
+    cancelled = "cancelled"  # the typed answer was a cancel: nothing reloaded
     reloaded = "reloaded"
 
 
@@ -137,10 +141,14 @@ class ReloadMcpSession(WireEnum):
 class ReloadMcpResult(Result):
     """``session``: what the calling local session's MCP servers did (a new policy generation, nothing to
     change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect
-    beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs."""
+    beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;
+    ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:
+    the config revision the servers now hold, ``""`` when the config changed during every pass so none is
+    known loaded (absent: the revision asked for)."""
 
     status: ReloadMcpStatus
     message: str | None = None
+    opted_out: bool | None = None
     loaded_rev: str | None = None
     coalesced: bool | None = None
     turn_isolation: bool | None = None
@@ -780,6 +788,8 @@ class PluginLiveSkill(Result):
 class PluginLiveNow(Result):
     mcp_servers: list[PluginLiveServer] = Field(default_factory=list)
     skills: list[PluginLiveSkill] = Field(default_factory=list)
+    # Plugins whose dashboard API routes (``/api/plugins/<name>/``) were remounted from updated code.
+    dashboard_apis: list[str] = Field(default_factory=list)
 
 
 class PluginRestartTarget(WireEnum):
@@ -799,7 +809,8 @@ class PluginActivation(Result):
     running process cannot import (installed after it booted, or never); ``missing_in`` names which
     processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
     ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
-    model-provider plugin's updated tree failed to import (the previous version keeps serving)."""
+    model-provider plugin's updated tree failed to import (the previous version keeps serving).
+    ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving)."""
 
     name: str
     key: str
@@ -809,6 +820,7 @@ class PluginActivation(Result):
     missing_dependencies: list[str] = Field(default_factory=list)
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
     load_error: str | None = None
+    dashboard_api_failed: list[str] = Field(default_factory=list)
 
 
 class OnboardingCatalogPlugin(Result):
@@ -903,6 +915,8 @@ class PluginsManageResult(Result):
     unchanged: bool | None = None
     restart_required: bool | None = None
     gateway_reloaded: bool | None = None
+    # Platforms whose adapter the running gateway rebuilt from the plugin's updated code.
+    platforms_restarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None

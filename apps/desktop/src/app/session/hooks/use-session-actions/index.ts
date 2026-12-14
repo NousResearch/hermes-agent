@@ -129,7 +129,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
@@ -145,13 +145,12 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
-import { branchThroughRowId } from './branch-boundary'
+import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
-import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
@@ -164,7 +163,8 @@ import {
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
-import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { holdCreatedSessionView, publishCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -233,7 +233,6 @@ import {
   resolveSessionProfile,
   resolveStoredSession,
   restoreListedSession,
-  selectBranchMessages,
   sessionMatchesStoredId,
   sessionShouldHaveTranscript,
   toBranchMessages,
@@ -656,50 +655,42 @@ export function useSessionActions({
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)
+        const yoloArmed = $yoloActive.get()
 
         if (stored) {
           markSessionCreatedThisRun(stored)
-          // Seed the sidebar preview with the user's first message so the row
-          // reads meaningfully while the turn is in flight, instead of flashing
-          // "Untitled session" until the turn persists and auto-title runs. The
-          // server later returns its own preview/title and supersedes this.
-          // The row carries the create route's exact owner (backend profile +
-          // connection), never the ambient profile — see upsertOptimisticSession.
+          // Seed the sidebar preview with the user's first message so the row reads
+          // meaningfully while the turn is in flight; the server's preview/title supersedes it.
+          // The row carries the create route's exact owner (backend profile + connection), never
+          // the ambient profile — the first turn's routing reads it. See upsertOptimisticSession.
           upsertOptimisticSession(created, stored, null, preview?.trim() || null, null, undefined, capturedRoute)
           settlePendingProjectAfterCreate(pendingProject, stored)
-          adoptNewSessionDraft(stored)
-          createOverrides?.onComposerScopeAssigned?.(stored)
           // Hold creatingSessionRef until the route lands on `stored` (release
           // effect above). setTimeout(0) raced use-route-resume back onto the
           // previous session (#66057).
           armPendingCreatedSession(stored)
-
-          try {
-            void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
-          } catch {
-            releaseCreatingSessionGuard()
-          }
-
-          // Other windows (e.g. the main window when this is the pop-out) can't
-          // see this session until they re-pull the shared list.
-          broadcastSessionsChanged()
         }
 
-        setFreshDraftReady(false)
-        setNewChatWorkspaceTarget(undefined)
-        setActiveSessionId(created.session_id)
-        setSelectedStoredSessionId(stored)
         const runtimeStartedAt = Date.now()
-        setSessionStartedAt(runtimeStartedAt)
-        const yoloArmed = $yoloActive.get()
-        const createdOwner = runtimeOwner(capturedRoute, capturedProfile)
-        const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })
 
-        updateSessionState(
-          created.session_id,
-          state => ({ ...state, ...(runtimeInfo ?? {}), owner: createdOwner ?? state.owner, runtimeStartedAt }),
-          stored
-        )
+        const view = {
+          created,
+          stored,
+          capturedRoute,
+          capturedProfile,
+          runtimeStartedAt,
+          createOverrides,
+          navigate,
+          releaseCreatingSessionGuard,
+          updateSessionState
+        }
+
+        if (yoloArmed || !createOverrides?.holdViewPublish) {
+          publishCreatedSessionView(view)
+        } else {
+          const guard = { getRouteToken, selectedStoredSessionIdRef, pendingCreatedStoredSessionIdRef }
+          holdCreatedSessionView(view, createOverrides.holdViewPublish, guard)
+        }
 
         // User may have armed YOLO on the new-chat draft before the runtime
         // session existed — apply it to the freshly created session.
@@ -707,7 +698,7 @@ export function useSessionActions({
           await setSessionYolo(requestGateway, created.session_id, true).catch(() => undefined)
         }
 
-        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway)
+        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway, createOverrides?.voiceChat)
 
         return created.session_id
       } finally {
@@ -1224,9 +1215,8 @@ export function useSessionActions({
       const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
         authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
       })
-      if (ownerRoute || listedStored?.profile) {
-        provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
-      }
+      // The click-time read paints when it lands, not when the gateway swap below settles.
+      const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? transcriptRestScope(ownerRoute, listedStored, ambientConnectionId) : undefined, hoistedColdPrefetch, listedStored?.id)
 
       // An unbound warm target whose transcript is already persisted-display
       // authority paints now, display-only, instead of waiting out the awaits
@@ -1263,7 +1253,7 @@ export function useSessionActions({
       const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
       provisional.paint(sessionRestScope)
 
-      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile)
+      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
 
       // Request-time routing guard for every session-scoped RPC below. The
       // await above REQUESTS the swap, but by dispatch time the active gateway
@@ -2742,6 +2732,7 @@ export function useSessionActions({
       busy,
       contextDrift,
       cwd,
+      historyRowId,
       messageId,
       messages,
       owner,
@@ -2765,6 +2756,7 @@ export function useSessionActions({
       // backend reads the durable display projection without materializing it in
       // the renderer.
       let authoritativeMessages: ChatMessage[] | null = null
+      let readError: unknown = null
 
       // The parent's exact owner. Same contract as branchStoredSession: the
       // transcript read and the branch RPC must both land on the backend that
@@ -2793,8 +2785,9 @@ export function useSessionActions({
           if (hydrated.length) {
             authoritativeMessages = hydrated
           }
-        } catch {
-          // The branch RPC has a backend-side display projection fallback.
+        } catch (error) {
+          // The branch RPC has a backend-side display projection fallback; a history page has none.
+          readError = error
         }
       }
 
@@ -2808,10 +2801,10 @@ export function useSessionActions({
         return false
       }
 
-      const branchMessages = messageId ? selectBranchMessages(messages, authoritativeMessages, messageId) : []
+      const branchMessages = selectMessageBranch(messages, authoritativeMessages, messageId, historyRowId)
 
       if (messageId && !branchMessages.length) {
-        notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNoText })
+        notify({ kind: 'warning', title: copy.nothingToBranch, message: noBranchText(copy, historyRowId, readError) })
 
         return false
       }
@@ -2837,13 +2830,14 @@ export function useSessionActions({
   // chat (often another profile); without it the fork copied the wrong history
   // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string, target?: BranchTarget): Promise<boolean> => {
+    (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
       if (target && target.runtimeId !== activeSessionIdRef.current) {
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
           busy: state?.busy ?? false,
           cwd: state?.cwd,
+          historyRowId,
           messageId,
           messages: state?.messages ?? [],
           owner: target.owner,
@@ -2866,17 +2860,14 @@ export function useSessionActions({
             nowSelectedStoredId: selectedStoredSessionIdRef.current
           })
 
-          if (drift) {
-            return drift
-          }
-
-          if (activeSessionIdRef.current !== runtimeId) {
-            return 'runtime-changed'
+          if (drift || activeSessionIdRef.current !== runtimeId) {
+            return drift || 'runtime-changed'
           }
 
           return selectedStoredSessionIdRef.current === storedSessionId ? null : 'selection-changed'
         },
         cwd: $currentCwd.get(),
+        historyRowId,
         messageId,
         messages: $messages.get(),
         runtimeId,
@@ -3152,7 +3143,7 @@ export function useSessionActions({
 
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds)
+      tombstoneSessions(archivedIds, archived ?? profile)
       beginSessionMutation(archivedIds)
       $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
 
@@ -3162,8 +3153,8 @@ export function useSessionActions({
 
       try {
         await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
-        // Archived rows never reach the sidebar, so their persisted unread can
-        // only rot. Dropped after the RPC so a failed archive keeps it.
+        reloadOpenArchivedView()
+        // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
         const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)

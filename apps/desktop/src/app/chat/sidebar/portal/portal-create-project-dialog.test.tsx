@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as PortalProjectsSync from '@/store/portal-projects-sync'
+import type * as ProjectsStore from '@/store/projects'
 
 const createPortalProjectSynced = vi.fn()
 const deletePortalProjectSynced = vi.fn()
@@ -13,6 +14,13 @@ vi.mock('@/store/portal-projects-sync', async importOriginal => ({
   deletePortalProjectSynced: (...args: unknown[]) => deletePortalProjectSynced(...args)
 }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
+
+const pickProjectFolder = vi.fn(async (_owner?: unknown): Promise<null | string> => null)
+
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<typeof ProjectsStore>()),
+  pickProjectFolder: (owner?: unknown) => pickProjectFolder(owner)
+}))
 
 import type { SessionInfo } from '@/hermes'
 import { notify } from '@/store/notifications'
@@ -88,4 +96,16 @@ it('Undo restores the stored filing of a chat opened from a menu without an owne
     project,
     expect.objectContaining({ previousStoredProjectId: 'p_old', sessionId: 's-1' })
   )
+})
+
+// The folder belongs on the machine whose menu opened the dialog, not the window's primary (HADESK-814).
+it("browses the folder picker as the agent's own machine and profile", async () => {
+  const remote = { connectionId: 'box-b', profile: 'work' }
+  recordPortalBackendProjectSupport(remote, true)
+  render(<PortalCreateProjectDialog />)
+  openPortalCreateProjectDialog({ agentLabel: 'work', owner: remote })
+
+  fireEvent.click(await screen.findByRole('button', { name: /attach folder/i }))
+
+  await waitFor(() => expect(pickProjectFolder).toHaveBeenCalledWith(remote))
 })

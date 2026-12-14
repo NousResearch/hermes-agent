@@ -184,6 +184,18 @@ def test_admission_nix_refuses(tmp_path, monkeypatch):
     assert refusal is not None and refusal.code == "nix"
 
 
+def test_admission_keeps_a_sealed_installs_guidance_for_a_launcher_named_state(tmp_path, monkeypatch):
+    """A launcher-named state does not replace a sealed install's own remediation: running Hermes outside the
+    launcher still could not update it in place."""
+    import hermes_cli.image_provenance as ip
+
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda *a, **k: "nix")
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+    refusal = evaluate_update_admission(tmp_path)
+    assert refusal is not None and refusal.code == "nix" and refusal.update_command
+
+
 # ---------------------------------------------------------------------------
 # Refusal receipt
 # ---------------------------------------------------------------------------

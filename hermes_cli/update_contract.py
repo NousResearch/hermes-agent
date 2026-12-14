@@ -90,14 +90,6 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
     ``None`` means the install is eligible for in-place update (git checkout or unknown-but-
     mutable). Never raises; on any internal error it falls back to the heuristic layer only.
     """
-    # Its dependency sync is refused (pm.environments.refuse_dependency_change), and only after the pull.
-    try:
-        from pm.environments import named_install_state_dir
-
-        if named_install_state_dir() is not None:
-            return UpdateRefusal("launcher-environment", LAUNCHER_ENVIRONMENT_UPDATE_MESSAGE, "")
-    except ImportError as exc:  # a process booted before the name existed imports this module after a pull
-        logger.debug("Launcher-environment check failed: %s", exc)
     if is_commit_build(project_root):
         return UpdateRefusal("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
 
@@ -156,6 +148,16 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
             return _refusal(method if method == "apt" else "nix", method)
     except Exception as exc:
         logger.debug("Install-method admission check failed: %s", exc)
+
+    # Last: a sealed install keeps its own guidance. Otherwise its dependency sync is refused
+    # (pm.environments.refuse_dependency_change), and only after the pull.
+    try:
+        from pm.environments import named_install_state_dir
+
+        if named_install_state_dir() is not None:
+            return UpdateRefusal("launcher-environment", LAUNCHER_ENVIRONMENT_UPDATE_MESSAGE, "")
+    except ImportError as exc:  # a process booted before the name existed imports this module after a pull
+        logger.debug("Launcher-environment check failed: %s", exc)
     return None
 
 

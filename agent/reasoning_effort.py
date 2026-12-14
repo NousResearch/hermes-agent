@@ -49,6 +49,7 @@ DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 XAI_LEGACY_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+XAI_GROK43_EFFORTS: tuple[str, ...] = ("none", *XAI_LEGACY_EFFORTS)
 
 #: Actual Computer relays (SGLang/vLLM).
 ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")

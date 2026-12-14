@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
+    XAI_GROK43_EFFORTS, XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -316,8 +316,12 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     if params.get("is_xai_responses", False):
         from agent.model_metadata import is_grok_46_family
 
-        # Grok 4.6 accepts xhigh; older Grok tops out at high.
-        supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
+        # Only Grok 4.3 accepts an explicit disable. Match aliases, not e.g. grok-4.30.
+        name = (model or "").strip().lower().rsplit("/", 1)[-1]
+        if name == "grok-4.3" or name.startswith("grok-4.3-"):
+            supported = XAI_GROK43_EFFORTS
+        else:
+            supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
     else:
         base_url = params.get("base_url")
         is_codex_backend = params.get("is_codex_backend") is True
@@ -665,8 +669,9 @@ def _reasoning_fields(
         else:
             fields["reasoning"] = {"effort": effort, "summary": "auto", **({"context": "all_turns"} if all_turns else {})}
             fields["include"] = include
-    elif not profile_reasoning and not is_xai_responses:
-        fields["include"] = []
+    elif not profile_reasoning:
+        if not is_xai_responses:
+            fields["include"] = []
         if effort == "none":
             fields["reasoning"] = {"effort": "none"}
     return fields

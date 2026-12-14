@@ -161,6 +161,87 @@ def _cmd_move(args, portfolio) -> int:
     return 0
 
 
+class RankSession:
+    """Keyboard reorder of one sibling group: every move is painted at once, then written with the
+    order on screen as its version; a refused write reloads the stored order (and titles)."""
+
+    def __init__(self, portfolio, parent_id: str | None):
+        self.portfolio, self.parent_id = portfolio, parent_id
+        self.cursor, self.holding, self.message = 0, False, ""
+        self.reload()
+
+    def reload(self) -> None:
+        held = self.rows[self.cursor].id if getattr(self, "rows", None) else None
+        self.rows = [g for g in self.portfolio.list_records(kind="goal", include_retired=True)
+                     if g.parent_id == self.parent_id]
+        ids = [g.id for g in self.rows]
+        self.cursor = ids.index(held) if held in ids else min(self.cursor, max(0, len(ids) - 1))
+
+    def step(self, delta: int) -> None:
+        target = self.cursor + delta
+        if not 0 <= target < len(self.rows):
+            return
+        if not self.holding:
+            self.cursor = target
+            return
+        seen = [g.id for g in self.rows]
+        moved = self.rows.pop(self.cursor)
+        self.rows.insert(target, moved)
+        self.cursor = target
+        try:
+            self.portfolio.reorder(moved.id, target, expect_order=seen)
+            self.message = f"Moved to position {target + 1}."
+        except self.portfolio.PortfolioConflict:
+            self.holding = False
+            self.reload()
+            self.message = "The order changed elsewhere; reloaded it. Your move was not saved."
+
+    def toggle(self) -> None:
+        self.holding = bool(self.rows) and not self.holding
+        self.message = "Holding: arrows move it, Space drops it." if self.holding else ""
+
+
+def _rank_screen(stdscr, session: RankSession) -> None:
+    import curses
+
+    from hermes_cli.curses_ui import NAV_CANCEL, NAV_DOWN, NAV_INTERRUPT, NAV_SELECT, NAV_TOGGLE, NAV_UP, read_menu_key
+
+    curses.curs_set(0)
+    while True:
+        stdscr.erase()
+        max_y, max_x = stdscr.getmaxyx()
+        stdscr.addnstr(0, 0, "Rank goals  (↑/↓ select · Space pick up/drop · q done)", max_x - 1, curses.A_BOLD)
+        for i, goal in enumerate(session.rows[: max_y - 3]):
+            mark = ("⇕ " if session.holding else "› ") if i == session.cursor else "  "
+            attr = curses.A_REVERSE if i == session.cursor else curses.A_NORMAL
+            line = f"{mark}{i + 1}. {_STATUS_MARK.get(goal.status, '?')} {goal.title}"
+            stdscr.addnstr(i + 2, 0, line, max_x - 1, attr)
+        stdscr.addnstr(max_y - 1, 0, session.message, max_x - 1, curses.A_DIM)
+        stdscr.refresh()
+        action = read_menu_key(stdscr)
+        if action in (NAV_UP, NAV_DOWN):
+            session.step(-1 if action == NAV_UP else 1)
+        elif action in (NAV_TOGGLE, NAV_SELECT):
+            session.toggle()
+        elif action in (NAV_CANCEL, NAV_INTERRUPT):
+            return
+
+
+def _cmd_rank(args, portfolio) -> int:
+    if not sys.stdin.isatty():
+        print("`hermes goals rank` needs a terminal; use `hermes goals move` in scripts.", file=sys.stderr)
+        return 2
+    import curses
+
+    parent = portfolio.get(args.parent).id if args.parent else None
+    session = RankSession(portfolio, parent)
+    curses.wrapper(_rank_screen, session)
+    print("Stored order:")
+    for i, goal in enumerate(RankSession(portfolio, parent).rows, start=1):
+        print(f"  {i}. {goal.title}")
+    return 0
+
+
 def _cmd_link(args, portfolio) -> int:
     goal = portfolio.link_session(args.id, args.session)
     print(f"Linked chat {args.session} to {goal.id} ({_loop_status(args.session)}; not changed).")
@@ -176,7 +257,7 @@ def _cmd_unlink(args, portfolio) -> int:
 _HANDLERS: dict[str, Callable] = {
     "list": _cmd_list, "show": _cmd_show, "add": _cmd_add, "propose": _cmd_propose, "promote": _cmd_promote,
     "edit": _cmd_edit, "pause": _status_cmd("paused"), "activate": _status_cmd("active"), "done": _status_cmd("done"),
-    "retire": _cmd_retire, "restore": _cmd_restore, "nest": _cmd_nest, "move": _cmd_move,
+    "retire": _cmd_retire, "restore": _cmd_restore, "nest": _cmd_nest, "move": _cmd_move, "rank": _cmd_rank,
     "link": _cmd_link, "unlink": _cmd_unlink,
 }
 
@@ -255,6 +336,8 @@ def _build_order_links(sub) -> None:
     for step in ("up", "down", "first", "last"):
         to.add_argument(f"--{step}", dest="step", action="store_const", const=step)
     p.add_argument("--expect-order", help="Comma-separated sibling ids as you last saw them; refuse if changed")
+    p = sub.add_parser("rank", help="Reorder goals with the keyboard (top level, or the milestones of --parent)")
+    p.add_argument("--parent", help="Rank this goal's milestones instead")
     for name, help_text in (("link", "Link a chat whose /goal loop works toward this goal (starts nothing)"),
                             ("unlink", "Remove a chat link")):
         p = sub.add_parser(name, help=help_text)

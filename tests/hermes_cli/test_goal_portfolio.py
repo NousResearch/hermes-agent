@@ -90,3 +90,22 @@ def test_stale_reorder_is_refused_and_keeps_concurrent_edit(portfolio):
     assert [g.title for g in portfolio.list_records()] == ["Z", "X renamed", "Y"]
     with pytest.raises(portfolio.PortfolioConflict):
         portfolio.edit(x.id, title="lost update", expect_revision=x.revision)
+
+
+def test_keyboard_rank_paints_moves_and_reloads_on_conflict(portfolio):
+    from hermes_cli.subcommands.goals import RankSession
+
+    a, b, c = (portfolio.track(t) for t in ("A", "B", "C"))
+    screen = RankSession(portfolio, None)
+    screen.step(1), screen.step(1), screen.toggle(), screen.step(-1), screen.step(-1)
+
+    assert [g.id for g in screen.rows] == [c.id, a.id, b.id]
+    assert [g.id for g in portfolio.list_records()] == [c.id, a.id, b.id]
+
+    portfolio.reorder(b.id, 0)  # another terminal reorders and renames while this screen is open
+    portfolio.edit(a.id, title="A renamed")
+    screen.step(1)
+
+    assert [(g.id, g.title) for g in screen.rows] == [(b.id, "B"), (c.id, "C"), (a.id, "A renamed")]
+    assert [g.id for g in portfolio.list_records()] == [b.id, c.id, a.id]
+    assert not screen.holding and screen.rows[screen.cursor].id == c.id

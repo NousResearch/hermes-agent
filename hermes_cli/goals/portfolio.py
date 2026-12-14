@@ -272,7 +272,7 @@ def restore(goal_id: str) -> TrackedGoal:
         if goal.status != "retired":
             raise PortfolioError(f"{goal.id} is not retired.")
         before = conn.execute("SELECT status_before_retire FROM goals WHERE id = ?", (goal.id,)).fetchone()[0]
-        _update(conn, goal.id, "restored", f"retired {goal.retired_reason or ''}".strip(),
+        _update(conn, goal.id, "restored", f"back to {before or 'paused'}",
                 status=before or "paused", status_before_retire=None, retired_reason=None, retired_at=None)
         return _row(conn, goal.id)
 

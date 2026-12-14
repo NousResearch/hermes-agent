@@ -453,7 +453,14 @@ class CLIStreamMixin:
         joined = "\n".join(buf)
         if self.final_response_markdown == "strip":
             joined = _strip_markdown_syntax(joined)
-        block = realign_markdown_tables(joined, _terminal_width_for_streaming())
+        # Same literal-vs-Markdown distinction as _render_final_assistant_content: strip
+        # mode prints this block verbatim, so skip the hard-break/NBSP markup that mode
+        # doesn't need and would otherwise show as stray trailing/indent characters.
+        block = realign_markdown_tables(
+            joined,
+            _terminal_width_for_streaming(),
+            markdown_hard_breaks=self.final_response_markdown != "strip",
+        )
         for ln in block.split("\n"):
             self._emit_stream_line(ln)
 

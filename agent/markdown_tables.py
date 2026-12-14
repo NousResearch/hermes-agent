@@ -157,19 +157,24 @@ def looks_like_table_row(row: str) -> bool:
     return bool(stripped) and (stripped.startswith("|") or stripped.count("|") >= 2)
 
 
-def _render_block(rows: list[list[str]], available_width: int | None = None) -> list[str]:
+def _render_block(
+    rows: list[list[str]],
+    available_width: int | None = None,
+    markdown_hard_breaks: bool = True,
+) -> list[str]:
     """Render ``rows`` (header + body, divider implied) at uniform widths.
 
     When the horizontal table would exceed ``available_width`` fall back to a
     vertical key-value rendering: terminal soft-wrap mid-cell destroys alignment
-    visually even when the bytes are perfectly padded.
+    visually even when the bytes are perfectly padded. ``markdown_hard_breaks``
+    is forwarded to that fallback -- see ``_render_vertical``'s docstring.
     """
     ncols = max(len(r) for r in rows)
     rows = [r + [""] * (ncols - len(r)) for r in rows]
     widths = [max(_MIN_COL_WIDTH, *(_disp_width(r[c]) for r in rows)) for c in range(ncols)]
     # `| ` + cell + ` ` per column, plus the closing `|`.
     if available_width is not None and sum(widths) + 3 * ncols + 1 > max(available_width, 20):
-        return _render_vertical(rows, ncols, available_width)
+        return _render_vertical(rows, ncols, available_width, markdown_hard_breaks)
 
     def _row(cells: list[str]) -> str:
         return "| " + " | ".join(c + " " * max(0, widths[k] - _disp_width(c)) for k, c in enumerate(cells)) + " |"
@@ -232,51 +237,76 @@ def _wrap_to_width(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
-def _render_vertical(rows: list[list[str]], ncols: int, available_width: int) -> list[str]:
+def _render_vertical(
+    rows: list[list[str]],
+    ncols: int,
+    available_width: int,
+    markdown_hard_breaks: bool = True,
+) -> list[str]:
     """Render a too-wide table as ``Header: value`` blocks (Claude Code's narrow fallback).
 
-    Each body row becomes one block with continuation lines indented two spaces,
+    Each body row becomes one block with continuation lines indented two cells,
     blocks separated by a thin ``─`` rule; every line stays under ``available_width``.
 
-    Every line ends with a CommonMark hard line break (two trailing spaces): this text is
-    later embedded in a larger document and rendered through ``rich.markdown.Markdown``,
-    which treats consecutive non-blank lines with no blank line between them as ONE
-    paragraph and collapses single newlines into spaces -- destroying this block structure
-    entirely unless each line forces its own break. The continuation indent uses U+00A0
+    When ``markdown_hard_breaks`` is true (the default), every line ends with a
+    CommonMark hard line break (two trailing spaces): this text is later embedded in a
+    larger document and rendered through ``rich.markdown.Markdown``, which treats
+    consecutive non-blank lines with no blank line between them as ONE paragraph and
+    collapses single newlines into spaces -- destroying this block structure entirely
+    unless each line forces its own break. The continuation indent uses U+00A0
     (non-breaking space) for the same reason: the Markdown parser trims plain leading
     spaces as insignificant whitespace.
+
+    Callers that print this text verbatim instead of parsing it as Markdown (e.g.
+    ``display.final_response_markdown: strip``/``raw``, or a fenced code block) must
+    pass ``markdown_hard_breaks=False``: there is no CommonMark collapse to guard
+    against there, and the hard-break spaces / NBSP would otherwise show up as literal
+    trailing whitespace / odd-looking indent characters instead of being invisible.
     """
     if not rows:
         return []
     labels = [h or f"Column {i + 1}" for i, h in enumerate(rows[0] + [""] * (ncols - len(rows[0])))]
-    # Each visible line also carries 2 trailing hard-break spaces (see docstring), so every
-    # budget below reserves 2 extra cells to keep "every line fits available_width" true.
-    separator = "─" * (max(20, min(40, available_width - 4)) if available_width else 30)
-    cont_budget = max(10, available_width - 4)  # 2-cell NBSP indent + 2-cell hard break
+    hb = "  " if markdown_hard_breaks else ""
+    indent = "\u00a0\u00a0" if markdown_hard_breaks else "  "
+    # Each visible line also carries the 2-cell hard break when enabled (see docstring),
+    # so the budgets below reserve that extra width to keep "every line fits
+    # available_width" true in both modes.
+    reserve = 4 if markdown_hard_breaks else 2
+    separator = "─" * (max(20, min(40, available_width - reserve)) if available_width else 30)
+    cont_budget = max(10, available_width - reserve)  # 2-cell indent (+ 2-cell hard break if on)
     out: list[str] = []
     for ri, row in enumerate(rows[1:]):
         if ri > 0:
-            out.append(separator + "  ")
+            out.append(separator + hb)
         for ci, label in enumerate(labels):
             value = row[ci] if ci < len(row) else ""
             if not value:
-                out.append(f"{label}:  ")
+                out.append(f"{label}: {hb}" if hb else f"{label}:")
                 continue
-            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 4))
-            out.append(f"{label}: {wrapped[0]}  ")
+            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - reserve))
+            out.append(f"{label}: {wrapped[0]}{hb}")
             # Re-flow continuation text at the wider continuation budget.
             for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
                 if cl.strip():
-                    out.append(f"\u00a0\u00a0{cl}  ")
+                    out.append(f"{indent}{cl}{hb}")
     return out
 
 
-def realign_markdown_tables(text: str, available_width: int | None = None) -> str:
+def realign_markdown_tables(
+    text: str,
+    available_width: int | None = None,
+    markdown_hard_breaks: bool = True,
+) -> str:
     """Rewrite every ``| ... |`` + divider block with wcwidth-aware padding.
 
     Non-table lines are returned verbatim, so this is safe on arbitrary prose.
     With ``available_width`` (terminal cells), tables wider than that render as
     vertical key-value pairs instead of soft-wrapping mid-cell.
+
+    ``markdown_hard_breaks`` controls whether that vertical fallback emits CommonMark
+    hard-break spaces and a NBSP continuation indent (needed when the result still goes
+    through a Markdown parser) or plain text (needed when it is displayed verbatim --
+    e.g. ``display.final_response_markdown: strip``/``raw``). See ``_render_vertical``.
     """
     if "|" not in text:
         return text
@@ -295,7 +325,7 @@ def realign_markdown_tables(text: str, available_width: int | None = None) -> st
                     body.append(split_table_row(lines[j]))
                 j += 1
             if any(header) or body:
-                out.extend(_render_block([header] + body, available_width))
+                out.extend(_render_block([header] + body, available_width, markdown_hard_breaks))
                 i = j
                 continue
         out.append(line)

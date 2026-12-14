@@ -188,6 +188,15 @@ def test_vertical_fallback_survives_markdown_rendering():
     )
     out = realign_markdown_tables(src, available_width=50)
 
+    # Structural check directly on the function's own output, independent of how a
+    # particular Rich version happens to wrap a collapsed paragraph: every non-blank
+    # line must carry the CommonMark hard break (two trailing spaces) that is the
+    # actual fix here. Pre-fix code fails this immediately, unlike the rich-rendering
+    # checks below, which a collapsed-but-still-two-line wrap can accidentally satisfy.
+    for ln in out.split("\n"):
+        if ln.strip():
+            assert ln.endswith("  "), f"missing hard line break: {ln!r}"
+
     buf = StringIO()
     console = Console(file=buf, width=50, force_terminal=True, color_system="truecolor")
     console.print(Markdown(out), soft_wrap=False, width=50)
@@ -198,6 +207,44 @@ def test_vertical_fallback_survives_markdown_rendering():
     lines_with_name = [ln for ln in rendered.split("\n") if "Name:" in ln]
     assert len(lines_with_name) == 2, rendered
     assert not any("alpha" in ln and "beta" in ln for ln in rendered.split("\n")), rendered
+    # Two checks that specifically distinguish a real per-line render from a collapsed
+    # paragraph that coincidentally wraps onto two lines (word-wrap alone can put
+    # "alpha" and "beta" on separate lines without the hard breaks doing anything):
+    # a collapsed render never starts a line exactly at "Name: beta" (it's always
+    # preceded by trailing words from the "alpha" row on the same wrapped line), and a
+    # collapsed render's separator rule always lands on the same wrapped line as a
+    # "Name:" label instead of its own line.
+    assert any(ln.strip().startswith("Name: beta") for ln in rendered.split("\n")), rendered
+    assert not any("─" in ln and "Name:" in ln for ln in rendered.split("\n")), rendered
+
+
+def test_vertical_fallback_strip_mode_has_no_markdown_markup():
+    """display.final_response_markdown: strip never parses the output as Markdown --
+    it prints the realigned text verbatim. With markdown_hard_breaks left on, the hard
+    -break trailing spaces and the NBSP continuation indent the Markdown-rendering path
+    needs would leak into that literal output as stray characters. markdown_hard_breaks
+    =False must suppress both, using a plain space indent instead."""
+    src = dedent(
+        """\
+        | Key | Value |
+        |-----|-------|
+        | x | this value is long enough that wrapping the value to fit a narrow terminal width is required even in vertical mode |
+        """
+    )
+
+    out = realign_markdown_tables(src, available_width=60, markdown_hard_breaks=False)
+
+    lines = out.split("\n")
+    assert lines[0] == "Key: x"
+    # No trailing hard-break spaces anywhere.
+    assert not any(ln.endswith("  ") for ln in lines)
+    # No NBSP continuation indent; a plain (non-breaking-free) indent is used instead,
+    # and it is NOT stripped to nothing since this text is displayed verbatim.
+    value_idx = next(i for i, l in enumerate(lines) if l.startswith("Value:"))
+    assert lines[value_idx + 1].startswith("  ")
+    assert "\u00a0" not in out
+    for line in lines:
+        assert wcswidth(line) <= 60
 
 
 

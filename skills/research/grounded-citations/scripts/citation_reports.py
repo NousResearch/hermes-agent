@@ -227,4 +227,3 @@ def publish(
         return errors
     write_atomic(out, compose_publication(data, draft_text, style, limitations, receipt))
     return []
-

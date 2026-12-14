@@ -1,0 +1,83 @@
+"""Swarm ownership contracts and addressed blackboard posts."""
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm, latest_blackboard
+from hermes_cli.swarm_board import posts
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = kbc.connect(tmp_path / "kanban.db")
+    yield c
+    c.close()
+
+
+def _swarm(conn, workers, **kw):
+    return create_swarm(
+        conn, goal="Ship the reports export", workers=workers,
+        verifier_assignee="reviewer", synthesizer_assignee="writer", created_by="lead", **kw,
+    )
+
+
+def test_nested_write_claims_block_launch_but_reads_serial_and_shared_writes_pass(conn):
+    clash = [
+        SwarmWorkerSpec(profile="a", title="Schema", body="", owns=("src/gen",)),
+        SwarmWorkerSpec(profile="b", title="Client", body="", owns=("./src/gen/client.py",)),
+    ]
+    with pytest.raises(ValueError, match="Schema and Client: src/gen overlaps src/gen/client.py"):
+        _swarm(conn, clash)
+    assert kb.list_tasks(conn) == []
+
+    allowed = [
+        SwarmWorkerSpec(profile="a", title="Schema", body="", owns=("src/gen",), reads=("docs",)),
+        SwarmWorkerSpec(profile="b", title="Client", body="", owns=("src/gen/client.py",),
+                        reads=("src/gen",), after=("Schema",)),
+        SwarmWorkerSpec(profile="c", title="Docs", body="", owns=("docs", "CHANGELOG.md"),
+                        done_when="docs build"),
+        SwarmWorkerSpec(profile="d", title="Notes", body="", owns=("CHANGELOG.md",)),
+    ]
+    created = _swarm(conn, allowed, shared_writes=["CHANGELOG.md"])
+    schema, client, docs, _notes = created.worker_ids
+    assert set(kb.parent_ids(conn, client)) == {created.root_id, schema}
+    scope = latest_blackboard(conn, created.root_id)["scope_map"]
+    docs_row = next(w for w in scope["workers"] if w["task_id"] == docs)
+    assert docs_row["owns"] == ["CHANGELOG.md", "docs"]
+    assert "src/gen/client.py" in docs_row["must_not_write"]
+    assert scope["shared_writes"] == ["CHANGELOG.md"]
+    assert "not enforced by the operating system" in kb.get_task(conn, docs).body
+
+
+def test_group_post_replay_wakes_each_waiting_member_once_and_nobody_else(conn):
+    created = _swarm(conn, [
+        SwarmWorkerSpec(profile="a", title="UI", body="", group="front"),
+        SwarmWorkerSpec(profile="b", title="CSS", body="", group="front"),
+        SwarmWorkerSpec(profile="c", title="API", body=""),
+        SwarmWorkerSpec(profile="d", title="Old", body="", group="front"),
+    ])
+    root = created.root_id
+    ui, css, api, old = created.worker_ids
+    for tid in (ui, css, api):
+        assert posts.wait_for_posts(conn, root, tid, author="w") == "waiting"
+    kb.complete_task(conn, old, result="done")
+
+    quoted = posts.post_message(conn, root, author="api", to=[api], text="diff: + ping @front @all")
+    assert quoted.woken == (api,)
+    assert kb.get_task(conn, ui).status == "scheduled"
+
+    first = posts.post_message(conn, root, author="lead", to=["@front"], text="tokens moved", post_id="p1")
+    replay = posts.post_message(conn, root, author="lead", to=["@front"], text="tokens moved", post_id="p1")
+    assert set(first.woken) == {ui, css}
+    assert replay.duplicate and replay.woken == ()
+    assert kb.get_task(conn, old).status == "done"
+    for tid in (ui, css):
+        assert kb.get_task(conn, tid).status == "ready"
+        assert [p.post_id for p in posts.inbox(conn, root, tid)] == ["p1"]
+    assert posts.inbox(conn, root, api)[0].seq == 1
+
+    posts.ack(conn, root, ui, seq=first.post.seq, author="ui")
+    assert posts.inbox(conn, root, ui) == []
+    with pytest.raises(ValueError, match="unknown swarm group"):
+        posts.post_message(conn, root, author="lead", to=["@nobody"], text="x")

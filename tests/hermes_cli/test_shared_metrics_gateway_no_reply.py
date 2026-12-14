@@ -35,14 +35,17 @@ def test_no_reply_reasons_and_platforms_validate_against_contract_and_v4_schema(
     import jsonschema
 
     schema = json.loads((Path(contract.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
+    subschema = {"$defs": schema["$defs"], "$ref": "#/$defs/no_reply_counter"}
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(subschema)
+    validator = validator_cls(subschema)
     reasons = {"silent", "interrupted", "empty", "dropped", "delivery_failed", "error"}
     assert contract.NO_REPLY_REASONS == reasons
     for reason in reasons:
         for platform in contract.ADAPTER_PLATFORMS.values():
             dims = smg.no_reply_fields(platform=platform, reason=reason)
             assert contract.counter_dimensions_are_valid(contract.NO_REPLY_METRIC, dims)
-            jsonschema.validate({"name": contract.NO_REPLY_METRIC, "type": "counter", "dimensions": dims, "value": 1},
-                                {"$defs": schema["$defs"], "$ref": "#/$defs/no_reply_counter"})
+            validator.validate({"name": contract.NO_REPLY_METRIC, "type": "counter", "dimensions": dims, "value": 1})
     assert smg.no_reply_fields(platform="telegram", reason="private text")["reason"] == "empty"
 
 

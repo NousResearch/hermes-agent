@@ -98,4 +98,4 @@ async def test_authority_waiter_adopts_executed_claim_before_adapter_finish(rows
     finally:
         release.set()
         await lifecycle
-        authority.db.close()
+        authority.persistence.close()

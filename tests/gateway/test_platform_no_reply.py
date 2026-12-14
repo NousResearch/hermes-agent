@@ -182,7 +182,8 @@ async def test_unfinished_turn_is_not_counted(rows):
 async def test_persistence_silence_and_interrupted_turns_count_once_before_adapter_end(rows, silence, reason):
     adapter = Adapter()
     ev = event(adapter)
-    runner = SimpleNamespace(_delivery_adapter_for=lambda _: adapter, _should_send_voice_reply=lambda *_a, **_k: False)
+    runner = SimpleNamespace(_delivery_adapter_for=lambda _: adapter, _should_send_voice_reply=lambda *_a, **_k: False,
+                             _voice_realtime_controller_for_event=lambda *_: None)
 
     async def handler(incoming):
         start(incoming)
@@ -251,8 +252,8 @@ async def test_persistence_voice_delivery_survives_failed_final_text(rows, monke
     adapter.is_in_voice_channel = lambda guild: voice == "played"
     runner = SimpleNamespace(
         _delivery_adapter_for=lambda _: adapter, _should_send_voice_reply=lambda *_a, **_k: True,
-        _get_guild_id=lambda _: "guild", _reply_anchor_for_event=lambda _: None,
-        _thread_metadata_for_source=lambda *_: None)
+        _voice_call_guild_for=lambda *_: "guild", _reply_anchor_for_event=lambda _: None,
+        _thread_metadata_for_source=lambda *_: None, _voice_realtime_controller_for_event=lambda *_: None)
 
     async def send_voice(incoming, text):
         await GatewayVoiceMixin._deliver_voice_reply(
@@ -283,7 +284,9 @@ async def test_streamed_media_only_final_is_a_delivered_reply(rows):
     uploaded = AsyncMock()
     runner = SimpleNamespace(_delivery_adapter_for=lambda _: adapter,
                              _should_send_voice_reply=lambda *_a, **_k: False,
-                             _deliver_media_from_response=uploaded)
+                             _deliver_media_from_response=uploaded,
+                             _voice_realtime_controller_for_event=lambda *_: None,
+                             _event_thread_metadata=lambda *_: None)
 
     async def handler(incoming):
         start(incoming)

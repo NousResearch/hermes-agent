@@ -329,17 +329,20 @@ def start_reply_clock(source: Any, *, internal: bool = False) -> float | None:
     """An inbound user message was accepted as a new agent turn (internal events never are)."""
     key = None if internal else _clock_key(getattr(source, "platform", None), getattr(source, "chat_id", None))
     if key is None:
-        return
+        return None
     from hermes_constants import get_hermes_home
 
     home = str(get_hermes_home())
     started = time.monotonic()
     with _reply_lock:
-        for table, value in ((_reply_clocks, (started, home)), (_chat_homes, home)):
-            table.pop(key, None)
-            table[key] = value
-            while len(table) > _REPLY_CLOCK_MAX:
-                table.popitem(last=False)
+        _reply_clocks.pop(key, None)
+        _reply_clocks[key] = (started, home)
+        while len(_reply_clocks) > _REPLY_CLOCK_MAX:
+            _reply_clocks.popitem(last=False)
+        _chat_homes.pop(key, None)
+        _chat_homes[key] = home
+        while len(_chat_homes) > _REPLY_CLOCK_MAX:
+            _chat_homes.popitem(last=False)
     return started
 
 
@@ -392,12 +395,14 @@ def end_reply_clock(adapter_or_source: Any, chat_id: Any, reason: str, *, token=
     """Finish only this event's clock; missing/swapped FIFO events conservatively count nothing."""
     try:
         key = _clock_key(getattr(adapter_or_source, "platform", None), chat_id)
+        if key is None or token is None:
+            return False
         with _reply_lock:
-            if key and key[0] in _FRONTING_PLATFORMS and key not in _reply_clocks:
+            if key[0] in _FRONTING_PLATFORMS and key not in _reply_clocks:
                 fronted = [k for k in _reply_clocks if k[1] == key[1]]
                 key = fronted[0] if len(fronted) == 1 else key
             started = _reply_clocks.get(key)
-            if token is None or started is None or started[0] != token:
+            if started is None or started[0] != token:
                 return False
             _reply_clocks.pop(key)
         if reason != "replied":
@@ -419,7 +424,9 @@ def end_reply_clock(adapter_or_source: Any, chat_id: Any, reason: str, *, token=
 def finish_reply_clock(adapter, event, session_key, interrupt_event, response, attempted, succeeded, *, error=False):
     """Classify the completed adapter lifecycle without claiming another turn's clock."""
     try:
-        if succeeded or getattr(event, "_voice_reply_delivered", False) or getattr(event, "_turn_reply_delivered", False):
+        if (succeeded or getattr(event, "_voice_reply_delivered", False)
+                or getattr(event, "_turn_reply_delivered", False)
+                or getattr(event, "voice_reply_consumed", False)):
             reason = "replied"
         elif error:
             reason = "error"

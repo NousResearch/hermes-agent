@@ -829,6 +829,64 @@ async def test_group_model_picker_switch_follows_callback_allowlist(
     assert ("-100777:42" in adapter._model_picker_state) is not switches
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapper_id, switches", [("111", True), ("222", False)])
+async def test_group_model_picker_card_binds_to_its_opener(monkeypatch, tapper_id, switches):
+    """Per-message picker state still resolves for the opener gate: another allowlisted member's tap
+    on the opener's card is refused, not applied."""
+    for key in (
+        "GATEWAY_ALLOW_ALL_USERS",
+        "GATEWAY_ALLOWED_USERS",
+        "TELEGRAM_ALLOW_ALL_USERS",
+        "TELEGRAM_GROUP_ALLOWED_USERS",
+        "TELEGRAM_GROUP_ALLOWED_CHATS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,222")
+    import hermes_cli.model_selection_guards as guards
+
+    monkeypatch.setattr(guards, "combined_selection_warning", lambda *a, **k: None)
+
+    adapter = _gateway_wired_adapter()
+    on_model_selected = AsyncMock(return_value="Switched to `other-model`")
+    on_model_selected.prompt_authority = {
+        "requester_id": "111",
+        "requester_name": "Owner",
+        "chat_type": "supergroup",
+        "approvers": [],
+    }
+    adapter._model_picker_state["-100777:42"] = {
+        "providers": [{"slug": "openai", "name": "OpenAI", "total_models": 1}],
+        "current_model": "owner-model",
+        "current_provider": "openai",
+        "session_key": "s",
+        "on_model_selected": on_model_selected,
+        "selected_provider": "openai",
+        "model_list": ["other-model"],
+        "msg_id": 42,
+    }
+    query = SimpleNamespace(
+        data="mm:0",
+        message=SimpleNamespace(
+            chat_id=-100777,
+            message_id=42,
+            chat=SimpleNamespace(type="supergroup"),
+            message_thread_id=None,
+        ),
+        from_user=SimpleNamespace(id=int(tapper_id), first_name="Tapper"),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+
+    await adapter._handle_callback_query(
+        SimpleNamespace(callback_query=query), MagicMock()
+    )
+
+    assert on_model_selected.await_count == (1 if switches else 0)
+    if not switches:
+        assert query.answer.await_args.kwargs.get("show_alert") is True
+
+
 
 
 @pytest.mark.asyncio

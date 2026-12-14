@@ -54,7 +54,7 @@ async def test_message_less_taps_drive_the_dm_card_through_every_step(adapter):
     selected = AsyncMock(return_value="Switched")
     await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
                                     "old", "other", "sk-m", selected, metadata={"thread_id": "486133"})
-    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    card_id = next(iter(adapter._model_picker_state.values()))["msg_id"]  # model pickers key state per sent message
     for data in ("mp:demo", "mm:0"):  # mm:0 exists only on the re-rendered card
         tap = _tap(data)
         await adapter._handle_callback_query(tap, MagicMock())
@@ -134,7 +134,7 @@ async def test_model_picker_steps_mix_message_bearing_and_message_less_taps(adap
     selected = AsyncMock(return_value="Switched")
     await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
                                     "old", "other", "sk-m", selected, metadata={"thread_id": "486133"})
-    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    card_id = next(iter(adapter._model_picker_state.values()))["msg_id"]  # model pickers key state per sent message
     for data, native in (("mp:demo", first_carries_message), ("mm:0", not first_carries_message)):
         tap = _native_tap(data, USER, card_id) if native else _tap(data)
         await adapter._handle_callback_query(tap, MagicMock())

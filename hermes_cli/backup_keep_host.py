@@ -245,13 +245,16 @@ def _declared_platforms(cfg: dict[str, Any], legacy: Optional[dict[str, Any]]) -
     # Profile-only plugins aren't registered in the importing home. Trust explicit platform
     # namespaces, not arbitrary top-level sections like cron, without running imported code. An id
     # that names a Hermes config section is never one: its shorthand block is that section.
+    from gateway.config import platform_value
     from hermes_cli.config import DEFAULT_CONFIG, _known_top_level_keys
     ids = set(legacy or {})
     for section in (cfg, cfg.get("gateway")):
         if isinstance(section, dict) and isinstance(section.get("platforms"), dict):
             ids.update(pid for pid in section["platforms"] if isinstance(pid, str))
     gateway_keys = DEFAULT_CONFIG["gateway"] if isinstance(DEFAULT_CONFIG.get("gateway"), dict) else {}
-    return ids - _NOT_BOTS - _known_top_level_keys() - set(gateway_keys)
+    # The gateway reads these keys case-blind (``platform_value``): ``API_SERVER`` is the inbound endpoint.
+    sections = _known_top_level_keys() | set(gateway_keys)
+    return {pid for pid in ids if pid not in sections and platform_value(pid) not in _NOT_BOTS}
 
 
 def _legacy_flags(raw: bytes) -> dict[str, Any]:

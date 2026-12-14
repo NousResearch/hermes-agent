@@ -1210,6 +1210,34 @@ def test_a_platform_id_that_names_a_config_section_is_not_switched_off(homes, mo
     assert _yaml(dst / "profiles/work/config.yaml")["compression"] == {"enabled": False}
 
 
+def test_an_inbound_endpoint_spelled_in_capitals_stays_on(homes, monkeypatch):
+    """The gateway reads platform keys case-blind: ``API_SERVER`` is the inbound API server,
+    which ``--messaging-off`` leaves alone, not an unknown bot."""
+    from gateway.config import Platform, load_gateway_config
+
+    src, dst, tmp = homes
+    _write(src, "profiles/work/config.yaml", "platforms: {API_SERVER: {enabled: true}}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
+    assert load_gateway_config().platforms[Platform("api_server")].enabled
+
+
+def test_a_bot_spelled_in_capitals_arrives_off_with_its_settings(homes, monkeypatch):
+    """``Telegram:`` is the telegram block to the gateway: it is switched off in place, so its
+    token survives instead of a second ``telegram`` block replacing it."""
+    from gateway.config import Platform, load_gateway_config
+
+    src, dst, tmp = homes
+    _write(src, "profiles/work/config.yaml", "platforms: {Telegram: {enabled: true, token: work-token}}\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    monkeypatch.setenv("HERMES_HOME", str(dst / "profiles/work"))
+    bot = load_gateway_config().platforms[Platform("telegram")]
+    assert not bot.enabled
+    assert bot.token == "work-token"
+
+
 def test_a_delete_that_starts_after_the_last_check_keeps_its_record(homes, monkeypatch):
     """A live profile has no record to clear, so the transfer never unlinks one: a delete that
     marks it right after the transfer's last check keeps its record, and the profile stays retired."""

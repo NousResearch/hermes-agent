@@ -137,6 +137,7 @@ def test_unbuilt_or_hand_edited_change_stops_delivery(pack_dir):
     assert code == 1 and not result["deliverable"]
     problems = " | ".join(result["problems"])
     assert "workbook row uptime" in problems and "brief does not state uptime" in problems
+    assert "chart value for uptime is 99.2, fact table says 98.7" in problems
     assert "slide 2 notes for uptime" in problems
     assert "slide 2 does not show uptime as '98.7% (as of 2026-11-30)[2]'" in problems
 

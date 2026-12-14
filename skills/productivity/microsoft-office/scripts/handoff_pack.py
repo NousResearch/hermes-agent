@@ -151,6 +151,33 @@ _HEADER = ["ID", "Case", "Claim", "Value", "Unit", "As of", "Maturity", "Caveat"
            "Source", "Source URL"]
 
 
+def chart_fact_ids(pack):
+    """The pack's "chart" list, else the numeric facts sharing the most common unit."""
+    facts = pack["facts_by_id"]
+    if pack.get("chart"):
+        return [i for i in pack["chart"] if i in facts]
+    numeric = [f for f in facts.values() if isinstance(f["value"], (int, float))]
+    if not numeric:
+        return []
+    units = [f.get("unit", "") for f in numeric]
+    unit = max(units, key=units.count)
+    return [f["id"] for f in numeric if f.get("unit", "") == unit]
+
+
+def _chart_sheet(pack):
+    ids = chart_fact_ids(pack)
+    facts = pack["facts_by_id"]
+    unit = facts[ids[0]].get("unit", "").strip() if ids else ""
+    rows = [[{"value": "ID", "bold": True}, {"value": f"Value ({unit})" if unit else "Value", "bold": True}]]
+    rows += [[i, facts[i]["value"]] for i in ids]
+    spec = {"name": "Chart", "rows": rows, "column_widths": {"A": 20, "B": 14}}
+    if ids:
+        spec["charts"] = [{"type": "bar", "title": f"Fact table {pack.get('version', '')}",
+                           "data": f"B1:B{len(ids) + 1}", "categories": f"A2:A{len(ids) + 1}",
+                           "anchor": f"A{len(ids) + 3}"}]
+    return spec
+
+
 def write_workbook(pack, path):
     from openpyxl import Workbook
     from xlsx_create import build_sheet
@@ -161,19 +188,24 @@ def write_workbook(pack, path):
         rows.append([f["id"], f.get("case", ""), f.get("claim", ""), f["value"], f.get("unit", ""),
                      f.get("as_of", ""), f.get("maturity", ""), f.get("caveat", ""),
                      str(f["source"]), {"value": url, "hyperlink": url}])
-    n = len(facts) + 1
-    facts_sheet = {"name": "Facts", "rows": rows, "freeze_panes": "A2",
-                   "charts": [{"type": "bar", "title": f"Fact values ({pack.get('version', '')})",
-                               "data": f"D1:D{n}", "categories": f"A2:A{n}", "anchor": "L2"}]}
+    widths = dict(zip("ABCDEFGHIJ", (18, 9, 28, 9, 7, 12, 12, 48, 8, 36)))
+    facts_sheet = {"name": "Facts", "rows": rows, "freeze_panes": "A2", "column_widths": widths}
     src_rows = [[{"value": "Source", "bold": True}, {"value": "Title", "bold": True},
                  {"value": "URL", "bold": True}]]
     for sid, src in sorted(sources.items()):
         src_rows.append([sid, src.get("title", ""), {"value": src["url"], "hyperlink": src["url"]}])
     wb = Workbook()
     wb.remove(wb.active)
-    for spec in (facts_sheet, {"name": "Sources", "rows": src_rows},
+    for spec in (facts_sheet, _chart_sheet(pack), {"name": "Sources", "rows": src_rows},
                  {"name": "About", "rows": [["Fact table version", pack.get("version", "")]]}):
         build_sheet(wb.create_sheet(spec["name"]), spec)
+    facts_ws = wb["Facts"]  # print the whole table on one page width
+    facts_ws.page_setup.orientation = "landscape"
+    facts_ws.sheet_properties.pageSetUpPr.fitToPage = True
+    facts_ws.page_setup.fitToWidth, facts_ws.page_setup.fitToHeight = 1, 0
+    for chart in wb["Chart"]._charts:  # one series: no legend; labels clear of negative bars
+        chart.x_axis.tickLblPos = "low"
+        chart.legend = None
     wb.save(path)
 
 
@@ -267,9 +299,19 @@ def check_workbook(pack, path):
             problems.append(f"workbook row {fid} disagrees with the fact table: {list(row[:10])}")
     for extra in set(rows) - set(pack["facts_by_id"]):
         problems.append(f"workbook has a row for unknown fact {extra}")
-    if not ws._charts:
-        problems.append("workbook Facts chart is missing")
-    return problems
+    return problems + _check_chart(pack, wb)
+
+
+def _check_chart(pack, wb):
+    ids = chart_fact_ids(pack)
+    if not ids:
+        return []
+    if "Chart" not in wb.sheetnames or not wb["Chart"]._charts:
+        return ["workbook chart is missing"]
+    plotted = {r[0]: r[1] for r in wb["Chart"].iter_rows(min_row=2, values_only=True) if r[0]}
+    facts = pack["facts_by_id"]
+    return [f"chart value for {i} is {plotted.get(i)!r}, fact table says {facts[i]['value']!r}"
+            for i in ids if plotted.get(i) != facts[i]["value"]]
 
 
 def check_brief(pack, path, ids):

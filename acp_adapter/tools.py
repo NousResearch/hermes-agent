@@ -48,7 +48,9 @@ _POLISHED_TOOLS = {
     "cronjob", "send_message", "clarify", "discord", "discord_admin",
     "kanban_create", "kanban_show", "kanban_comment", "kanban_complete",
     "kanban_block", "kanban_request_review", "kanban_request_changes",
-    "kanban_link", "kanban_heartbeat",
+    "kanban_link", "kanban_unlink", "kanban_heartbeat", "kanban_graph",
+    "kanban_decompose", "kanban_promote", "kanban_archive",
+    "kanban_reassign", "kanban_discover",
 }
 
 _EMPTYISH = (None, "", [], {})

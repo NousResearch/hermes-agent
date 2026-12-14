@@ -98,15 +98,27 @@ _WS_LOG_PAYLOAD_PREVIEW = 240
 # by a long compaction, a GIL-heavy turn): the client's heartbeat deadline measures the transport, not
 # handler latency (#108325). A full queue parks the reader — the old serial behaviour.
 _WS_DISPATCH_QUEUE_MAX = 256
-# These handlers only project already-owned state.  They may take seconds for a large stored
-# transcript, so running them through the serial control lane turns an inexpensive interrupt or
-# control read behind them into a client timeout.  Keep the exception deliberately narrow: mutating
-# RPCs still retain arrival order, and no more than two expensive reads consume a connection.
-# ``session.account_usage`` waits on a provider's usage API (a plugin hook up to its deadline).
-_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+# The rule: a handler that only projects state (commits nothing, changes no runtime or session state)
+# runs beside the serial lane instead of in it. These handlers already run concurrently across
+# sockets (Desktop, Ink and a phone on one owner) and take their own locks off the loop, so two of
+# them on one socket is nothing new. Under load they take seconds (a large stored transcript, a
+# provider's usage API, the command catalog and model list at ~3 s each on a busy gateway), and in
+# the serial lane every frame behind them waited too: an interrupt timed out, and the chat's first
+# ``prompt.submit`` waited behind Desktop's post-create burst (live: acked 8.2 s after Send).
+# A read still leaves the serial queue only when it reaches the head, so it never overtakes a write
+# sent before it, and writes keep arrival order among themselves; only the frames AFTER a read stop
+# waiting for it. ``model.options`` qualifies unless ``refresh`` (which re-probes providers and busts
+# their caches; a normal open is the disk-cache read path, ``hermes_cli/inventory.py``).
+_WS_CONCURRENT_READ_METHODS = frozenset({
+    "session.context_breakdown", "session.transcript", "session.account_usage", "session.control.read",
+    "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path", "session.active_list",
+})
+# Running reads per socket (each holds at most one worker thread). Waiting ones sit on a semaphore.
 _WS_CONCURRENT_READ_LIMIT = 2
-# Reads admitted beyond the running ones; one more parks the reader (as the serial lane did).
-_WS_WAITING_READ_LIMIT = 8
+# Reads admitted beyond the running ones; one more parks the reader (as the serial lane did). Sized so
+# Desktop's whole post-create burst plus its per-session polls fits: a parked reader would leave the
+# ``prompt.submit`` behind that burst unread, which is the wait this lane exists to remove.
+_WS_WAITING_READ_LIMIT = 16
 # The verbs a person reaches for WHILE a turn runs: Stop, and a mid-thinking correction plus its
 # queue edits. They must never wait behind a slow handler on the same socket — a `shell.exec` that
 # runs a real command, a cold `session.resume`, a model-list refresh. Parked, the client's request
@@ -681,21 +693,29 @@ class _WSDispatchLanes:
 
     @staticmethod
     def _concurrent_read(req, method) -> bool:
-        # The picker's on-demand usage read can wait on a provider; never queue model selection behind it.
-        return method in _WS_CONCURRENT_READ_METHODS or (
-            method == "model.options" and isinstance(req.get("params"), dict)
-            and req["params"].get("picker_usage") is True)
+        if method == "model.options":
+            params = req.get("params")
+            return not (isinstance(params, dict) and params.get("refresh") is True)
+        return method in _WS_CONCURRENT_READ_METHODS
+
+    def _awaits_profile_start(self, req: Any) -> bool:
+        authority = self.authority_connection
+        return authority is not None and authority.awaits_profile_start(req, self.held) is not None
 
     async def _dispatch_loop(self) -> None:
-        """Dispatch controls in arrival order; bounded expensive read-only projections run alongside them."""
+        """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
         while (req := await self._next_request()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method):
-                task = asyncio.create_task(self._dispatch_concurrent_read(req))
-                self.concurrent_reads.add(task)
-                task.add_done_callback(self._finish_concurrent_read)
-                continue
+                if not self._awaits_profile_start(req):
+                    task = asyncio.create_task(self._dispatch_concurrent_read(req))
+                    self.concurrent_reads.add(task)
+                    task.add_done_callback(self._finish_concurrent_read)
+                    continue
+                # A read for a profile still starting waits for that start in its held lane, like
+                # every frame naming it, instead of being refused as not served yet.
+                self.read_admission.release()
             if await self._hold_for_profile_start(req):
                 continue
             self.active_serial_req = (req_id, req_method)

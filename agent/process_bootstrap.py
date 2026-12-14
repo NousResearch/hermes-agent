@@ -79,8 +79,10 @@ _LONG_IDLE_KEEPALIVE_EXPIRY = 120.0
 _LONG_IDLE_HOSTS = frozenset({"inference-api.nousresearch.com"})
 
 
-def _keepalive_expiry(base_url: str) -> float:
-    if base_url_hostname(base_url).lower() in _LONG_IDLE_HOSTS:
+def _keepalive_expiry(base_url: str, proxy: Optional[str]) -> float:
+    """The long expiry was measured against the origin only: a proxy in between (HTTPS_PROXY etc.) can
+    drop an idle tunnel after 30-60 s on its own, so any proxied route keeps the 20 s reap."""
+    if proxy is None and base_url_hostname(base_url).lower() in _LONG_IDLE_HOSTS:
         return _LONG_IDLE_KEEPALIVE_EXPIRY
     return _DEFAULT_KEEPALIVE_EXPIRY
 
@@ -256,7 +258,7 @@ def _shared_transport_key(base_url: str, verify: Any, proxy: Optional[str]) -> t
         verify_key = ("path", verify)
     else:
         verify_key = ("id", id(verify))  # SSLContext / custom object: share by identity only
-    return (verify_key, proxy, _uses_codex_cloud_transport(base_url), _keepalive_expiry(base_url))
+    return (verify_key, proxy, _uses_codex_cloud_transport(base_url), _keepalive_expiry(base_url, proxy))
 
 
 def _get_shared_transport(key: tuple, build) -> Any:
@@ -304,7 +306,7 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
     try:
         import httpx
         proxy = _get_proxy_for_base_url(base_url)
-        expiry = _keepalive_expiry(base_url)
+        expiry = _keepalive_expiry(base_url, proxy)
         limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=expiry)
         timeout = httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)  # read=None for SSE streaming
         transport_cls = httpx.AsyncHTTPTransport if async_mode else httpx.HTTPTransport

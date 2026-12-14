@@ -48,7 +48,6 @@ export interface ChatBarProps {
   focusKey?: string | null
   /** Durable scope for the current sessionless new-chat lifecycle. */
   freshDraftKey?: string
-  maxRecordingSeconds?: number
   state: ChatBarState
   gateway?: HermesGateway | null
   queueSessionKey?: string | null
@@ -81,6 +80,9 @@ export interface ChatBarProps {
   /** Delivers words to the running turn mid-turn with no new user turn (gateway session.steer);
    *  `voiceAside` when a voice chat heard them said aloud (lib/voice-aside.ts). */
   onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  /** Create a chat for a voice call the live voice answers itself, with no turn (`said`: its
+   *  preview). Resolves to the new runtime id, or null when none was created. */
+  onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
 }

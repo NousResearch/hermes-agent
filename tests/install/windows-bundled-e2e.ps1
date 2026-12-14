@@ -25,6 +25,37 @@ function Run-Node([string[]]$Argv) {
     & $Node @Argv
     if ($LASTEXITCODE -ne 0) { throw "Node failed: $($Argv[0])" }
 }
+# v1.0.3's own waiter dies with its package, so NEW installs but nothing reopens Hermes
+# (tests/install/KNOWN_FAILURES.md). Only that exact release, this method pair, this assertion and
+# this attempt's evidence classify it: the waiter log was rotated before the click, the AppX events
+# start at the click, and the waiter must name the OLD process this leg drove as its parent.
+function Get-KnownRelaunchFailure([string]$Message, $OldSide, $NewSide, [int]$OldPid, [datetime]$Since, [string]$OldInstallLocation) {
+    $evidence = Join-Path $Proof 'update-evidence'
+    try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir $evidence -Since $Since -Identity $OldSide.identity -OldInstallLocation $OldInstallLocation }
+    catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)"; return $null }
+    @{ old=$OldSide.commit; current=$NewSide.commit; old_ref=$OldSide.tag; old_pid=$OldPid } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Work 'known-failure-state.json') -Encoding UTF8
+    $classification = & $Node (Join-Path $Assets 'known-failures.cjs') $Work 'packaged-app' 'open-app-update' $Message 'windows-bundled'
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $receipt = ($classification | Out-String) | ConvertFrom-Json
+    Write-Host "KNOWN FAILURE [$($receipt.id)]: $($receipt.title)"
+    Write-Host "  $($receipt.explanation)"
+    return $receipt
+}
+# What a user does when Hermes did not come back after an update: open it from Start. Explorer
+# resolves the package's AppsFolder entry (AUMID = family!applicationId) as the Start menu does.
+function Open-FromStart($Side, $Installed) {
+    $aumid = "$($Installed.package.PackageFamilyName)!$($Side.applicationId)"
+    Write-Host "  [start] opening Hermes from its Start entry: shell:AppsFolder\$aumid"
+    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "shell:AppsFolder\$aumid"
+    $deadline = (Get-Date).AddMinutes(3)
+    do {
+        $rows = Main-Processes $Installed.exe
+        if ($rows.Count -eq 1) { return ,$rows }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    throw "Hermes did not start from its Start entry ($aumid) after the update"
+}
 $Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
 # Pin the manifest only. OLD is the published bundle: App Installer streams just this
 # architecture's package from the CDN (the path users take) instead of the leg pre-downloading
@@ -198,6 +229,11 @@ try {
     # NEW is published only now, after OLD's chat (see above).
     Wait-Download $newDownload $m.new 30
     Descriptor $m.new @('--bundle', 'new.msixbundle')
+    # Fresh evidence only: an earlier attempt's waiter log must not classify this one.
+    $waiterLog = Join-Path $env:TEMP 'hermes-relaunch-waiter.log'
+    if (Test-Path -LiteralPath $waiterLog) { Move-Item -LiteralPath $waiterLog -Destination "$waiterLog.before-update" -Force }
+    Remove-Item -LiteralPath (Join-Path $Work 'known-failure.json'), (Join-Path $Work 'known-failure-state.json') -Force -ErrorAction SilentlyContinue
+    $clickStart = Get-Date
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json
@@ -215,7 +251,16 @@ try {
         }
         Start-Sleep -Seconds 2
     } while ((Get-Date) -lt $deadline)
-    if (-not $new -or $newRows.Count -ne 1) { throw 'Native update did not automatically relaunch the new package' }
+    $knownFailure = $null
+    if (-not $new -or $newRows.Count -ne 1) {
+        $relaunchFailure = 'Native update did not automatically relaunch the new package'
+        # Classified only when NEW is the installed package and no Hermes runs at all.
+        if (-not $new -or $newRows.Count -ne 0) { throw $relaunchFailure }
+        $knownFailure = Get-KnownRelaunchFailure $relaunchFailure $m.old $m.new $oldProcess.ProcessId $clickStart $oldInstallLocation
+        if (-not $knownFailure) { throw $relaunchFailure }
+        $new = Installed $m.new
+        $newRows = Open-FromStart $m.new $new
+    }
     $newProcess = $newRows[0]
     if ($newProcess.CreationDate -le $oldProcess.CreationDate) { throw 'New process was not created after OLD' }
     & (Join-Path $Assets 'windows-stale-processes.ps1') -OldInstallLocation $oldInstallLocation -ProofDir $Proof
@@ -240,7 +285,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Plugin preservation failed' }
     if ((Get-Content -Raw $marker).Trim() -cne $witness) { throw 'User-state witness changed' }
     # Record automatic relaunch before ANY driver-owned NEW launch.
-    @{ oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; automaticRelaunch=$true } |
+    $automaticRelaunch = -not $knownFailure
+    $knownId = if ($knownFailure) { [string]$knownFailure.id } else { $null }
+    @{ oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; automaticRelaunch=$automaticRelaunch; openedFromStart=(-not $automaticRelaunch); knownFailure=$knownId } |
         ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'relaunch-proof.json')
     Close-VerifiedDesktop $new.exe $newProcess.ProcessId
     @{ phase='new'; launch='post-update-launch'; automaticRelaunchProof='relaunch-proof.json' } |
@@ -248,7 +295,21 @@ try {
     Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $new.exe, '--root', $payloadRoot, '--origin', 'bundled',
         '--home', $env:HERMES_HOME, '--user-data', $env:HERMES_DESKTOP_USER_DATA_DIR, '--out', $Proof,
         '--phase', 'new', '--expect-commit', $m.new.commit, '--mock-url', $env:HERMES_E2E_MOCK_URL)
-    @{ ok=$true; oldVersion=$m.old.version; newVersion=$m.new.version; oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; stamp=$new.stamp; automaticRelaunch=$true } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'acceptance.json')
+    @{ ok=$true; oldVersion=$m.old.version; newVersion=$m.new.version; oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; stamp=$new.stamp; automaticRelaunch=$automaticRelaunch; knownFailure=$knownId } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'acceptance.json')
+    if ($knownFailure) {
+        # A known leg passes only after every check above ran on the user-opened NEW. It is
+        # reported as `known [n]`, never a plain pass: the receipt goes to the job's output (the
+        # workflow uploads it as install-e2e-known-<id>--<leg>) and the job summary.
+        Copy-Item -LiteralPath (Join-Path $Work 'known-failure.json') -Destination (Join-Path $Proof 'known-failure.json') -Force
+        Write-Host "::notice title=Known historical failure::$($knownFailure.title). Hermes was opened from Start; NEW $($m.new.version) started, chatted and kept the user's data."
+        if ($env:GITHUB_OUTPUT) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "known_failure=$($knownFailure.id)" -Encoding UTF8 }
+        if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value @(
+                '| combination | start |', '|---|---|',
+                "| ``windows: packaged-app -> open-app-update`` | known [^1] ($($m.old.tag) -> $($m.new.tag), $Arch) |", '',
+                "[^1]: **$($knownFailure.title).** $($knownFailure.explanation) [Evidence]($($knownFailure.evidence)).")
+        }
+    }
     $passed = $true
 } finally {
     if (-not $passed) {

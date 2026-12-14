@@ -637,7 +637,7 @@ declare global {
         worktreeList: (repoPath: string) => Promise<HermesGitWorktree[]>
         worktreeAdd: (
           repoPath: string,
-          options?: { name?: string; branch?: string; base?: string; existingBranch?: string }
+          options?: HermesWorktreeAddOptions
         ) => Promise<{ path: string; branch: string; repoRoot: string }>
         worktreeRemove: (
           repoPath: string,
@@ -741,7 +741,7 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => void) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (
@@ -1898,6 +1898,16 @@ export interface HermesPreviewWatchOptions {
 export interface HermesPreviewWatch {
   id: string
   path: string
+}
+
+// What the "Start work" flow asks `git worktree add` for.
+export interface HermesWorktreeAddOptions {
+  name?: string
+  branch?: string
+  base?: string
+  existingBranch?: string
+  /** Skip the free-disk-space check: the user chose "Create anyway". */
+  ignoreDiskSpace?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

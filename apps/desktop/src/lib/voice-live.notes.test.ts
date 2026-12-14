@@ -52,15 +52,23 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
   const session = new VoiceLiveSession({ ...handlers, ...own })
   await session.start([])
 
-  const userSays = (delta: string) =>
-    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
+  // `start_ms`/`end_ms` are on the call's own clock (GPT-Live's session timeline).
+  const userSays = (delta: string, startMs = 0, endMs = 1) =>
+    listeners.message({
+      data: JSON.stringify({ delta, end_ms: endMs, start_ms: startMs, type: 'session.input_transcript.delta' })
+    })
+
+  const voiceSays = (delta: string, startMs = 0, endMs = 1) =>
+    listeners.message({
+      data: JSON.stringify({ delta, end_ms: endMs, start_ms: startMs, type: 'session.output_transcript.delta' })
+    })
 
   const delegates = (id: string) =>
     listeners.message({
       data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
     })
 
-  return { delegates, sent, session, userSays }
+  return { delegates, sent, session, userSays, voiceSays }
 }
 
 afterEach(() => {
@@ -188,7 +196,7 @@ describe('GPT-Live corrections it keeps to itself', () => {
     vi.useRealTimers()
   })
 
-  it('a correction said right after the delegation is its own utterance, however soon (review repro: 800 ms)', async () => {
+  it('a correction said right after the delegation reaches the task, however soon (review repro: 800 ms)', async () => {
     vi.useFakeTimers()
     const onDelegation = vi.fn()
     const { delegates, userSays } = await connected({ onDelegation })
@@ -197,13 +205,278 @@ describe('GPT-Live corrections it keeps to itself', () => {
     await vi.advanceTimersByTimeAsync(500)
     delegates('d1')
     await vi.advanceTimersByTimeAsync(800)
-    userSays('Actually, swap Paris for Rome.')
+    userSays(' Actually, swap Paris for Rome.')
     await vi.advanceTimersByTimeAsync(2_000)
 
-    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([
-      ['d1', { utterance: 1 }],
-      ['d1', { action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 }]
-    ])
+    // The delegation was still held for the user's last words: the correction is part of its request.
+    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([['d1', { utterance: 1 }]])
+    expect(onDelegation.mock.calls[0][1].map((fragment: { text: string }) => fragment.text).join('')).toBe(
+      'Weekend weather in Lisbon, Madrid and Paris Actually, swap Paris for Rome.'
+    )
+
+    // Said once the delegation is out, it is its own utterance, an aside to the task.
+    userSays('And add Berlin.')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(onDelegation.mock.calls[1]).toEqual(['d1', expect.any(Array), { action: 'aside', request: 'And add Berlin.', utterance: 2 }])
     vi.useRealTimers()
+  })
+})
+
+describe('GPT-Live delegating at a pause mid-request', () => {
+  // hl6: GPT-Live delegated at a 0.6 s pause, so "and save it to a file called hike plan" became a
+  // second request (an aside row) instead of part of the first.
+  it('a delegation opened while the user may still be talking waits for the rest, which joins its request', async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays, voiceSays } = await connected({ onDelegation })
+
+    userSays('Find three trails for the better day,')
+    await vi.advanceTimersByTimeAsync(700)
+    delegates('d1')
+    voiceSays("I'll check that.")
+    await vi.advanceTimersByTimeAsync(500)
+    userSays(' and save it to a file called hike plan.')
+    await vi.advanceTimersByTimeAsync(1_400)
+    expect(onDelegation).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(onDelegation).toHaveBeenCalledOnce()
+    const [id, context, options] = onDelegation.mock.calls[0]
+    expect(id).toBe('d1')
+    expect(context.map((fragment: { text: string }) => fragment.text).join('')).toBe(
+      'Find three trails for the better day, and save it to a file called hike plan.'
+    )
+    expect(options).toEqual({ utterance: 1 })
+    vi.useRealTimers()
+  })
+
+  it("the voice's acknowledgement before the delegation does not split the request (review repro)", async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays, voiceSays } = await connected({ onDelegation })
+
+    voiceSays('Hi, what can I do for you?')
+    await vi.advanceTimersByTimeAsync(2_000)
+    userSays('Find three trails,')
+    await vi.advanceTimersByTimeAsync(400)
+    voiceSays("I'll check the forecast and trails.")
+    await vi.advanceTimersByTimeAsync(300)
+    delegates('d1')
+    await vi.advanceTimersByTimeAsync(500)
+    userSays(' and save them to hikeplan.md.')
+    await vi.advanceTimersByTimeAsync(4_000)
+
+    expect(onDelegation).toHaveBeenCalledOnce()
+    const context = onDelegation.mock.calls[0][1] as { speaker: string; text: string }[]
+    // Earlier conversation stays; inside the held utterance only the user's words are the request.
+    expect(context.map(fragment => fragment.text).join('')).toBe(
+      'Hi, what can I do for you?Find three trails, and save them to hikeplan.md.'
+    )
+    vi.useRealTimers()
+  })
+
+  it('a delegation after the user has gone quiet is handed over at once', async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays } = await connected({ onDelegation })
+
+    userSays('Check the weekend weather.')
+    await vi.advanceTimersByTimeAsync(1_600)
+    delegates('d1')
+
+    expect(onDelegation).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+})
+
+describe('GPT-Live speech read out for Hermes', () => {
+  // The call's clock runs 300 ms behind wall time in these tests (transcripts land a beat late).
+  const CALL_START = 1_800_000_000_000
+  const at = (callMs: number) => vi.setSystemTime(CALL_START + callMs + 300)
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function reading() {
+    vi.useFakeTimers({ now: CALL_START })
+    const onTranscript = vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>()
+    const call = await connected({ onTranscript })
+    const spoken = () =>
+      onTranscript.mock.calls.flatMap(([fragment]) =>
+        fragment.speaker === 'assistant' ? [[fragment.text, Boolean(fragment.relayed)]] : []
+      )
+
+    return { ...call, spoken }
+  }
+
+  it('is marked relayed from the hand-off until the user next speaks or the voice is asked for its own line', async () => {
+    const { session, spoken, userSays, voiceSays } = await reading()
+
+    at(1_000)
+    voiceSays('On it.', 600, 1_000)
+    at(2_000)
+    session.speak('d1', REPLY)
+    at(2_600)
+    voiceSays('Three good options downtown: La Condesa, Roaring Fork and Perry’s.', 2_200, 2_600)
+    at(3_400)
+    userSays('thanks', 3_100, 3_400)
+    at(4_000)
+    voiceSays('Happy to help!', 3_700, 4_000)
+    session.speak('d2', REPLY)
+    session.progress('d2', NOTE)
+    at(5_000)
+    voiceSays('Still on it.', 4_700, 5_000)
+
+    expect(spoken()).toEqual([
+      ['On it.', false],
+      ['Three good options downtown: La Condesa, Roaring Fork and Perry’s.', true],
+      ['Happy to help!', false],
+      ['Still on it.', false]
+    ])
+  })
+
+  // lvf-gpt-02: the voice read Hermes' answer while the transcript of "How's it going?", said before
+  // the hand-off, was still landing; the reading was then captioned as the voice's own words.
+  it("a late transcript of words said before the hand-off does not make the reading the voice's own", async () => {
+    const { session, spoken, userSays, voiceSays } = await reading()
+
+    at(9_400)
+    userSays(" How's", 9_000, 9_400)
+    at(11_000)
+    session.speak('d1', 'Lisbon will be warmest this weekend, with highs around 15 degrees.')
+    at(11_300)
+    userSays(' it going?', 9_400, 10_200)
+    at(11_800)
+    voiceSays('Lisbon will be warmest this weekend,', 11_400, 11_800)
+    at(13_200)
+    userSays(' Great, thanks.', 12_900, 13_200)
+    at(13_700)
+    voiceSays('Glad it helps!', 13_400, 13_700)
+
+    expect(spoken()).toEqual([
+      ['Lisbon will be warmest this weekend,', true],
+      ['Glad it helps!', false]
+    ])
+  })
+})
+
+describe('GPT-Live results handed over while it is reading', () => {
+  // lvf-s3-01: an append that reached GPT-Live while it was already voicing the previous one was
+  // acknowledged but never said, so the Rome answer the user had asked for never played.
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('wait until the voice has finished its reading, then go out together, each said once', async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    session.speak('d1', 'Lisbon remains the warmest this weekend, reaching about 15 degrees.')
+    // Handed over before the voice started on the first: it joins that reading.
+    session.speak('d1', 'Rome should reach about 14 degrees.')
+    await vi.advanceTimersByTimeAsync(600)
+    voiceSays('Lisbon remains the warmest')
+    session.speak('d1', 'Madrid will reach about 11 degrees.')
+    session.speak('d1', 'Saturday is the warmer day.')
+    await vi.advanceTimersByTimeAsync(400)
+    voiceSays(' this weekend, and Rome about 14.')
+    await vi.advanceTimersByTimeAsync(400)
+
+    expect(said()).toEqual([
+      'Lisbon remains the warmest this weekend, reaching about 15 degrees.',
+      'Rome should reach about 14 degrees.'
+    ])
+
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(said()).toEqual([
+      'Lisbon remains the warmest this weekend, reaching about 15 degrees.',
+      'Rome should reach about 14 degrees.',
+      'Madrid will reach about 11 degrees. Saturday is the warmer day.'
+    ])
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(said()).toHaveLength(3)
+  })
+
+  // Greptile on #168915: words over the reading (a status question) do not replace the task, so the
+  // rest of the answer still goes out once the voice is quiet; a replacement drops it (tests below).
+  it('text queued behind a reading still goes out after the user asks how it is going', async () => {
+    vi.useFakeTimers()
+    const { sent, session, userSays, voiceSays } = await connected()
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('Paris reaches')
+    session.speak('d1', 'Madrid reaches 12 degrees.')
+    userSays("How's it going?", 5_000, 6_000)
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
+  })
+
+  it('a newer request drops text queued for an older one, even with no words over the reading', async () => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, voiceSays } = await connected()
+
+    delegates('d1')
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('Paris reaches')
+    session.speak('d1', 'Madrid reaches 12 degrees.')
+    delegates('d2')
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
+      'Paris reaches 11 degrees.'
+    ])
+  })
+
+  it('a replaced request drops what is still queued for the voice', async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+
+    session.speak('d1', 'First.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('First.')
+    session.speak('d1', 'Second.')
+    session.dropQueuedSpeech()
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual(['First.'])
+  })
+
+  it('nothing queued goes out after the call is closed', async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+
+    session.speak('d1', 'First.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('First.')
+    session.speak('d1', 'Second.')
+    session.close()
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    const closeAt = sent.findIndex(frame => frame.type === 'session.close')
+    expect(closeAt).toBeGreaterThan(-1)
+    expect(sent.slice(closeAt).filter(frame => frame.type === 'session.commentary.append')).toEqual([])
+  })
+
+  it("a reading the voice never started does not hold a result behind the voice's own later words", async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+
+    session.speak('d1', 'First.')
+    await vi.advanceTimersByTimeAsync(3_000)
+    voiceSays('Anything else I can check?')
+    session.speak('d1', 'Second.')
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
+      'First.',
+      'Second.'
+    ])
   })
 })

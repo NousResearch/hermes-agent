@@ -55,6 +55,7 @@ import {
   appVersionInfo,
   type AppVersionInfo,
   assertSourceUpdateChannel,
+  desktopVersionInfo,
   nativeAboutVersion,
   packagedReleaseChannel
 } from './app-version'
@@ -105,6 +106,7 @@ import {
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 import { bootstrapSnapshot } from './bootstrap-state'
+import { installBrowserNavGestures } from './browser-nav-gestures'
 import {
   BROWSER_WINDOW_HEIGHT,
   BROWSER_WINDOW_MIN_HEIGHT,
@@ -220,6 +222,7 @@ import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { resolveDesktopUserData } from './data-paths'
+import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
@@ -5349,17 +5352,7 @@ async function resourceBufferFromUrl(rawUrl) {
   }
 
   if (rawUrl.startsWith('data:')) {
-    const match = rawUrl.match(/^data:([^;,]+)?(;base64)?,(.*)$/s)
-
-    if (!match) {
-      throw new Error('Invalid data URL')
-    }
-
-    const mimeType = match[1] || 'application/octet-stream'
-    const encoded = match[3] || ''
-    const buffer = match[2] ? Buffer.from(encoded, 'base64') : Buffer.from(decodeURIComponent(encoded), 'utf8')
-
-    return { buffer, mimeType }
+    return parseDataUrl(rawUrl)
   }
 
   if (/^file:/i.test(rawUrl)) {
@@ -5993,36 +5986,6 @@ function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
   }
 
   webContents.send('hermes:preview-nav', command)
-}
-
-/**
- * The native back/forward gestures, which never reach the renderer on their own.
- *
- * - macOS: a two/three-finger swipe. Chromium's own overscroll navigation is
- *   off in an Electron window, so the OS gesture surfaces as this event and
- *   nothing consumes it. Requires "Swipe between pages" in System Settings.
- * - Windows/Linux: the dedicated back/forward buttons on a mouse, delivered as
- *   `WM_APPCOMMAND`.
- */
-function installBrowserNavGestures(window) {
-  window.on('swipe', (_event, direction) => {
-    if (direction === 'left' || direction === 'right') {
-      // Swipe LEFT moves the page left, revealing what's behind it — that's
-      // back. Matches Safari, Chrome, and Finder.
-      sendPreviewNavCommand(direction === 'left' ? 'back' : 'forward')
-    }
-  })
-
-  window.on('app-command', (event, command) => {
-    if (command !== 'browser-backward' && command !== 'browser-forward') {
-      return
-    }
-
-    // Claim it either way: unhandled, Chromium walks the HOST document's
-    // history, which would navigate the app shell itself.
-    event.preventDefault()
-    sendPreviewNavCommand(command === 'browser-backward' ? 'back' : 'forward')
-  })
 }
 
 function sendOpenFolderRequested() {
@@ -11367,7 +11330,9 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
 function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {}) {
   installPreviewShortcut(win)
   installDevToolsShortcut(win)
-  installBrowserNavGestures(win)
+  installBrowserNavGestures(win, {
+    focusedWebContents: () => electronWebContents.getFocusedWebContents()
+  })
 
   // Claim Ctrl/Cmd+F in the main process — on Pop!_OS / GNOME-based Linux
   // distros the Ctrl+F keydown does not reach the renderer's `view.findInPage`
@@ -16260,7 +16225,7 @@ registerFsIpc({
 })
 
 // Git-driven features (worktrees, review pane, repo scan) — see git-ipc.ts.
-registerGitIpc({ resolveGitBinary, resolveGhBinary })
+registerGitIpc({ primaryProfileKey, resolveGhBinary, resolveGitBinary, root: HERMES_HOME, windowConnectionRoutes })
 
 // Client-side loopback callback for MCP OAuth against remote backends — see
 // mcp-oauth-callback-ipc.ts.
@@ -16348,11 +16313,13 @@ async function detectRendererSkew() {
   return checkRendererSkew(resolveUpdateRoot())
 }
 
-// Re-resolve the focused window's live Hermes version just before showing the native About
-// panel, so an in-place `hermes update` shows without a restart. macOS only (no-op elsewhere).
+// Re-resolve this install's version (never the connected backend's) just before showing the native
+// About panel, so an in-place `hermes update` shows without a restart. macOS only (no-op elsewhere).
 function showAboutPanelFresh(): void {
-  const scope = windowConnectionRoutes.versionScopeFor(BrowserWindow.getFocusedWindow() ?? mainWindow)
-  void Promise.all([detectRendererSkew(), resolveHermesVersion(scope)]).then(([skew, version]) => {
+  void Promise.all([
+    detectRendererSkew(),
+    resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
+  ]).then(([skew, version]) => {
     const info: AppVersionInfo = appVersionInfo(INSTALL_STAMP, version, app.getVersion())
     // The product name already identifies canary and commit builds. Never pass
     // through empty/placeholder: the panel would render the bundle's 0.0.0 (#124581).
@@ -16367,17 +16334,14 @@ function showAboutPanelFresh(): void {
 }
 
 ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string; profile?: string }) => {
-  const [skew, version, clientVersion] = await Promise.all([
+  const [skew, backend, client] = await Promise.all([
     detectRendererSkew(),
     resolveHermesVersion(scope),
     resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
   ])
 
   return {
-    ...appVersionInfo(INSTALL_STAMP, version, app.getVersion()),
-    // Both sides, labelled: the backend the active connection runs, and this machine's install.
-    backendVersion: version,
-    clientVersion,
+    ...desktopVersionInfo(INSTALL_STAMP, { backend, client }, app.getVersion()),
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
     platform: process.platform,

@@ -706,7 +706,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            true
+            true,
+            undefined,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -742,7 +744,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
                   retryPlan.truncateRowId,
                   retryPlan.sourceText,
                   durableRowIdsForRebind(freshMessages),
-                  true
+                  true,
+                  undefined,
+                  retryPlan.attachmentRefs
                 )
               )
 
@@ -816,7 +820,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            plan.confirmDeepTruncate
+            plan.confirmDeepTruncate,
+            undefined,
+            plan.attachmentRefs
           )
         )
       } catch (err) {

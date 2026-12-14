@@ -42,12 +42,7 @@ export const deApproval: Partial<ApprovalCopy> = {
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
   },
   device: {
-    title: 'Auf deinem Computer ausführen?',
-    allowOnce: 'Einmal erlauben',
-    allowSession: 'Für diesen Chat erlauben',
-    deny: 'Ablehnen',
     badge: 'Dein Computer',
-    badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.',
-    sendFailed: 'Antwort konnte nicht gesendet werden'
+    badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.'
   }
 }

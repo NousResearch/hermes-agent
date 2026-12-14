@@ -638,11 +638,8 @@ test('a dev run gives up on a hung binding fetch and starts without window enume
   }
 })
 
-test('darwin staging degrades (not staged) when the helper binary is missing', () => {
+test('darwin staging fails when the helper binary is missing', () => {
   const tmp = fs.mkdtempSync(join(os.tmpdir(), 'hermes-stage-'))
-  const warnings = []
-  const origWarn = console.warn
-  console.warn = (msg) => warnings.push(String(msg))
   try {
     const srcRoot = join(tmp, 'get-windows')
     const destRoot = join(tmp, 'dest')
@@ -650,12 +647,9 @@ test('darwin staging degrades (not staged) when the helper binary is missing', (
     makeFakeGetWindows(srcRoot)
     fs.rmSync(join(srcRoot, 'main'))
 
-    assert.equal(stageGetWindowsInto(srcRoot, destRoot, { platform: 'darwin' }), undefined)
+    assert.throws(() => stageGetWindowsInto(srcRoot, destRoot, { platform: 'darwin' }), /missing its macOS helper binary/)
     assert.ok(!existsSync(destRoot), 'a helper-less module must not ship half-staged')
-    assert.equal(warnings.length, 1)
-    assert.match(warnings[0], /missing its macOS helper binary/)
   } finally {
-    console.warn = origWarn
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
@@ -781,25 +775,33 @@ test('darwin staging ships the Swift helper executable and the rewritten windows
 // ─── stageGetWindows (missing-package gate) ─────────────────────────
 //
 // A Windows in-place update can leave get-windows missing or half-extracted
-// when a running Desktop holds files open (#90829). Either way only read_window_below is lost, so staging degrades
-// with a warning on every platform instead of failing the whole build.
+// when a running Desktop holds files open (#90829), so staging there degrades
+// with a warning and only read_window_below is lost. On macOS and Linux it is a
+// regular dependency nothing holds open: a missing package fails the build.
 
-test('staging degrades (never throws) when get-windows is absent on every platform', () => {
+test('staging degrades on win32 and fails elsewhere when get-windows is absent', () => {
   const warnings = []
   const origWarn = console.warn
   console.warn = (msg) => warnings.push(String(msg))
   try {
-    for (const [platform, arch] of [['linux', 'x64'], ['darwin', 'arm64'], ['win32', 'arm64'], ['win32', 'x64']]) {
+    for (const [platform, arch] of [['linux', 'x64'], ['darwin', 'arm64']]) {
+      assert.throws(
+        () => stageGetWindows({ platform, arch, resolveRoot: () => null, findHalfInstalledDir: () => null }),
+        /get-windows not installed.*hermes desktop --force-build/,
+        `${platform}-${arch} must fail`
+      )
+    }
+    for (const arch of ['arm64', 'x64']) {
       assert.equal(
-        stageGetWindows({ platform, arch, resolveRoot: () => null, findHalfInstalledDir: () => null }),
+        stageGetWindows({ platform: 'win32', arch, resolveRoot: () => null, findHalfInstalledDir: () => null }),
         undefined,
-        `${platform}-${arch} must degrade`
+        `win32-${arch} must degrade`
       )
     }
   } finally {
     console.warn = origWarn
   }
-  assert.equal(warnings.length, 4)
+  assert.equal(warnings.length, 2)
   assert.ok(warnings.every((w) => w.includes('read_window_below will be unavailable')))
   assert.ok(warnings.every((w) => !w.includes('half-extracted')), 'no repair hint without a stale dir')
 })

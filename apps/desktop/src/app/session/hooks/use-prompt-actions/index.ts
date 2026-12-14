@@ -1347,7 +1347,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          true
+          true,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1384,7 +1386,9 @@ export function usePromptActions({
                 retryPlan.truncateRowId,
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
-                true
+                true,
+                undefined,
+                retryPlan.attachmentRefs
               )
 
               applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1526,7 +1530,9 @@ export function usePromptActions({
           retryPlan.truncateRowId,
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
-          surfacedConfirmed
+          surfacedConfirmed,
+          undefined,
+          retryPlan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1617,7 +1623,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          plan.confirmDeepTruncate
+          plan.confirmDeepTruncate,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)

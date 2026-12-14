@@ -31,6 +31,7 @@ def _embedded(uri, text):
     (_link, "L4", None, "print(greet())\n", "line 4 of 5"),
     # The editor's own text wins, and an unsaved edit is called out rather than silently trusted.
     (_embedded, "L2:2", "    return 'héllo'", "    return 'héllo'", "line 2 of 5"),
+    (_embedded, "L2:3", "return 'héllo'\n", "return 'héllo'\n", "lines 2-3 of 5"),
     (_embedded, "L2:2", "    return 'こんにちは'  # unsaved",
      "    return 'こんにちは'  # unsaved", "line 2 of 5; differs from the saved file (unsaved edits)"),
     # A range past the end keeps the whole file rather than dropping the attachment.

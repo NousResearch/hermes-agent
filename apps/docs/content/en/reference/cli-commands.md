@@ -66,7 +66,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes migrate` | Move over from another agent (`migrate grok-bot`, `migrate claude-code`, ... or bare to detect), or rewrite `config.yaml` for retired models and deprecated settings (`migrate xai`). |
 | `hermes codex-runtime` | Noninteractive counterpart of `/model --runtime`: `migrate [--dry-run] [--json]` regenerates the Hermes-managed block in `~/.codex/config.toml` for the selected agent. See [Codex app-server runtime](../user-guide/features/codex-app-server-runtime.md#running-the-migration-from-a-script). |
 | `hermes status` | Show agent, auth, and platform status. |
-| `hermes usage` | Show the configured account's rate-limit windows (the `/usage` block) without a session; `--json` for scripts. |
+| `hermes usage` | Show the configured account's rate-limit windows (the `/usage` block) without a session; `--json` for scripts; `--routes` shows which account pays for each route. |
 | `hermes cron` | Inspect and tick the cron scheduler. |
 | `hermes pause` / `hermes resume` | Global emergency stop: no new cron fires (built-in ticker, managed-cron webhook, misfire catch-up), kanban dispatch or gateway turns start until resumed. Interactive CLI, TUI and Desktop turns are gateway turns, so they are held too, and each surface shows "Hermes is paused" with the reason and "run `hermes resume`". Turns already running finish; in-flight work is never killed. |
 | `hermes kanban` | Multi-agent collaboration board (tasks, links, dispatcher). |
@@ -781,6 +781,43 @@ login with HTTP 401, the command refreshes that same pool entry once and retries
 
 `used_percent` is `null` when the provider did not report the window; `resets_at` is ISO-8601 UTC or `null`
 (some windows carry a free-text `detail` instead); `plan` is `null` when unknown.
+
+### Which account pays: `hermes usage --routes`
+
+Before a session sends anything, `--routes` shows who pays for every route it could use: the primary
+model, the delegation worker (`delegation.*`, or "same as primary" when it inherits) and each
+`fallback_providers` entry. Every route is resolved with the same resolvers a session uses, and no
+inference or usage request is sent.
+
+```bash
+hermes usage --routes                       # table + what a plan limit does
+hermes usage --routes --json                # one JSON document
+hermes usage --routes --expect 3f2a9c1b07de # exit 3 if anything changed since that preview
+```
+
+| Pays | Meaning |
+|------|---------|
+| `Plan (included)` | A plan seat: the Nous plan, a ChatGPT (Codex) login, Claude Pro/Max OAuth, other OAuth logins. |
+| `Per token (API)` | An API key on a provider with a published price list (OpenRouter, the OpenAI, Anthropic or Google APIs). |
+| `Not billed (local)` | A local endpoint or a `:free` model. |
+| `Unknown` | A custom endpoint or a plan sold as an API key: Hermes makes no claim. An Anthropic route that did not resolve is also unknown, since the credential decides between seat and key. |
+
+The **Account** column is the credential-pool label (for example `OPENROUTER_API_KEY` for a key ingested from the environment, else the source name) of the
+entry the route would use; keys are never printed. A route without usable credentials is `unavailable` with
+the resolver's reason.
+
+**At a plan limit** says, per route, what enforces the limit and what happens next, as far as Hermes knows:
+a Nous plan's *Keep going on credits* account setting decides whether credits pay, and a Nous plan limit never
+switches routes; another plan seat's overage is set with that vendor, and its rate limit moves the turn to
+the next ready fallback (the primary is tried again at the start of each turn); a per-token route has no
+plan allowance, and any spending cap lives on the provider account. When the first ready fallback after a
+plan-seat primary bills per token, a `!` line says that a plan limit moves the turn onto per-token billing
+without asking.
+
+The preview ends with a 12-character fingerprint of everything shown, the credential behind each account
+included (as a digest, never the key). `--expect <fingerprint>` exits `3` and names both fingerprints on stderr
+once any route, account, billing class or availability differs, so a script can refuse to run on a route
+nobody reviewed.
 
 ## `hermes status`
 

@@ -49,8 +49,62 @@ def _usage_failure(provider: str, failures: list[BaseException]) -> str:
     return "no credential is configured for it"
 
 
+# Exit code when ``--expect`` no longer matches: distinct from 1 (nothing fetched).
+EXIT_PREVIEW_CHANGED = 3
+_BILLING_LABELS = {"included": "Plan (included)", "metered": "Per token (API)", "free": "Not billed (local)",
+                   "unknown": "Unknown"}
+
+
+def _route_lines(rows: list, fingerprint: str) -> list[str]:
+    from agent.route_billing import at_limit, paid_crossing
+
+    lines = ["", "  Which account pays for each route (resolved locally; no request sent)", "",
+             f"  {'Route':<12}{'Provider / model':<44}{'Pays':<20}{'Account':<26}Status"]
+    for r in rows:
+        label = f"{r.provider or '?'} / {r.model or '?'}"
+        account = "same as primary" if r.inherits_primary else (r.account or "—")
+        status = "ready" if r.available else "unavailable"
+        lines.append(f"  {r.role:<12}{label[:43]:<44}{_BILLING_LABELS[r.billing.value]:<20}{account[:25]:<26}{status}")
+        if r.reason:
+            lines.append(f"  {'':<12}{r.reason}")
+    lines += ["", "  At a plan limit:"]
+    for r in rows:
+        if not r.inherits_primary:
+            lines.append(f"    {r.role}: {at_limit(r)}")
+    crossing = paid_crossing(rows)
+    if crossing is not None:
+        lines.append(f"    ! A plan limit on the primary moves the turn to {crossing.role} "
+                     f"({crossing.provider} / {crossing.model}), billed per token, without asking.")
+    lines += ["", f"  Preview {fingerprint}: `hermes usage --routes --expect {fingerprint}` exits "
+              f"{EXIT_PREVIEW_CHANGED} once any route, account or billing class changes.", ""]
+    return lines
+
+
+def cmd_usage_routes(args: argparse.Namespace) -> int:
+    """``hermes usage --routes [--expect FP] [--json]``: which account pays per route, without a request."""
+    from agent.route_billing import build_route_preview, paid_crossing, preview_fingerprint
+    from hermes_cli.config import load_config_readonly
+
+    rows = build_route_preview(load_config_readonly())
+    fingerprint = preview_fingerprint(rows)
+    if getattr(args, "json", False):
+        crossing = paid_crossing(rows)
+        print(json.dumps({"fingerprint": fingerprint, "routes": [r.document() for r in rows],
+                          "paid_crossing": crossing.role if crossing else None}, indent=2))
+    else:
+        print("\n".join(_route_lines(rows, fingerprint)))
+    expected = (getattr(args, "expect", None) or "").strip().lower()
+    if expected and expected != fingerprint:
+        print(f"Route preview changed: expected {expected}, now {fingerprint}. Review it again before relying on it.",
+              file=sys.stderr)
+        return EXIT_PREVIEW_CHANGED
+    return 0
+
+
 def cmd_usage(args: argparse.Namespace) -> int:
     """Print the configured (or ``--provider``) account's usage windows; exit 1 when nothing could be fetched."""
+    if getattr(args, "routes", False) or getattr(args, "expect", None):
+        return cmd_usage_routes(args)
     from agent.account_usage import fetch_account_usage, render_account_usage_lines
     from hermes_cli.runtime_provider import resolve_requested_provider
 
@@ -84,4 +138,12 @@ def build_usage_parser(subparsers) -> None:
         "--provider", default=None, help="Provider to query (default: the configured model provider)")
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of the human-readable block")
+    usage_parser.add_argument(
+        "--routes", action="store_true",
+        help="Show which account pays for the primary, delegation worker and each fallback (plan, per token, "
+             "local or unknown) and what a plan limit does, without sending any request")
+    usage_parser.add_argument(
+        "--expect", metavar="FINGERPRINT", default=None,
+        help=f"With --routes: exit {EXIT_PREVIEW_CHANGED} when the preview no longer matches this fingerprint "
+             "(a route, account or billing class changed)")
     usage_parser.set_defaults(func=cmd_usage)

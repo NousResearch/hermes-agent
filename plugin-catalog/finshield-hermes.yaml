@@ -1,9 +1,9 @@
 name: finshield-hermes
-title: FinShield for Hermes
+title: FinShield Sandbox for Hermes
 repo: https://github.com/finogeeks/finsafe
 sha: 13871d747ea1257b6f9f12a9fc1ee576397816d7
 subdir: integrations/hermes/windows
-description: Protect the local Hermes Desktop execution Host with Windows AppContainer and manage FinShield preparation and protection settings.
+description: Sandbox the Hermes Desktop execution Host with Windows AppContainer. Set up isolation and view protection status from Hermes.
 maintainer: finogeeks
 tier: community
 category: desktop

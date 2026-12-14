@@ -30,6 +30,13 @@ _SYNTHETIC_PROMPT = re.compile(
     re.IGNORECASE,
 )
 
+# A page that starts at a prompt can leave the wanted row far below the fold (a
+# tool-heavy turn runs to hundreds of display rows). Grow the page just enough to
+# contain that row, with a few rows of trailing context, but never past the
+# renderer's ceiling.
+PAGE_TAIL_ROWS = 20
+PAGE_MAX = 240
+
 
 def _steer_without_marker(content, display_kind) -> bool:
     """A steer row whose content holds the turn's prompt (#132165): its words are only in the ``api_content``
@@ -194,7 +201,7 @@ def _register_functions(db, conn):
                          deterministic=True)
 
 
-def get_session_messages_around(
+def _prompt_page_lineage(
     db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
 ):
     """Read at most *limit* display rows starting at an exact human prompt.
@@ -256,6 +263,149 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
             JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
         """, row_params).fetchall()
     return rows, counts["offset"], counts["total"]
+
+
+def _prompt_anchor_row_id(conn, session_id, row_id):
+    """The user prompt that owns *row_id*, or None.
+
+    A search hit is any row inside a turn: an assistant answer or a tool result
+    as often as a prompt. /messages/around pages from a prompt, so the raw hit
+    id answered 404 and the jump had nothing to reveal — resolve the owning
+    prompt here instead of failing the read."""
+    row = conn.execute(
+        "SELECT session_id, role FROM messages WHERE id = ?", (row_id,),
+    ).fetchone()
+    if row is None or row["session_id"] != session_id:
+        # A row id is global, session ids are not: resolving a foreign row inside
+        # whatever session got asked silently lands on THAT session's nearest
+        # prompt — the reader sees an unrelated turn instead of no jump at all.
+        return None
+    if row["role"] == "user":
+        return row_id
+    owner = conn.execute(
+        "SELECT MAX(id) AS id FROM messages WHERE session_id = ? AND id <= ? AND role = 'user' "
+        "AND (active = 1 OR compacted = 1)", (session_id, row_id),
+    ).fetchone()
+    return None if owner is None else owner["id"]
+
+
+def _display_page(db, conn, session_id, anchor_id, limit, hit_row_id=None,
+                  tool_preview_chars=None, extra_whole_tool_names=frozenset()):
+    """The live display page that starts at *anchor_id* (None when it has none).
+
+    *hit_row_id* is the row the reader asked about; when it sits deeper into the
+    turn than *limit* display rows, the page grows just enough to contain it
+    (bounded by ``PAGE_MAX``) so the search term is on screen instead of a few
+    thousand pixels below the anchor."""
+    anchor = conn.execute(
+        "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
+        "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
+        (session_id, anchor_id),
+    ).fetchone()
+    if anchor is None or not _prompt_preview(db, *anchor):
+        return None
+    sql = _display_rows_sql(conn, session_id)
+    params = {"sid": session_id, "row_id": anchor_id, "limit": limit}
+    selected = conn.execute(sql + """
+        SELECT sort_id FROM display_rows WHERE row_id = :row_id
+    """, params).fetchone()
+    if selected is None:
+        return None
+    params["start"] = selected["sort_id"]
+    if hit_row_id is not None and hit_row_id > anchor_id:
+        ordinal = conn.execute(sql + """
+            SELECT COUNT(*) FROM display_rows WHERE sort_id >= :start AND row_id <= :hit
+        """, {**params, "hit": hit_row_id}).fetchone()[0]
+        params["limit"] = limit = min(max(limit, ordinal + PAGE_TAIL_ROWS), PAGE_MAX)
+    counts = conn.execute(sql + """
+        SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS offset FROM display_rows
+    """, params).fetchone()
+    if tool_preview_chars is not None:
+        cols_sql, preview_params = build_tool_preview_select(
+            conn, "m", limit=tool_preview_chars,
+            extra_whole_tool_names=extra_whole_tool_names, named=True)
+        row_params = {**params, **preview_params}
+    else:
+        cols_sql, row_params = "m.*", params
+    rows = conn.execute(sql + f"""
+        SELECT {cols_sql} FROM (SELECT row_id, sort_id FROM display_rows
+                        WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
+        JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
+    """, row_params).fetchall()
+    messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
+    return {"messages": messages, "pagination": {
+        "row_id": anchor_id, "limit": limit, "returned": len(messages), "order": "oldest",
+        "offset": counts["offset"], "total": counts["total"],
+        "has_older": counts["offset"] > 0,
+        "has_newer": counts["offset"] + len(messages) < counts["total"],
+    }}
+
+
+def _archived_page(db, conn, session_id, row_id, limit):
+    """Raw window around a row the display index no longer carries.
+
+    Intra-session compaction rewrites a turn to ``active = 0, compacted = 1``:
+    the text stays searchable but loses its display row, so the live transcript
+    can never page to it. A hit must still be able to show the text it matched —
+    read the archived rows by id rather than answering 404."""
+    half = max(1, limit // 2)
+    owner = conn.execute("SELECT session_id FROM messages WHERE id = ?", (row_id,)).fetchone()
+    if owner is None or owner["session_id"] != session_id:
+        return None
+    before = conn.execute(
+        "SELECT * FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1) AND id <= ? "
+        "ORDER BY id DESC LIMIT ?", (session_id, row_id, half)).fetchall()
+    after = conn.execute(
+        "SELECT * FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1) AND id > ? "
+        "ORDER BY id ASC LIMIT ?", (session_id, row_id, limit - len(before))).fetchall()
+    rows = list(reversed(before)) + list(after)
+    if not rows:
+        return None
+    messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
+    offset = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1) AND id < ?",
+        (session_id, rows[0]["id"])).fetchone()[0]
+    total = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1)",
+        (session_id,)).fetchone()[0]
+    return {"messages": messages, "pagination": {
+        "row_id": row_id, "limit": limit, "returned": len(messages), "order": "oldest",
+        "offset": offset, "total": total, "has_older": offset > 0,
+        "has_newer": offset + len(messages) < total, "archived": True,
+    }}
+
+
+def get_session_messages_around(
+    db, session_id, row_id, *, limit=120, tool_preview_chars=None,
+    extra_whole_tool_names=frozenset(), include_archived=False,
+):
+    """At most *limit* display rows for the turn that owns *row_id*.
+
+    *row_id* may be any row of the turn (prompt, answer, tool result): the
+    lineage/segment read answers prompts, the display read resolves anything
+    else to the prompt that owns it. With *include_archived* a turn that
+    intra-session compaction removed from the display index is read from its
+    archived rows instead of reported missing.
+    """
+    page = _prompt_page_lineage(
+        db, session_id, row_id, limit=limit,
+        tool_preview_chars=tool_preview_chars,
+        extra_whole_tool_names=extra_whole_tool_names)
+    if page is not None:
+        return page
+    anchor_id = None
+    with _snapshot(db) as conn:
+        _register_functions(db, conn)
+        anchor_id = _prompt_anchor_row_id(conn, session_id, row_id)
+        if anchor_id is not None:
+            page = _display_page(
+                db, conn, session_id, anchor_id, limit, hit_row_id=row_id,
+                tool_preview_chars=tool_preview_chars,
+                extra_whole_tool_names=extra_whole_tool_names)
+    if page is None and include_archived:
+        with _snapshot(db) as conn:
+            page = _archived_page(db, conn, session_id, row_id, limit)
+    return page
 
 
 def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):

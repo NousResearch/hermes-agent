@@ -7,7 +7,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Collection, Mapping, Optional, TypedDict
+from typing import Any, Collection, Mapping, Optional, Sequence, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
@@ -691,7 +691,7 @@ def search_messages(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None,
+    compacted_in_session: Optional[str] = None, match_columns: Optional[Sequence[str]] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -705,7 +705,7 @@ def search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
                 after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session)
+                compacted_in_session=compacted_in_session, match_columns=match_columns)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -753,7 +753,7 @@ def _search_messages_impl(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None,
+    compacted_in_session: Optional[str] = None, match_columns: Optional[Sequence[str]] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -762,7 +762,9 @@ def _search_messages_impl(
     by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
     ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
     trigram, LIKE fallback, unindexed-gap supplement); so does ``session_ids`` (search
-    inside those sessions only)."""
+    inside those sessions only). ``match_columns`` restricts the primary MATCH to those
+    FTS columns (applied after sanitization — see :func:`_column_filtered`); the
+    recall fallbacks (OR-relaxed retry, trigram retry, LIKE, unindexed gap) stay wide."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
@@ -810,10 +812,10 @@ def _search_messages_impl(
         bool(source_filter) and any(src in FTS_TRIGRAM_EXCLUDED_SOURCES for src in source_filter))
     is_cjk = _contains_cjk(query)
     if is_cjk:
-        matches = _search_cjk(holder, query, wants_unindexed_rows, route)
+        matches = _search_cjk(holder, query, wants_unindexed_rows, route, match_columns=match_columns)
     else:
         try:
-            matches = _fts_match_read(holder, "messages_fts", query, **route)
+            matches = _fts_match_read(holder, "messages_fts", _column_filtered(query, match_columns), **route)
         except sqlite3.OperationalError:
             return []  # FTS5 syntax error despite sanitization
         except sqlite3.DatabaseError as exc:
@@ -867,13 +869,32 @@ def _search_messages_impl(
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
 
 
-def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute) -> list[dict[str, Any]]:
+def _column_filtered(match_query: str, match_columns: Optional[Sequence[str]]) -> str:
+    """`match_query` restricted to the named FTS columns (FTS5 column filter).
+
+    A column preference must ride as a structured argument and be applied AFTER
+    sanitization: the sanitizer strips ``{}()`` and ``:``, so a filter embedded
+    in the query string (``"{content} : (term)"``) reached MATCH as the bare
+    terms ``content term`` — filtering every hit to messages that contain the
+    literal word "content" and making ``snippet()`` mark that word (the
+    ``>>>content<<<`` noise in the sidebar's hit rows).
+    """
+    if not match_columns:
+        return match_query
+
+    return "{" + ",".join(match_columns) + "} : (" + match_query + ")"
+
+
+def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute,
+                match_columns: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
     excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
-    with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term."""
+    with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term.
+    ``match_columns`` restricts the trigram MATCH (the LIKE fallback stays wide: it is the
+    recall route of last resort)."""
     raw_query = _strip_cjk_wildcards(query).strip('"').strip()
-    match_query = _quote_fts_tokens(raw_query)
+    match_query = _column_filtered(_quote_fts_tokens(raw_query), match_columns)
     if _trigram_route_ok(holder, raw_query) and not wants_unindexed_rows:
         matches = _match_rows(holder, "messages_fts_trigram", match_query, fail_open="Trigram", **route)
         if matches is not None:

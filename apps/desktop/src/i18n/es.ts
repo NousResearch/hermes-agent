@@ -3945,6 +3945,8 @@ export const esOverrides = {
     clearSearch: 'Limpiar búsqueda',
     noMatch: query => `Ninguna sesión coincide con “${query}”.`,
     results: 'Resultados',
+    messageHits: count => `Mensajes · ${count}`,
+    hitRole: role => (role === 'user' ? 'Tú' : role === 'tool' ? 'Herramienta' : 'Hermes'),
     pinned: 'Fijadas',
     resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
     hidePinnedDetails: 'Ocultar perfil y gateway',

@@ -3410,6 +3410,8 @@ export const zhOverrides = {
     clearSearch: '清除搜索',
     noMatch: query => `没有会话匹配"${query}"。`,
     results: '结果',
+    messageHits: count => `命中消息 · ${count}`,
+    hitRole: role => (role === 'user' ? '你' : role === 'tool' ? '工具' : 'Hermes'),
     pinned: '已置顶',
     resizePinned: '调整置顶区域大小（双击重置）',
     hidePinnedDetails: '隐藏配置档和网关',

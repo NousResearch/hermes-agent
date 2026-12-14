@@ -3954,6 +3954,8 @@ export const deOverrides = {
     clearSearch: 'Suche löschen',
     noMatch: query => `Keine Sessions passen zu “${query}”.`,
     results: 'Ergebnisse',
+    messageHits: count => `Nachrichten · ${count}`,
+    hitRole: role => (role === 'user' ? 'Du' : role === 'tool' ? 'Tool' : 'Hermes'),
     pinned: 'Angepinnt',
     resizePinned: 'Größe von Angepinnt ändern (Doppelklick zum Zurücksetzen)',
     hidePinnedDetails: 'Profil und Gateway ausblenden',

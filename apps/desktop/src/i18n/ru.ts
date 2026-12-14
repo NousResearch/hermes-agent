@@ -2765,6 +2765,8 @@ export const ruOverrides = {
     clearSearch: 'Очистить поиск',
     noMatch: query => `Нет сеансов по запросу «${query}».`,
     results: 'Результаты',
+    messageHits: count => `Сообщения · ${count}`,
+    hitRole: role => (role === 'user' ? 'Вы' : role === 'tool' ? 'Инструмент' : 'Hermes'),
     pinned: 'Закреплённые',
     resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
     hidePinnedDetails: 'Скрыть профиль и шлюз',

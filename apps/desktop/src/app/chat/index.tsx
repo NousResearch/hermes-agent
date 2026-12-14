@@ -701,6 +701,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-composer-target={composerScope.target}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
+      data-session-stored-id={selectedSessionId ?? undefined}
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />

@@ -118,3 +118,30 @@ it('keeps ordinary search matches but routes the reserved canonical chat through
   await waitFor(() => expect(result.current.pending).toBe(false))
   expect(result.current.rows.map(row => row.id)).toEqual(['ordinary', 'untitled'])
 })
+
+// The redesigned sidebar lists one row per matching MESSAGE under the search field; the mapper into
+// SessionInfo drops them, so the hook has to hand the raw results back or there is nothing to list.
+it('carries per-message hits through to the caller, once per owner', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }],
+    agents: [
+      { connectionId: 'local', connectionKind: 'local', connectionLabel: 'This device', profile: 'default', handle: 'default' }
+    ]
+  })
+  vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [
+      { ...hit, session_id: 'with-hits', hits: [{ message_id: 42, role: 'assistant', snippet: 'found', timestamp: 1 }] },
+      { ...hit, session_id: 'no-hits' }
+    ]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.rows).toHaveLength(2))
+
+  // Only the session that reported hits is listed, and it keeps the stored id the jump targets.
+  expect(result.current.hitResults).toHaveLength(1)
+  expect(result.current.hitResults[0]).toMatchObject({ session_id: 'with-hits' })
+  expect(result.current.hitResults[0].hits?.[0].message_id).toBe(42)
+})

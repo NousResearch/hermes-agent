@@ -1476,6 +1476,15 @@ export interface ComputerUseStatus {
   error: string | null
 }
 
+export interface SessionSearchMessageHit {
+  /** Durable message row id — the transcript's `data-message-id` jump target. */
+  message_id: number
+  role: string | null
+  /** FTS5 snippet with the backend's `>>>`/`<<<` match delimiters still in. */
+  snippet: string
+  timestamp: number | null
+}
+
 export interface SessionSearchResult {
   /** Whether the matched session is archived. Older gateways may omit it. */
   archived?: boolean
@@ -1502,6 +1511,10 @@ export interface SessionSearchResult {
    *  owning profile — the one a synthesized row's actions must route to.
    *  Older gateways omit it; callers fall back to the requested scope. */
   profile?: string | null
+  /** Per-message matches behind this session hit, oldest first (bounded by the
+   *  backend). Each carries the durable row id so the sidebar can jump straight
+   *  to that message instead of only opening the session. */
+  hits?: SessionSearchMessageHit[]
 }
 
 export interface SessionSearchResponse {

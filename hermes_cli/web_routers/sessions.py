@@ -54,6 +54,10 @@ _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 
 _NOT_FOUND = "Session not found"
+# Per-session cap on the message coordinates the search endpoint returns, and a
+# global cap so one very chatty term cannot bloat the response.
+_MAX_HITS_PER_SESSION = 8
+_MAX_HITS_TOTAL = 40
 
 # Annotated keeps the Python default a real None, so an in-process call that omits
 # it reads full rows instead of handing a Query object to TranscriptRead.
@@ -467,16 +471,36 @@ async def search_sessions(
                 return tip_cache[session_id]
 
             # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # first hit wins, and ID matches run first. Content hits also collect
+            # their per-message coordinates in ``hits`` so the desktop can list
+            # the individual messages behind one session row and jump to one
+            # directly; the row keeps its own ranked snippet as the headline.
             seen: dict = {}
+            total_hits = 0
 
-            def add_lineage_result(raw_sid: str, payload: dict) -> None:
+            def add_lineage_result(raw_sid: str, payload: dict, hit: Optional[dict] = None) -> None:
+                nonlocal total_hits
                 if not raw_sid:
                     return
                 root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
+                existing = seen.get(root)
+                if existing is not None:
+                    hits = existing["hits"]
+                    if (
+                        hit is not None
+                        and len(hits) < _MAX_HITS_PER_SESSION
+                        and total_hits < _MAX_HITS_TOTAL
+                        and all(prior["message_id"] != hit["message_id"] for prior in hits)
+                    ):
+                        hits.append(hit)
+                        total_hits += 1
+                    return
+                if len(seen) >= safe_limit:
                     return
                 payload = dict(payload)
+                payload["hits"] = [hit] if hit is not None else []
+                if hit is not None:
+                    total_hits += 1
                 sid = lineage_tip(raw_sid)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
@@ -538,16 +562,38 @@ async def search_sessions(
                 for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
-            matches = store.search.search_messages(
-                prefix_query, source_filter=include_sources,
-                exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
+            def _matches(search_query: str, match_columns: tuple[str, ...] | None = None):
+                return store.search.search_messages(
+                    search_query, source_filter=include_sources,
+                    exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
+                    match_columns=match_columns,
+                    fields=("id", "session_id", "role", "snippet", "timestamp", "source", "model", "session_started"))
+
+            # messages_fts also indexes tool_name and the tool_calls JSON, so a
+            # word search matched function arguments and every such row surfaced
+            # as a blob of JSON with nothing on screen to highlight: the reader
+            # jumps and sees text that has no trace of their keyword. Prefer
+            # matches in the visible content; keep the wide set only when the
+            # content has nothing, so an explicit tool-name search still lands.
+            # The column preference rides as a structured argument: embedding
+            # "{content} :" in the query string got sanitized into a bare
+            # `content` TERM — filtering every hit to messages containing that
+            # word and making snippet() mark it (>>>content<<< in these rows).
+            matches = _matches(prefix_query, ("content",)) or _matches(prefix_query)
             for m in matches:
-                if len(seen) >= safe_limit:
+                if len(seen) >= safe_limit and total_hits >= _MAX_HITS_TOTAL:
                     break
+                hit = None
+                # A compressed-away segment keeps its own session id and row
+                # ids; the tip's transcript cannot open those rows, so only
+                # tip rows are offered as jump targets.
+                if m.message_id is not None and m.session_id == lineage_tip(m.session_id):
+                    hit = {"message_id": m.message_id, "role": m.role,
+                           "snippet": m.snippet, "timestamp": m.timestamp}
                 add_lineage_result(
                     m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started),
+                    hit=hit)
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
@@ -578,6 +624,9 @@ async def search_sessions(
                     add_lineage_result(
                         sid, hit_payload(preview or f"Session title matched: {q.strip()}",
                                          None, row.source, row.model, row.started_at, entry.last_active))
+            for payload in seen.values():
+                hits = payload.get("hits") or []
+                hits.sort(key=lambda h: h.get("timestamp") or 0)
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
@@ -1087,14 +1136,21 @@ async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
     tool_preview_chars: _ToolPreviewChars = None,
+    include_archived: bool = Query(False),
 ):
-    """Bounded display page starting at a timeline prompt; no intervening payloads."""
+    """Bounded display page for the turn that owns *row_id*; no intervening payloads.
+
+    *row_id* may be any row of the turn — a search hit is as often an answer or a
+    tool result as a prompt. ``include_archived`` also serves turns that
+    intra-session compaction removed from the live display index.
+    """
     owner = _serving_profile(profile)
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)
         page = store.messages.read_prompt_page(
-            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+            read_sid, row_id, limit=limit, include_archived=include_archived,
+            tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,

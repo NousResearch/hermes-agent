@@ -210,6 +210,8 @@ export const arChrome = {
     clearSearch: 'مسح البحث',
     noMatch: query => `لا توجد جلسات تطابق "${query}"`,
     results: 'النتائج',
+    messageHits: count => `الرسائل · ${count}`,
+    hitRole: role => (role === 'user' ? 'أنت' : role === 'tool' ? 'أداة' : 'Hermes'),
     pinned: 'المثبتة',
     resizePinned: 'تغيير حجم المثبتة (انقر نقرًا مزدوجًا لإعادة الضبط)',
     hidePinnedDetails: 'إخفاء الملف الشخصي والبوابة',

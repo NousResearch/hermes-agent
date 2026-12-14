@@ -2560,6 +2560,8 @@ export const jaOverrides = {
     clearSearch: '検索をクリア',
     noMatch: query => `"${query}" に一致するセッションがありません。`,
     results: '結果',
+    messageHits: count => `メッセージ · ${count}`,
+    hitRole: role => (role === 'user' ? 'あなた' : role === 'tool' ? 'ツール' : 'Hermes'),
     pinned: 'ピン留め',
     resizePinned: 'ピン留めのサイズを変更（ダブルクリックでリセット）',
     hidePinnedDetails: 'プロファイルとゲートウェイを隠す',

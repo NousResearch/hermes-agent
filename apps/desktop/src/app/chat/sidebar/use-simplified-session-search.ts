@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
-import type { SessionInfo, SessionSearchResponse } from '@/hermes'
+import type { SessionInfo, SessionSearchResponse, SessionSearchResult } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
@@ -25,6 +25,10 @@ export function useSimplifiedSessionSearch(query: string) {
     rows: [] as SessionInfo[],
     // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
     reportedActivity: new Map<string, number>(),
+    // Per-message hits, straight from the search response (a session row drops them on its way to
+    // SessionInfo). The sidebar lists one row per matching message and jumps to it, so they have to
+    // survive the mapping into rows.
+    hitResults: [] as SessionSearchResult[],
     pending: false,
     failed: false
   })
@@ -58,7 +62,7 @@ export function useSimplifiedSessionSearch(query: string) {
   const scopeKey = JSON.stringify([...scopes.values()])
   useEffect(() => {
     let cancelled = false
-    setState({ rows: [], reportedActivity: new Map(), pending: Boolean(query), failed: false })
+    setState({ rows: [], reportedActivity: new Map(), hitResults: [], pending: Boolean(query), failed: false })
 
     if (!query) {
       return
@@ -86,12 +90,13 @@ export function useSimplifiedSessionSearch(query: string) {
 
           // Canonical chats have their own row and opening flow; never expose ordinary session actions.
           return response.results
-            .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
-            .map(hit => ({
+            .filter(result => result.title !== CANONICAL_CHAT_TITLE)
+            .map(result => ({
               connectionId,
-              profile: (hit.profile ?? '').trim() || scope.profile,
-              row: searchResultToSession(hit),
-              reported: hit.last_active
+              profile: (result.profile ?? '').trim() || scope.profile,
+              result,
+              row: searchResultToSession(result),
+              reported: result.last_active
             }))
         })
       )
@@ -100,8 +105,9 @@ export function useSimplifiedSessionSearch(query: string) {
         const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value : []))
         const rows = new Map<string, SessionInfo>()
         const reportedActivity = new Map<string, number>()
+        const hitResults: SessionSearchResult[] = []
 
-        for (const { connectionId, profile, row, reported } of hits) {
+        for (const { connectionId, profile, result, row, reported } of hits) {
           const owned: SessionInfo = {
             ...row,
             connection_id: connectionId,
@@ -115,12 +121,19 @@ export function useSimplifiedSessionSearch(query: string) {
             if (typeof reported === 'number' && Number.isFinite(reported)) {
               reportedActivity.set(key, reported)
             }
+
+            // Only the first answer for an owner keeps its message hits: a duplicate scope would
+            // list the same rows twice under one stored id (HADESK-608).
+            if (result.hits?.length) {
+              hitResults.push({ ...result, session_id: owned.id })
+            }
           }
         }
 
         setState({
           rows: [...rows.values()],
           reportedActivity,
+          hitResults,
           pending: false,
           failed: results.some(result => result.status === 'rejected')
         })

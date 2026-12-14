@@ -10,6 +10,7 @@ import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-run
 import { $transcriptTailBySessionId } from '@/store/transcript-tail'
 import type { SessionMessage } from '@/types/hermes'
 
+import { HISTORY_WINDOW_MAX } from './history-window'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 
 import { ChatRuntimeBoundary } from '.'
@@ -133,6 +134,41 @@ describe('bounded direct history runtime', () => {
       mounted.window.returnToLatest()
     })
     expect(mounted.window.isHistorical).toBe(false)
+  })
+
+  it('lands an assistant-row hit on the prompt that owns its turn', async () => {
+    // Search hits address individual message rows; only user bubbles carry a
+    // `[data-message-id]` anchor, so the reveal must resolve the row to its
+    // turn's prompt — otherwise nothing ever mounts and the jump silently
+    // leaves the reader on an un-revealed page (no scroll, no highlight).
+    vi.spyOn(window.hermesDesktop, 'api').mockResolvedValue({
+      session_id: 'stored',
+      pagination: { has_newer: true, has_older: true, limit: 120, offset: 0, order: 'oldest', returned: 4 },
+      messages: [
+        { content: 'prompt about TCCS', id: 40, role: 'user' as const, timestamp: 1 },
+        { content: 'answer mentioning TCCS', id: 41, role: 'assistant' as const, timestamp: 2 },
+        { content: 'tool output', id: 42, role: 'tool' as const, timestamp: 3 },
+        { content: 'prompt two', id: 50, role: 'user' as const, timestamp: 4 }
+      ]
+    })
+    const mounted = mount()
+    const promptId = () => mounted.window.currentMessages?.find(message => message.rowId === 40)?.id
+    let fromAssistant: string | null = null
+    let fromTool: string | null = null
+
+    await act(async () => {
+      fromAssistant = await mounted.window.revealRow(41, new AbortController().signal)
+    })
+    expect(fromAssistant).toBe(promptId())
+
+    await act(async () => {
+      fromTool = await mounted.window.revealRow(42, new AbortController().signal)
+    })
+    expect(fromTool).toBe(promptId())
+
+    await act(async () => {
+      mounted.window.returnToLatest()
+    })
   })
 
   it('keeps history static during streaming and restores the newest live tail and capabilities', async () => {
@@ -277,9 +313,23 @@ describe('bounded direct history runtime', () => {
     })
     const selected = mounted.window.currentMessages
 
+    // A page the backend grew to reach a deep hit is legal up to
+    // HISTORY_WINDOW_MAX; anything past it is not a bounded page.
+    const grown = { ...page(400), messages: Array.from({ length: HISTORY_WINDOW_MAX - 4 }, (_, index) => ({
+      id: 400 + index, role: 'user' as const, content: `prompt ${400 + index}`, timestamp: 400 + index
+    })) }
+
+    api.mockResolvedValueOnce(grown)
+    await act(async () => {
+      expect(await mounted.window.revealRow(400, new AbortController().signal))
+        .toBe('history-synthetic-user-row-400')
+    })
+    const grownSelection = mounted.window.currentMessages
+
     for (const response of [
-      { ...page(400), messages: [...page(400).messages, ...page(600).messages] },
-      page(800),
+      { ...page(400), messages: Array.from({ length: HISTORY_WINDOW_MAX + 1 }, (_, index) => ({
+        id: 400 + index, role: 'user' as const, content: `prompt ${400 + index}`, timestamp: 400 + index
+      })) },
       null
     ]) {
       if (response) {
@@ -291,8 +341,10 @@ describe('bounded direct history runtime', () => {
       await act(async () => {
         expect(await mounted.window.revealRow(400, new AbortController().signal)).toBeNull()
       })
-      expect(mounted.window.currentMessages).toBe(selected)
+      expect(mounted.window.currentMessages).toBe(grownSelection)
     }
+
+    expect(grownSelection).not.toBe(selected)
   })
 })
 

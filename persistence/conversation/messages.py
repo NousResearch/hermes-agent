@@ -1335,8 +1335,13 @@ class MessageRepository(Protocol):
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        include_archived: bool = False,
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        """At most ``limit`` display rows for the turn that owns ``row_id`` — a prompt, an
+        answer, or a tool result; ``None`` when that turn has no displayed prompt.
+
+        With ``include_archived`` a turn that intra-session compaction removed from the
+        display index is read from its archived rows instead of reported missing."""
         ...
 
     def read_display_message(

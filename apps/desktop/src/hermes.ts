@@ -117,6 +117,7 @@ export type {
   SessionMessagesResponse,
   SessionResumeResult,
   SessionRuntimeInfo,
+  SessionSearchMessageHit,
   SessionSearchResponse,
   SessionSearchResult,
   SkillInfo,

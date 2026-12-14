@@ -3961,6 +3961,8 @@ export const frOverrides = {
     clearSearch: 'Effacer la recherche',
     noMatch: query => `Aucune session ne correspond à « ${query} ».`,
     results: 'Résultats',
+    messageHits: count => `Messages · ${count}`,
+    hitRole: role => (role === 'user' ? 'Vous' : role === 'tool' ? 'Outil' : 'Hermes'),
     pinned: 'Épinglées',
     resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
     hidePinnedDetails: 'Masquer le profil et le gateway',

@@ -3439,6 +3439,8 @@ export const en: Translations = {
     clearSearch: 'Clear search',
     noMatch: query => `No sessions match “${query}”.`,
     results: 'Results',
+    messageHits: count => `Messages · ${count}`,
+    hitRole: role => (role === 'user' ? 'You' : role === 'tool' ? 'Tool' : 'Hermes'),
     pinned: 'Pinned',
     resizePinned: 'Resize Pinned (double-click to reset)',
     hidePinnedDetails: 'Hide profile and gateway',

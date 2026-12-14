@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { turnAnchorId } from '@/app/chat/history-window'
 import { useSessionView } from '@/app/chat/session-view'
 
 import { EARLIER_TIMELINE_ID, TIMELINE_REVEAL_EVENT, type TimelineRevealRequest } from './timeline-data'
@@ -61,7 +62,12 @@ export function useTimelineReveal(options: TimelineRevealOptions) {
                 message => message.rowId === rowId
               )
 
-        id = loaded?.id ?? id
+        // A hit inside a turn (assistant/tool row) has no DOM anchor of its own:
+        // the turn's PROMPT is what `find()` can match, so reveal that and let
+        // the caller mark the terms inside it.
+        id = loaded
+          ? turnAnchorId([...(latest.current.history.currentMessages ?? []), ...view.$messages.get()], loaded)
+          : id
 
         if (find(id)) {
           return id
@@ -72,7 +78,21 @@ export function useTimelineReveal(options: TimelineRevealOptions) {
           !latest.current.groups.some(group => group.id === id) &&
           latest.current.history.revealRow
         ) {
-          const target = await latest.current.history.revealRow(rowId, controller.signal)
+          // A hit in another session arrives before that session's history window is
+          // installed, and revealRow() answers null while it is not current yet —
+          // which used to end the jump after two 100 ms dispatches. Retry a bounded
+          // 2.5 s so the window can take over, then give up for real.
+          let target = await latest.current.history.revealRow(rowId, controller.signal)
+
+          for (let attempt = 0; !target && valid() && attempt < 10; attempt += 1) {
+            await new Promise(resolve => setTimeout(resolve, 250))
+
+            if (!valid()) {
+              break
+            }
+
+            target = await latest.current.history.revealRow(rowId, controller.signal)
+          }
 
           if (!target || !valid()) {
             return false

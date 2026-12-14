@@ -194,6 +194,26 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
+    } else if (sessionId && payload?.kind === 'rollover') {
+      // An agent-requested rollover (continue_chat) that did not commit: the final outcome is a
+      // persistent line in the open chat, not only a daemon log, so nobody believes it continued.
+      const text = coerceGatewayText(payload?.text).trim()
+
+      if (text) {
+        flushQueuedDeltas(sessionId)
+        updateSessionState(sessionId, state => ({
+          ...state,
+          messages: [
+            ...state.messages,
+            {
+              id: `rollover-outcome-${occurredAt ?? Date.now()}`,
+              role: 'system',
+              parts: [textPart(text, occurredAt)],
+              timestamp: occurredAt
+            }
+          ]
+        }))
+      }
     } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
       // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
       // used to swallow every non-compaction status.update, so the reply came from a different

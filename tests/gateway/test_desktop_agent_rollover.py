@@ -57,7 +57,7 @@ class ContinueModel(SummaryModel):
         self.wfile.write(payload)
 
 
-def _home(tmp_path, url):
+def _home(tmp_path, url, **compression):
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
@@ -68,7 +68,7 @@ def _home(tmp_path, url):
            'platform_toolsets': {'cli': []},
            'tools': {'tool_search': {'defer': []}},
            'compression': {'in_place': True, 'protect_first_n': 1, 'protect_last_n': 2,
-                           'min_tail_user_messages': 1}}
+                           'min_tail_user_messages': 1, **compression}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
@@ -118,7 +118,7 @@ def test_agent_continues_a_pinned_desktop_chat_once_and_not_a_cli_chat(tmp_path)
             await turn(cli, 'CLI_AFTER')
             cli_tool = [m for r in peer.requests for m in r.get('messages', [])
                         if m.get('role') == 'tool' and m.get('tool_call_id') == 'call-continue']
-            assert all('"rollover": "pending"' not in str(m.get('content')) for m in cli_tool), cli_tool
+            assert all('"rollover": "queued"' not in str(m.get('content')) for m in cli_tool), cli_tool
             assert rows('SELECT id FROM sessions WHERE parent_session_id=?', cli) == []
             assert summaries() == 0
             cli_requests = len(peer.requests)
@@ -141,7 +141,7 @@ def test_agent_continues_a_pinned_desktop_chat_once_and_not_a_cli_chat(tmp_path)
             await turn(sid, f'{TRIGGER}: the context is long, carry on in a fresh one.')
             tool = [m for r in peer.requests[cli_requests:] for m in r.get('messages', [])
                     if m.get('role') == 'tool' and m.get('tool_call_id') == 'call-continue']
-            assert tool and '"rollover": "pending"' in str(tool[-1].get('content')), tool
+            assert tool and '"rollover": "queued"' in str(tool[-1].get('content')), tool
             await async_wait_until(lambda: rows('SELECT id FROM sessions WHERE parent_session_id=?', sid) != [],
                                    timeout=30, what='agent rollover successor')
             children = rows('SELECT id, title, pinned, end_reason FROM sessions WHERE parent_session_id=?', sid)
@@ -168,6 +168,81 @@ def test_agent_continues_a_pinned_desktop_chat_once_and_not_a_cli_chat(tmp_path)
             assert summaries() == 1
             assert rows('SELECT id FROM sessions WHERE parent_session_id=?', child) == []
             assert rows('SELECT count(*) FROM sessions WHERE parent_session_id=? OR id=?', sid, sid) == [(2,)]
+
+    try:
+        with daemon(root, home, env, barrier=False) as (_, desc):
+            asyncio.run(run(desc))
+    finally:
+        peer.shutdown()
+        peer.server_close()
+        thread.join(timeout=5)
+
+
+def test_a_refused_agent_rollover_is_reported_not_promised(tmp_path):
+    """compression.checkpoint_required: the tool reports the refusal (nothing queued), nothing rotates, the
+    next message stays in the same segment, and the manual /continue control is refused the same way."""
+    root = Path(__file__).resolve().parents[2]
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), ContinueModel)
+    peer.requests = []
+    thread = threading.Thread(target=peer.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{peer.server_port}/v1'
+    home, env = _home(tmp_path, url, checkpoint_required=True)
+
+    def rows(sql, *args):
+        with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
+            return db.execute(sql, args).fetchall()
+
+    def summaries():
+        return sum(any('You are a summarization agent creating a context checkpoint.' in str(m.get('content', ''))
+                       for m in r.get('messages', [])) for r in peer.requests)
+
+    async def run(desc):
+        async with websocket(home, desc) as ws:
+            async def call(method, **params):
+                response = await rpc(ws, method, **params)
+                assert 'result' in response, response
+                return response['result']
+
+            async def turn(sid, text):
+                await call('prompt.submit', session_id=sid, input_id=text, text=text)
+                await async_wait_until(
+                    lambda: rows('SELECT status FROM session_admissions WHERE request_id=?', text) == [('terminal',)],
+                    timeout=30, what=f'{text} terminal')
+
+            sid = (await call('session.create', source='gui', request_id='desktop',
+                              model='original', provider='custom', base_url=url, cwd=str(tmp_path)))['session_id']
+
+            async def mutate(op, payload, key):
+                current = await call('session.resume', session_id=sid)
+                return await rpc(ws, 'session.mutate', session_id=sid, request_id=key, operation=op, payload=payload,
+                                 expected_revision=current['revision'],
+                                 expected_generation=current['execution_generation'])
+
+            assert 'result' in await mutate('rename', {'title': TITLE}, 'rename')
+            assert 'result' in await mutate('sidebar', {'pinned': True}, 'pin')
+            for i in range(3):
+                await turn(sid, f'HISTORY_{i}: Do not send the form without approval.')
+
+            await turn(sid, f'{TRIGGER}: the context is long, carry on in a fresh one.')
+            tool = [m for r in peer.requests for m in r.get('messages', [])
+                    if m.get('role') == 'tool' and m.get('tool_call_id') == 'call-continue']
+            assert tool, peer.requests
+            content = str(tool[-1].get('content'))
+            assert 'compression.checkpoint_required' in content and 'not continued' in content, content
+            assert '"rollover": "queued"' not in content and '"success": true' not in content, content
+
+            await turn(sid, 'NEXT_IN_SAME_SEGMENT')
+            assert rows('SELECT session_id FROM messages WHERE content=?', 'NEXT_IN_SAME_SEGMENT') == [(sid,)]
+            assert rows('SELECT id FROM sessions WHERE parent_session_id=?', sid) == []
+            assert rows('SELECT title, pinned, end_reason FROM sessions WHERE id=?', sid) == [(TITLE, 1, None)]
+            assert summaries() == 0
+
+            # The manual control on the same chat: the same refusal, still no successor.
+            manual = await mutate('compress', {'rollover': True}, 'manual-continue')
+            assert 'compression_checkpoint_required' in json.dumps(manual), manual
+            assert rows('SELECT id FROM sessions WHERE parent_session_id=?', sid) == []
+            assert summaries() == 0
 
     try:
         with daemon(root, home, env, barrier=False) as (_, desc):

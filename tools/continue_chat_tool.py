@@ -17,8 +17,9 @@ logger = logging.getLogger(__name__)
 
 _UNAVAILABLE = "Continuing a chat is only available in the Hermes desktop app."
 
-# Set by the GUI gateway: ``(task_id) -> "pending" | False | None``. ``"pending"`` when the rollover is
-# committed at the end of the calling turn; False/None when *task_id* is no local Desktop chat's own turn.
+# Set by the GUI gateway: ``(task_id) -> "pending" | {"refused": reason, "message": text} | False | None``.
+# ``"pending"`` when the rollover is queued for the end of the calling turn (not yet committed); a dict when
+# the gateway already knows it would refuse; False/None when *task_id* is no local Desktop chat's own turn.
 _rollover_callback: Optional[Callable[[str], object]] = None
 
 
@@ -41,10 +42,20 @@ def continue_chat_tool(task_id: Optional[str] = None) -> str:
     except Exception as exc:  # health: allow BLE001 -- reported to the model, the turn keeps running
         logger.warning("continue_chat callback failed for %s", task_id, exc_info=True)
         return tool_error(f"Could not continue this chat: {exc}")
+    if isinstance(verdict, dict) and verdict.get("refused"):
+        # Known now that the boundary would refuse it: nothing is queued, the chat stays as it is.
+        return tool_error(str(verdict.get("message") or f"This chat was not continued ({verdict['refused']})."))
     if verdict != "pending":
         return tool_error(_UNAVAILABLE)
-    return json.dumps({"success": True, "rollover": "pending",
-                       "note": "This chat continues in a fresh context after this reply; title and pin stay."})
+    return json.dumps({"success": True, "rollover": "queued", "committed": False,
+                       "note": _QUEUED})
+
+
+# Queued is not done: the boundary may still find nothing to summarize or fail to write the checkpoint,
+# and then the open chat shows that outcome (gateway/session_mutation_compress.py).
+_QUEUED = ("Requested, not done yet: the gateway tries to continue this chat in a fresh context after this "
+           "reply ends (title and pin stay). Do not tell the user it has already happened; the chat itself "
+           "shows the result.")
 
 
 registry.register(
@@ -56,7 +67,8 @@ registry.register(
             "Continue this chat in a fresh context once your current reply is done. Use when the context "
             "is getting long or the user asks to continue in a fresh session. Finish your reply normally "
             "after calling it. A handoff checkpoint (open work, the user's exact words, helper and Kanban "
-            "card IDs, file paths) is written automatically; the chat keeps its title and pin."
+            "card IDs, file paths) is written automatically; the chat keeps its title and pin. The result "
+            "only says whether the request was queued; the chat shows whether it actually continued."
         ),
         "parameters": {"type": "object", "properties": {}, "required": []},
     },

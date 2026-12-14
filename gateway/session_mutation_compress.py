@@ -164,15 +164,54 @@ async def apply_pending_rollover(authority, ref, live):
                   'operation': 'compress', 'payload': {'rollover': True}}
         result = await write_mutation(authority, ref, params, None, principal_id=owner.principal_id)
         if result.get('status') == 'noop':
-            logger.info('Agent rollover of %s changed nothing: %s', ref.session_id,
-                        (result.get('summary') or {}).get('headline'))
+            headline = (result.get('summary') or {}).get('headline')
+            logger.info('Agent rollover of %s changed nothing: %s', ref.session_id, headline)
+            _announce_rollover_outcome(live, ref.session_id, rollover_outcome_text('noop', headline))
     except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
-        if getattr(exc, 'reason', 'session_busy') in ('session_busy', 'unknown_execution'):
+        reason = getattr(exc, 'reason', 'session_busy')
+        if reason in ('session_busy', 'unknown_execution'):
             live.pending_rollover = True  # a worker still runs: the next boundary
         else:
-            logger.warning('Agent rollover of %s not committed: %s', ref.session_id, getattr(exc, 'reason', exc))
+            logger.warning('Agent rollover of %s not committed: %s', ref.session_id, reason)
+            _announce_rollover_outcome(live, ref.session_id, rollover_outcome_text(reason))
     except Exception:  # health: allow BLE001 -- before the claim: escaping would kill or wedge the drain
         logger.exception('Agent rollover of %s failed to commit', ref.session_id)
+        _announce_rollover_outcome(live, ref.session_id, rollover_outcome_text('failed'))
+
+
+_ROLLOVER_NOT_DONE = 'This chat was not continued in a fresh context'
+_ROLLOVER_REASONS = {
+    'compression_checkpoint_required': 'this profile requires a memory checkpoint before any compression '
+                                       '(compression.checkpoint_required), and none can be written here',
+    'runtime_coordination_required': 'this model runtime manages its own context',
+    'failed': 'the handoff checkpoint could not be written',
+}
+
+
+def rollover_outcome_text(reason, headline=None):
+    """The open chat's line for an agent rollover that did not commit: everything stays in this segment."""
+    if reason == 'noop':
+        detail = (headline or '').strip() or 'there was nothing to summarize yet'
+        return f'{_ROLLOVER_NOT_DONE}: {detail.rstrip(".")}. The conversation stays as it is.'
+    detail = _ROLLOVER_REASONS.get(reason) or f'it was refused ({reason})'
+    return f'{_ROLLOVER_NOT_DONE}: {detail}. The conversation stays as it is.'
+
+
+def rollover_preflight_refusal(config):
+    """A refusal the boundary's ``prepare_compress`` would certainly return for this session config, known
+    while the turn still runs, so ``continue_chat`` can say so instead of queueing a rollover that cannot
+    commit. None when nothing is known to refuse (the boundary still decides)."""
+    if ((config or {}).get('compression') or {}).get('checkpoint_required'):
+        return 'compression_checkpoint_required'
+    return None
+
+
+def _announce_rollover_outcome(live, session_id, text):
+    """``status.update {kind: rollover}`` on the open chat (Desktop renders it as a system line)."""
+    try:
+        live.event_stream.publish(session_id, {'kind': 'rollover', 'text': text}, event_type='status.update')
+    except Exception:  # health: allow BLE001 -- a viewer-less chat: the log line above is the record
+        logger.debug('Agent rollover outcome for %s not published', session_id, exc_info=True)
 
 
 _TYPED_BY_USER = frozenset({None, '', 'steer', 'skill_invocation'})

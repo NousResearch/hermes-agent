@@ -245,6 +245,17 @@ def _request_rollover(task_id):
     # or ``local`` after a peer refresh): a CLI/TUI chat on the gateway is refused here, before the boundary.
     if policy is None or getattr(policy, "platform", None) != "desktop":
         return None
+    # A refusal the boundary would certainly return goes back to the model now, so it never promises a
+    # rollover that cannot commit (compression.checkpoint_required).
+    from gateway.session_mutation_compress import rollover_outcome_text, rollover_preflight_refusal
+    try:
+        config = policy.config(authority, secrets=False)
+    except Exception:  # health: allow BLE001 -- unreadable config: the boundary decides and reports
+        logger.debug("continue_chat preflight config read failed", exc_info=True)
+        config = None
+    refusal = rollover_preflight_refusal(config)
+    if refusal is not None:
+        return {"refused": refusal, "message": rollover_outcome_text(refusal)}
     live.pending_rollover = True
     return "pending"
 

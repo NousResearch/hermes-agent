@@ -148,3 +148,33 @@ def test_operational_ff_failure_preserves_git_error_without_reset(
     assert "HEAD is still an ancestor of origin/main" in out
     assert "Local history has diverged" not in out
     assert "git reset --hard" not in out
+
+
+def test_custom_branch_safety_tag_ignores_users_tag_signing(tmp_path, monkeypatch):
+    """A user's ``tag.gpgSign=true`` must not cost the custom-branch merge its recovery tag.
+
+    Signing turns ``git tag <name>`` into an annotated tag that asks an editor for its message:
+    headless that fails (tag silently missing), on a TTY the update hangs on an invisible editor.
+    """
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    _commit(upstream, "shared.txt", "shared\n")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(upstream), str(checkout))
+    _git(checkout, "checkout", "-q", "-b", "my-fork")
+    local_sha = _commit(checkout, "local-fix.txt", "local\n")
+    _commit(upstream, "upstream-only.txt", "upstream\n")
+    _git(checkout, "fetch", "-q")
+    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"), ("tag.gpgSign", "true")):
+        _git(checkout, "config", key, value)
+    monkeypatch.setenv("GIT_EDITOR", "false")  # an editor that never yields a message
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+
+    update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
+
+    tags = _git(checkout, "tag", "-l", "pre-update-*").stdout.split()
+    assert len(tags) == 1, "the merge needs its recovery tag"
+    assert _git(checkout, "cat-file", "-t", tags[0]).stdout.strip() == "commit"  # lightweight
+    assert _git(checkout, "rev-parse", tags[0]).stdout.strip() == local_sha
+    assert _git(checkout, "merge-base", "--is-ancestor", "origin/main", "HEAD", check=False).returncode == 0

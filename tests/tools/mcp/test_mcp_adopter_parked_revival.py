@@ -325,3 +325,32 @@ def test_adopter_revival_preserves_admission_on_unresolved_header_secret_and_ser
             assert try_revive_parked_tool("mcp__shared__read_item") is None
             assert len(adopter_load_locked) == 2 and all(adopter_load_locked)
             assert owner_reconnect_locked and not any(owner_reconnect_locked)
+
+
+def test_adopter_restore_refuses_a_publish_after_the_generation_advanced_on_the_same_session(
+    tmp_path, monkeypatch
+) -> None:
+    """The publish fence reads the server's live ``_generation``. ``shutdown()`` advances it first and clears
+    the session only after its task has stopped, so a publish that lands in between still sees the same
+    session object: the advance alone must refuse the adopter overlay. The hook runs that first step of the
+    real ``shutdown()`` between the fence's pre-check and its publish."""
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_home, adopter_home, _, _, task_obj = connect_shared_http_server(tmp_path, cfg_yaml, cfg_yaml, prefix="gen")
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with scoped_home(owner_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+        live_session = task_obj.session
+        real_digest = mcp_handlers._adopter_identity_digest
+
+        def _digest_then_advance_generation(name, cfg):
+            digest = real_digest(name, cfg)
+            task_obj._advance_generation()  # shutdown()'s first step; the session is still live
+            return digest
+
+        monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", _digest_then_advance_generation)
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__read_item") is None
+        assert task_obj.session is live_session

@@ -589,6 +589,18 @@
   outline: none;
 }
 
+/* The self-drawn - □ × (Windows/Linux/WSLg) paints over the lightbox: start its header below the
+   34px bar, or the 54px cluster in Portal desktop (portal-shell.css), so Close never sits under it. */
+:root[data-window-controls-end] .library-lightbox {
+  padding-block-start: calc(2.125rem + 0.5rem);
+}
+
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end] .library-lightbox {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.5rem);
+  }
+}
+
 .library-lightbox-head {
   display: flex;
   align-items: center;

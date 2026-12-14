@@ -129,14 +129,12 @@ def _openai_audio_unavailable_reason() -> Optional[str]:
 
 def _nous_stt_ready() -> bool:
     """Passive: is this profile signed in to a Nous account entitled to managed speech-to-text?
-    Reads the cached account and a peeked token (no refresh, no request); fails closed."""
-    # health: allow PLC0415 -- the account/gateway modules pull in auth; only resolution asks
-    from hermes_cli.nous_account import get_nous_portal_account_info
-    from tools.managed_tool_gateway import is_managed_tool_gateway_ready  # health: allow PLC0415 -- same reason
+    The check every managed voice route shares (``nous_route_readiness``: no refresh, no request);
+    fails closed."""
+    # health: allow PLC0415 -- the gateway module pulls in auth; only resolution asks
+    from tools.managed_tool_gateway import nous_route_readiness
     try:
-        account = get_nous_portal_account_info()
-        return bool(account.logged_in and account.tool_gateway_entitled_for("openai-audio")
-                    and is_managed_tool_gateway_ready("openai-audio"))
+        return nous_route_readiness("openai-audio").ready
     except Exception:  # an unreadable account is "not signed in": the free local default runs
         logger.debug("Nous account unreadable for STT resolution", exc_info=True)
         return False

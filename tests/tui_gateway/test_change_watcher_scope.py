@@ -454,3 +454,44 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     assert fingerprints is not None
     assert list(fingerprints.keys()) == ["s1"]
 
+
+def test_small_profile_diff_unchanged_with_overflow_probe(tmp_path):
+    from tui_gateway.change_notice_log import (
+        ChangeNoticeLog,
+        ProfileSessionSig,
+        diff_profile_sessions,
+        read_session_fingerprints,
+    )
+
+    db = tmp_path / "small_state.db"
+    _init_minimal_sessions_db(
+        db,
+        [
+            ("s1", "Chat 1", 1, "/repo", None),
+            ("s2", "Chat 2", 1, "/repo", None),
+            ("s3", "Chat 3", 1, "/repo", None),
+        ],
+    )
+    before = ProfileSessionSig(
+        db_path=db,
+        db_identity=(1, 1),
+        sig=("revision", (1, 1), (1, 1)),
+        fingerprints=read_session_fingerprints(db),
+    )
+    assert before.fingerprints is not None and len(before.fingerprints) == 3
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE sessions SET title = 'Chat 2 renamed' WHERE id = 's2'")
+        conn.commit()
+
+    after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (1, 1), (2, 1)))
+    payload = diff_profile_sessions("default", before, after, ChangeNoticeLog())
+
+    assert payload == {
+        "profile": "default",
+        "seq": 1,
+        "full_refresh": False,
+        "tree_changed": False,
+        "session_ids": ["s2"],
+    }
+    assert after.fingerprints is not None and len(after.fingerprints) == 3

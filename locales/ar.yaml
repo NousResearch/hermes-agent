@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ أُوقف الهدف مؤقتًا: {goal}"
     no_resume: "لا يوجد هدف لاستئنافه."
     resumed: "▶ استُؤنف الهدف: {goal}\nسأتابع الآن — سأتخذ الخطوة التالية فورًا."
+    round_budget: "{turns} جولة إضافية قبل أن يتوقف مؤقتًا مرة أخرى."
+    continue_range: "/goal continue: يجب أن يكون N بين 1 و{max} جولة."
     invalid: "هدف غير صالح: {error}"
     set: "⊙ حُدِّد الهدف (ميزانية {budget} دور): {goal}\nسأواصل العمل حتى يكتمل الهدف، أو توقفه/تمسحه، أو تنفد الميزانية.\nالتحكم: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ يتطلّب /goal gate add مشرف بوّابة مضبوطًا صراحةً (allow_admin_from للرسائل الخاصة، group_allow_admin_from للمجموعات)."
@@ -310,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 أُلغي /reload mcp. أدوات MCP دون تغيير."
     always_followup: "ℹ️ ستُشغَّل استدعاءات `/reload mcp` المستقبلية دون تأكيد. أعِد التفعيل عبر `approvals.mcp_reload_confirm: true` في config.yaml."
+    always_save_failed: "⚠️ تعذّر حفظ هذا التفضيل، لذا سيطلب `/reload mcp` التأكيد مرة أخرى في المرة القادمة. لإيقافه نهائيًا، اضبط `approvals.mcp_reload_confirm: false` في config.yaml."
     confirm_prompt: "⚠️ **تأكيد /reload mcp**\n\nإعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة و**تُبطل التخزين المؤقت لموجِّه المزوّد** — ستُعاد الرسالة التالية بكامل رموز الإدخال.  على النماذج ذات السياق الطويل أو التفكير العالي قد يكون ذلك مكلفًا.\n\nاختر:\n• **الموافقة مرة** — أعِد التحميل الآن\n• **الموافقة دائمًا** — أعِد التحميل الآن واكتم هذا التنبيه نهائيًا\n• **إلغاء** — اترك أدوات MCP دون تغيير\n\n_بديل نصي: رُدّ بـ `/approve` أو `/always` أو `/cancel`._"
     header: "🔄 **أُعيد تحميل خوادم MCP**\n"
     reconnected: "♻️ أُعيد الاتصال: {names}"
@@ -318,6 +321,7 @@ gateway:
     none_connected: "لا توجد خوادم MCP متصلة."
     tools_available: "\n🔧 {tools} أداة متاحة من {servers} خادم"
     failed: "❌ فشلت إعادة تحميل MCP: {error}"
+    not_connected: "⚠️ لم يتصل: {names}"
   reload_skills:
     header: "🔄 **أُعيد تحميل المهارات**\n"
     no_new: "لم تُكتشف مهارات جديدة."
@@ -1499,6 +1503,8 @@ slash:
     model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
     status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
     help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
+    reload-mcp: "إعادة تحميل خوادم MCP من الإعدادات"
+    reload-skills: "إعادة فحص {home}/skills/ بحثًا عن مهارات جديدة أو محذوفة"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:
@@ -2171,6 +2177,8 @@ cli:
     redirected_turn: "↪ أُعيد توجيه الدور الحالي: '{preview}'"
     model_selection_failed: "✗ فشل اختيار النموذج: {error}"
     auto_attached_image: "📎 صورة مرفقة تلقائيًا: {name}"
+    auto_attached_audio: "📎 صوت مرفق تلقائيًا: {name} ({duration})"
+    auto_attached_video: "📎 فيديو مرفق تلقائيًا: {name} ({duration})"
     detected_file: "📄 تم اكتشاف ملف: {name}"
     images_attached_one: "📎 {count} صورة مرفقة"
     images_attached_other: "📎 {count} صور مرفقة"
@@ -2551,6 +2559,8 @@ cli:
     context_injection_refused: "رُفض حقن السياق."
     skipped_unreadable_images: "⚠ تم تخطّي {count} مسار صورة غير قابل للقراءة"
     attaching_images_natively: "📎 جارٍ إرفاق {count} صورة أصلًا (النموذج يدعم الرؤية): {names}"
+    attaching_media_natively: "📎 جارٍ إرسال {count} مرفق أصلًا (النموذج يقبل الصوت/الفيديو): {names}"
+    media_sent_as_path: "⚠ أُرسل {name} كمسار ملف بدلًا من ذلك: {reason}"
     new_message_interrupting: "⚡ رُصدت رسالة جديدة، جارٍ المقاطعة..."
     unknown_error: "خطأ غير معروف"
     continuous_voice_stopped: "توقّف وضع الصوت المستمر بسبب خطأ."

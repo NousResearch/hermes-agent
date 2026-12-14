@@ -1,0 +1,147 @@
+"""Contract tests for handoff_pack.py: brief, workbook and deck from one fact table.
+
+Runs offline through the real CLIs (handoff_pack.py, pptx_edit.py) and reopens
+every output with the Office libraries.
+"""
+import copy
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(SKILL, "scripts")
+
+PACK: dict[str, Any] = {
+    "version": "v1",
+    "sources": {"1": {"url": "https://example.com/pilot-results", "title": "Pilot results"},
+                "2": {"url": "https://example.net/fleet-report", "title": "Fleet report"}},
+    "facts": [
+        {"id": "handling_time", "case": "C-101", "claim": "Handling time", "value": -32,
+         "unit": "%", "as_of": "2026-10-01", "source": "1", "maturity": "pilot",
+         "caveat": "Six-week pilot at one site; not a production result."},
+        {"id": "uptime", "case": "C-202", "claim": "Fleet uptime", "value": 99.2, "unit": "%",
+         "as_of": "2026-11-30", "source": "2", "maturity": "production",
+         "caveat": "Excludes planned maintenance."},
+        {"id": "cost", "case": "C-101", "claim": "Cost per ticket", "value": 4.1, "unit": " USD",
+         "as_of": "2026-10-01", "source": "1", "maturity": "pilot", "caveat": "Pilot staffing only."},
+    ],
+    "brief": "brief.template.md",
+    "deck": "deck.template.json",
+}
+BRIEF = ("# Brief\n\nThe pilot cut handling time by {{fact:handling_time}} at "
+         "{{fact:cost}} per ticket. Fleet uptime held at {{fact:uptime}}.\n")
+DECK = {"slides": [
+    {"layout": "title_content", "title": "Pilot: handling time {{fact:handling_time}}",
+     "bullets": ["One site, six weeks"]},
+    {"layout": "title_content", "title": "Fleet uptime {{fact:uptime}}",
+     "bullets": ["Across the production fleet"]},
+]}
+
+
+def run(script, *args):
+    proc = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *map(str, args)],
+                          capture_output=True, text=True, encoding="utf-8", check=False,
+                          env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def write_pack(d, pack=PACK, brief=BRIEF, deck=DECK):
+    (d / "pack.json").write_text(json.dumps(pack), encoding="utf-8")
+    (d / "brief.template.md").write_text(brief, encoding="utf-8")
+    (d / "deck.template.json").write_text(json.dumps(deck), encoding="utf-8")
+    return d / "pack.json"
+
+
+def build(d, *extra):
+    return run("handoff_pack.py", "build", d / "pack.json", "--out-dir", d / "out", *extra)
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def notes_by_title(path):
+    from pptx import Presentation
+    out = {}
+    for slide in Presentation(str(path)).slides:
+        notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
+        out[slide.shapes.title.text] = (notes, [s.name for s in slide.shapes])
+    return out
+
+
+@pytest.fixture
+def pack_dir(tmp_path):
+    write_pack(tmp_path)
+    code, result = build(tmp_path)
+    assert code == 0 and result["deliverable"], result
+    return tmp_path
+
+
+def test_reordered_deck_keeps_each_claims_citation_and_caveat(pack_dir):
+    deck = pack_dir / "out" / "deck.pptx"
+    code, _ = run("pptx_edit.py", deck, "--move-slide", 1, 0)
+    assert code == 0
+    code, result = run("handoff_pack.py", "check", pack_dir / "pack.json", "--out-dir", pack_dir / "out")
+    assert code == 0, result
+    slides = notes_by_title(deck)
+    titles = list(slides)
+    assert titles[0].startswith("Fleet uptime 99.2% (as of 2026-11-30)[2]")
+    pilot_notes, pilot_shapes = slides[titles[1]]
+    assert "C-101" in pilot_notes and "https://example.com/pilot-results" in pilot_notes
+    assert "Six-week pilot at one site" in pilot_notes and "Excludes planned" not in pilot_notes
+    assert "handoff-badge" in pilot_shapes
+
+
+def test_missing_case_id_withholds_badge_and_pilot_promotion_is_flagged(tmp_path):
+    pack = copy.deepcopy(PACK)
+    pack["facts"][0]["case"] = ""
+    deck = copy.deepcopy(DECK)
+    deck["slides"][0]["bullets"] = ["Now rolled out in production"]
+    write_pack(tmp_path, pack=pack, deck=deck)
+    code, result = build(tmp_path)
+    assert code == 1 and not result["deliverable"]
+    assert any("presents pilot fact handling_time" in p for p in result["problems"])
+    notes, shapes = next(iter(notes_by_title(tmp_path / "out" / "deck.pptx").values()))
+    assert "NOT VERIFIED: no case ID for handling_time" in notes
+    assert "handoff-badge" not in shapes
+
+
+def test_changed_facts_rebuild_only_affected_outputs_and_agree(pack_dir):
+    out = pack_dir / "out"
+    deck_before = sha(out / "deck.pptx")
+    pack = copy.deepcopy(PACK)
+    pack["version"] = "v2"
+    pack["facts"][2]["value"] = 3.8              # amount: brief + workbook only
+    pack["facts"][2]["as_of"] = "2026-12-01"     # date
+    write_pack(pack_dir, pack=pack)
+    code, result = build(pack_dir)
+    assert code == 0, result
+    assert sorted(result["rebuild"]) == ["brief", "workbook"] and result["unchanged"] == ["deck"]
+    assert sha(out / "deck.pptx") == deck_before
+    assert "3.8 USD (as of 2026-12-01)[1]" in (out / "brief.md").read_text(encoding="utf-8")
+    from openpyxl import load_workbook
+    rows = {r[0]: r for r in load_workbook(out / "facts.xlsx")["Facts"].iter_rows(values_only=True)}
+    assert rows["cost"][3] == 3.8 and rows["cost"][5] == "2026-12-01"
+
+
+def test_unbuilt_or_hand_edited_change_stops_delivery(pack_dir):
+    pack = copy.deepcopy(PACK)
+    pack["facts"][1]["value"] = 98.7
+    write_pack(pack_dir, pack=pack)
+    code, result = run("handoff_pack.py", "check", pack_dir / "pack.json", "--out-dir", pack_dir / "out")
+    assert code == 1 and not result["deliverable"]
+    problems = " | ".join(result["problems"])
+    assert "workbook row uptime" in problems and "brief does not state uptime" in problems
+    assert "slide 2 notes for uptime" in problems
+
+    brief = pack_dir / "out" / "brief.md"
+    brief.write_text(brief.read_text(encoding="utf-8") + "\nReviewer note.\n", encoding="utf-8")
+    before = sha(pack_dir / "out" / "facts.xlsx")
+    code, result = build(pack_dir)
+    assert code == 2 and any("brief.md was edited" in c for c in result["conflicts"])
+    assert sha(pack_dir / "out" / "facts.xlsx") == before  # nothing written

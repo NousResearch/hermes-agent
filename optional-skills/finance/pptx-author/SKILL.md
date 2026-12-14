@@ -75,6 +75,8 @@ Revenue: $1,250M  (Source: model.xlsx, Inputs!C3)
 
 Never transcribe numbers from memory or from a summary — open the workbook, read the named range, and bind the deck value to it programmatically when you can.
 
+When the deck is built from a research report, the caveats must travel too. The `microsoft-office` skill's `scripts/handoff_pack.py` takes one fact table (case ID, claim, value, date, source, maturity, caveat per figure), writes each slide's caveats and sources into its speaker notes, withholds the "Verified" badge from slides whose facts lack a case ID, and fails the build when a slide presents a pilot figure as production. Its `references/research-handoff.md` has the recipe.
+
 ### Use the firm template when one is mounted
 If `./templates/firm-template.pptx` exists, load it so the deck inherits branded colors, fonts, and master layouts.
 

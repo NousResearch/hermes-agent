@@ -12,6 +12,9 @@ import { $liveWorkRoster, setLiveWorkRosterSource } from '@/store/live-work-rost
 import { $gatewayState, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { useBackgroundProcessSync } from './use-background-process-sync'
+import { useSubagentSnapshot } from './use-subagent-snapshot'
+
 import { ComposerStatusStack } from './index'
 
 vi.stubGlobal(
@@ -39,7 +42,7 @@ function renderStack() {
 
 describe('F1: idle subagent.list polling in Advanced mode', () => {
   let activeSnapshot: Record<string, unknown>[] = []
-  const ownedRequest = vi.fn(async (_c: string, _p: string, method: string) => {
+  const ownedRequest = vi.fn(async (_c: string, _p: string, method: string): Promise<Record<string, unknown>> => {
     if (method === 'subagent.list') {
       return { subagents: activeSnapshot }
     }
@@ -147,5 +150,100 @@ describe('F1: idle subagent.list polling in Advanced mode', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(subagentListCalls()).toBe(2)
+  })
+
+  it('retries process.list on identical active roster snapshots after a transient failure', async () => {
+    const key = 'sess-bg-transient-retry'
+    setSessionOwnerHint(key, { connectionId: 'local', profile: 'default' })
+    let calls = 0
+    ownedRequest.mockImplementation(async (_c: string, _p: string, method: string) => {
+      if (method === 'process.list') {
+        calls += 1
+
+        if (calls === 2) {
+          throw new Error('timeout')
+        }
+
+        return { processes: calls === 1 ? [] : [{ command: 'sleep 60', session_id: 'proc-2', status: 'running' }] }
+      }
+
+      return {}
+    })
+
+    function BackgroundHarness() {
+      useBackgroundProcessSync(key, false, key)
+
+      return null
+    }
+
+    await act(async () => {
+      render(
+        <PaneVisibleContext.Provider value>
+          <BackgroundHarness />
+        </PaneVisibleContext.Provider>
+      )
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(calls).toBe(1)
+
+    // First active roster triggers call #2 (times out); next identical active roster must retry and hydrate proc-2.
+    for (let i = 1; i <= 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+        setLiveWorkRosterSource('primary', [{ background: 1, session_id: key, subagents: 0 }], Date.now(), [key])
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+
+    expect(calls).toBeGreaterThan(2)
+    expect($backgroundStatusBySession.get()[key]?.some(item => item.id === 'proc-2')).toBe(true)
+  })
+
+  it('retries subagent.list on identical active roster snapshots after a transient failure', async () => {
+    const key = 'sess-subagent-transient-retry'
+    setSessionOwnerHint(key, { connectionId: 'local', profile: 'default' })
+    let calls = 0
+    ownedRequest.mockImplementation(async (_c: string, _p: string, method: string) => {
+      if (method === 'subagent.list') {
+        calls += 1
+
+        if (calls === 2) {
+          throw new Error('timeout')
+        }
+
+        return {
+          subagents: calls === 1 ? [] : [{ goal: 'Recovered task', status: 'running', subagent_id: 'sub-2' }]
+        }
+      }
+
+      return {}
+    })
+
+    function SubagentHarness() {
+      useSubagentSnapshot(key, false, key)
+
+      return null
+    }
+
+    await act(async () => {
+      render(
+        <PaneVisibleContext.Provider value>
+          <SubagentHarness />
+        </PaneVisibleContext.Provider>
+      )
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(calls).toBe(1)
+
+    for (let i = 1; i <= 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+        setLiveWorkRosterSource('primary', [{ background: 0, session_id: key, subagents: 1 }], Date.now(), [key])
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+
+    expect(calls).toBeGreaterThan(2)
+    expect($subagentsBySession.get()[key]?.some(item => item.id === 'sub-2')).toBe(true)
   })
 })

@@ -198,6 +198,10 @@ function parseRosterTasks(raw: unknown): RosterSubagentTask[] | undefined {
   return tasks
 }
 
+function bucketHasWork(sessions: Record<string, LiveWorkCounts>): boolean {
+  return Object.values(sessions).some(c => c.subagents > 0 || c.background > 0)
+}
+
 export function setLiveWorkRosterSource(
   source: string,
   entries: readonly unknown[] | null,
@@ -245,6 +249,7 @@ export function setLiveWorkRosterSource(
 
   if (
     prev !== undefined &&
+    !bucketHasWork(bucket) &&
     sameStringSet(prev.covers, nextCovers) &&
     sameRosterSessions(prev.sessions, bucket) &&
     prev.at > lastLiveWorkEventAt
@@ -476,7 +481,7 @@ export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly 
 
 /** True when the source's last read reported any live work. */
 export const rosterSourceHasWork = (roster: LiveWorkRoster, source: string) =>
-  Object.values(roster[source]?.sessions ?? {}).some(c => c.subagents > 0 || c.background > 0)
+  bucketHasWork(roster[source]?.sessions ?? {})
 
 /** Newest roster read timestamp reporting active `kind` work for any alias of a
  *  session, or null when no source currently reports work for it. */

@@ -490,7 +490,8 @@ export function useComposerVoice({
     return true
   }
 
-  /** The call is up, but on the API key: the plan refused it or its allowance ran out. Say so once. */
+  /** The call is up, but not on the credential Auto tried first: the Nous credits or the plan
+   *  refused it (or ran out), so it runs on the plan or the API key. Say so once. */
   const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
     const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
@@ -508,8 +509,13 @@ export function useComposerVoice({
       id: 'voice-auth-fallback',
       kind: 'warning',
       message:
-        fallback.to === 'nous'
-          ? t.notifications.voice.authFallbackNous(engine, signIn.plan)
+        fallback.from === 'nous'
+          ? t.notifications.voice.authFallbackFromNous(
+              engine,
+              signIn.plan,
+              LIVE_ENGINE_VENDOR[mode],
+              fallback.to === 'api_key'
+            )
           : copy(engine, signIn.plan, LIVE_ENGINE_VENDOR[mode])
     })
   }

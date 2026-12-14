@@ -204,18 +204,7 @@ describe('autoFallbackMode', () => {
     voice: ''
   }
 
-  it('never moves Auto onto an engine that would bill Nous credits unasked', () => {
-    const engines = {
-      'gemini-live': ready,
-      'gpt-live': { ...ready, pickedByAuto: false },
-      'grok-live': ready
-    }
-
-    expect(autoFallbackMode(status('grok-live', { engines }), ['grok-live'])).toBe('gemini-live')
-    expect(autoFallbackMode(status('grok-live', { engines: { 'gpt-live': engines['gpt-live'] } }), [])).toBe('chained')
-  })
-
-  it("still moves Auto onto an engine on the user's own credentials (or an older backend that does not say)", () => {
+  it('moves Auto onto the next engine that can start, GPT-Live on Nous credits included', () => {
     expect(
       autoFallbackMode(
         status('grok-live', {

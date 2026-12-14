@@ -69,7 +69,7 @@ class TestSessionCreation:
         monkeypatch.setattr(voice_live, "_api_key", lambda live: voice_live.LiveCredential(
             "sk-test", "https://api.example/v1", "api_key", voice_live.SOURCE_API_KEY))
 
-        result = voice_live.create_webrtc_session("v=0 offer", history=[{"type": "message", "role": "user", "content": []}], chosen=True)
+        result = voice_live.create_webrtc_session("v=0 offer", history=[{"type": "message", "role": "user", "content": []}])
 
         assert result["transport"]["sdp"] == "answer"
         assert captured["url"] == "https://api.example/v1/live/sessions"
@@ -88,7 +88,7 @@ class TestSessionCreation:
         monkeypatch.setattr(voice_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call the vendor"))
 
         with pytest.raises(ValueError):
-            voice_live.create_webrtc_session("v=0 offer", chosen=True)
+            voice_live.create_webrtc_session("v=0 offer")
         assert voice_live.gpt_live_status({})["available"] is False
 
 

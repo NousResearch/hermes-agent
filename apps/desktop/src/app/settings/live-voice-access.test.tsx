@@ -247,7 +247,6 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
         available: true,
         credentials: { apiKey: false, nous: true, subscription: false },
         model: 'gpt-live-1.1',
-        pickedByAuto: false,
         reason: null,
         source: 'Nous subscription',
         voice: 'cedar'
@@ -259,15 +258,34 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     vi.mocked(fetchVoiceLiveStatus).mockImplementation(async () => status)
   })
 
-  it('says Auto never runs on Nous credits when they are the only credential', async () => {
-    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, selected: 'auto' })
+  it('marks GPT-Live ready on the Nous sign-in alone, and Auto calls on it', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, mode: 'gpt-live', selected: 'auto' })
     renderPanel({})
     const gpt = await row('gpt-live')
 
-    expect(gpt.queryByText('Next call: your Nous credits (billed per second)')).toBeNull()
-    expect(
-      gpt.getByText('Auto never uses Nous credits: choose GPT-Live to talk on them (billed per second).')
-    ).toBeTruthy()
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts live voice with GPT-Live.'
+    )
+    expect(gpt.getByText('Ready: signed in to Nous')).toBeTruthy()
+    expect(gpt.getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
+  })
+
+  it('says GPT-Live needs a Nous sign-in, a ChatGPT sign-in or a key when it has none', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({
+      ...nousOnly,
+      engines: {
+        ...nousOnly.engines,
+        'gpt-live': {
+          ...nousOnly.engines['gpt-live']!,
+          available: false,
+          credentials: { apiKey: false, nous: false, subscription: false },
+          source: null
+        }
+      }
+    })
+    renderPanel({})
+
+    expect((await row('gpt-live')).getByText('Needs: Nous sign-in, ChatGPT sign-in or OpenAI API key')).toBeTruthy()
   })
 
   it('says an expired Nous login refreshes when a call starts', async () => {
@@ -293,32 +311,27 @@ describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
     expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'nous')
   })
 
-  it("names Nous credits as the plan's backup only on a chosen GPT-Live with no key", async () => {
+  it('puts Nous first under Auto, and keeps a pinned ChatGPT plan or key', async () => {
     const signedIn: VoiceLiveStatus = {
       ...nousOnly,
       engines: {
         ...nousOnly.engines,
-        'gpt-live': {
-          ...nousOnly.engines['gpt-live']!,
-          credentials: { apiKey: false, nous: true, subscription: true },
-          pickedByAuto: true,
-          source: 'ChatGPT subscription'
-        }
+        'gpt-live': { ...nousOnly.engines['gpt-live']!, credentials: { apiKey: true, nous: true, subscription: true } }
       }
     }
 
-    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...signedIn, selected: 'gpt-live' })
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(signedIn)
     renderPanel({})
-    expect(
-      (await row('gpt-live')).getByText(
-        'Next call: your ChatGPT plan, then your Nous credits if it runs out (billed per second)'
-      )
-    ).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
     cleanup()
 
-    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...signedIn, selected: 'auto' })
-    renderPanel({})
+    renderPanel({ 'voice.gpt_live.auth': 'subscription' })
     expect((await row('gpt-live')).getByText('Next call: your ChatGPT plan')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Ready')).toBeTruthy()
+    cleanup()
+
+    renderPanel({ 'voice.gpt_live.auth': 'api_key' })
+    expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
   })
 
   it('offers no Nous choice against a backend that does not report Nous credits', async () => {

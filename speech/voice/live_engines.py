@@ -49,10 +49,10 @@ class LiveEngine:
     release: Optional[Callable[[str], dict[str, Any]]] = None
 
 
-def _gpt_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
+def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
     if not req.sdp.strip():
         raise ValueError("GPT-Live needs the renderer's SDP offer")
-    return live.create_webrtc_session(req.sdp, req.history, chosen=voice_chat_mode(voice) == "gpt-live")
+    return live.create_webrtc_session(req.sdp, req.history)
 
 
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
@@ -83,7 +83,8 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
 }
 # Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
 # one many profiles already hold for TTS/STT, and auto must not start billing call minutes on it.
-# Likewise an engine whose status says ``picked_by_auto: false`` (GPT-Live on Nous credits alone).
+# GPT-Live goes first and is ready on a Nous account with paid access alone (``live_auth``: Nous
+# credits first under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")
 VOICE_CHAT_MODES = (AUTO_MODE, CHAINED_MODE, *LIVE_ENGINES)
 _ALIASES = {alias: engine.mode for engine in LIVE_ENGINES.values() for alias in engine.aliases}
@@ -108,8 +109,7 @@ def voice_chat_mode(voice: dict[str, Any]) -> str:
 def _resolved_mode(selected: str, engines: dict[str, dict[str, Any]]) -> str:
     if selected != AUTO_MODE:
         return selected
-    return next((mode for mode in AUTO_ORDER
-                 if engines[mode]["available"] and engines[mode].get("picked_by_auto", True)), CHAINED_MODE)
+    return next((mode for mode in AUTO_ORDER if engines[mode]["available"]), CHAINED_MODE)
 
 
 def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:

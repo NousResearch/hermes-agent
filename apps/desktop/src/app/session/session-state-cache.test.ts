@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -78,6 +78,77 @@ describe('SessionStateCache', () => {
 
     expect(evicted).toEqual(['small', 'large'])
     expect(cache.size).toBe(0)
+  })
+
+  it('weighs a transcript without serializing it, and only new messages when it grows', () => {
+    const stringify = vi.spyOn(JSON, 'stringify')
+    let partsReads = 0
+
+    // Counts how often the weigher walks an already-weighed message.
+    const counted = (message: ChatMessage): ChatMessage => {
+      const { parts, ...rest } = message
+
+      return Object.defineProperty({ ...rest } as ChatMessage, 'parts', {
+        enumerable: true,
+        get: () => {
+          partsReads += 1
+
+          return parts
+        }
+      })
+    }
+
+    const first = transcript('a').map(counted)
+    const cache = new SessionStateCache({ isReferenced: () => false, onEvict: () => undefined })
+
+    try {
+      cache.set('runtime-a', { ...settled('stored-a'), messages: first })
+      cache.prune()
+
+      const readsAfterFirstWeigh = partsReads
+
+      expect(readsAfterFirstWeigh).toBeGreaterThan(0)
+
+      // A backfill/peer sync hands the cache a new array around the same rows.
+      cache.set('runtime-a', { ...settled('stored-a'), messages: [...first, ...transcript('b')] })
+      cache.prune()
+
+      expect(partsReads).toBe(readsAfterFirstWeigh)
+      expect(stringify).not.toHaveBeenCalled()
+    } finally {
+      stringify.mockRestore()
+    }
+  })
+
+  it('counts tool payloads and nested results toward the byte limit', () => {
+    const evicted: string[] = []
+
+    const cache = new SessionStateCache(
+      { isReferenced: () => false, onEvict: runtimeId => evicted.push(runtimeId) },
+      { maxBytes: 2_000, maxCount: 10 }
+    )
+
+    const toolHeavy: ChatMessage[] = [
+      {
+        id: 'tool-assistant',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'terminal',
+            args: { command: 'x'.repeat(400) },
+            argsText: '{}',
+            result: { output: ['y'.repeat(400), { nested: 'z'.repeat(400) }] }
+          }
+        ]
+      }
+    ]
+
+    cache.set('tool-heavy', { ...settled('tool-heavy'), messages: toolHeavy })
+    cache.prune()
+
+    expect(evicted).toEqual(['tool-heavy'])
   })
 
   it.each([

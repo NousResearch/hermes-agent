@@ -765,30 +765,28 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // producer and a turn that ended while the socket was down would never
     // earn its dot.
     if (deferringReconcileUnread) {
-      unconfirmedReconnectSettles.set(storedId, runtimeId)
+      unconfirmedReconnectSettles.set(storedId, ownerProfileHint(runtimeId))
 
       return
     }
 
-    lightUnreadCompletion(storedId, runtimeId)
+    lightUnreadCompletion(storedId, ownerProfileHint(runtimeId))
   }
 }
 
-/** Mark a completed turn unread unless the user is already looking at it. */
-function lightUnreadCompletion(storedId: string, runtimeId?: string) {
-  // The marker's profile bucket comes from the loaded row when there is one;
-  // with no row, the socket-proven owner profile keeps a background profile's
-  // finish out of the ACTIVE profile's bucket (#91710). The same owner decides
-  // whether the completion is a messaging conversation's.
+/** The socket-proven owner profile of a runtime, if its events proved one. */
+function ownerProfileHint(runtimeId?: string): string | undefined {
   const owner = runtimeId ? runtimeSessionOwner(runtimeId) : undefined
 
-  const profileHint =
-    typeof owner === 'string'
-      ? owner
-      : typeof owner?.profile === 'string' && owner.profile.trim()
-        ? owner.profile
-        : undefined
+  return typeof owner === 'string' ? owner : owner?.profile.trim() || undefined
+}
 
+/** Mark a completed turn unread unless the user is already looking at it.
+ *  The marker's profile bucket comes from the loaded row when there is one;
+ *  with no row, the socket-proven owner profile (`profileHint`) keeps a
+ *  background profile's finish out of the ACTIVE profile's bucket (#91710).
+ *  The same owner decides whether the completion is a messaging conversation's. */
+function lightUnreadCompletion(storedId: string, profileHint: string | undefined) {
   // FOCUSED, not selected: a session finishing in the tile the user is
   // watching is already seen, and a tile is never the primary selection.
   if (storedId === $focusedStoredSessionId.get() || isMessagingCompletion(storedId, profileHint)) {
@@ -809,12 +807,13 @@ function lightUnreadCompletion(storedId: string, runtimeId?: string) {
 }
 
 /** Stored ids whose busy claim a PRIMARY reconnect reconcile retired without
- *  any proof the turn ended — mapped to their runtime id so a later confirm
- *  can still consult the socket-proven owner (the unread marker's profile
- *  bucket). The authoritative post-reconnect snapshot settles each one:
+ *  any proof the turn ended — mapped to the socket-proven owner profile (the
+ *  unread marker's bucket), captured at park time: evicting the cold runtime
+ *  before the confirm forgets its owner. The authoritative post-reconnect
+ *  snapshot settles each one:
  *  `confirmReconnectSettlesExcept` when the runtime is idle or gone, a busy
  *  re-assert (stream event or `working` row) when the turn is still live. */
-const unconfirmedReconnectSettles = new Map<string, string>()
+const unconfirmedReconnectSettles = new Map<string, string | undefined>()
 let deferringReconcileUnread = false
 
 /** A fresh authoritative snapshot arrived: every parked completion whose
@@ -825,10 +824,10 @@ let deferringReconcileUnread = false
  *  parked completion with no confirm producer must fall back to lighting
  *  rather than never lighting. No-op when nothing is parked. */
 export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>) {
-  for (const [storedId, runtimeId] of unconfirmedReconnectSettles) {
+  for (const [storedId, profileHint] of unconfirmedReconnectSettles) {
     if (!workingStoredIds.has(storedId)) {
       unconfirmedReconnectSettles.delete(storedId)
-      lightUnreadCompletion(storedId, runtimeId)
+      lightUnreadCompletion(storedId, profileHint)
     }
   }
 }

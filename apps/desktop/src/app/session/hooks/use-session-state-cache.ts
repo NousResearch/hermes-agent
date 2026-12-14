@@ -7,6 +7,7 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { $backgroundStatusBySession } from '@/store/composer-status'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -42,6 +43,7 @@ import {
   releaseSessionTranscript,
   sessionStateEvictable
 } from '@/store/session-states'
+import { $subagentsBySession, activeSubagentCount } from '@/store/subagents'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
 import type { ClientSessionState } from '../../types'
@@ -53,6 +55,10 @@ import {
   transcriptRowContentKey
 } from './use-session-actions/transcript-provenance'
 import { chatMessageArraysEquivalent } from './use-session-actions/utils'
+
+const runtimeHasRunningWork = (runtimeId: string) =>
+  activeSubagentCount($subagentsBySession.get()[runtimeId] ?? []) > 0 ||
+  Boolean($backgroundStatusBySession.get()[runtimeId]?.some(item => item.state === 'running'))
 
 // A held transcript gate hides only the unproven CACHED prefix (the ids
 // captured when the hold was armed) — rows that arrive live during the hold
@@ -234,11 +240,13 @@ export function useSessionStateCache({
         // Blank the transcript (flushing its tail), then forget a cold runtime
         // entirely: parking every visited runtime in the store made each publish
         // clone, and each computed scan walk, all of them. Live or on-screen
-        // runtimes keep the lightweight projection.
+        // runtimes keep the lightweight projection. So does a runtime whose
+        // subagent or background process still runs: its stored binding is what
+        // keys that work to the stored chat's sidebar row.
         releaseSessionTranscript(runtimeId, state)
         const live = $sessionStates.get()[runtimeId]
 
-        if (!live || (!live.turnLive && sessionStateEvictable(runtimeId, live))) {
+        if (!live || (!live.turnLive && sessionStateEvictable(runtimeId, live) && !runtimeHasRunningWork(runtimeId))) {
           dropSessionState(runtimeId)
         }
       }

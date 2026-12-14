@@ -158,6 +158,11 @@ def install(log_dir: Any = None) -> bool:
             else:
                 directory = hermes_logging.mkdir_under_hermes_home(
                     hermes_logging.get_hermes_home() / "logs")
+            # One dedicated file per process (ADR-293), one rotation budget, and never
+            # profile-routed: record-home routing would rewrite this handler into a router
+            # once the multiplexer adopts a second home, moving every worker RPC's line (served
+            # under its profile's HOME override) into a per-profile file while the metrics keep
+            # counting per-process — the artefacts silently disagree (87% loss, t_564409b9).
             hermes_logging._add_rotating_handler(  # house seam (ADR-293 card): shared queue listener
                 directory / LOG_FILENAME,
                 level=logging.INFO,
@@ -165,6 +170,7 @@ def install(log_dir: Any = None) -> bool:
                 backup_count=_BACKUPS,
                 formatter=TelemetryLogfmtFormatter(),
                 log_filter=hermes_logging._ComponentFilter((TELEMETRY_LOGGER_NAME,)),
+                profile_routable=False,
             )
             # Records must reach the queue without walking root's other handlers: on the stdio
             # sidecar a root StreamHandler (--verbose) would print telemetry into the JSON-RPC
@@ -334,6 +340,9 @@ def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
         if ms is not None:
             parts.append(f"ms={ms:.2f}")
         parts.append(f"conn={_value(conn)}")
+        profile = _profile_of_context()
+        if profile:
+            parts.append(f"profile={_value(profile)}")
         parts.append(f"kind={kind}")
         if status is not None:
             parts.append(f"status={_value(status)}")
@@ -354,6 +363,24 @@ def _value(val: Any) -> str:
     if " " in text or "=" in text:
         return '"' + text.replace('"', "'") + '"'
     return text
+
+
+def _profile_of_context() -> str | None:
+    """Profile id when this exchange is served under another profile's HOME override, else None.
+
+    The raw line no longer routes to a per-profile file (t_564409b9: routing split the stream
+    that Prometheus counts whole), so the owning profile rides on the line — per-profile
+    forensics stay a grep. Absent on process-home records; a HOME that names no profile
+    yields no field. Runs on the emitting thread, where the contextvar is live (the listener
+    thread that formats would see it gone). Decorative: never drops a record.
+    """
+    try:
+        from hermes_constants import get_hermes_home_override, profile_name_for_home
+
+        override = get_hermes_home_override()
+        return profile_name_for_home(override) if override else None
+    except Exception:  # health: allow BLE001 -- attribution field, never at the record's expense
+        return None
 
 
 # ── transport identity (proto + conn tags) ──────────────────────────────────

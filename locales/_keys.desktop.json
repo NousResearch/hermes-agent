@@ -1589,6 +1589,8 @@
     "desktop.imagePreviewFailed",
     "desktop.imageSaved",
     "desktop.imageWriteFailed",
+    "desktop.kanbanWorkerWatchBody",
+    "desktop.kanbanWorkerWatchTitle",
     "desktop.modelSwitchConfirmBody",
     "desktop.modelSwitchConfirmLabel",
     "desktop.modelSwitchConfirmTitle",

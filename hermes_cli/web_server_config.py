@@ -156,10 +156,12 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     ),
     "updates.non_interactive_local_changes": _select(
         "When the chat app / gateway updates Hermes (no terminal prompt), "
-        "what to do with uncommitted local source edits. 'stash' keeps them "
+        "what to do with uncommitted local source edits. 'refuse' (default) "
+        "aborts the update and names them — a dirty install checkout is a "
+        "hot-patch that belongs in the source clone; 'stash' keeps them "
         "and re-applies them after the update; 'discard' throws them away. "
         "Terminal updates always ask, regardless of this setting.",
-        "stash", "discard",
+        "refuse", "stash", "discard",
     ),
     "updates.refresh_cua_driver": {
         "type": "boolean",

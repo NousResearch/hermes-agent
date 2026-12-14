@@ -460,7 +460,9 @@ def _cmd_swarm_plan(args: argparse.Namespace) -> int:
         print("\nNothing was created.", file=sys.stderr)
         return 3
     if not args.yes:
-        if not sys.stdin.isatty():
+        # ``/kanban`` (run_slash) captures stdout into a buffer: never block a
+        # chat or gateway turn on a prompt nobody can see.
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
             print("\nNothing was created. Re-run with --yes to create these cards.")
             return 0
         answer = input(f"\nCreate these {preview.card_count} cards? [y/N] ").strip().lower()

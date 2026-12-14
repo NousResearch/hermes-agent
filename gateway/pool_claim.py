@@ -42,23 +42,12 @@ async def _connect_relay(runner: Any) -> None:
     runner._start_relay_provision_retry()
 
 
-async def apply_claim(runner: Any, status_report_url: str = "") -> None:
+async def apply_claim(runner: Any) -> None:
     from gateway.run import _reload_runtime_env_preserving_config_authority
+    from hermes_cli.pool_claim import claim_marker
 
-    if status_report_url:
-        # A slot boots before it has a public address, so its credential names none. The one that
-        # does comes with the claim and is held in memory: the URL is launch-only, so no file may
-        # carry it. First, so a refusal leaves the gateway as it was.
-        from gateway.status_report.target import STATUS_REPORT_URL_ENV, report_target_from_env
-        target = report_target_from_env({STATUS_REPORT_URL_ENV: status_report_url})
-        if target is None or runner._status_reporter is None:
-            raise RuntimeError("the claim's status report URL cannot be used")
-        runner._status_reporter.retarget(target)
-    # Reload the persisted owner settings before choosing the scheduler and relay.
     await asyncio.to_thread(_reload_runtime_env_preserving_config_authority)
     await _swap_cron_scheduler(runner)
-    # Only now: boot never arms an unclaimed slot, so this is its one sleep watcher.
-    if runner._scale_to_zero_should_arm():
-        runner._spawn_supervised(runner._scale_to_zero_watcher, "scale_to_zero_watcher")
-    # In the background: the claim's answer does not wait on the connector.
+    runner._start_owner_watchers()
+    claim_marker().touch(mode=0o600, exist_ok=False)
     runner._retain_background_task(asyncio.create_task(_connect_relay(runner), name="pool-claim-relay"))

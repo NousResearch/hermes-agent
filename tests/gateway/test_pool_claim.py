@@ -19,13 +19,12 @@ from gateway import relay
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.pool_claim import apply_claim
 from gateway.run_api import GatewayRuntimeAPI
-from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
-from gateway.run_shutdown import GatewayShutdownMixin
+from gateway.run import GatewayRunner
 from gateway.webapp_listener import register_control_verbs
 from hermes_cli.config import load_config, load_env
-from hermes_cli.pool_claim import POOL_CLAIM_SECRET_ENV, claim_marker
+from hermes_cli.pool_claim import POOL_CLAIM_SECRET_ENV, claim_marker, is_pool_unclaimed
 from hermes_constants import get_process_hermes_home
-from tests.gateway.status_report.support import Receiver, make_reporter, new_credential, stamped_url
+from tests.gateway.status_report.support import new_credential, stamped_url
 
 ROUTE = "/api/pool/claim"
 SECRET = "pool-claim-secret-" + "x" * 32
@@ -44,9 +43,12 @@ def slot(monkeypatch):
 @pytest.fixture
 def client(monkeypatch):
     # No other HTTP routes or user session are present. Exercise the real gateway entry point.
-    runner = SimpleNamespace(session_runtime_descriptor={"state": "ready"}, _draining=False,
-                             webapp_status={"state": "serving"}, _status_reporter=make_reporter(Receiver()),
-                             _scale_to_zero_should_arm=lambda: False, _retain_background_task=lambda task: None)
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.__dict__.update(session_runtime_descriptor={"state": "ready"}, _draining=False,
+                           webapp_status={"state": "serving"})
+    monkeypatch.setattr(runner, "_spawn_supervised", lambda *_: None)
+    monkeypatch.setattr(runner, "_log_scale_to_zero_not_armed_reason", lambda: None)
+    monkeypatch.setattr(runner, "_scale_to_zero_should_arm", lambda: False)
     monkeypatch.setattr("gateway.pool_claim._connect_relay", AsyncMock())
     monkeypatch.setattr("gateway.pool_claim._swap_cron_scheduler", AsyncMock())
     return TestClient(GatewayRuntimeAPI(Response(status_code=401), runner, None), base_url=APP_URL)
@@ -100,21 +102,24 @@ def test_claim_requires_a_serving_slot_and_valid_body(client, slot):
     assert not claim_marker().exists()
 
 
-def test_a_claim_writes_the_owner_and_closes_the_route(client, slot):
+def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch):
     (slot / "config.yaml").write_text("max_concurrent_sessions: 4\n", encoding="utf-8")
     (slot / "SOUL.md").write_text("stock", encoding="utf-8")
     (slot / "auth.json").write_text("{}", encoding="utf-8")  # whatever the slot wrote for itself gives way
     assert load_config()["max_concurrent_sessions"] == 4  # the cached config the claim must show through
     agent_pass = new_credential()
+    monkeypatch.setenv("GATEWAY_STATUS_REPORT_URL", stamped_url(agent_pass))
+    runner = client.app.runner
     login = {"nous": {"access_token": "access", "refresh_token": "refresh"}}
 
     response = client.post(ROUTE, headers=AUTH, json={
         "auth_json": {"active_provider": "nous", "providers": login}, "env": {"POOL_USER_KEY": "value"},
         "config": {"webapp": {"public_url": APP_URL}, "gateway": {"relay_display_name": "Alice"}},
-        "soul": "claimed", "status_report_url": stamped_url(agent_pass)})
+        "soul": "claimed"})
 
     assert (response.status_code, response.json()) == (200, {"ok": True})
-    assert client.app.runner._status_reporter._target.credential == agent_pass
+    assert runner._status_reporter._target.credential == agent_pass
+
     assert not [path for path in slot.rglob("*") if path.is_file() and agent_pass.encode() in path.read_bytes()]
     assert json.loads((slot / "auth.json").read_text(encoding="utf-8"))["providers"] == login
     if os.name != "nt":
@@ -151,28 +156,44 @@ def test_a_claim_naming_a_locked_setting_is_refused_before_anything_is_written(
     assert client.post(ROUTE, headers=AUTH, json={"soul": "claimed"}).status_code == 200  # still claimable
 
 
-def test_a_claim_the_gateway_does_not_apply_still_retires_the_slot(client, slot, monkeypatch):
-    monkeypatch.setattr("gateway.pool_claim.apply_claim", AsyncMock(side_effect=TimeoutError))
-    assert client.post(ROUTE, headers=AUTH, json={}).status_code == 502
+@pytest.mark.asyncio
+async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(client, slot, monkeypatch):
+    from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+    from gateway.run_bootstrap import start_gateway
+
+    client.app.runner._shutdown_event = asyncio.Event()
+    monkeypatch.setattr("gateway.pool_claim._swap_cron_scheduler", AsyncMock(side_effect=TimeoutError))
+    assert client.post(ROUTE, headers=AUTH, json={"soul": "owner"}).status_code == 502
+    assert client.app.runner._shutdown_event.is_set() and is_pool_unclaimed()
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404
+    with pytest.raises(SystemExit) as error:
+        await start_gateway()
+    assert error.value.code == GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
-def test_an_unclaimed_slot_leaves_the_relay_alone_and_stays_awake(slot, monkeypatch):
+def test_an_unclaimed_slot_waits_to_connect_sleep_and_report(slot, monkeypatch):
     monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://relay.example.com/relay")
-    monkeypatch.setenv("HERMES_SCALE_TO_ZERO", "1")  # with a wake URL too, boot would arm the sleep watcher
+    monkeypatch.setenv("HERMES_SCALE_TO_ZERO", "1")
     monkeypatch.setenv("GATEWAY_RELAY_WAKE_URL", "https://alice.agents.example.com")
+    monkeypatch.setenv("GATEWAY_STATUS_REPORT_URL", stamped_url(new_credential()))
     monkeypatch.setattr(relay, "_resolve_relay_identity_token", lambda: pytest.fail("asked for a login"))
-    runner = type("Runner", (GatewayPlatformReconcileMixin, GatewayShutdownMixin), {
-        "_multiplex_on": lambda self: False, "_scale_to_zero_active_messaging_platforms": lambda self: []})()
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    runner._failed_platforms = {}
+    names = []
+    monkeypatch.setattr(runner, "_spawn_supervised", lambda _, name, **kw: names.append(name))
+    monkeypatch.setattr(runner, "_spawn_reconnect_watcher", lambda: None)
+    monkeypatch.setattr(runner, "_scale_to_zero_active_messaging_platforms", list)
     relay_config = PlatformConfig(enabled=True)
-
+    runner._start_spawn_background_watchers()
     assert not relay.self_provision_relay() and not relay.relay_provision_pending()
     assert not runner._primary_platform_wanted(Platform.RELAY, relay_config)
-    assert not runner._scale_to_zero_should_arm()
+    assert not {"scale_to_zero_watcher", "status_report_watcher"}.intersection(names)
 
     claim_marker().touch()
+    runner._start_spawn_background_watchers()
     assert relay.relay_provision_pending() and runner._primary_platform_wanted(Platform.RELAY, relay_config)
-    assert runner._scale_to_zero_should_arm()  # the claim arms it, once
+    assert names.count("scale_to_zero_watcher") == names.count("status_report_watcher") == 1
 
 
 @pytest.mark.asyncio
@@ -199,46 +220,21 @@ async def test_apply_claim_brings_the_running_gateway_in_line(slot, monkeypatch)
     ticker_stop = threading.Event()
     ticker = threading.Thread(target=ticker_stop.wait, daemon=True)
     ticker.start()
-    receiver, agent_pass = Receiver(), new_credential()
-    reporter = make_reporter(receiver)
-    await reporter.poll()  # the slot's own beat: the next is an interval away
     runner = SimpleNamespace(
-        config=GatewayConfig(), adapters={}, _status_reporter=reporter,
+        config=GatewayConfig(), adapters={}, _start_owner_watchers=lambda: steps.append("watchers"),
         _cron_provider=InProcessCronScheduler(), _cron_ticker_stop=ticker_stop, _cron_thread=ticker,
-        _scale_to_zero_should_arm=lambda: bool(relay.relay_wake_url()), _scale_to_zero_watcher=None,
-        _spawn_supervised=lambda _target, name: steps.append(name), _retain_background_task=tasks.append,
+        _retain_background_task=tasks.append,
         _on_relay_provisioned=lambda: None, reconcile_profile_platforms=reconcile,
         _start_relay_provision_retry=lambda: steps.append("retry"))
 
-    await apply_claim(runner, stamped_url(agent_pass))
+    await apply_claim(runner)
     await asyncio.gather(*tasks)
-    await reporter.poll()
 
-    sent_as = [seen.headers["Authorization"] for seen in receiver.requests]
-    assert len(sent_as) == 2 and sent_as[1] == f"Bearer {agent_pass}" != sent_as[0]  # the claim's credential, at once
-
+    assert relay.relay_wake_url() == "https://alice.agents.example.com"
     assert ticker_stop.is_set() and not ticker.is_alive()  # the built-in ticker is gone before the next starts
     assert runner._cron_provider.name == "chronos" and not runner._cron_ticker_stop.is_set()
     assert isinstance(runner._cron_thread, SupervisedTickerThread)  # the one housekeeping watches from now on
-    assert steps == ["scale_to_zero_watcher", "provision", "register", "pool-claim", "retry"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("url, reports", [
-    ("https://elsewhere.example/v1/gateways/report?t=" + "x" * 32, True),  # only the launch env says where
-    ("not a report URL", True),
-    (stamped_url("x" * 32), False),  # nor does a claim turn reports on
-])
-async def test_a_claim_neither_moves_status_reports_nor_turns_them_on(slot, url, reports):
-    receiver = Receiver()
-    reporter = make_reporter(receiver) if reports else None
-
-    with pytest.raises((RuntimeError, ValueError), match="status report"):  # before the gateway changes anything
-        await apply_claim(SimpleNamespace(_status_reporter=reporter), url)
-
-    if reporter:
-        await reporter.poll()
-        assert [seen.headers["Authorization"] for seen in receiver.requests] == [f"Bearer {reporter._target.credential}"]
+    assert steps == ["watchers", "provision", "register", "pool-claim", "retry"]
 
 
 def test_housekeeping_restarts_the_scheduler_a_claim_swapped_in(monkeypatch):

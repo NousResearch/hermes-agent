@@ -924,6 +924,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
     from pm.extras import suppress_interactive_install_prompts
+    from hermes_cli.pool_claim import claim_started, is_pool_unclaimed
+    if is_pool_unclaimed() and claim_started().exists():
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        logger.error("Incomplete pool claim; retire this slot")
+        raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
     with suppress_interactive_install_prompts():
         return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 

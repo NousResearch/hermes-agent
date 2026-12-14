@@ -6,7 +6,7 @@ reloads. It shoots the collapsed card and its actions menu, then, where the card
 Continue and reads the goal row back from the leg's state.db:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/goal_budget_continue.py \\
-        --expect "head.has_continue=True" --expect "head.goal_after=active 0/50"
+        --expect "gchead.has_continue=True" --expect "gchead.typed_continue_budget=30"
 """
 
 import json

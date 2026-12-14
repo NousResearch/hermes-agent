@@ -246,7 +246,7 @@ export const fr: ConnectionsCopy = {
     off: 'Désactivé',
     on: 'Activé',
     pageSummary: (on, total, app) =>
-      `${on} outil${total === 1 ? '' : 's'} sur ${total} activé${total === 1 ? '' : 's'}. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
+      `${on} outil${on > 1 ? 's' : ''} sur ${total} activé${on > 1 ? 's' : ''}. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
     pageTitle: app => `Outils ${app}`,
     permissionChipLabel: 'Autorisation',
     searchAppTools: app => `Rechercher dans les outils ${app}`,

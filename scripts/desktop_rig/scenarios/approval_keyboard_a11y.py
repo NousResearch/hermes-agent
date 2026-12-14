@@ -7,7 +7,8 @@ reject button with Enter, then records every live-region text change on the page
 reader would announce) and where keyboard focus landed:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/approval_keyboard_a11y.py \\
-        --expect "head.outcome_announcements=1" --expect "head.focus_after=composer"
+        --expect "head.arrival_spoken_count=1" --expect "head.outcome_announcements=1" \\
+        --expect "head.focus_after=composer"
 
 Set ``RIG_FLOW_FRAMES=1`` to also save a timed frame sequence (``<run>/shots/<leg>-flow/``) for a
 flow video.
@@ -21,8 +22,12 @@ CARD = "[data-slot=\"tool-approval-card\"]"
 VISIBLE_CARD = f"[...document.querySelectorAll('{CARD}')].find(e => e.getBoundingClientRect().width > 0 && !e.closest('[aria-hidden=true]'))"
 
 # Every text a live region gets while the scenario runs: what VoiceOver / Narrator / Orca would speak.
+# Installed once per page: a later shoot on the same page (no reload) only clears the list, or every
+# earlier observer would push its own copy of each announcement.
 WATCH = """(() => {
   window.__rigSpoken = [];
+  if (window.__rigWatching) return true;
+  window.__rigWatching = true;
   const seen = new WeakMap();
   const live = n => n.nodeType === 1 && (n.matches('[aria-live]:not([aria-live=off]),[role=status],[role=alert],[role=log]'));
   const regionOf = n => { for (let e = n.nodeType === 1 ? n : n.parentElement; e; e = e.parentElement) if (live(e)) return e; return null };
@@ -82,8 +87,10 @@ class Frames:
 
 def _key(leg, key: str, code: str, vk: int, shift: bool = False) -> None:
     mods = 8 if shift else 0
-    for kind in ("rawKeyDown", "keyUp"):
-        leg.cdp("Input.dispatchKeyEvent", type=kind, key=key, code=code, windowsVirtualKeyCode=vk, modifiers=mods)
+    # Enter must carry its text: a focused button activates on the key's character, which rawKeyDown never sends.
+    down = {"type": "keyDown", "text": "\r"} if key == "Enter" else {"type": "rawKeyDown"}
+    for event in (down, {"type": "keyUp"}):
+        leg.cdp("Input.dispatchKeyEvent", key=key, code=code, windowsVirtualKeyCode=vk, modifiers=mods, **event)
     time.sleep(0.25)
 
 
@@ -119,29 +126,32 @@ def run(leg):
     time.sleep(1.5)
     frames.grab()
     leg.record("focus_on_arrival", leg.eval(FOCUS))
-    leg.record("arrival_announcements", leg.eval("window.__rigSpoken.slice()"))
+    arrival = leg.eval("window.__rigSpoken.slice()")
+    leg.record("arrival_announcements", arrival)
+    # How many times the card's arrival was spoken (by any live region): exactly once is the goal.
+    leg.record("arrival_spoken_count", sum(1 for s in arrival if "Needs your input" in s or "Approval needed" in s))
 
-    # Keyboard only: Tab from wherever focus is now until it is inside the card.
+    # Keyboard only: the card sits just above the composer, so Shift+Tab walks back into it.
     path = []
     for _ in range(25):
         where = leg.eval(FOCUS)
         path.append(where)
         if where.startswith("card:"):
             break
-        _key(leg, "Tab", "Tab", 9)
+        _key(leg, "Tab", "Tab", 9, shift=True)
         frames.grab()
     leg.record("tab_path", path)
     leg.record("card_ax", _ax(leg, VISIBLE_CARD))
     leg.shot("card-focused")
 
-    # Walk the card's buttons with Tab until the reject answer has focus, then press it with Enter.
+    # Keep walking back through the card's buttons until the reject answer has focus, then press it with Enter.
     reached = None
     for _ in range(10):
         where = leg.eval(FOCUS)
         if where.lower() in ("card:reject", "card:deny"):
             reached = where
             break
-        _key(leg, "Tab", "Tab", 9)
+        _key(leg, "Tab", "Tab", 9, shift=True)
         frames.grab(0.3)
     leg.record("reject_reached", reached)
     if not reached:
@@ -150,7 +160,11 @@ def run(leg):
     frames.grab(0.8)
     spoken_before = leg.eval("window.__rigSpoken.length")
     _key(leg, "Enter", "Enter", 13)
-    frames.wait(f"!{VISIBLE_CARD}", 30, "the card to leave")
+    try:
+        frames.wait(f"!{VISIBLE_CARD}", 30, "the card to leave")
+        leg.record("card_left", True)
+    except TimeoutError:
+        leg.record("card_left", False)
     for _ in range(12):
         frames.grab()
         time.sleep(0.25)

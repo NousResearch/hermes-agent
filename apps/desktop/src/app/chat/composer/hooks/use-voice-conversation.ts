@@ -402,6 +402,9 @@ export function useVoiceConversation({
       ackGate.reset()
       const conversation = conversationRef.current
       conversationRef.current = null
+      // A reply still starting (live stream lookup, sentence fallback) checks this id after each
+      // await: clear it so nothing begins speaking from an unmounted composer.
+      responseIdRef.current = null
       takeRef.current?.cancel()
       bargeTakeRef.current?.cancel()
       listener.releaseMic()

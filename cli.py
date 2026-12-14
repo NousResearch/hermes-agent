@@ -1790,12 +1790,8 @@ def main(
 
     if not (list_tools or list_toolsets):
         from hermes_cli.process_identity import register_self
-        from hermes_cli.shared_profile_warning import shared_profile_warning
 
         register_self("cli")
-        warning = shared_profile_warning()
-        if warning:
-            print(_t("cli.startup.warning", warning=warning), file=sys.stderr)
 
     _join_worktree = _start_worktree_setup(list_tools, list_toolsets, worktree, w)
     query = query or q

@@ -2545,7 +2545,6 @@ cli:
     provider_setup_incomplete: "プロバイダーのセットアップが完了しませんでした。'hermes model' を実行して再試行してください。"
     unknown_toolsets: "警告: 不明なツールセット: {names}"
     stdin_unusable: "\nエラー: stdin が使用できません（{error}）。\n特定の Python 環境（例: macOS 上の uv 管理の cPython）で、\nkqueue が fd 0 を登録できない場合に発生することがあります。\npyenv または Homebrew で Python を再インストールしてから、再度実行してください: hermes setup"
-    warning: "警告: {warning}"
   chat:
     initializing_agent: "エージェントを初期化しています..."
     context_refs: "[@ コンテキスト: {count} 件の参照、{tokens} トークン]"

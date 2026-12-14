@@ -15,6 +15,7 @@ import {
   sessionTileDelegate,
   setSessionTileDelegate
 } from '@/store/session-states'
+import { $tileHistoryGaps, TILE_SNAPSHOT_RETRY_DELAYS_MS, visibleTileHistoryGap } from '@/store/tile-history-gap'
 
 import { renderMessageStream } from './test-harness'
 
@@ -43,6 +44,7 @@ describe('session.replay_gap recovery', () => {
   beforeEach(() => {
     $sessionResumeRequest.set(null)
     $sessionTiles.set([])
+    $tileHistoryGaps.set(new Map())
     setSessions([])
     _resetSessionOwnerHintsForTests()
     setSessionTileDelegate(inertDelegate() as never)
@@ -121,4 +123,82 @@ describe('session.replay_gap recovery', () => {
     expect(sessionTileDelegate()).toBe(delegate)
   })
 
+  it('marks only the tile whose snapshot failed, never resubmits, and clears once a snapshot retry lands', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const machineA = { connectionId: 'machine-a', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+      const machineB = { connectionId: 'machine-b', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+      let snapshotReads = 0
+
+      const resumeTile = vi.fn(async () => {
+        snapshotReads += 1
+
+        if (snapshotReads === 1) {
+          throw new Error('snapshot unavailable')
+        }
+
+        return 'runtime-tile'
+      })
+
+      const delegate = { ...inertDelegate(), resumeTile }
+      const brokenTile = { ownerRoute: machineA, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }
+      const healthyTile = { ownerRoute: machineA, runtimeId: 'runtime-calm', storedSessionId: 'stored-calm' }
+
+      $sessionTiles.set([brokenTile, healthyTile] as never)
+      setSessionTileDelegate(delegate as never)
+
+      const stream = renderMessageStream('runtime-other', {
+        states: new Map([
+          ['runtime-tile', createClientSessionState('stored-tile')],
+          ['runtime-calm', createClientSessionState('stored-calm')]
+        ])
+      })
+
+      await act(async () => {
+        stream.handleEvent(replayGap('runtime-tile', machineA))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      const gaps = $tileHistoryGaps.get()
+
+      expect(visibleTileHistoryGap(brokenTile, gaps)).toMatchObject({ retrying: false, runtimeId: 'runtime-tile' })
+      expect(visibleTileHistoryGap(healthyTile, gaps)).toBeNull()
+      // The same stored + runtime ids on another machine are a different tile generation.
+      expect(visibleTileHistoryGap({ ...brokenTile, ownerRoute: machineB }, gaps)).toBeNull()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TILE_SNAPSHOT_RETRY_DELAYS_MS[0]!)
+      })
+
+      expect(visibleTileHistoryGap(brokenTile, $tileHistoryGaps.get())).toBeNull()
+      expect(resumeTile).toHaveBeenCalledTimes(2)
+      expect(resumeTile).toHaveBeenNthCalledWith(2, 'stored-tile', { authoritativeSnapshot: true })
+      expect(delegate.submitToSession).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops the marker when the tile moves to another machine with matching ids', async () => {
+    const machineA = { connectionId: 'machine-a', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+    const machineB = { connectionId: 'machine-b', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+    const resumeTile = vi.fn(async () => {
+      throw new Error('snapshot unavailable')
+    })
+
+    $sessionTiles.set([{ ownerRoute: machineA, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    setSessionTileDelegate({ ...inertDelegate(), resumeTile } as never)
+
+    const stream = renderMessageStream('runtime-other', {
+      states: new Map([['runtime-tile', createClientSessionState('stored-tile')]])
+    })
+
+    act(() => stream.handleEvent(replayGap('runtime-tile', machineA)))
+    await waitFor(() => expect($tileHistoryGaps.get().has('stored-tile')).toBe(true))
+
+    $sessionTiles.set([{ ownerRoute: machineB, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+
+    expect($tileHistoryGaps.get().has('stored-tile')).toBe(false)
+  })
 })

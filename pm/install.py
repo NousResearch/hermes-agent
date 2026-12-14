@@ -100,6 +100,8 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
     for root in search_roots:
         store = Store(root)
         if root_facts is not None:
+            if root not in root_facts:
+                root_facts[root] = Facts(root / "facts.json")
             facts = root_facts[root]
         else:
             facts = _facts() if root == primary else Facts(root / "facts.json")
@@ -716,7 +718,8 @@ def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
     """Share installed facts within a single lookup, never across commands."""
     primary = paths.store_root()
     roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
-    return roots, {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
+    # Only consult the writable fallback when a package misses the primary.
+    return roots, {primary: _facts()}
 
 
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:

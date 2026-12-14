@@ -455,8 +455,9 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     assert list(fingerprints.keys()) == ["s1"]
 
 
-def test_oversized_profile_overflow_probe_skips_fingerprint_hashing(tmp_path, monkeypatch):
-    from tui_gateway import change_notice_log
+def test_large_profile_diffs_recent_window_instead_of_full_refresh(tmp_path):
+    """A 30k-row profile tracks the most recently active rows: a message append is an exact
+    delta, a row pushed out of the window is not a deletion, a really deleted row is."""
     from tui_gateway.change_notice_log import (
         MAX_TRACKED_ROWS,
         ChangeNoticeLog,
@@ -465,51 +466,45 @@ def test_oversized_profile_overflow_probe_skips_fingerprint_hashing(tmp_path, mo
         read_session_fingerprints,
     )
 
+    total = 30_000
     db = tmp_path / "large_state.db"
     _init_minimal_sessions_db(db)
     with closing(sqlite3.connect(db)) as conn:
         conn.executemany(
-            "INSERT INTO sessions(id, title, message_count, cwd, project_id) VALUES (?, ?, ?, ?, ?)",
-            ((f"s{i}", f"Chat {i}", 1, "/repo", None) for i in range(MAX_TRACKED_ROWS + 1)),
+            "INSERT INTO sessions(id, title, message_count, cwd, started_at, last_activity_at) VALUES (?, ?, 1, '/repo', ?, ?)",
+            ((f"s{i}", f"Chat {i}", float(i), float(i)) for i in range(total)),
         )
         conn.commit()
 
-    digest_calls = 0
-    orig_digest = change_notice_log._digest_tuple
+    log = ChangeNoticeLog()
+    state = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (0, 1), (0, 1)))
+    state.fingerprints = read_session_fingerprints(db)
+    assert state.fingerprints is not None and len(state.fingerprints) == MAX_TRACKED_ROWS
 
-    def counting_digest(values):
-        nonlocal digest_calls
-        digest_calls += 1
-        return orig_digest(values)
+    def step(sql: str, rev: int) -> dict | None:
+        nonlocal state
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute(sql)
+            conn.commit()
+        after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (0, 1), (rev, 1)))
+        payload = diff_profile_sessions("default", state, after, log)
+        state = after
+        return payload
 
-    monkeypatch.setattr(change_notice_log, "_digest_tuple", counting_digest)
+    appended = step(f"UPDATE sessions SET message_count = 2, last_activity_at = 1e9 WHERE id = 's{total - 1}'", 1)
+    assert appended == {"profile": "default", "seq": 1, "full_refresh": False, "tree_changed": False, "session_ids": [f"s{total - 1}"]}
 
-    after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (1, 1), (1, 1)))
-    payload = diff_profile_sessions("default", None, after, ChangeNoticeLog())
+    # A new chat pushes the oldest windowed row (s20000) out; that row still exists, so it is not deleted.
+    inserted = step("INSERT INTO sessions(id, title, message_count, cwd, last_activity_at) VALUES ('new', 'New', 1, '/repo', 2e9)", 2)
+    assert inserted == {"profile": "default", "seq": 2, "full_refresh": False, "tree_changed": True, "session_ids": ["new"]}
 
-    assert payload == {
-        "profile": "default",
-        "seq": 1,
-        "full_refresh": True,
-        "tree_changed": True,
-    }
-    assert after.fingerprints is None
-    assert digest_calls == 0
+    deleted = step("DELETE FROM sessions WHERE id = 's20001'", 3)
+    assert deleted is not None and deleted["full_refresh"] is False
+    assert deleted["deleted_ids"] == ["s20001"]
 
-    # Boundary check: exact max_rows still scans and hashes; max_rows + 1 skips hashing.
-    boundary_db = tmp_path / "boundary_state.db"
-    _init_minimal_sessions_db(
-        boundary_db,
-        [(f"b{i}", f"Boundary {i}", 1, "/repo", None) for i in range(5)],
-    )
-    fps_exact = read_session_fingerprints(boundary_db, max_rows=5)
-    assert fps_exact is not None
-    assert len(fps_exact) == 5
-    assert digest_calls == 10
-
-    digest_calls = 0
-    assert read_session_fingerprints(boundary_db, max_rows=4) is None
-    assert digest_calls == 0
+    # A change the window cannot attribute (an edit far outside it) still asks for a full refresh.
+    outside = step("UPDATE sessions SET archived = 1 WHERE id = 's5'", 4)
+    assert outside is not None and outside["full_refresh"] is True
 
 
 def test_small_profile_diff_unchanged_with_overflow_probe(tmp_path):

@@ -8,8 +8,8 @@ profile- and chat-scoped without adding DB writes or schema migrations:
 - Only when a profile's session projection actually moves (and outside the broadcast floor) do we
   read its compact projection fingerprints via a tracked read-only SQLite connection (HX015), diff
   against the last-broadcast snapshot for that profile, and assign a monotonic per-profile ``seq``.
-- Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), oversized stores
-  (> 10,000 rows), and compression-lineage rotations cleanly fall back to ``full_refresh=True``.
+- Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), changes outside the
+  10,000 most recently active rows of a larger store, and compression-lineage rotations cleanly fall back to ``full_refresh=True``.
 """
 
 from __future__ import annotations
@@ -17,10 +17,11 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
+from collections.abc import Collection, Iterable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from hermes_cli.sqlite_safe_read import UntrackableConnectionError, connect_tracked
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
@@ -65,19 +66,40 @@ def _digest_tuple(values: tuple[Any, ...]) -> bytes:
     return h.digest()
 
 
+class _SessionWindow(NamedTuple):
+    """Fingerprints of the most recently active rows, plus rows that left that window since the last read."""
+
+    rows: dict[str, RowFingerprint]
+    # Previously tracked rows outside ``rows`` that still exist; ``None`` when too many left to recheck.
+    left: dict[str, RowFingerprint] | None
+    truncated: bool
+
+
 def read_session_fingerprints(
     db_path: Path | None,
     *,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
 ) -> dict[str, RowFingerprint] | None:
-    """Read compact per-row fingerprints from ``db_path``'s ``sessions`` table.
+    """Fingerprints of the ``max_rows`` most recently active rows of ``db_path``'s ``sessions`` table.
 
     Returns ``{}`` when no DB file exists yet, or ``None`` when the DB is unreadable, lacks an
-    ``id`` column, or exceeds ``max_rows`` (all of which fall back to ``full_refresh=True``).
+    ``id`` column, or is a legacy store too large to window (all of which fall back to
+    ``full_refresh=True``).
     """
+    window = _read_session_window(db_path, (), busy_timeout_s=busy_timeout_s, max_rows=max_rows)
+    return None if window is None else window.rows
+
+
+def _read_session_window(
+    db_path: Path | None,
+    tracked_ids: Collection[str],
+    *,
+    busy_timeout_s: float = 0.05,
+    max_rows: int = MAX_TRACKED_ROWS,
+) -> _SessionWindow | None:
     if db_path is None or not db_path.is_file():
-        return {}
+        return _SessionWindow({}, {}, False)
     try:
         uri = read_only_db_uri(db_path)
         with closing(connect_tracked(uri, uri=True, timeout=busy_timeout_s, tracking_path=db_path)) as conn:
@@ -89,53 +111,73 @@ def read_session_fingerprints(
             fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
             if not fields:
                 return None
-            return _scan_fingerprints(conn, fields, max_rows)
+            return _scan_window(conn, fields, available, tracked_ids, max_rows)
     except (sqlite3.Error, OSError, UntrackableConnectionError):
         return None
 
 
 def _has_overflow_row(conn: sqlite3.Connection, max_rows: int) -> bool:
-    """Index-only existence probe at ``OFFSET max_rows`` so oversized stores bail before hashing."""
+    """Index-only existence probe at ``OFFSET max_rows``: does the table outgrow the window?"""
     return conn.execute(
         "SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max(0, max_rows),),
     ).fetchone() is not None
 
 
-def _scan_fingerprints(
-    conn: sqlite3.Connection, fields: tuple[str, ...], max_rows: int,
-) -> dict[str, RowFingerprint] | None:
+def _fingerprint_rows(rows: Iterable[tuple], fields: tuple[str, ...]) -> dict[str, RowFingerprint]:
+    id_idx = fields.index("id")
+    placement_indices = tuple(i for i, col in enumerate(fields) if col in _PLACEMENT_FIELDS)
+    msg_idx = fields.index("message_count") if "message_count" in fields else -1
+    end_idx = fields.index("end_reason") if "end_reason" in fields else -1
+    parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
+
+    result: dict[str, RowFingerprint] = {}
+    for row in rows:
+        sid = row[id_idx]
+        if not sid:
+            continue
+        placement_vals = tuple(row[i] for i in placement_indices)
+        if msg_idx >= 0:
+            placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
+        result[str(sid)] = RowFingerprint(
+            content=_digest_tuple(row),
+            placement=_digest_tuple(placement_vals),
+            end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
+            parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
+        )
+    return result
+
+
+def _scan_window(
+    conn: sqlite3.Connection,
+    fields: tuple[str, ...],
+    available: set[str],
+    tracked_ids: Collection[str],
+    max_rows: int,
+) -> _SessionWindow | None:
     started_txn = not conn.in_transaction
     if started_txn:
         conn.execute("BEGIN")
     try:
-        # Check for overflow within the same read snapshot before fetching or hashing rows.
-        if _has_overflow_row(conn, max_rows):
-            return None
-
-        id_idx = fields.index("id")
-        placement_indices = tuple(i for i, col in enumerate(fields) if col in _PLACEMENT_FIELDS)
-        msg_idx = fields.index("message_count") if "message_count" in fields else -1
-        end_idx = fields.index("end_reason") if "end_reason" in fields else -1
-        parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
-
-        result: dict[str, RowFingerprint] = {}
-        cursor = conn.execute(f"SELECT {', '.join(fields)} FROM sessions LIMIT ?", (max_rows + 1,))
-        for count, row in enumerate(cursor, 1):
-            if count > max_rows:
-                return None
-            sid = row[id_idx]
-            if not sid:
-                continue
-            placement_vals = tuple(row[i] for i in placement_indices)
-            if msg_idx >= 0:
-                placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
-            result[str(sid)] = RowFingerprint(
-                content=_digest_tuple(row),
-                placement=_digest_tuple(placement_vals),
-                end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
-                parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
-            )
-        return result
+        columns = ", ".join(fields)
+        if not _has_overflow_row(conn, max_rows):
+            rows = _fingerprint_rows(conn.execute(f"SELECT {columns} FROM sessions"), fields)
+            return _SessionWindow(rows, {}, False)
+        if not {"last_activity_at", "started_at"} <= available:
+            return None  # Legacy store without the activity index columns: no stable window to diff.
+        # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
+        rows = _fingerprint_rows(conn.execute(
+            f"SELECT {columns} FROM sessions "
+            "ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
+            (max_rows,),
+        ), fields)
+        # A row that left the window is usually just older than newer activity, not deleted.
+        missing = [sid for sid in tracked_ids if sid not in rows]
+        if len(missing) > MAX_DELTA_SESSION_IDS:
+            return _SessionWindow(rows, None, True)
+        left = _fingerprint_rows(conn.execute(
+            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(missing))})", missing,
+        ), fields) if missing else {}
+        return _SessionWindow(rows, left, True)
     finally:
         if started_txn and conn.in_transaction:
             conn.rollback()
@@ -224,41 +266,43 @@ def diff_profile_sessions(
     after: ProfileSessionSig | None,
     log: ChangeNoticeLog,
 ) -> dict[str, Any] | None:
-    """Compute one ``ProfileSessionsChangePayload`` dict for a moved profile and update ``after``'s baseline."""
-    after_fps = read_session_fingerprints(after.db_path) if after is not None else None
+    """Compute one ``ProfileSessionsChangePayload`` dict for a moved profile and update ``after``'s baseline.
+
+    Profiles over ``MAX_TRACKED_ROWS`` diff their most recently active rows; a change the window
+    cannot attribute (only rows outside it moved, or too many left it) falls back to a full refresh.
+    """
+    before_fps = before.fingerprints if before is not None else None
+    window = (
+        _read_session_window(after.db_path, before_fps or ()) if after is not None else None
+    )
+    after_fps = None if window is None else window.rows
     if after is not None:
         after.fingerprints = after_fps
 
-    if _requires_full_refresh(before, after) or after_fps is None:
-        return {
-            "profile": profile,
-            "seq": log.next_sessions_seq(profile),
-            "full_refresh": True,
-            "tree_changed": True,
-        }
+    full_refresh = {"profile": profile, "full_refresh": True, "tree_changed": True}
+    if _requires_full_refresh(before, after) or window is None or window.left is None:
+        return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
-    assert before is not None and before.fingerprints is not None
-    before_fps = before.fingerprints
-    changed_ids = sorted(sid for sid, fp in after_fps.items() if before_fps.get(sid) != fp)
-    deleted_ids = sorted(sid for sid in before_fps if sid not in after_fps)
+    assert before_fps is not None
+    current = {**window.left, **window.rows}
+    changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
+    deleted_ids = sorted(sid for sid in before_fps if sid not in current)
 
     if not changed_ids and not deleted_ids:
+        if window.truncated:
+            # The revision moved, so a row outside the tracked window changed.
+            return {**full_refresh, "seq": log.next_sessions_seq(profile)}
         # Revision moved and reverted within the floor window; nothing visible differs.
         return None
 
     if (
         len(changed_ids) + len(deleted_ids) > MAX_DELTA_SESSION_IDS
-        or _has_lineage_transition(changed_ids, before_fps, after_fps)
+        or _has_lineage_transition(changed_ids, before_fps, current)
     ):
-        return {
-            "profile": profile,
-            "seq": log.next_sessions_seq(profile),
-            "full_refresh": True,
-            "tree_changed": True,
-        }
+        return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     tree_changed = bool(deleted_ids) or any(
-        sid not in before_fps or before_fps[sid].placement != after_fps[sid].placement
+        sid not in before_fps or before_fps[sid].placement != current[sid].placement
         for sid in changed_ids
     )
     entry: dict[str, Any] = {

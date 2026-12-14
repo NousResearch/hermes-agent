@@ -160,3 +160,14 @@ def test_a_tool_first_codex_call_still_times_its_first_output(fake_llm, caplog):
             agent.close()
     first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
     assert re.search(r" ttft=\d+\.\d+s first=tool$", first), first
+
+
+def test_a_malformed_timing_record_never_breaks_usage_accounting(tmp_path, monkeypatch, caplog):
+    """Timing is diagnostics only: a broken attempt clock drops the suffix, never the usage line."""
+    a = _agent(tmp_path, monkeypatch)
+    try:
+        a._api_timing = {"send": 1.0, "headers": None}
+        line = _line(a, caplog, SimpleNamespace(usage=_usage(0, 0, 100), id="r1", model="m"))
+    finally:
+        a.close()
+    assert line.endswith(" id=r1")

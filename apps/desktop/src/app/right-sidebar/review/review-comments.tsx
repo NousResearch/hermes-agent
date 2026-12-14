@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { requestComposerFocus, requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
-import { type DiffLine, diffLineKey } from '@/components/chat/diff-lines'
+import { type DiffLine, diffLineKey, type InteractiveDiffLines } from '@/components/chat/diff-lines'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Textarea } from '@/components/ui/textarea'
@@ -21,15 +21,35 @@ import {
   clearReviewComments,
   formatReviewCommentsPrompt,
   removeReviewComment,
-  startReviewComment
+  type ReviewComment,
+  startReviewComment,
+  verifyReviewComments
 } from '@/store/review'
 
 const ICON = '0.85rem'
 
+function lineLabel(comment: Pick<ReviewComment, 'endLine' | 'line'>): string {
+  return comment.endLine && comment.endLine !== comment.line
+    ? `${comment.line}-${comment.endLine}`
+    : String(comment.line)
+}
+
+function lineKeys(side: string, line: number, endLine: number | undefined): string[] {
+  const keys: string[] = []
+
+  for (let n = line; n <= (endLine ?? line); n += 1) {
+    keys.push(`${side}:${n}`)
+  }
+
+  return keys
+}
+
 /** Diff-row wiring for the review pane: which rows of the selected file carry
- *  a comment (marker), which row the draft sits on, and the click that starts
- *  a draft. Null without a selected file so the panel stays inert. */
-export function useReviewCommentLines(selectedPath: null | string) {
+ *  a current comment (marker; outdated notes are not drawn on whatever line
+ *  now has their number), which rows the draft covers, and the click that
+ *  starts a draft or, with Shift, extends it along the same side. Null
+ *  without a selected file so the panel stays inert. */
+export function useReviewCommentLines(selectedPath: null | string): InteractiveDiffLines | undefined {
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
 
@@ -39,26 +59,36 @@ export function useReviewCommentLines(selectedPath: null | string) {
     }
 
     const commented = new Set(
-      comments.filter(comment => comment.path === selectedPath).map(comment => `${comment.side}:${comment.line}`)
+      comments
+        .filter(comment => comment.path === selectedPath && !comment.stale)
+        .flatMap(comment => lineKeys(comment.side, comment.line, comment.endLine))
     )
 
-    const selectedKey = draft && draft.path === selectedPath ? `${draft.side}:${draft.line}` : null
+    const selectedKeys = new Set(
+      draft && draft.path === selectedPath && !draft.stale ? lineKeys(draft.side, draft.line, draft.endLine) : []
+    )
 
-    const onLineClick = (line: DiffLine) => {
+    const onLineClick = (line: DiffLine, extend: boolean) => {
       if (!diffLineKey(line)) {
         return
       }
 
-      startReviewComment({
-        kind: line.kind,
-        line: line.newNo ?? line.oldNo ?? 0,
-        path: selectedPath,
-        side: line.newNo != null ? 'new' : 'old',
-        snippet: line.text
-      })
+      const side = line.newNo != null ? 'new' : 'old'
+      const no = line.newNo ?? line.oldNo ?? 0
+
+      if (extend && draft && draft.path === selectedPath && draft.side === side && !draft.stale) {
+        const start = Math.min(draft.line, no)
+        const end = Math.max(draft.endLine ?? draft.line, no)
+
+        startReviewComment({ ...draft, anchor: undefined, endLine: end, line: start })
+
+        return
+      }
+
+      startReviewComment({ kind: line.kind, line: no, path: selectedPath, side, snippet: line.text })
     }
 
-    return { commented, onLineClick, selectedKey }
+    return { commented, onLineClick, selectedKeys }
   }, [comments, draft, selectedPath])
 }
 
@@ -96,12 +126,16 @@ export function ReviewComments() {
     setBody('')
   }
 
-  const sendToAgent = () => {
+  // Every note is re-checked against its file's current diff first, so an
+  // outdated note goes out labelled as such.
+  const sendToAgent = async () => {
     if (comments.length === 0) {
       return
     }
 
-    if (!requestComposerSubmit(formatReviewCommentsPrompt(comments), { target: scopeTarget })) {
+    await verifyReviewComments()
+
+    if (!requestComposerSubmit(formatReviewCommentsPrompt($reviewComments.get()), { target: scopeTarget })) {
       notifyError(new Error(c.agentShipUnavailable), c.sendComments)
 
       return
@@ -117,9 +151,14 @@ export function ReviewComments() {
       return
     }
 
+    await verifyReviewComments()
+
     // Keep the notes unless a composer actually took the prompt.
     if (
-      !(await requestComposerInsertAcked(formatReviewCommentsPrompt(comments), { mode: 'block', target: scopeTarget }))
+      !(await requestComposerInsertAcked(formatReviewCommentsPrompt($reviewComments.get()), {
+        mode: 'block',
+        target: scopeTarget
+      }))
     ) {
       notifyError(new Error(c.agentShipUnavailable), c.editCommentsInComposer)
 
@@ -138,7 +177,7 @@ export function ReviewComments() {
       {draft && (
         <div className="flex flex-col gap-1">
           <div className="truncate font-mono text-[0.64rem] text-(--ui-text-tertiary)" title={draft.snippet}>
-            {c.commentOnLine(draft.path, draft.line)}
+            {c.commentOnLine(draft.path, lineLabel(draft))}
           </div>
           <div className="relative">
             <Textarea
@@ -202,8 +241,20 @@ export function ReviewComments() {
                 key={comment.id}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-mono text-[0.62rem] text-(--ui-text-tertiary)">
-                    {comment.path}:{comment.line}
+                  <div className="flex min-w-0 items-center gap-1 font-mono text-[0.62rem] text-(--ui-text-tertiary)">
+                    <span className="min-w-0 truncate">
+                      {comment.path}:{lineLabel(comment)}
+                    </span>
+                    {comment.stale && (
+                      <Tip label={c.commentOutdatedHint}>
+                        <span
+                          className="shrink-0 rounded-sm border border-(--ui-status-warning) px-1 font-sans text-[0.58rem] leading-3.5 text-(--ui-status-warning)"
+                          data-review-comment-stale=""
+                        >
+                          {c.commentOutdated}
+                        </span>
+                      </Tip>
+                    )}
                   </div>
                   <div className={cn('text-[0.68rem] wrap-break-word text-(--ui-text-secondary)')}>{comment.body}</div>
                 </div>
@@ -224,7 +275,7 @@ export function ReviewComments() {
           <div className="flex items-center justify-center gap-1">
             <Button
               className="min-w-0 justify-center text-[0.7rem] text-muted-foreground/85 hover:text-foreground"
-              onClick={sendToAgent}
+              onClick={() => void sendToAgent()}
               size="sm"
               variant="ghost"
             >

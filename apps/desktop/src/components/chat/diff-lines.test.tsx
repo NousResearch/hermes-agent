@@ -86,7 +86,7 @@ describe('FileDiffPanel interactive lines (review comments)', () => {
     const { container } = render(
       <FileDiffPanel
         diff={DIFF}
-        interactiveLines={{ commented: new Set(['new:2']), onLineClick, selectedKey: null }}
+        interactiveLines={{ commented: new Set(['new:2']), onLineClick, selectedKeys: new Set() }}
         path="file.ts"
         virtualized
       />
@@ -100,16 +100,26 @@ describe('FileDiffPanel interactive lines (review comments)', () => {
     expect(added?.className).toContain('shadow-[inset_0.375rem_0_0_var(--ui-accent)]')
 
     added?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    expect(onLineClick).toHaveBeenCalledWith(expect.objectContaining({ kind: 'add', newNo: 2, text: 'const b = 3' }))
+    expect(onLineClick).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'add', newNo: 2, text: 'const b = 3' }),
+      false
+    )
 
     removed?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    expect(onLineClick).toHaveBeenCalledWith(expect.objectContaining({ kind: 'remove', oldNo: 2, text: 'const b = 2' }))
+    expect(onLineClick).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'remove', oldNo: 2, text: 'const b = 2' }),
+      false
+    )
+
+    // Shift extends the open selection instead of starting a new one.
+    added?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    expect(onLineClick).toHaveBeenLastCalledWith(expect.objectContaining({ newNo: 2 }), true)
 
     // Keyboard reach: rows are focusable buttons that start a comment on Enter.
     expect(added?.getAttribute('tabindex')).toBe('0')
     onLineClick.mockClear()
     added?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
-    expect(onLineClick).toHaveBeenCalledWith(expect.objectContaining({ newNo: 2 }))
+    expect(onLineClick).toHaveBeenCalledWith(expect.objectContaining({ newNo: 2 }), false)
   })
 
   it('leaves rows inert without interactiveLines', () => {

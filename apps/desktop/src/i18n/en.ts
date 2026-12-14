@@ -3990,7 +3990,7 @@ export const en: Translations = {
       agentShipUnavailable: "The chat that owns these changes isn't on screen.",
       agentShipPrompt:
         'Review the current changes, commit them with a clear conventional-commit message, push the branch, and open a pull request.',
-      commentOnLine: (path: string, line: number) => `Comment on ${path}:${line}`,
+      commentOnLine: (path: string, line: string) => `Comment on ${path}:${line}`,
       commentPlaceholder: (shortcut: string) => `Comment (${shortcut} to add)`,
       addComment: 'Add comment',
       commentsCount: (count: number) => `${count} comment${count === 1 ? '' : 's'}`,
@@ -3998,6 +3998,8 @@ export const en: Translations = {
       removeComment: 'Remove comment',
       sendComments: 'Send comments to Hermes',
       editCommentsInComposer: 'Edit in composer instead of sending',
+      commentOutdated: 'Outdated',
+      commentOutdatedHint: 'The code under this comment changed after you wrote it. It is sent marked as outdated.',
       newBranch: 'New branch',
       branchOffFrom: base => `New branch from ${base}`,
       switchTo: branch => `Switch to ${branch}`,

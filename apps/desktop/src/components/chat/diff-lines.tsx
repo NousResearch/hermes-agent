@@ -31,6 +31,14 @@ export interface DiffLine {
   oldNo?: number
 }
 
+/** Review-pane row interaction. Keys come from `diffLineKey`. A click with
+ *  `extend` (Shift held) grows the open selection instead of starting one. */
+export interface InteractiveDiffLines {
+  commented: ReadonlySet<string>
+  onLineClick: (line: DiffLine, extend: boolean) => void
+  selectedKeys: ReadonlySet<string>
+}
+
 interface ParsedHunk {
   lines: Array<{ kind: DiffKind; text: string }>
   newStart: number
@@ -167,7 +175,9 @@ function parseHunks(diff: string): ParsedHunk[] {
 // separator kept between hunks), markers stripped, kind recorded. Old/new line
 // numbers are tracked from each `@@ -a,b +c,d @@` header so a caller that wants
 // a gutter (the preview) can render them; the blank separator carries none.
-function parseDiff(diff: string): DiffLine[] {
+// Review-pane comment anchors read the same rows, so numbering always matches
+// what is on screen.
+export function parseDiff(diff: string): DiffLine[] {
   const hunks = parseHunks(diff)
 
   if (hunks.length === 0) {
@@ -333,12 +343,8 @@ function PreviewDiffRows({
   beforeLines?: number
   chunks: Array<LineChunk<DiffLine>>
   /** Review-pane line interaction: rows become clickable and lines with a
-   *  comment get a marker dot in the gutter accent. Off everywhere else. */
-  interactive?: {
-    commented: ReadonlySet<string>
-    onLineClick: (line: DiffLine) => void
-    selectedKey: null | string
-  }
+   *  comment get a marker in the gutter accent. Off everywhere else. */
+  interactive?: InteractiveDiffLines
   tokens?: ThemedToken[][] | null
 }) {
   return (
@@ -361,18 +367,18 @@ function PreviewDiffRows({
                   interactive && 'border-l-2',
                   clickable &&
                     'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
-                  lineKey && interactive?.selectedKey === lineKey && 'ring-1 ring-(--ui-accent) ring-inset',
+                  lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
                   commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
                 )}
                 data-review-line={interactive ? (lineKey ?? undefined) : undefined}
                 key={`${index}-${line.text}`}
-                onClick={clickable ? () => interactive?.onLineClick(line) : undefined}
+                onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}
                 onKeyDown={
                   clickable
                     ? event => {
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault()
-                          interactive?.onLineClick(line)
+                          interactive?.onLineClick(line, event.shiftKey)
                         }
                       }
                     : undefined
@@ -432,11 +438,7 @@ function TokenizedDiffBody({
   beforeLines?: number
   chunked?: boolean
   chunks?: Array<LineChunk<DiffLine>>
-  interactive?: {
-    commented: ReadonlySet<string>
-    onLineClick: (line: DiffLine) => void
-    selectedKey: null | string
-  }
+  interactive?: InteractiveDiffLines
   language: string
   lines: DiffLine[]
 }) {
@@ -627,11 +629,7 @@ interface FileDiffPanelProps {
   fullText?: string
   /** Review-pane line comments: makes windowed rows clickable and marks
    *  commented lines. Keys come from `diffLineKey`. Windowed panels only. */
-  interactiveLines?: {
-    commented: ReadonlySet<string>
-    onLineClick: (line: DiffLine) => void
-    selectedKey: null | string
-  }
+  interactiveLines?: InteractiveDiffLines
   path?: string
   /** Render an old/new line-number gutter (the full preview diff). The compact
    *  tool-card + inline review diff leave this off. */
@@ -701,13 +699,14 @@ export function FileDiffPanel({
     />
   )
 
-  const compactBody = !canHighlight || !seen ? (
-    <DiffBody lines={lines} />
-  ) : fullText != null ? (
-    <TokenizedDiffBody language={language} lines={lines} />
-  ) : (
-    <SyntaxDiff language={language} lines={lines} />
-  )
+  const compactBody =
+    !canHighlight || !seen ? (
+      <DiffBody lines={lines} />
+    ) : fullText != null ? (
+      <TokenizedDiffBody language={language} lines={lines} />
+    ) : (
+      <SyntaxDiff language={language} lines={lines} />
+    )
 
   if (!windowed) {
     return (

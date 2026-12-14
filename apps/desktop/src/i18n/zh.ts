@@ -3917,6 +3917,8 @@ export const zhOverrides = {
       removeComment: '删除评论',
       sendComments: '将评论发送给 Hermes',
       editCommentsInComposer: '在输入框中编辑而不发送',
+      commentOutdated: '已过时',
+      commentOutdatedHint: '此评论所指的代码在撰写后已更改，发送时会标记为已过时。',
       newBranch: '新建分支',
       branchOffFrom: base => `从 ${base} 新建分支`,
       switchTo: branch => `切换到 ${branch}`,

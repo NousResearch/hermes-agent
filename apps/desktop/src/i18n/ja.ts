@@ -3068,6 +3068,8 @@ export const jaOverrides = {
       removeComment: 'コメントを削除',
       sendComments: 'コメントを Hermes に送信',
       editCommentsInComposer: '送信せずに入力欄で編集',
+      commentOutdated: '古い',
+      commentOutdatedHint: 'このコメントの対象コードは書いた後に変更されました。古いコメントとして送信されます。',
       newBranch: '新しいブランチ',
       branchOffFrom: base => `${base} から新しいブランチ`,
       switchTo: branch => `${branch} に切り替え`,

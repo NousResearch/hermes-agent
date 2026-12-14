@@ -12,6 +12,7 @@ import { modeBound } from '@/store/interface-mode'
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
+import { anchorFor, reanchor, type ReviewAnchor, type ReviewSide, selectionDiffRows } from './review-comment-anchors'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
@@ -138,17 +139,29 @@ export const $reviewDiffLoading = atom(false)
 
 // Line comments on the selected file's diff. Anchored to a file + line
 // number (new-file side when the row survives, old-file side for removals)
-// with the row's text kept as a snippet, so the list — and the prompt sent
-// to the agent — stays readable even after the diff shifts. Pane-session
-// state only: comments are a review conversation, not repo data.
+// plus the diff revision (git blob pair) and the surrounding rows it was
+// written against, with the row's text kept as a snippet. When the file's
+// diff is re-read (the agent edited it, a refresh, before sending) each note
+// is re-anchored to identical code or flagged `stale`; it is never moved onto
+// a line that now says something else. Pane-session state only: comments are
+// a review conversation sent to the agent, never posted anywhere.
 export interface ReviewComment {
+  /** Revision + context the note was written against; absent when the
+   *  file's diff was not loaded (such a note cannot be re-checked). */
+  anchor?: ReviewAnchor
   body: string
+  /** Marked diff rows of a multi-line selection (shift-click). */
+  diffRows?: string[]
+  /** Last line of a multi-line selection, same side as `line`. */
+  endLine?: number
   id: string
   kind: 'add' | 'context' | 'remove'
   line: number
   path: string
-  side: 'new' | 'old'
+  side: ReviewSide
   snippet: string
+  /** The code under the note changed after it was written. */
+  stale?: boolean
 }
 
 export const $reviewComments = atom<ReviewComment[]>([])
@@ -175,14 +188,26 @@ export function clearReviewComments(): void {
   $reviewCommentDraft.set(null)
 }
 
+const DIFF_MARKER: Record<ReviewComment['kind'], string> = { add: '+', context: ' ', remove: '-' }
+
+function commentLocation(comment: ReviewComment): string {
+  const range =
+    comment.endLine && comment.endLine !== comment.line ? `${comment.line}-${comment.endLine}` : comment.line
+  const what = comment.endLine && comment.endLine !== comment.line ? `${comment.side} lines` : `${comment.side} line`
+
+  return `${comment.path}:${range} (${what}${comment.stale ? ', outdated: this code changed after the comment was written' : ''})`
+}
+
 /** The prompt handed to the agent: every comment with its file/line anchor
- *  and the diff row it was left on, grouped in file order. */
+ *  and the diff row(s) it was left on. Outdated notes say so, quoting the
+ *  code they were written against. */
 export function formatReviewCommentsPrompt(comments: ReviewComment[]): string {
   const lines = comments.map(comment => {
-    const side = comment.side === 'new' ? 'new' : 'old'
-    const marker = comment.kind === 'add' ? '+' : comment.kind === 'remove' ? '-' : ' '
+    const diff = comment.diffRows?.length
+      ? comment.diffRows.map(row => `\n    ${row}`).join('')
+      : ` ${DIFF_MARKER[comment.kind]}${comment.snippet}`
 
-    return `- ${comment.path}:${comment.line} (${side} line)\n  diff: ${marker}${comment.snippet}\n  comment: ${comment.body}`
+    return `- ${commentLocation(comment)}\n  diff:${diff}\n  comment: ${comment.body}`
   })
 
   return [
@@ -201,12 +226,103 @@ export type ReviewCommentDraft = Omit<ReviewComment, 'body' | 'id'>
 
 export const $reviewCommentDraft = atom<null | ReviewCommentDraft>(null)
 
+/** Open the draft on a diff row (or, with `endLine`, a run of rows on one
+ *  side). The anchor is taken from the selected file's loaded diff. */
 export function startReviewComment(draft: ReviewCommentDraft): void {
-  $reviewCommentDraft.set(draft)
+  const diff = $reviewSelectedPath.get() === draft.path ? $reviewDiff.get() : null
+  const endLine = draft.endLine ?? draft.line
+  const anchor = draft.anchor ?? (diff ? anchorFor(diff, draft.side, draft.line, endLine) : null)
+  const diffRows = diff && endLine > draft.line ? selectionDiffRows(diff, draft.side, draft.line, endLine) : undefined
+
+  $reviewCommentDraft.set({
+    ...draft,
+    ...(anchor ? { anchor } : {}),
+    ...(diffRows?.length ? { diffRows, endLine } : { diffRows: undefined, endLine: undefined })
+  })
 }
 
 export function cancelReviewCommentDraft(): void {
   $reviewCommentDraft.set(null)
+}
+
+function reconcileComment<T extends ReviewCommentDraft>(comment: T, path: string, diff: string): T {
+  if (comment.path !== path || !comment.anchor) {
+    return comment
+  }
+
+  const next = reanchor(comment.anchor, diff)
+
+  // Keep the ORIGINAL anchor on a stale note: if the agent puts the code
+  // back, the note matches again.
+  if (!next) {
+    return comment.stale ? comment : { ...comment, stale: true }
+  }
+
+  if (next === comment.anchor && !comment.stale) {
+    return comment
+  }
+
+  return {
+    ...comment,
+    anchor: next,
+    endLine: comment.endLine == null ? undefined : next.endLine,
+    line: next.line,
+    stale: false
+  }
+}
+
+/** Re-check every note (and the open draft) on `path` against its current
+ *  diff (`''` = the file no longer differs: every note on it is stale). */
+export function reconcileReviewComments(path: string, diff: string): void {
+  const comments = $reviewComments.get()
+  const next = comments.map(comment => reconcileComment(comment, path, diff))
+
+  if (next.some((comment, i) => comment !== comments[i])) {
+    $reviewComments.set(next)
+  }
+
+  const draft = $reviewCommentDraft.get()
+
+  if (draft) {
+    const reconciled = reconcileComment(draft, path, diff)
+
+    if (reconciled !== draft) {
+      $reviewCommentDraft.set(reconciled)
+    }
+  }
+}
+
+/** Re-read the diff of every file that carries a note and re-check the
+ *  notes against it, so a send never quotes a line the agent has since
+ *  rewritten without saying so. A file no longer in the list has no diff. */
+export async function verifyReviewComments(): Promise<void> {
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  const { scope, baseRef } = reviewReadParams()
+  const paths = [
+    ...new Set(
+      $reviewComments
+        .get()
+        .filter(comment => comment.anchor)
+        .map(comment => comment.path)
+    )
+  ]
+
+  await Promise.all(
+    paths.map(async path => {
+      const listed = $reviewFiles.get().find(file => file.path === path)
+
+      const diff = listed ? await ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null) : ''
+
+      if (diff !== null && repoCwd() === ctx.cwd) {
+        reconcileReviewComments(path, diff || '')
+      }
+    })
+  )
 }
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
@@ -337,8 +453,11 @@ export async function refreshReview(): Promise<boolean> {
 
       if (selected && !selectedFile) {
         clearReviewSelection()
-      } else if (selectedFile && $reviewDiff.get() === null) {
-        void selectReviewFile(selectedFile)
+      } else if (selectedFile) {
+        // A loaded diff is re-read in place (no skeleton, no scroll reset):
+        // the file may have been rewritten since, and line comments re-check
+        // their anchors against what is on screen.
+        void selectReviewFile(selectedFile, { quiet: $reviewDiff.get() !== null })
       }
     }
 
@@ -376,8 +495,14 @@ function scheduleReviewRefresh(): void {
   }, REVIEW_REFRESH_DEBOUNCE_MS)
 }
 
-export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
-  const seq = (reviewSelectionSeq += 1)
+export async function selectReviewFile(file: HermesReviewFile, { quiet = false } = {}): Promise<void> {
+  // A quiet re-read joins the current selection instead of superseding it,
+  // so it can never strand a user-started load's spinner.
+  if (quiet && $reviewDiffLoading.get()) {
+    return
+  }
+
+  const seq = quiet ? reviewSelectionSeq : (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
 
   const intentCwd = repoCwd()
@@ -394,7 +519,9 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     return
   }
 
-  $reviewDiffLoading.set(true)
+  if (!quiet) {
+    $reviewDiffLoading.set(true)
+  }
 
   try {
     const { scope, baseRef } = reviewReadParams()
@@ -404,11 +531,12 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiff.set(diff || '')
     }
   } catch {
-    if (ownsSelection()) {
+    // A failed background re-read keeps what is on screen.
+    if (ownsSelection() && !quiet) {
       $reviewDiff.set('')
     }
   } finally {
-    if (ownsSelection()) {
+    if (ownsSelection() && !quiet) {
       $reviewDiffLoading.set(false)
     }
   }
@@ -461,7 +589,8 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
   // Comments anchor to the repo they were written against; a different
   // origin starts a fresh review conversation.
   const originChanged =
-    ($reviewScopeCwd.get() ?? null) !== (scopeCwd?.trim() || null) || $reviewScopeTarget.get() !== (scopeTarget.trim() || 'main')
+    ($reviewScopeCwd.get() ?? null) !== (scopeCwd?.trim() || null) ||
+    $reviewScopeTarget.get() !== (scopeTarget.trim() || 'main')
 
   if (originChanged) {
     clearReviewComments()
@@ -852,6 +981,15 @@ export async function createOrOpenPr(): Promise<void> {
 // A file-mutating tool finished (event-driven, not polled) → refresh the open
 // pane's changed-file list. gh/PR re-check is NOT here (gh is slow); it runs on
 // the settle edge below.
+// Every diff the pane shows for the selected file re-checks the notes on it.
+$reviewDiff.subscribe(diff => {
+  const path = $reviewSelectedPath.get()
+
+  if (path && diff !== null) {
+    reconcileReviewComments(path, diff)
+  }
+})
+
 $workspaceChangeTick.subscribe(() => {
   if ($reviewOpen.get()) {
     scheduleReviewRefresh()

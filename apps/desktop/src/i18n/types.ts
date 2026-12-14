@@ -3437,7 +3437,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       agentShip: string
       agentShipUnavailable: string
       agentShipPrompt: string
-      commentOnLine: (path: string, line: number) => string
+      commentOnLine: (path: string, line: string) => string
+      commentOutdated: string
+      commentOutdatedHint: string
       commentPlaceholder: (shortcut: string) => string
       addComment: string
       commentsCount: (count: number) => string

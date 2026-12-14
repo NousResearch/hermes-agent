@@ -3273,6 +3273,8 @@ export const ruOverrides = {
       removeComment: 'Удалить комментарий',
       sendComments: 'Отправить комментарии Hermes',
       editCommentsInComposer: 'Изменить в поле ввода вместо отправки',
+      commentOutdated: 'Устарел',
+      commentOutdatedHint: 'Код под этим комментарием изменился после его написания. Он будет отправлен с пометкой «устарел».',
       newBranch: 'Новая ветка',
       branchOffFrom: base => `Новая ветка от ${base}`,
       switchTo: branch => `Переключиться на ${branch}`,

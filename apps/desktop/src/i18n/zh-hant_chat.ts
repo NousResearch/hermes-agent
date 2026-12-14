@@ -411,6 +411,8 @@ export const zhHantChat = {
       removeComment: '移除留言',
       sendComments: '將留言傳送給 Hermes',
       editCommentsInComposer: '在輸入框中編輯而不傳送',
+      commentOutdated: '已過時',
+      commentOutdatedHint: '此留言所指的程式碼在撰寫後已變更，傳送時會標示為已過時。',
       newBranch: '新增分支',
       branchOffFrom: base => `從 ${base} 建立新分支`,
       switchTo: branch => `切換到 ${branch}`,

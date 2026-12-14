@@ -4466,6 +4466,8 @@ export const esOverrides = {
       removeComment: 'Quitar comentario',
       sendComments: 'Enviar comentarios a Hermes',
       editCommentsInComposer: 'Editar en el cuadro de mensaje en lugar de enviar',
+      commentOutdated: 'Desactualizado',
+      commentOutdatedHint: 'El código de este comentario cambió después de escribirlo. Se envía marcado como desactualizado.',
       newBranch: 'Nueva rama',
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,

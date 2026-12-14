@@ -4475,6 +4475,8 @@ export const deOverrides = {
       removeComment: 'Kommentar entfernen',
       sendComments: 'Kommentare an Hermes senden',
       editCommentsInComposer: 'Im Eingabefeld bearbeiten statt senden',
+      commentOutdated: 'Veraltet',
+      commentOutdatedHint: 'Der Code unter diesem Kommentar hat sich seitdem geändert. Er wird als veraltet markiert gesendet.',
       newBranch: 'Neuer Branch',
       branchOffFrom: base => `Neuer Branch von ${base}`,
       switchTo: branch => `Zu ${branch} wechseln`,

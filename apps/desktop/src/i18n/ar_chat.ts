@@ -393,6 +393,8 @@ export const arChat = {
       removeComment: 'إزالة التعليق',
       sendComments: 'إرسال التعليقات إلى Hermes',
       editCommentsInComposer: 'تحرير في مربع الكتابة بدلاً من الإرسال',
+      commentOutdated: 'قديم',
+      commentOutdatedHint: 'تغيّر الكود تحت هذا التعليق بعد كتابته. سيُرسل مع وسم «قديم».',
       newBranch: 'فرع جديد',
       branchOffFrom: base => `فرع جديد من ${base}`,
       switchTo: branch => `التبديل إلى ${branch}`,

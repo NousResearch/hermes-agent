@@ -7069,6 +7069,8 @@
     "statusStack.coding.clearComments",
     "statusStack.coding.close",
     "statusStack.coding.commentOnLine",
+    "statusStack.coding.commentOutdated",
+    "statusStack.coding.commentOutdatedHint",
     "statusStack.coding.commentPlaceholder",
     "statusStack.coding.commentsCount",
     "statusStack.coding.commit",

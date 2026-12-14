@@ -14,15 +14,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 SCRIPT = textwrap.dedent("""
-    import subprocess, sys
+    import asyncio, subprocess, sys, types
     import gateway.run as gateway_run
-    from tools import schemas as tool_schemas
-    import hermes_cli.config as config
+    from gateway.run_startup import GatewayStartupMixin
 
-    tool_schemas.get_tool_definitions = lambda quiet_mode=False, **_kw: []
-    config.load_config_readonly = lambda: {"agent": {"environment_probe": False}}
-    gateway_run._resolve_gateway_model_context = lambda model=None, route=None: (_ for _ in ()).throw(RuntimeError())
-    gateway_run._warm_turn_machinery_sync()
+    gateway_run._warm_turn_machinery_sync = lambda: 0  # the required probes have their own tests
+
+    async def boot():
+        runner = GatewayStartupMixin()
+        runner.config = types.SimpleNamespace(multiplex_profiles=False)
+        await runner._warm_turn_prerequisites()
+        await runner._sdk_warmup_task
+    asyncio.run(boot())
 
     spawned = []
     real_init = subprocess.Popen.__init__

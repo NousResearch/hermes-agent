@@ -234,6 +234,11 @@ def test_desktop_preflight_syncs_restored_provider_before_gateway_start(tmp_path
     config.write_text(selection + "# restored\n", encoding="utf-8")
     assert defaults.ensure_defaults()[0] == 0
     assert len(discovered) == checks + 1
+    # A provider's dependency declaration edited in place (its folder's stat unchanged) is checked too.
+    declaration = provider / "pyproject.toml"
+    declaration.write_text(declaration.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks + 2
     assert selected_venv(core) == selected
 
 

@@ -8,6 +8,7 @@ bounded preflight/CLI runner each stay focused and compact. Callers continue to 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import subprocess
@@ -163,16 +164,14 @@ def _desktop_dependencies_pending(root: Path, policies: dict[Path, str]) -> bool
     from hermes_cli import default_plugins as _dp
 
     marker = _dp._state(root, "dependencies-current")
-    signature = _dependency_inputs_signature(policies)
     try:
-        if marker.read_text(encoding="utf-8-sig") == signature:
-            return False
-    except OSError:
-        pass
-    try:
+        signature = _dependency_inputs_signature(policies)
+        with contextlib.suppress(OSError, ValueError):  # a missing or damaged marker is a miss
+            if marker.read_text(encoding="utf-8-sig") == signature:
+                return False
         members = build_member_dirs(enabled_extras())
         pending = bool(members) and not venv_is_current(plugins=Members(members))
-    except (OSError, ValueError, RuntimeError):
+    except Exception:  # health: allow BLE001 -- runs ahead of every Desktop start: a bad plugin must not stop it
         # An unreadable selection must neither replace the environment nor prevent default installs.
         logger.exception("Could not check Desktop plugin dependencies")
         return False
@@ -185,18 +184,27 @@ def _desktop_dependencies_pending(root: Path, policies: dict[Path, str]) -> bool
     return pending
 
 
+_DECLARATION_FILES = ("plugin.yaml", "pyproject.toml")
+
+
 def _dependency_inputs_signature(policies: dict[Path, str]) -> str:
-    """What decides the enabled plugin set and the selected environment: the install, PM's recorded
-    environment, and each home's config and plugin folder (a restore rewrites both)."""
+    """Stats of what decides the enabled plugin set and the selected environment: the install, PM's
+    recorded environment (runtime and fallback facts, the selected generation), each home's config, and
+    every plugin's dependency declarations, nested providers included (a restore rewrites these)."""
     import hashlib
 
     from hermes_cli import default_plugins as _dp
     from pm import paths
-    from pm.environments import runtime_facts_path
+    from pm.environments import runtime_facts_path, selected_venv
 
     parts = [_dp._identity()]
-    inputs = [runtime_facts_path(paths.repo_root())]
-    inputs += [Path(home) / name for home in sorted(policies) for name in ("config.yaml", "plugins")]
+    inputs = [runtime_facts_path(paths.repo_root()), paths.facts_path(),
+              selected_venv(paths.repo_root()) / "pyvenv.cfg"]
+    for home in sorted(policies):
+        plugins = Path(home) / "plugins"
+        inputs += [Path(home) / "config.yaml", plugins]
+        for pattern in ("*", "*/*"):
+            inputs += sorted(path for name in _DECLARATION_FILES for path in plugins.glob(f"{pattern}/{name}"))
     for path in inputs:
         try:
             stat = path.stat()
@@ -246,7 +254,12 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
         dependencies_owed = (_sync_desktop_dependencies(root, say)
                              if home is None and _desktop_dependencies_pending(root, policies) else [])
         allowed_homes = [h for h, policy in policies.items() if policy == "allowed"]
-        already_owed = [str(h) for h, policy in policies.items() if policy == "unreadable"] + dependencies_owed
+        unreadable_homes = [str(h) for h, policy in policies.items() if policy == "unreadable"]
+
+        def answer(early: dict, background: list[str]) -> None:
+            # Every early answer carries the dependency failure: the final result is not written after one.
+            start_ready({**early, "owed": [*dependencies_owed, *early["owed"]]}, background)
+
         entries = _dp.default_entries() if allowed_homes else []
         pending = _dp._pending_names(allowed_homes, entries)
         if allowed_homes and _dp._live_catalog_unreachable():
@@ -257,16 +270,16 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
             if pending:
                 say("  ⚠ Default plugins not installed: the plugin catalog is unreachable (offline?). "
                     "Hermes retries at a later start.")
-            outcome = {"installed": [], "owed": ["live catalog", *already_owed, *pending]}
+            outcome = {"installed": [], "owed": ["live catalog", *dependencies_owed, *unreadable_homes, *pending]}
         else:
             # Nothing a start waits for is pending: answer now, before waiting out another installer's lock.
             if not any(_dp.start_waits_for(entry) for entry in entries if entry.name in pending):
-                start_ready({"installed": [], "owed": already_owed}, pending)
+                answer({"installed": [], "owed": unreadable_homes}, pending)
             if home is None:
-                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=start_ready)
+                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=answer)
             else:
                 outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT,
-                                                     on_start_ready=start_ready)
+                                                     on_start_ready=answer)
             outcome = {**outcome, "owed": [*dependencies_owed, *outcome["owed"]]}
     except Exception as exc:  # health: allow BLE001 -- reported to the waiting ensure as owed, and backed off
         logger.exception("default plugin install failed")

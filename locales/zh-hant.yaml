@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "層級：5 分鐘快取首次過期前為 5m，之後為 1h。"
     cache_learned: "已學習：{rule}。"
     cache_miss_last: "最近一次快取未命中於 {at}：{cause}（{confidence}）。"
-    cache_miss_counts: "未命中：預期 {expected} 次，意外 {surprises} 次（重新快取 {recached} 個權杖）。"
+    cache_miss_counts: "未命中：預期 {expected} 次，意外 {surprises} 次（供應商回報寫入 {written} 個 token；估計重新快取約 {recached} 個）。"
+    cache_miss_children: "子代理未命中：預期 {expected} 次，意外 {surprises} 次。"
     cache_miss_none: "尚無快取未命中。"
     cache_miss_unreported: "快取未命中：未知（此供應商不回報快取讀取）。"
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "推理強度已變更"
       thinking_changed: "思考模式已變更"
       expired: "快取已過期"
-      provider: "被供應商捨棄"
+      upstream_changed: "由另一個上游提供"
+      scope_changed: "快取範圍已變更"
+      unexplained: "未發現 Hermes 一側有任何變化"
     cache_miss_confidence:
       expected: "預期內"
       likely: "很可能"

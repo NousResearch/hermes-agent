@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "层级：5 分钟缓存首次过期前为 5m，之后为 1h。"
     cache_learned: "已学习：{rule}。"
     cache_miss_last: "最近一次缓存未命中于 {at}：{cause}（{confidence}）。"
-    cache_miss_counts: "未命中：预期 {expected} 次，意外 {surprises} 次（重新缓存 {recached} 个令牌）。"
+    cache_miss_counts: "未命中：预期 {expected} 次，意外 {surprises} 次（提供商报告写入 {written} 个 token；估计重新缓存约 {recached} 个）。"
+    cache_miss_children: "子代理未命中：预期 {expected} 次，意外 {surprises} 次。"
     cache_miss_none: "尚无缓存未命中。"
     cache_miss_unreported: "缓存未命中：未知（此提供商不报告缓存读取）。"
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "推理强度已变更"
       thinking_changed: "思考模式已变更"
       expired: "缓存已过期"
-      provider: "被提供商丢弃"
+      upstream_changed: "由另一个上游提供"
+      scope_changed: "缓存范围已更改"
+      unexplained: "未发现 Hermes 一侧有任何变化"
     cache_miss_confidence:
       expected: "预期内"
       likely: "很可能"

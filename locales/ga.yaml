@@ -476,7 +476,8 @@ gateway:
     cache_tier_pending: "Leibhéal: 5m go dtí go rachaidh an taisce 5 nóiméad in éag den chéad uair, ansin 1h."
     cache_learned: "Foghlamtha: {rule}."
     cache_miss_last: "An teip taisce is déanaí ag {at}: {cause} ({confidence})."
-    cache_miss_counts: "Teipeanna: {expected} ag súil leo, {surprises} gan choinne ({recached} comhartha curtha sa taisce arís)."
+    cache_miss_counts: "Teipeanna: {expected} ag súil leo, {surprises} gan choinne ({written} comhartha scríofa, mar a tuairiscíodh; ~{recached} athtaiscthe de réir meastacháin)."
+    cache_miss_children: "Teipeanna fo-ghníomhairí: {expected} ag súil leo, {surprises} gan choinne."
     cache_miss_none: "Níl aon teip taisce fós."
     cache_miss_unreported: "Teipeanna taisce: anaithnid (ní thuairiscíonn an soláthraí seo léamha taisce)."
     cache_miss_cause:
@@ -489,7 +490,9 @@ gateway:
       effort_changed: "athraíodh leibhéal na réasúnaíochta"
       thinking_changed: "athraíodh mód smaointeoireachta"
       expired: "bhí an taisce imithe in éag"
-      provider: "scaoil an soláthraí í"
+      upstream_changed: "freastalaí eile a sheirbheáil é"
+      scope_changed: "athraíodh scóip an taisce"
+      unexplained: "níor aimsíodh aon athrú ar thaobh Hermes"
     cache_miss_confidence:
       expected: "ag súil leis"
       likely: "dóchúil"

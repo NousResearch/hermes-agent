@@ -37850,7 +37850,7 @@
       },
       "PromptCacheMiss": {
         "additionalProperties": false,
-        "description": "``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.\n``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is\n``main`` or ``child`` (a subagent's own agent).",
+        "description": "``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.\n``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is\n``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported\nwriting on unexpected misses, ``recached_tokens`` Hermes' estimate of what they did not read.",
         "properties": {
           "scope": {
             "title": "Scope",
@@ -37876,10 +37876,26 @@
             "title": "Recached Tokens",
             "type": "integer"
           },
+          "written_tokens": {
+            "default": 0,
+            "title": "Written Tokens",
+            "type": "integer"
+          },
           "last": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PromptCacheMissReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "children": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissChildren"
               },
               {
                 "type": "null"
@@ -37897,6 +37913,42 @@
           "recached_tokens"
         ],
         "title": "PromptCacheMiss",
+        "type": "object"
+      },
+      "PromptCacheMissChildren": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat.",
+        "properties": {
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "surprises": {
+            "title": "Surprises",
+            "type": "integer"
+          },
+          "written_tokens": {
+            "title": "Written Tokens",
+            "type": "integer"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "expected",
+          "surprises",
+          "written_tokens"
+        ],
+        "title": "PromptCacheMissChildren",
         "type": "object"
       },
       "PromptCacheMissReport": {

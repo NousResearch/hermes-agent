@@ -1183,9 +1183,9 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
             newer = stamp is not None and current_ver > latest_ver
             original = read_raw_config()
             unreadable = isinstance(original, FailedConfigRead)
-            config, stamp_to, refused_reason, refused = _execute_migration_pass(
+            config, stamp_to, refused_reason = _execute_migration_pass(
                 original, current_ver, latest_ver,
-                has_explicit_version=stamp is not None, unreadable=unreadable,
+                has_explicit_version=stamp is not None,
                 read_error=str(original.read_error) if unreadable else None,
                 results=results, effects=effects, quiet=quiet)
             if refused_reason is not None:
@@ -1195,7 +1195,7 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
             finish_migration_effects(effects, results)
             written = commit_migration(config, original, stamp_to, current_ver, unreadable)
     _warn_invalid_platform_toolsets(config, results, quiet)
-    if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:
+    if written and stamp_to is not None and current_ver < stamp_to and not quiet:
         print(f"Config version: {current_ver} → {stamp_to}")
 
     missing_env = get_missing_env_vars(required_only=True)

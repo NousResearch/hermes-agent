@@ -13,26 +13,160 @@ import functools
 import logging
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from hermes_cli.config_migration_effects import (
-    BoundMigrationEffect,
-    ClearEnv,
-    ConfigMigrationPlan,
-    MakeDir,
-    MigrationEffect,
-    MigrationInputs,
-    PrintNotice,
-    QueuedEffect,
-    RemoveEnvIfEquals,
-    StripSoulProtocol,
-    apply_migration_effect,
-    unwrap_migration_effect,
-)
 from hermes_cli.config_migrations_browser import migrate_to_52
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class PrintNotice:
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClearEnv:
+    names: tuple[str, ...]
+    notice_template: str
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MakeDir:
+    parts: tuple[str, ...]
+    warning_template: str = "Could not create {path}: {error}"
+
+
+@dataclass(frozen=True, slots=True)
+class StripSoulProtocol:
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveEnvIfEquals:
+    name: str
+    value: str
+    notice: str
+    quiet: bool = False
+
+
+MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
+
+
+@dataclass(frozen=True, slots=True)
+class BoundMigrationEffect:
+    """Declarative effect bound to a ``run_migrations`` results dict for legacy ``effect()`` loops."""
+
+    effect: MigrationEffect
+    results: dict[str, Any] = field(repr=False, compare=False)
+
+    def __call__(self) -> None:
+        apply_migration_effect(self.effect, self.results)
+
+
+QueuedEffect = MigrationEffect | BoundMigrationEffect | Callable[[], None]
+
+
+def unwrap_migration_effect(effect: QueuedEffect) -> MigrationEffect | Callable[[], None]:
+    return effect.effect if isinstance(effect, BoundMigrationEffect) else effect
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationInputs:
+    """Explicit read-only inputs for ``plan_migrations()`` so it never reads the active home."""
+
+    raw_config_text: Optional[str] = None
+    agent_browser_env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigMigrationPlan:
+    """Pure in-memory result of ``plan_migrations()`` on a private copy of the input document."""
+
+    document: dict[str, Any]
+    doc_changed: bool
+    needs_write: bool
+    effects: tuple[MigrationEffect, ...]
+    config_added: tuple[str, ...]
+    warnings: tuple[str, ...]
+    failed_step: Optional[int]
+    stamp_to: Optional[int]
+    refused_reason: Optional[str] = None
+
+
+def _apply_clear_env(effect: ClearEnv) -> None:
+    cfg = _cfg()
+    for name in effect.names:
+        try:
+            if cfg.get_env_value(name):
+                cfg.save_env_value(name, "")
+                if not effect.quiet:
+                    builtins.print(effect.notice_template.format(name=name))
+        except Exception:
+            logger.debug("migration ClearEnv: could not clear %s from .env", name, exc_info=True)
+
+
+def _apply_make_dir(effect: MakeDir, results: dict[str, Any]) -> None:
+    from hermes_constants import mkdir_under_hermes_home
+
+    target = _cfg().get_hermes_home().joinpath(*effect.parts)
+    try:
+        mkdir_under_hermes_home(target)
+    except OSError as exc:
+        results.setdefault("warnings", []).append(effect.warning_template.format(path=target, error=exc))
+
+
+def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any]) -> None:
+    from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
+    from hermes_constants import get_hermes_home
+
+    cleaned: list[str] = []
+    for name, profile_dir in _roster(_hermes_root(get_hermes_home())):
+        soul = profile_dir / "SOUL.md"
+        try:
+            text = soul.read_text(encoding="utf-8-sig") if soul.is_file() else ""
+            if _PROTOCOL_HEADING in text:
+                soul.write_text(strip_legacy_protocol(text), encoding="utf-8")
+                cleaned.append(name)
+        except OSError:
+            continue
+    if cleaned:
+        joined = ", ".join(cleaned)
+        results.setdefault("config_added", []).append(f"removed legacy Bot Mode section from SOUL.md ({joined})")
+        if not effect.quiet:
+            builtins.print(
+                f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "
+                f"({joined}) — Bot Chat sessions now get the live roster instead."
+            )
+
+
+def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
+    cfg = _cfg()
+    if (cfg.get_env_value_prefer_dotenv(effect.name) or "").strip() == effect.value:
+        cfg.remove_env_value(effect.name)
+        if not effect.quiet:
+            builtins.print(effect.notice)
+
+
+def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> None:
+    """Execute one declarative :data:`MigrationEffect` (bound or plain) or legacy callable."""
+    target = unwrap_migration_effect(effect)
+    if isinstance(target, PrintNotice):
+        builtins.print(target.message)
+    elif isinstance(target, ClearEnv):
+        _apply_clear_env(target)
+    elif isinstance(target, MakeDir):
+        _apply_make_dir(target, results)
+    elif isinstance(target, StripSoulProtocol):
+        _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, RemoveEnvIfEquals):
+        _apply_remove_env_if_equals(target)
+    else:
+        target()
 
 #: Auto-migration support floor. Configs whose on-disk ``_config_version`` is below this are NOT
 #: auto-migrated (v12 predates ~two years of releases; carrying the sub-v12 steps and the env
@@ -1190,14 +1324,14 @@ def compute_migration_stamp(
 
 def _execute_migration_pass(
     original: dict[str, Any], current_ver: int, latest_ver: int, *,
-    has_explicit_version: bool, unreadable: bool, read_error: Optional[str],
-    results: dict[str, Any], effects: list[QueuedEffect], quiet: bool,
-    config_only: bool = False, check_mcp: bool = True, stop_at_failure: bool = True,
-    inputs: Optional[MigrationInputs] = None,
-) -> tuple[dict[str, Any], Optional[int], Optional[str], bool]:
+    has_explicit_version: bool, results: dict[str, Any], effects: list[QueuedEffect],
+    quiet: bool, read_error: Optional[str] = None, config_only: bool = False,
+    check_mcp: bool = True, inputs: Optional[MigrationInputs] = None,
+) -> tuple[dict[str, Any], Optional[int], Optional[str]]:
     """Shared pass engine for :func:`plan_migrations` and ``migrate_config``."""
     from hermes_cli.config_version_stamp import newer_stamp_message
 
+    unreadable = read_error is not None
     floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
     newer = has_explicit_version and current_ver > latest_ver
     config = copy.deepcopy(original)
@@ -1219,7 +1353,7 @@ def _execute_migration_pass(
             config = run_migrations(
                 current_ver, results, quiet, config=config, effects=effects,
                 unversioned=not has_explicit_version, config_only=config_only,
-                stop_at_failure=stop_at_failure, max_version=latest_ver)
+                max_version=latest_ver)
             stamp_to = compute_migration_stamp(
                 current_ver, latest_ver, has_explicit_version=has_explicit_version,
                 failed_step=results.get("failed_step"))
@@ -1229,23 +1363,22 @@ def _execute_migration_pass(
     finally:
         _PLAN_INPUTS.reset(inputs_token)
 
-    return config, stamp_to, refused_reason, (floor_refused or unreadable)
+    return config, stamp_to, refused_reason
 
 
 def plan_migrations(
     doc: dict[str, Any], current_ver: int, *, target_ver: Optional[int] = None,
     unversioned: bool = False, config_only: bool = False, check_mcp: bool = False,
-    stop_at_failure: bool = True, quiet: bool = True, inputs: Optional[MigrationInputs] = None,
+    quiet: bool = True, inputs: Optional[MigrationInputs] = None,
 ) -> ConfigMigrationPlan:
     """Pure in-memory migration pass: never mutates *doc*, reads/writes the active home, or prints."""
     target_latest = MIGRATIONS[-1][0] if target_ver is None else target_ver
     results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
     effects: list[QueuedEffect] = []
-    migrated, stamp_to, refused_reason, _ = _execute_migration_pass(
+    migrated, stamp_to, refused_reason = _execute_migration_pass(
         doc, current_ver, target_latest, has_explicit_version=not unversioned,
-        unreadable=False, read_error=None, results=results, effects=effects, quiet=quiet,
-        config_only=config_only, check_mcp=check_mcp, stop_at_failure=stop_at_failure,
-        inputs=MigrationInputs() if inputs is None else inputs)
+        results=results, effects=effects, quiet=quiet, config_only=config_only,
+        check_mcp=check_mcp, inputs=MigrationInputs() if inputs is None else inputs)
     plain_effects = tuple(
         eff for eff in (unwrap_migration_effect(item) for item in effects)
         if isinstance(eff, MigrationEffect)

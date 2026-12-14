@@ -20,13 +20,14 @@ _POWER_WORD_RE = re.compile(r"(?<![\w.-])(?:reboot|poweroff|shutdown|halt|kexec)
 # and prompts anyway (each one is a full hardline read; thousands of them would stall the gate).
 _MAX_REMOTE_CHECKS = 64
 _WORD_RE = re.compile(r"""\s*+((?:"(?:[^"\\]|\\.)*+"|'[^']*+'|[^\s"']++)++)""")
+_SYSTEM_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
 # `-G` prints the resolved config and `-V` the version; neither connects or runs a command.
 _SSH_NO_COMMAND_OPTIONS = frozenset("GV")
 # Commands that only read or print their arguments. A remote command whose every command word is one of
 # these (`last reboot`, `echo rebooting`, `journalctl -b -1 | grep reboot`) is not given the full power
 # read, so a long run of them neither costs a hardline scan each nor counts toward the cap.
 _DATA_COMMANDS = frozenset({
-    "echo", "printf", "last", "lastb", "grep", "egrep", "fgrep", "zgrep", "rg", "cat", "head", "tail", "less",
+    "echo", "printf", "last", "lastb", "grep", "egrep", "fgrep", "zgrep", "cat", "head", "tail",
     "wc", "journalctl", "uptime", "who", "w", "ls", "date", "hostname", "uname", "true", "false", "test", "[",
 })
 
@@ -62,8 +63,10 @@ def _remote_command(rest: str) -> str | None:
 
 
 def _only_data_commands(remote: str, word_spans) -> bool:
-    names = [re.split(r"[\\/]", word)[-1].strip("\"'").lower() for _, _, word in word_spans(remote)]
-    return bool(names) and all(name in _DATA_COMMANDS for name in names)
+    """Every command word is a bare data command or one under a system bin dir (`./echo` is a script)."""
+    words = [word.strip("\"'") for _, _, word in word_spans(remote)]
+    return bool(words) and all(
+        word.rpartition("/")[2] in _DATA_COMMANDS and word.rpartition("/")[0] in _SYSTEM_BIN_DIRS for word in words)
 
 
 class SshRemotePowerMatcher:
@@ -73,7 +76,7 @@ class SshRemotePowerMatcher:
 
     _MAX_DEPTH = 3
 
-    def search(self, text: str, depth: int = 0):
+    def search(self, text: str, depth: int = 0, checks: list[int] | None = None):
         from approval.detection.patterns import (
             _deobfuscate_shell_word_for_detection, _detect_hardline_command, _iter_shell_command_word_spans,
             _shell_command_segment,
@@ -81,27 +84,20 @@ class SshRemotePowerMatcher:
 
         if "ssh" not in text or not _POWER_WORD_RE.search(text):
             return None
-        checks = 0
+        checks = [0] if checks is None else checks  # one cap for the whole command, nested ssh included
         for _, end, word in _iter_shell_command_word_spans(text):
             name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower()
-            name = name.removesuffix(".exe")
-            if name == "xargs" and depth < self._MAX_DEPTH:  # `xargs -I H ssh H reboot`: walk xargs' command
-                from approval.detection.wmic import WmicShadowDeleteMatcher
-                for script in WmicShadowDeleteMatcher._carrier_script("xargs", _shell_command_segment(text, end)):
-                    if nested := self.search(script, depth + 1):
-                        return nested
-                continue
-            if name != "ssh":
+            if name.removesuffix(".exe") != "ssh":
                 continue
             remote = _remote_command(_shell_command_segment(text, end))
             if not remote or not _POWER_WORD_RE.search(remote) or _only_data_commands(remote, _iter_shell_command_word_spans):
                 continue
-            checks += 1
-            if checks > _MAX_REMOTE_CHECKS:
+            checks[0] += 1
+            if checks[0] > _MAX_REMOTE_CHECKS:
                 return (True, "too many remote commands to read")
             verdict = _detect_hardline_command(remote)
             if verdict[0] and verdict[1] in POWER_DESCRIPTIONS:
                 return verdict
-            if depth < self._MAX_DEPTH and (nested := self.search(remote, depth + 1)):
+            if depth < self._MAX_DEPTH and (nested := self.search(remote, depth + 1, checks)):
                 return nested
         return None

@@ -1522,7 +1522,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             max_iterations = room.max_iterations
             ctx.enabled_toolsets = list(room.enabled_toolsets)
         try:
-            from gateway.run_turn_prepare import resolve_turn_runtime
+            from gateway.turn_runtime_memo import resolve_turn_runtime
             model, runtime_kwargs = resolve_turn_runtime(  # the hygiene check's resolution, when it made one
                 runner, source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
                 turn=getattr(ctx, "run_generation", None),  # unknown turn: never reuses

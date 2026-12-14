@@ -126,7 +126,7 @@ class GatewayTurnHygieneMixin:
 
             with suppress(Exception):
                 # Off the event loop, and the turn's worker reuses it (one resolution per turn).
-                from gateway.run_turn_prepare import resolve_turn_runtime_off_loop
+                from gateway.turn_runtime_memo import resolve_turn_runtime_off_loop
                 hs.model, _hyg_runtime = await resolve_turn_runtime_off_loop(
                     self, source=source, session_key=session_key, turn=run_generation,
                     user_config=hs.data if isinstance(hs.data, dict) else None,
@@ -813,7 +813,7 @@ class GatewayTurnHygieneMixin:
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
             # Compression resolves on its own: the parked resolution must not outlive it.
-            from gateway.run_turn_prepare import discard_turn_runtime
+            from gateway.turn_runtime_memo import discard_turn_runtime
             discard_turn_runtime()
             _hyg_model, _hyg_runtime = await asyncio.to_thread(
                 self._resolve_session_agent_runtime, source=source, session_key=session_key,

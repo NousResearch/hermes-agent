@@ -129,3 +129,20 @@ def test_preprocessed_body_must_match_what_was_inlined(skill):
     result = _view()
     assert TASK in result.get("content", "")
     assert not result.get("dedup")
+
+
+def test_release_replaced_skill_view_coexists_with_inline_entry(skill):
+    from approval.context import reset_current_observability_context, set_current_observability_context
+    from tools.skills_tool_dedup import release_replaced_skill_view
+
+    _stage(_inline("slash"))
+    tokens = set_current_observability_context(tool_call_id="call_ref")
+    try:
+        first_ref = _view(file_path="references/guide.md")
+    finally:
+        reset_current_observability_context(tokens)
+    assert "Detailed demo reference." in first_ref["content"]
+
+    release_replaced_skill_view(TASK, "call_ref", "[spilled preview]")
+    assert _view().get("dedup") is True
+    assert "Detailed demo reference." in _view(file_path="references/guide.md").get("content", "")

@@ -80,6 +80,40 @@ describe('playTextEffect', () => {
     expect(painted()).toEqual(['nearOld'])
   })
 
+  it.each([1, 400])('finds a clipped tall cell beside a shorter one (offscreen lines: %i)', lines => {
+    const rows = '<tr><td>one</td><td>two</td></tr>'.repeat(100)
+    const middle = `<tr><td>${'above<br>'.repeat(lines)}nearBottom</td><td>short</td></tr>`
+    const surface = mount(`<div class="aui-md"><table>${rows}${middle}${rows}<tr><td>last</td></tr></table></div>`)
+    surface.querySelector('.aui-md')!.getBoundingClientRect = () => rect(0, -2200, 400, 4320)
+    surface.querySelectorAll('tr').forEach((row, i) => {
+      const top = (i - 100) * 20 + (i <= 100 ? -200 : 100)
+      row.getBoundingClientRect = () => rect(0, top, 400, i === 100 ? 320 : 20)
+    })
+    const measure = vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      const row = this.startContainer.parentElement!.closest('tr')!
+      const { top } = row.getBoundingClientRect()
+      return this.toString() === 'nearBottom' ? rect(100, 100, 30, 16) : rect(210, top, 40, 16)
+    })
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['nearBottom'])
+    expect(measure.mock.calls.length).toBeLessThan(350)
+  })
+
+  it('keeps the next row in budget when a clipped row has exactly 300 text nodes', () => {
+    const clipped = `<tr><td>${'line<br>'.repeat(298)}end</td><td>short</td></tr>`
+    const surface = mount(`<div class="aui-md"><table>${clipped}<tr><td>nearBelow</td></tr></table></div>`)
+    surface.querySelector('.aui-md')!.getBoundingClientRect = () => rect(0, -5960, 400, 6100)
+    surface.querySelector('tr')!.getBoundingClientRect = () => rect(0, -5960, 400, 5980)
+    Range.prototype.getBoundingClientRect = function () {
+      if (this.toString() === 'nearBelow') {
+        return rect(100, 100, 30, 16)
+      }
+      return rect(0, this.toString() === 'end' ? 0 : -20, 40, 16)
+    }
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['nearBelow'])
+  })
+
   it('seeks into a tall text block without measuring every offscreen word', () => {
     const prefix = 'earlier '.repeat(4000)
     const above = '<p>older paragraph</p>'.repeat(1000)

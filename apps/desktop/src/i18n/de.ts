@@ -29,6 +29,7 @@ import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
 import { deSharedMetrics } from './de_shared_metrics'
+import { deSpendWindow } from './de_spend_window'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
@@ -2936,6 +2937,7 @@ export const deOverrides = {
     allAgents: 'Alle Agenten',
     agentLabel: 'Agent',
     portalBilling: 'Abrechnung und Guthaben werden im Portal verwaltet',
+    spendWindow: deSpendWindow,
     status: 'Status',
     troubleshooting: 'Fehlerbehebung',
     logs: 'Protokolle',

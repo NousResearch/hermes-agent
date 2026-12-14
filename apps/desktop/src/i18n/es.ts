@@ -30,6 +30,7 @@ import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
+import { esSpendWindow } from './es_spend_window'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
@@ -2929,6 +2930,7 @@ export const esOverrides = {
     allAgents: 'Todos los agentes',
     agentLabel: 'Agente',
     portalBilling: 'La facturación y los créditos se gestionan en el portal',
+    spendWindow: esSpendWindow,
     status: 'Estado',
     troubleshooting: 'Solución de problemas',
     logs: 'Registros',

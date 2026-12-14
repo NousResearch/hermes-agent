@@ -47,6 +47,7 @@ import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
+import type { SpendWindowCopy } from './types_spend_window'
 import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
@@ -2272,6 +2273,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     allAgents: string
     agentLabel: string
     portalBilling: string
+    spendWindow: SpendWindowCopy
     status: string
     troubleshooting: string
     logs: string

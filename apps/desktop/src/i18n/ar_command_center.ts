@@ -1,4 +1,5 @@
 import { arCronControl } from './ar_cron_control'
+import { arSpendWindow } from './ar_spend_window'
 import type { TranslationOverrides } from './define-locale'
 
 export const arCommandCenter = {
@@ -17,6 +18,7 @@ export const arCommandCenter = {
     allAgents: 'كل الوكلاء',
     agentLabel: 'الوكيل',
     portalBilling: 'تُدار الفوترة والأرصدة في البوابة',
+    spendWindow: arSpendWindow,
     status: 'الحالة',
     troubleshooting: 'استكشاف الأخطاء',
     logs: 'السجلات',

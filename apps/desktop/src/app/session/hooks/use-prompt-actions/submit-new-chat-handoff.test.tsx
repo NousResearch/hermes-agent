@@ -75,7 +75,7 @@ function newChatSubmit(create: (refs: NewChatRefs) => CreateForSend) {
     requestGateway,
     runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
     resumeStoredSession: vi.fn(),
-    syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
+    syncAttachmentsForSubmit: vi.fn(async (sessionId: string) => ({ sessionId, attachments: [] })),
     updateSessionState: vi.fn((sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
       const next = updater(states.get(sid) ?? createClientSessionState())
       states.set(sid, next)

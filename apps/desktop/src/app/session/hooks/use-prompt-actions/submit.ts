@@ -106,7 +106,7 @@ export interface SubmitPromptDeps {
     sessionId: string,
     attachments: ComposerAttachment[],
     options?: { updateComposerAttachments?: boolean; storedSessionId?: string | null; requestGateway?: GatewayRequest }
-  ) => StagedAttachments | Promise<StagedAttachments>
+  ) => Promise<StagedAttachments>
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
@@ -348,6 +348,21 @@ function runtimeProvenForTarget(
 
 // The draft's Enter clock comes down with its turn, unless a later turn has set its own since.
 const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
+
+// Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
+// an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
+// hands React the floor first). Null: something to upload (syncAttachmentsForSubmit).
+function attachmentsAlreadyStaged(
+  sessionId: string,
+  attachments: ComposerAttachment[],
+  retained: PreparedSubmission | undefined
+): StagedAttachments | null {
+  if (retained) {
+    return { sessionId, attachments: retained.attachments }
+  }
+
+  return attachments.length ? null : { sessionId, attachments }
+}
 
 // Only an explicit retry (the caller names the uncertain send's identity) reuses a retained entry; a
 // new message with the same text is a new turn. An id the composer just minted has nothing journaled
@@ -1291,24 +1306,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Attach runs BEFORE prompt.submit, so a stale runtime id fails there
         // first and submit's own recovery never runs — that asymmetry is why
         // plain text survived sleep/wake but images reported "session not
-        // found". The attach path recovers and reports the live id back here. Nothing to stage
-        // answers synchronously, so a text-only send leaves in the Enter task ahead of the render it
-        // queued (an await hands React the floor first); a held new-chat view publishes before uploads.
-        const staged = retained
-          ? { sessionId, attachments: retained.attachments }
-          : syncAttachmentsForSubmit(sessionId, attachments, {
-              updateComposerAttachments: usingComposerAttachments,
-              storedSessionId: targetStoredSessionId,
-              requestGateway
-            })
+        // found". The attach path recovers and reports the live id back here.
+        let attachResult = attachmentsAlreadyStaged(sessionId, attachments, retained)
 
-        let attachResult: StagedAttachments
-
-        if (staged instanceof Promise) {
-          settleCreatedView('publish')
-          attachResult = await staged
-        } else {
-          attachResult = staged
+        if (!attachResult) {
+          settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
+          attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
+            updateComposerAttachments: usingComposerAttachments,
+            storedSessionId: targetStoredSessionId,
+            requestGateway
+          })
         }
 
         const syncedAttachments = attachResult.attachments

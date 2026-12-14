@@ -1,11 +1,4 @@
-"""Declarative migration effects and pure migration plan records (#151791 Step 8).
-
-Instead of queuing opaque closures inside migration steps, each step emits frozen, inspectable
-:data:`MigrationEffect` data values. Pure callers (:func:`hermes_cli.config_migrations.plan_migrations`)
-can dry-run, inspect, and test the entire ladder in memory without reading or writing the active
-home or stdout; live callers (:func:`apply_migration_effect`) execute each effect idempotently
-before committing the migrated document once.
-"""
+"""Declarative migration effects and pure migration plan records (#151791 Step 8)."""
 
 from __future__ import annotations
 
@@ -20,15 +13,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class PrintNotice:
-    """Emit a single user-facing line in step order."""
-
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class ClearEnv:
-    """Clear legacy environment variable(s) from ``.env`` when non-empty (v13)."""
-
     names: tuple[str, ...]
     notice_template: str
     quiet: bool = False
@@ -36,23 +25,17 @@ class ClearEnv:
 
 @dataclass(frozen=True, slots=True)
 class MakeDir:
-    """Create ``<HERMES_HOME>/<parts...>`` with parents; record a warning on ``OSError`` (v23)."""
-
     parts: tuple[str, ...]
     warning_template: str = "Could not create {path}: {error}"
 
 
 @dataclass(frozen=True, slots=True)
 class StripSoulProtocol:
-    """Strip the retired plugin-era Bot Mode section from every roster profile's ``SOUL.md`` (v41)."""
-
     quiet: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class RemoveEnvIfEquals:
-    """Remove *name* from ``.env`` when its value equals *value* (v49)."""
-
     name: str
     value: str
     notice: str
@@ -64,7 +47,7 @@ MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveE
 
 @dataclass(frozen=True, slots=True)
 class BoundMigrationEffect:
-    """A :data:`MigrationEffect` bound to the caller's *results* dict for legacy ``effect()`` loops."""
+    """Declarative effect bound to a ``run_migrations`` results dict for legacy ``effect()`` loops."""
 
     effect: MigrationEffect
     results: dict[str, Any] = field(repr=False, compare=False)
@@ -77,17 +60,12 @@ QueuedEffect = MigrationEffect | BoundMigrationEffect | Callable[[], None]
 
 
 def unwrap_migration_effect(effect: QueuedEffect) -> MigrationEffect | Callable[[], None]:
-    """Return the underlying plain :data:`MigrationEffect` (or legacy callable)."""
     return effect.effect if isinstance(effect, BoundMigrationEffect) else effect
 
 
 @dataclass(frozen=True, slots=True)
 class MigrationInputs:
-    """Explicit read-only facts supplied to :func:`hermes_cli.config_migrations.plan_migrations`.
-
-    Providing a :class:`MigrationInputs` instance guarantees the planner never opens the active
-    home's ``config.yaml``, ``.env``, or profile files.
-    """
+    """Explicit read-only inputs for ``plan_migrations()`` so it never reads the active home."""
 
     raw_config_text: Optional[str] = None
     agent_browser_env: Mapping[str, str] = field(default_factory=dict)
@@ -95,17 +73,15 @@ class MigrationInputs:
 
 @dataclass(frozen=True, slots=True)
 class ConfigMigrationPlan:
-    """Result of running the migration pass purely in memory on a private document copy."""
+    """Pure in-memory result of ``plan_migrations()`` on a private copy of the input document."""
 
     document: dict[str, Any]
     doc_changed: bool
     needs_write: bool
     effects: tuple[MigrationEffect, ...]
     config_added: tuple[str, ...]
-    env_added: tuple[str, ...]
     warnings: tuple[str, ...]
     failed_step: Optional[int]
-    failed_warning: Optional[str]
     stamp_to: Optional[int]
     refused_reason: Optional[str] = None
 
@@ -135,9 +111,7 @@ def _apply_make_dir(effect: MakeDir, results: dict[str, Any]) -> None:
     try:
         mkdir_under_hermes_home(target)
     except OSError as exc:
-        results.setdefault("warnings", []).append(
-            effect.warning_template.format(path=target, error=exc)
-        )
+        results.setdefault("warnings", []).append(effect.warning_template.format(path=target, error=exc))
 
 
 def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any]) -> None:
@@ -156,9 +130,7 @@ def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any
             continue
     if cleaned:
         joined = ", ".join(cleaned)
-        results.setdefault("config_added", []).append(
-            f"removed legacy Bot Mode section from SOUL.md ({joined})"
-        )
+        results.setdefault("config_added", []).append(f"removed legacy Bot Mode section from SOUL.md ({joined})")
         if not effect.quiet:
             builtins.print(
                 f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "

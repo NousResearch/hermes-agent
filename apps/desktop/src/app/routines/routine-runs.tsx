@@ -15,7 +15,7 @@ import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
 import { freshnessMark, freshnessSourceTime } from './routine-freshness'
-import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
+import { outputRunStatus, RUN_TONE, type RunChip, runChip, runDurationSeconds } from './routine-model'
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -185,8 +185,6 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
   const [showError, setShowError] = useState(false)
-  const freshness = run.execution_outcome?.freshness
-  const mark = freshnessMark(freshness)
   const chip = runChip(run, job)
   const seconds = runDurationSeconds(run)
   const when = capitalized(formatMoment((run.started_at || run.last_active) * 1000, locale), locale)
@@ -214,19 +212,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
         <td>{when}</td>
         <td className="routines-runs-muted">{seconds === null ? '—' : formatDuration(seconds, locale)}</td>
         <td>
-          {/* A held run's outcome is the hold: it completed, and on purpose sent nothing. */}
-          {chip && mark !== 'held' ? (
-            <StatusLabel tone={RUN_LABEL_TONE[RUN_TONE[chip]]}>{copy.runChips[chip]}</StatusLabel>
-          ) : (
-            !mark && <span className="routines-runs-muted">—</span>
-          )}
-          {mark && freshness && (
-            <Tip label={sourceNote(freshness, copy, locale)}>
-              <span className="routines-runs-freshness" data-freshness={mark} tabIndex={0}>
-                <StatusLabel tone={RUN_LABEL_TONE.warn}>{copy.freshness.marks[mark]}</StatusLabel>
-              </span>
-            </Tip>
-          )}
+          <RunOutcome chip={chip} freshness={run.execution_outcome?.freshness} />
         </td>
         <td className="routines-runs-action">{action}</td>
       </tr>
@@ -234,6 +220,31 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
         <tr className="routines-runs-reason">
           <td colSpan={4}>{reason}</td>
         </tr>
+      )}
+    </>
+  )
+}
+
+/** A run's outcome chip, and how its source stood when that needs saying. A held run's outcome is the
+ *  hold: it completed, and on purpose sent nothing. */
+function RunOutcome({ chip, freshness }: { chip: null | RunChip; freshness?: CronRunFreshness }) {
+  const { locale } = useI18n()
+  const copy = useRoutinesCopy()
+  const mark = freshnessMark(freshness)
+
+  return (
+    <>
+      {chip && mark !== 'held' ? (
+        <StatusLabel tone={RUN_LABEL_TONE[RUN_TONE[chip]]}>{copy.runChips[chip]}</StatusLabel>
+      ) : (
+        !mark && <span className="routines-runs-muted">—</span>
+      )}
+      {mark && freshness && (
+        <Tip label={sourceNote(freshness, copy, locale)}>
+          <span className="routines-runs-freshness" data-freshness={mark} tabIndex={0}>
+            <StatusLabel tone={RUN_LABEL_TONE.warn}>{copy.freshness.marks[mark]}</StatusLabel>
+          </span>
+        </Tip>
       )}
     </>
   )

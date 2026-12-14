@@ -21,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -428,6 +429,112 @@ def test_real_pool_dispatch_forwards_params_session_id(monkeypatch, capture):
     lines = capture.lines()
     assert len(lines) == 1, lines
     assert f"session_id={_RESUME_SID}" in lines[0] and "err_code=4007" in lines[0], lines[0]
+
+
+# ── logfmt quoting: the quote decision must cover what the formatter scrubs ──
+#
+# (card t_fade5292, found by the PE reviewing #393) TelemetryLogfmtFormatter.format()
+# replaces every agent.redact._LOG_UNSAFE_CHARS char with a real space AFTER _value()
+# has decided whether to quote. _value() looked only for " " and "=", so a value whose
+# only whitespace was a control char was emitted UNQUOTED and then acquired an
+# unquoted space: the value terminates at that point and a stray bare token rides the
+# line. Line forgery stays impossible (the scrub keeps one physical line per record),
+# so this is parse hygiene: a client-sent session.resume session_id must not be able
+# to mis-tokenize the record the PE reads.
+
+
+def _scan_logfmt(line):
+    """House-shape logfmt scanner: returns ``(fields, bare_tokens)``.
+
+    Tokens are ``key=`` followed by a bare (up-to-space) or double-quoted value; a
+    token without ``=`` is bare. An opening quote whose pair never appears swallows
+    the rest of the line — recorded as the synthetic ``<unclosed-quote>`` bare token.
+    No escape handling: the producer strips quotes from values (:func:`_value`), so
+    decodes only shapes the real serializer can emit.
+    """
+    fields, bare = {}, []
+    i, n = 0, len(line)
+    while True:
+        while i < n and line[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        j = i
+        while j < n and not line[j].isspace() and line[j] != "=":
+            j += 1
+        if j < n and line[j] == "=":
+            key, i = line[i:j], j + 1
+            if i < n and line[i] == '"':
+                end = line.find('"', i + 1)
+                if end < 0:  # unclosed: everything after the quote was swallowed
+                    fields[key] = line[i + 1:]
+                    bare.append("<unclosed-quote>")
+                    break
+                fields[key], i = line[i + 1:end], end + 1
+            else:
+                end = i
+                while end < n and not line[end].isspace():
+                    end += 1
+                fields[key], i = line[i:end], end
+        else:
+            bare.append(line[i:j])
+            i = j
+    return fields, bare
+
+
+_QUOTE_SHAPES = [
+    pytest.param("\x0a", "a b", id="lf"),      # the scrub class: every one of these
+    pytest.param("\x0d", "a b", id="cr"),      # becomes a real SPACE in the
+    pytest.param("\x09", "a b", id="tab"),     # formatter, after the quote
+    pytest.param("\x00", "a b", id="nul"),     # decision -- each must arrive
+    pytest.param("\x7f", "a b", id="del"),     # quoted
+    pytest.param("\x85", "a b", id="nel"),
+    pytest.param("\u2028", "a b", id="ls"),
+    pytest.param("\u2029", "a b", id="ps"),
+    pytest.param(" ", "a b", id="space"),      # already quoted at base (pins it)
+    pytest.param("=", "a=b", id="equals"),     # already quoted at base (pins it)
+    pytest.param('"', "a'b", id="dquote"),     # quotes reach the line ONLY as delimiters
+]
+
+
+@pytest.mark.parametrize("char, expected", _QUOTE_SHAPES)
+def test_session_id_shape_keeps_the_exact_parsed_field_set(capture, char, expected):
+    def _resume(sid):
+        perf_telemetry.finish_ws(0.0, {"id": 1, "method": "session.resume",
+                                       "params": {"session_id": sid}},
+                                 {"result": {"session_id": sid}}, _Transport())
+
+    _resume(_RESUME_SID)          # reference line: what a CLEAN record parses to
+    _resume(f"a{char}b")          # subject line: same record, hostile value
+    lines = capture.lines()
+    assert len(lines) == 2, lines
+    ref_fields, ref_bare = _scan_logfmt(lines[0])
+    assert ref_bare == [] and ref_fields, lines[0]
+    line = lines[1]
+    assert len(line.splitlines()) == 1, line           # forgery net: one physical line
+    fields, bared = _scan_logfmt(line)
+    assert bared == [], (bared, line)                  # no stray bare token
+    assert fields.keys() == ref_fields.keys(), (fields, line)  # no swallowed field
+    assert fields["session_id"] == expected, line
+
+
+def test_every_char_the_scrubber_rewrites_forces_quoting():
+    # Drift guard for the card's principle: the quote class must cover AT LEAST the
+    # class the formatter scrubs. The oracle is the scrubber itself, imported — not a
+    # remembered literal list: for every Unicode control/separator candidate, IF
+    # _LOG_UNSAFE_CHARS rewrites it inside a value, _value() must quote that value.
+    from agent.redact import _LOG_UNSAFE_CHARS
+
+    offenders = []
+    for cp in range(0x10000):
+        ch = chr(cp)
+        if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp", "Zs"):
+            continue
+        if _LOG_UNSAFE_CHARS.sub(" ", f"a{ch}b") == f"a{ch}b":
+            continue
+        if not perf_telemetry._value(f"a{ch}b").startswith('"'):
+            offenders.append(f"U+{cp:04X}")
+    assert offenders == [], offenders
 
 
 # ── (d) late pool replies close at the response WRITE with nonzero ms ────────

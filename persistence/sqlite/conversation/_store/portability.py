@@ -226,7 +226,8 @@ def cron_job_run_usage(holder: StoreHolder, job_id: str, started_after: float) -
     """One row per agent run of the job started strictly after ``started_after``, oldest first,
     its usage summed over the run's lineage (compression continuations, delegates, auxiliary calls):
     ``session_id``, ``started_at``, ``ended_at``, ``end_reason`` (the chain tip's), ``model``,
-    ``billing_provider``, ``tokens``, ``api_calls``, ``cost_usd`` (None when any part is unpriced)
+    ``billing_provider``, ``tokens``, ``session_tokens`` (input, output and cache reads of the run's own
+    sessions: the columns an agent's usage totals sum), ``api_calls``, ``cost_usd`` (None when any part is unpriced)
     and ``cost_kind`` (``none`` | ``included`` | ``actual`` | ``estimated`` | ``unknown``)."""
     holder.flush_token_counts()
     prefix, prefix_hi = prefix_range(f"cron_{job_id}_")
@@ -236,7 +237,7 @@ def cron_job_run_usage(holder: StoreHolder, job_id: str, started_after: float) -
         "job_id": job_id, "since": float(started_after)})
     runs: dict[str, dict[str, Any]] = {}
     for row in rows:
-        run = runs.setdefault(row["root_id"], {"tokens": 0, "api_calls": 0, "cost_usd": 0.0, "cost_kind": "none",
+        run = runs.setdefault(row["root_id"], {"tokens": 0, "session_tokens": 0, "api_calls": 0, "cost_usd": 0.0, "cost_kind": "none",
                                                "ended_at": None, "end_reason": None, "_tip_at": -1.0})
         _fold_run_session(run, row)
     for run in runs.values():
@@ -260,6 +261,7 @@ def _fold_run_session(run: dict[str, Any], row) -> None:
         kind = max(kind, "unknown" if row["aux_unknown"] else "estimated", key=_COST_KIND_RANK.__getitem__)
     run["tokens"] += sum(int(row[key] or 0) for key in
                          ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "aux_tokens"))
+    run["session_tokens"] += sum(int(row[key] or 0) for key in ("input_tokens", "output_tokens", "cache_read_tokens"))
     run["api_calls"] += int(row["api_call_count"] or 0) + int(row["aux_calls"] or 0)
     run["cost_usd"] += cost
     run["cost_kind"] = max(run["cost_kind"], kind, key=_COST_KIND_RANK.__getitem__)

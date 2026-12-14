@@ -124,7 +124,9 @@ export function RoutineUsageCard({ period, scopes }: RoutineUsageCardProps) {
               </tbody>
             </table>
           </div>
-          {basis === 'tokens' && <p className="usage-routines-note">{copy.rankedByTokens}</p>}
+          <p className="usage-routines-note" data-routine-rank={basis}>
+            {basis === 'tokens' ? copy.rankedByTokens : copy.rankedBySpend}
+          </p>
           {ran.some(row => row.history_limited) && <p className="usage-routines-note">{copy.historyLimited}</p>}
         </>
       )}
@@ -155,7 +157,11 @@ function spendText(row: CronJobUsage, copy: RoutineCostCopy, locale: string): st
 
   const amount = formatUsd(row.cost_usd, locale)
 
-  return row.unknown_cost_runs > 0 ? `${amount} + ${copy.unknownShort.toLowerCase()}` : row.included_runs === row.model_runs ? copy.includedShort : amount
+  return row.unknown_cost_runs > 0
+    ? `${amount} + ${copy.unknownRuns(row.unknown_cost_runs)}`
+    : row.included_runs === row.model_runs
+      ? copy.includedShort
+      : amount
 }
 
 function perRunText(row: CronJobUsage, locale: string): string {

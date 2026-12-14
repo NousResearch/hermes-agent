@@ -236,7 +236,7 @@ class UsageAnalytics(Protocol):
         ...
 
     def cron_job_run_usage(self, job_id: str, *, started_after: float) -> list[dict[str, JsonValue]]:
-        """One row per agent run of a cron job (the sessions ``SessionRepository.list_cron_job_runs`` names), oldest first, its usage summed over the run's compression continuations, delegates and auxiliary calls: ``session_id``, ``started_at``, ``ended_at`` and ``end_reason`` (the main chain's newest session's), ``model``, ``billing_provider``, ``tokens`` (input, output and cache), ``api_calls``, ``cost_usd`` and ``cost_kind``: ``none`` (no model call), ``included`` (a plan or free route), ``actual``, ``estimated``, or ``unknown`` (some part unpriced; ``cost_usd`` is then None, never a guessed 0)."""
+        """One row per agent run of a cron job (the sessions ``SessionRepository.list_cron_job_runs`` names), oldest first, its usage summed over the run's compression continuations, delegates and auxiliary calls: ``session_id``, ``started_at``, ``ended_at`` and ``end_reason`` (the main chain's newest session's), ``model``, ``billing_provider``, ``tokens`` (input, output and cache), ``session_tokens`` (the run's sessions' input, output and cache-read tokens, without auxiliary calls or cache writes: the basis of ``session_usage_totals``), ``api_calls``, ``cost_usd`` and ``cost_kind``: ``none`` (no model call), ``included`` (a plan or free route), ``actual``, ``estimated``, or ``unknown`` (some part unpriced; ``cost_usd`` is then None, never a guessed 0)."""
         ...
 
     # ── insights reads: sessions started at or after ``started_since`` ────────

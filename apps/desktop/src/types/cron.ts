@@ -73,6 +73,9 @@ export interface CronJobUsage {
   retries: number
   schedule_display?: null | string
   script: boolean
+  /** Tokens on the basis the agent's usage totals count (input, output, cache reads; no cache writes
+   *  or auxiliary calls). Absent on a backend from before it: no share is shown then. */
+  share_tokens?: number
   silent_checks: number
   state?: null | string
   tokens: number

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { CronForecast, CronJob, CronJobUsage } from '@/hermes'
 
-import { projectChecks, rankRoutines, routineCheckKind, runSpend } from './routine-cost'
+import { periodSpend, projectChecks, rankRoutines, routineCheckKind, runSpend } from './routine-cost'
 import { routineCostCopy } from './routine-cost-copy'
 import { previewLines } from './routine-cost-preview'
 
@@ -108,6 +108,22 @@ describe('ranking recurring work', () => {
     const { basis, rows } = rankRoutines([priced, unpriced])
     expect(basis).toBe('tokens')
     expect(rows.map(row => row.job_id)).toEqual(['b', 'a'])
+  })
+
+  it('treats a partly priced routine as unknown: its known spend is a floor, not a rank', () => {
+    const priced = usage({ cost_usd: 0.2, job_id: 'a', name: 'Inbox check', tokens: 500 })
+    const partly = usage({ cost_usd: 0.1, job_id: 'b', model_runs: 2, name: 'Inbox check', tokens: 1000, unknown_cost_runs: 1 })
+    const { basis, rows } = rankRoutines([priced, partly])
+    expect(basis).toBe('tokens')
+    expect(rows.map(row => row.job_id)).toEqual(['b', 'a'])
+  })
+})
+
+describe('a routine period spend', () => {
+  it('shows the priced sum with the unpriced runs beside it, never folded in as 0', () => {
+    expect(periodSpend(usage({ cost_usd: 0.6, unknown_cost_runs: 1 }), en, 'en')).toBe('$0.60 + cost unknown for 1 run')
+    expect(periodSpend(usage({ cost_usd: null, unknown_cost_runs: 2 }), en, 'en')).toBe('cost unknown for 2 runs')
+    expect(periodSpend(usage({ cost_usd: 1.5, unknown_cost_runs: 0 }), en, 'en')).toBe('$1.50')
   })
 })
 

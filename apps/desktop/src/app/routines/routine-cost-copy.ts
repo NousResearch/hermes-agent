@@ -22,6 +22,10 @@ export interface RoutineCostCopy {
   included: string
   noHistory: string
   frequentHint: string
+  /** Opens a chat with the routine's agent to put a script gate in front of the model call. */
+  gateInChat: string
+  /** The chat's starter: an existing routine by name and id, or a new one. */
+  gateInChatPrompt: (name: string, id: null | string) => string
   // Run history
   usageColumn: string
   noModelCall: string
@@ -47,6 +51,9 @@ export interface RoutineCostCopy {
   retries: (count: number) => string
   failed: (count: number) => string
   rankedByTokens: string
+  rankedBySpend: string
+  /** The runs of a period whose spend no route reported. */
+  unknownRuns: (count: number) => string
   historyLimited: string
   noneInPeriod: string
   unavailable: string
@@ -74,6 +81,11 @@ const en: RoutineCostCopy = {
   included: 'Runs are included in your plan and use its allowance.',
   noHistory: 'Model calls per run show here after it runs.',
   frequentHint: 'This calls the model on every check. A script that wakes the agent only when something changed keeps quiet checks free.',
+  gateInChat: 'Set up a script gate in chat',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `Change my routine "${name}" (id ${id}) so a script checks first and wakes you only when something changed.`
+      : 'Set up a routine that runs a script on each check and wakes you only when something changed: ',
   usageColumn: 'Usage',
   noModelCall: 'No model call',
   retry: attempt => `Retry ${attempt - 1}`,
@@ -84,12 +96,14 @@ const en: RoutineCostCopy = {
     `Last ${days} days: ${runs} model ${plural(runs, 'run', 'runs')} · ${tokens} tokens${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} of this agent's tokens`,
   cardTitle: 'Routines',
-  cardDescription: 'What each routine used in this period, most expensive first. Chats are counted in the totals above.',
+  cardDescription: 'What each routine used in this period. Chats are counted in the totals above.',
   columns: { routine: 'Routine', checks: 'Checks', tokens: 'Tokens', perRun: 'Per run', spend: 'Spend', lastRun: 'Last run' },
   silentChecks: count => `${count} without a model call`,
   retries: count => `${count} ${plural(count, 'retry', 'retries')}`,
   failed: count => `${count} failed`,
-  rankedByTokens: 'Ranked by tokens: some routines use a route with no reported price.',
+  rankedByTokens: 'Ranked by tokens, highest first: some runs have no reported price.',
+  rankedBySpend: 'Ranked by spend, highest first.',
+  unknownRuns: count => `cost unknown for ${count} ${plural(count, 'run', 'runs')}`,
   historyLimited: 'Older attempts were pruned, so check counts may be low.',
   noneInPeriod: 'No routine ran in this period.',
   unavailable: 'Routine usage needs a newer Hermes on this machine.',
@@ -115,6 +129,11 @@ const fr: RoutineCostCopy = {
   included: 'Les exécutions sont incluses dans votre forfait et utilisent son quota.',
   noHistory: 'Les appels au modèle par exécution apparaîtront ici après une exécution.',
   frequentHint: "Ceci appelle le modèle à chaque vérification. Un script qui ne réveille l'agent qu'en cas de changement rend les vérifications calmes gratuites.",
+  gateInChat: 'Configurer un script déclencheur dans le chat',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `Modifie ma routine « ${name} » (id ${id}) pour qu’un script vérifie d’abord et ne te réveille que si quelque chose a changé.`
+      : 'Crée une routine qui lance un script à chaque vérification et ne te réveille que si quelque chose a changé : ',
   usageColumn: 'Utilisation',
   noModelCall: 'Aucun appel au modèle',
   retry: attempt => `Nouvel essai ${attempt - 1}`,
@@ -125,12 +144,14 @@ const fr: RoutineCostCopy = {
     `${days} derniers jours : ${runs} ${plural(runs, 'exécution', 'exécutions')} du modèle · ${tokens} jetons${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} des jetons de cet agent`,
   cardTitle: 'Routines',
-  cardDescription: 'Ce que chaque routine a utilisé sur la période, de la plus coûteuse à la moins coûteuse. Les conversations sont comptées dans les totaux ci-dessus.',
+  cardDescription: 'Ce que chaque routine a utilisé sur la période. Les conversations sont comptées dans les totaux ci-dessus.',
   columns: { routine: 'Routine', checks: 'Vérifications', tokens: 'Jetons', perRun: 'Par exécution', spend: 'Dépense', lastRun: 'Dernière exécution' },
   silentChecks: count => `${count} sans appel au modèle`,
   retries: count => `${count} ${plural(count, 'nouvel essai', 'nouveaux essais')}`,
   failed: count => `${count} en échec`,
-  rankedByTokens: "Classé par jetons : certaines routines utilisent une route sans prix indiqué.",
+  rankedByTokens: 'Classé par jetons, du plus grand au plus petit : certaines exécutions n’ont pas de prix indiqué.',
+  rankedBySpend: 'Classé par dépense, de la plus élevée à la plus faible.',
+  unknownRuns: count => `coût inconnu pour ${count} ${plural(count, 'exécution', 'exécutions')}`,
   historyLimited: 'Les anciennes tentatives ont été purgées : le nombre de vérifications peut être sous-estimé.',
   noneInPeriod: "Aucune routine ne s'est exécutée sur cette période.",
   unavailable: "L'utilisation des routines nécessite une version plus récente de Hermes sur cette machine.",
@@ -156,6 +177,11 @@ const de: RoutineCostCopy = {
   included: 'Die Läufe sind in deinem Tarif enthalten und nutzen dessen Kontingent.',
   noHistory: 'Modellaufrufe pro Lauf erscheinen hier nach dem ersten Lauf.',
   frequentHint: 'Dies ruft bei jeder Prüfung das Modell auf. Ein Skript, das den Agenten nur bei Änderungen weckt, hält ruhige Prüfungen kostenlos.',
+  gateInChat: 'Skript-Auslöser im Chat einrichten',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `Ändere meine Routine „${name}“ (ID ${id}) so, dass zuerst ein Skript prüft und dich nur weckt, wenn sich etwas geändert hat.`
+      : 'Richte eine Routine ein, die bei jeder Prüfung ein Skript ausführt und dich nur weckt, wenn sich etwas geändert hat: ',
   usageColumn: 'Nutzung',
   noModelCall: 'Kein Modellaufruf',
   retry: attempt => `Wiederholung ${attempt - 1}`,
@@ -166,12 +192,14 @@ const de: RoutineCostCopy = {
     `Letzte ${days} Tage: ${runs} ${plural(runs, 'Modelllauf', 'Modellläufe')} · ${tokens} Tokens${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} der Tokens dieses Agenten`,
   cardTitle: 'Routinen',
-  cardDescription: 'Was jede Routine in diesem Zeitraum verbraucht hat, teuerste zuerst. Chats sind in den Summen oben enthalten.',
+  cardDescription: 'Was jede Routine in diesem Zeitraum verbraucht hat. Chats sind in den Summen oben enthalten.',
   columns: { routine: 'Routine', checks: 'Prüfungen', tokens: 'Tokens', perRun: 'Pro Lauf', spend: 'Kosten', lastRun: 'Letzter Lauf' },
   silentChecks: count => `${count} ohne Modellaufruf`,
   retries: count => `${count} ${plural(count, 'Wiederholung', 'Wiederholungen')}`,
   failed: count => `${count} fehlgeschlagen`,
-  rankedByTokens: 'Nach Tokens sortiert: Einige Routinen nutzen eine Route ohne gemeldeten Preis.',
+  rankedByTokens: 'Nach Tokens sortiert, höchste zuerst: Einige Läufe haben keinen gemeldeten Preis.',
+  rankedBySpend: 'Nach Ausgaben sortiert, höchste zuerst.',
+  unknownRuns: count => `Kosten unbekannt für ${count} ${plural(count, 'Lauf', 'Läufe')}`,
   historyLimited: 'Ältere Versuche wurden bereinigt, die Zahl der Prüfungen kann daher zu niedrig sein.',
   noneInPeriod: 'In diesem Zeitraum lief keine Routine.',
   unavailable: 'Die Routinen-Nutzung erfordert eine neuere Hermes-Version auf diesem Rechner.',
@@ -197,6 +225,11 @@ const es: RoutineCostCopy = {
   included: 'Las ejecuciones están incluidas en tu plan y usan su cupo.',
   noHistory: 'Las llamadas al modelo por ejecución aparecerán aquí después de ejecutarse.',
   frequentHint: 'Esto llama al modelo en cada comprobación. Un script que despierta al agente solo cuando algo cambia hace gratis las comprobaciones sin novedades.',
+  gateInChat: 'Configurar un script de activación en el chat',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `Cambia mi rutina «${name}» (id ${id}) para que un script compruebe primero y solo te despierte cuando algo haya cambiado.`
+      : 'Configura una rutina que ejecute un script en cada comprobación y solo te despierte cuando algo haya cambiado: ',
   usageColumn: 'Uso',
   noModelCall: 'Sin llamada al modelo',
   retry: attempt => `Reintento ${attempt - 1}`,
@@ -207,12 +240,14 @@ const es: RoutineCostCopy = {
     `Últimos ${days} días: ${runs} ${plural(runs, 'ejecución', 'ejecuciones')} del modelo · ${tokens} tokens${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} de los tokens de este agente`,
   cardTitle: 'Rutinas',
-  cardDescription: 'Lo que usó cada rutina en este periodo, de la más cara a la más barata. Los chats se cuentan en los totales de arriba.',
+  cardDescription: 'Lo que usó cada rutina en este periodo. Los chats se cuentan en los totales de arriba.',
   columns: { routine: 'Rutina', checks: 'Comprobaciones', tokens: 'Tokens', perRun: 'Por ejecución', spend: 'Gasto', lastRun: 'Última ejecución' },
   silentChecks: count => `${count} sin llamada al modelo`,
   retries: count => `${count} ${plural(count, 'reintento', 'reintentos')}`,
   failed: count => `${count} con error`,
-  rankedByTokens: 'Ordenado por tokens: algunas rutinas usan una ruta sin precio informado.',
+  rankedByTokens: 'Ordenado por tokens, de mayor a menor: algunas ejecuciones no tienen precio informado.',
+  rankedBySpend: 'Ordenado por gasto, de mayor a menor.',
+  unknownRuns: count => `coste desconocido en ${count} ${plural(count, 'ejecución', 'ejecuciones')}`,
   historyLimited: 'Se depuraron los intentos antiguos, así que el número de comprobaciones puede ser menor.',
   noneInPeriod: 'Ninguna rutina se ejecutó en este periodo.',
   unavailable: 'El uso de las rutinas requiere una versión más reciente de Hermes en este equipo.',
@@ -237,6 +272,11 @@ const ja: RoutineCostCopy = {
   included: '実行はプランに含まれ、その利用枠を使います。',
   noHistory: '実行後、ここに1回あたりのモデル呼び出し数が表示されます。',
   frequentHint: 'チェックのたびにモデルを呼び出します。変化があったときだけエージェントを起こすスクリプトにすれば、変化のないチェックは無料です。',
+  gateInChat: 'チャットでスクリプトの起動条件を設定',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `ルーティン「${name}」（ID ${id}）を、まずスクリプトで確認し、変化があったときだけあなたを起こすように変更して。`
+      : 'チェックのたびにスクリプトを実行し、変化があったときだけあなたを起こすルーティンを設定して：',
   usageColumn: '使用量',
   noModelCall: 'モデル呼び出しなし',
   retry: attempt => `再試行 ${attempt - 1}`,
@@ -246,12 +286,14 @@ const ja: RoutineCostCopy = {
   periodSummary: (days, runs, tokens, cost) => `過去${days}日間：モデル実行${runs}回 · ${tokens} トークン${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `このエージェントのトークンの${percent}`,
   cardTitle: 'ルーティン',
-  cardDescription: 'この期間に各ルーティンが使った量を、高い順に表示します。チャットは上の合計に含まれます。',
+  cardDescription: 'この期間に各ルーティンが使った量です。チャットは上の合計に含まれます。',
   columns: { routine: 'ルーティン', checks: 'チェック', tokens: 'トークン', perRun: '1回あたり', spend: '費用', lastRun: '最終実行' },
   silentChecks: count => `モデル呼び出しなし ${count}回`,
   retries: count => `再試行 ${count}回`,
   failed: count => `失敗 ${count}回`,
-  rankedByTokens: 'トークン順：価格が報告されないルートを使うルーティンがあります。',
+  rankedByTokens: 'トークンの多い順に表示しています：価格が報告されない実行があります。',
+  rankedBySpend: '費用の高い順に表示しています。',
+  unknownRuns: count => `${count}回の実行は費用不明`,
   historyLimited: '古い試行は削除されたため、チェック数が少なく表示されることがあります。',
   noneInPeriod: 'この期間に実行されたルーティンはありません。',
   unavailable: 'ルーティンの使用量を表示するには、このマシンの Hermes を更新してください。',
@@ -276,6 +318,11 @@ const zh: RoutineCostCopy = {
   included: '运行包含在你的套餐中，会使用其额度。',
   noHistory: '运行后，这里会显示每次运行的模型调用次数。',
   frequentHint: '每次检查都会调用模型。用一个只在有变化时唤醒智能体的脚本，没有变化的检查就不花钱。',
+  gateInChat: '在聊天中设置脚本触发',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `把我的例行任务“${name}”（ID ${id}）改成先由脚本检查，只有在有变化时才唤醒你。`
+      : '设置一个例行任务：每次检查先运行脚本，只有在有变化时才唤醒你：',
   usageColumn: '用量',
   noModelCall: '未调用模型',
   retry: attempt => `重试 ${attempt - 1}`,
@@ -285,12 +332,14 @@ const zh: RoutineCostCopy = {
   periodSummary: (days, runs, tokens, cost) => `最近 ${days} 天：模型运行 ${runs} 次 · ${tokens} 个 token${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `占此智能体 token 的 ${percent}`,
   cardTitle: '例行任务',
-  cardDescription: '此期间每个例行任务的用量，按花费从高到低。聊天计入上方的总计。',
+  cardDescription: '此期间每个例行任务的用量。聊天计入上方的总计。',
   columns: { routine: '例行任务', checks: '检查', tokens: 'Token', perRun: '每次', spend: '花费', lastRun: '上次运行' },
   silentChecks: count => `${count} 次未调用模型`,
   retries: count => `${count} 次重试`,
   failed: count => `${count} 次失败`,
-  rankedByTokens: '按 token 排序：部分例行任务使用了不报告价格的线路。',
+  rankedByTokens: '按 token 从高到低排序：部分运行没有报告价格。',
+  rankedBySpend: '按花费从高到低排序。',
+  unknownRuns: count => `${count} 次运行费用未知`,
   historyLimited: '较早的尝试已被清理，检查次数可能偏少。',
   noneInPeriod: '此期间没有运行任何例行任务。',
   unavailable: '查看例行任务用量需要此机器上更新版本的 Hermes。',
@@ -315,6 +364,11 @@ const zhHant: RoutineCostCopy = {
   included: '執行包含在你的方案中，會使用其額度。',
   noHistory: '執行後，這裡會顯示每次執行的模型呼叫次數。',
   frequentHint: '每次檢查都會呼叫模型。改用只在有變化時喚醒代理的腳本，沒有變化的檢查就不花錢。',
+  gateInChat: '在聊天中設定腳本觸發',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `把我的例行工作「${name}」（ID ${id}）改成先由腳本檢查，只有在有變化時才喚醒你。`
+      : '設定一個例行工作：每次檢查先執行腳本，只有在有變化時才喚醒你：',
   usageColumn: '用量',
   noModelCall: '未呼叫模型',
   retry: attempt => `重試 ${attempt - 1}`,
@@ -324,12 +378,14 @@ const zhHant: RoutineCostCopy = {
   periodSummary: (days, runs, tokens, cost) => `最近 ${days} 天：模型執行 ${runs} 次 · ${tokens} 個 token${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `佔此代理 token 的 ${percent}`,
   cardTitle: '例行工作',
-  cardDescription: '此期間每個例行工作的用量，依花費由高到低。聊天計入上方的總計。',
+  cardDescription: '此期間每個例行工作的用量。聊天計入上方的總計。',
   columns: { routine: '例行工作', checks: '檢查', tokens: 'Token', perRun: '每次', spend: '花費', lastRun: '上次執行' },
   silentChecks: count => `${count} 次未呼叫模型`,
   retries: count => `${count} 次重試`,
   failed: count => `${count} 次失敗`,
-  rankedByTokens: '依 token 排序：部分例行工作使用了不回報價格的路線。',
+  rankedByTokens: '依 token 由高到低排序：部分執行沒有回報價格。',
+  rankedBySpend: '依花費由高到低排序。',
+  unknownRuns: count => `${count} 次執行費用未知`,
   historyLimited: '較早的嘗試已被清除，檢查次數可能偏少。',
   noneInPeriod: '此期間沒有執行任何例行工作。',
   unavailable: '查看例行工作用量需要此電腦上較新版本的 Hermes。',
@@ -368,6 +424,11 @@ const ru: RoutineCostCopy = {
   included: 'Запуски входят в ваш тариф и расходуют его лимит.',
   noHistory: 'Число обращений к модели за запуск появится здесь после запуска.',
   frequentHint: 'Модель вызывается при каждой проверке. Скрипт, который будит агента только при изменениях, делает спокойные проверки бесплатными.',
+  gateInChat: 'Настроить скрипт-фильтр в чате',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `Измени мою регулярную задачу «${name}» (id ${id}): пусть сначала проверяет скрипт и будит тебя, только когда что-то изменилось.`
+      : 'Настрой регулярную задачу, которая при каждой проверке запускает скрипт и будит тебя, только когда что-то изменилось: ',
   usageColumn: 'Расход',
   noModelCall: 'Без обращения к модели',
   retry: attempt => `Повтор ${attempt - 1}`,
@@ -378,12 +439,14 @@ const ru: RoutineCostCopy = {
     `Последние ${days} дн.: ${runs} ${RU_PLURAL(runs, 'запуск', 'запуска', 'запусков')} модели · ${tokens} токенов${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} токенов этого агента`,
   cardTitle: 'Регулярные задачи',
-  cardDescription: 'Сколько потратила каждая регулярная задача за период, от самых дорогих. Чаты учтены в итогах выше.',
+  cardDescription: 'Сколько потратила каждая регулярная задача за период. Чаты учтены в итогах выше.',
   columns: { routine: 'Задача', checks: 'Проверки', tokens: 'Токены', perRun: 'За запуск', spend: 'Расходы', lastRun: 'Последний запуск' },
   silentChecks: count => `${count} без обращения к модели`,
   retries: count => `${count} ${RU_PLURAL(count, 'повтор', 'повтора', 'повторов')}`,
   failed: count => `${count} с ошибкой`,
-  rankedByTokens: 'Отсортировано по токенам: некоторые задачи используют маршрут без цены.',
+  rankedByTokens: 'Отсортировано по токенам, сначала самые крупные: у некоторых запусков нет цены.',
+  rankedBySpend: 'Отсортировано по расходам, сначала самые дорогие.',
+  unknownRuns: count => `стоимость неизвестна для ${count} ${RU_PLURAL(count, 'запуска', 'запусков', 'запусков')}`,
   historyLimited: 'Старые попытки удалены, поэтому число проверок может быть занижено.',
   noneInPeriod: 'За этот период не запускалась ни одна регулярная задача.',
   unavailable: 'Для расхода регулярных задач нужна более новая версия Hermes на этом компьютере.',
@@ -408,6 +471,11 @@ const ar: RoutineCostCopy = {
   included: 'مرات التشغيل مشمولة في خطتك وتستهلك من حصتها.',
   noHistory: 'سيظهر هنا عدد استدعاءات النموذج لكل تشغيل بعد أن تعمل.',
   frequentHint: 'يستدعي هذا النموذج في كل عملية تحقق. نص برمجي يوقظ الوكيل فقط عند حدوث تغيير يجعل عمليات التحقق الهادئة مجانية.',
+  gateInChat: 'إعداد نص برمجي للتشغيل في المحادثة',
+  gateInChatPrompt: (name, id) =>
+    id
+      ? `غيّر مهمتي الروتينية «${name}» (المعرّف ${id}) بحيث يتحقق نص برمجي أولًا ولا يوقظك إلا عند حدوث تغيير.`
+      : 'أعدّ مهمة روتينية تشغّل نصًا برمجيًا في كل عملية تحقق ولا توقظك إلا عند حدوث تغيير: ',
   usageColumn: 'الاستخدام',
   noModelCall: 'بلا استدعاء للنموذج',
   retry: attempt => `إعادة محاولة ${attempt - 1}`,
@@ -417,12 +485,14 @@ const ar: RoutineCostCopy = {
   periodSummary: (days, runs, tokens, cost) => `آخر ${days} يومًا: ${runs} مرات تشغيل للنموذج · ${tokens} رمز${cost ? ` · ${cost}` : ''}`,
   shareOfAgent: percent => `${percent} من رموز هذا الوكيل`,
   cardTitle: 'المهام الروتينية',
-  cardDescription: 'ما استخدمته كل مهمة روتينية في هذه الفترة، الأعلى تكلفة أولًا. المحادثات محسوبة في الإجماليات أعلاه.',
+  cardDescription: 'ما استخدمته كل مهمة روتينية في هذه الفترة. المحادثات محسوبة في الإجماليات أعلاه.',
   columns: { routine: 'المهمة الروتينية', checks: 'عمليات التحقق', tokens: 'الرموز', perRun: 'لكل تشغيل', spend: 'الإنفاق', lastRun: 'آخر تشغيل' },
   silentChecks: count => `${count} بلا استدعاء للنموذج`,
   retries: count => `${count} إعادة محاولة`,
   failed: count => `${count} فشلت`,
-  rankedByTokens: 'مرتبة حسب الرموز: بعض المهام تستخدم مسارًا بلا سعر مُبلغ عنه.',
+  rankedByTokens: 'مرتبة حسب الرموز، الأعلى أولًا: بعض عمليات التشغيل بلا سعر مُبلغ عنه.',
+  rankedBySpend: 'مرتبة حسب الإنفاق، الأعلى أولًا.',
+  unknownRuns: count => `التكلفة غير معروفة لـ ${count} من عمليات التشغيل`,
   historyLimited: 'حُذفت المحاولات الأقدم، لذا قد يكون عدد عمليات التحقق أقل من الفعلي.',
   noneInPeriod: 'لم تعمل أي مهمة روتينية في هذه الفترة.',
   unavailable: 'يتطلب استخدام المهام الروتينية إصدارًا أحدث من Hermes على هذا الجهاز.',

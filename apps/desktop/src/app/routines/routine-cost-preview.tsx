@@ -2,9 +2,12 @@ import { compactNumber } from '@hermes/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import { type CronJob, getCronForecast, getCronUsage } from '@/hermes'
 import { useI18n } from '@/i18n'
 
+import { openRoutineChat } from './routine-chat'
 import { type CheckProjection, formatCount, formatUsd, projectChecks, routineCheckKind } from './routine-cost'
 import { type RoutineCostCopy, useRoutineCostCopy } from './routine-cost-copy'
 import type { RoutineDraft } from './routine-draft'
@@ -82,6 +85,18 @@ export function RoutineCostPreview({ draft, job, source }: RoutineCostPreviewPro
           {line}
         </p>
       ))}
+      {projection.frequent && (
+        <Button
+          data-routine-gate=""
+          onClick={() => openRoutineChat(source, job?.profile ?? draft.profile, copy.gateInChatPrompt(draft.name || job?.name || '', job?.id ?? null))}
+          size="sm"
+          type="button"
+          variant="secondary"
+        >
+          <Codicon name="comment-discussion" />
+          {copy.gateInChat}
+        </Button>
+      )}
     </div>
   )
 }

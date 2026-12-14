@@ -90,6 +90,13 @@ async def test_each_routine_is_ranked_on_its_own_spend(owner):
     assert retried['retry_attempt'] == 2
     assert retried['run_usage']['cost_usd'] == pytest.approx(0.1)
     assert all('run_usage' not in run for run in cron_routes._list_cron_job_runs_sync(quiet, profile='default')['runs'])
+    # Delivering a run's output, even twice over (a replayed enqueue, a late outcome), is not another check or charge.
+    from cron import delivery_queue
+    delivered = executions.latest_execution(big)['id']
+    for _ in range(2):
+        delivery_queue.enqueue(delivered, jobs.get_job(big), 'inbox summary')
+        executions.settle_delivery_outcome(delivered, 'delivered')
+    assert _by_id(cron_routes._cron_usage_sync('default', 30)['jobs'])[big] == rows[big]
     with pytest.raises(HTTPException):
         cron_routes._cron_usage_sync('default', 12)
 

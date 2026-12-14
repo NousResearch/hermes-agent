@@ -460,6 +460,9 @@ def test_cron_job_run_usage_sums_each_run_over_its_own_work(backend, scope_a):
     assert (priced["model"], priced["billing_provider"], priced["end_reason"]) == ("m-a", "p-1", "cron_complete")
     assert (priced["tokens"], priced["api_calls"], priced["cost_kind"]) == (100 + 10 + 40 + 4 + 8 + 2 + 5 + 1, 4, "estimated")
     assert priced["cost_usd"] == pytest.approx(0.5 + 0.25 + 0.125 + 0.0625)
+    # CONTRACT: ``session_tokens`` counts only what the agent's totals count (its sessions' input, output and cache
+    # reads), so a routine's share of its agent compares like with like; cache writes and auxiliary calls stay out.
+    assert priced["session_tokens"] == 100 + 10 + 40 + 4 + 8 + 2
     # CONTRACT: an unpriced call makes the run's cost unknown (None, never 0); a run without a model call costs nothing.
     assert (unpriced["cost_kind"], unpriced["cost_usd"], unpriced["tokens"]) == ("unknown", None, 4)
     assert (silent["cost_kind"], silent["cost_usd"], silent["tokens"], silent["api_calls"]) == ("none", 0.0, 0, 0)

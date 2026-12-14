@@ -13,7 +13,7 @@ import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../cron/ope
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
-import { formatUsd, runSpend, shareOfAgentTokens } from './routine-cost'
+import { formatUsd, periodSpend, runSpend, shareOfAgentTokens } from './routine-cost'
 import { type RoutineCostCopy, useRoutineCostCopy } from './routine-cost-copy'
 import { PACE_DAYS } from './routine-cost-preview'
 import { plainRunError } from './routine-error'
@@ -306,19 +306,19 @@ function RoutineSpendSummary({ job, source }: { job: CronJob; source: RoutineSou
     return null
   }
 
-  const cost = usage.cost_usd === null ? null : formatUsd(usage.cost_usd, locale)
   const totals = agent.data?.totals
 
-  const share = totals
-    ? shareOfAgentTokens(usage.tokens, (totals.total_input || 0) + (totals.total_output || 0) + (totals.total_cache_read || 0))
-    : null
+  const share =
+    totals && usage.share_tokens !== undefined
+      ? shareOfAgentTokens(usage.share_tokens, (totals.total_input || 0) + (totals.total_output || 0) + (totals.total_cache_read || 0))
+      : null
 
   const percent =
     share === null ? null : new Intl.NumberFormat(locale, { maximumFractionDigits: 0, style: 'percent' }).format(share / 100)
 
   return (
     <p className="routines-runs-note" data-routine-spend="">
-      {costCopy.periodSummary(PACE_DAYS, usage.model_runs, compactNumber(usage.tokens), cost)}
+      {costCopy.periodSummary(PACE_DAYS, usage.model_runs, compactNumber(usage.tokens), periodSpend(usage, costCopy, locale))}
       {percent ? ` · ${costCopy.shareOfAgent(percent)}` : ''}
     </p>
   )

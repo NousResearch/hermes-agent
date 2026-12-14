@@ -1,5 +1,7 @@
 import type { CronForecast, CronJob, CronJobUsage, CronRunUsage } from '@/hermes'
 
+import type { RoutineCostCopy } from './routine-cost-copy'
+
 // What a routine's schedule will cost (TIME-013) and what its runs did cost (TIME-014, LOCAL-045).
 // Checks come from the scheduler's own reading of the schedule (`/api/cron/forecast`); model calls and
 // spend only ever come from the routine's recorded runs (`/api/cron/usage`). Nothing here prices a
@@ -113,21 +115,39 @@ export function runSpend(usage: CronRunUsage): RunSpend {
   return usage.cost_usd === null ? { kind: 'unknown' } : { kind: 'usd', usd: usage.cost_usd }
 }
 
+/** The period's spend: the priced runs' sum, plus how many runs no route priced (never folded in as
+ *  0), or only that when none was priced. */
+export function periodSpend(usage: CronJobUsage, copy: RoutineCostCopy, locale: string): string {
+  const unknown = usage.unknown_cost_runs > 0 ? copy.unknownRuns(usage.unknown_cost_runs) : ''
+
+  if (usage.cost_usd === null) {
+    return unknown || copy.unknownShort
+  }
+
+  const known = formatUsd(usage.cost_usd, locale)
+
+  return unknown ? `${known} + ${unknown}` : known
+}
+
 /** A routine's share of its agent's tokens over the same period (0–100), or null when the agent
  *  recorded none. Tokens, not spend: both sides always have them, while a sum of mixed priced and
- *  unpriced sessions would compare unlike things. */
+ *  unpriced sessions would compare unlike things. The routine side is `share_tokens`, counted over the
+ *  same columns as the agent's totals (input, output, cache reads). */
 export function shareOfAgentTokens(routineTokens: number, agentTokens: number): null | number {
   return agentTokens > 0 ? Math.min(100, (routineTokens / agentTokens) * 100) : null
 }
 
 export type RankBasis = 'cost' | 'tokens'
 
-/** The Usage page's ranking, most expensive first. By spend only when every routine that called a
- *  model was priced; otherwise by tokens, so a routine whose spend is unknown is never ranked as if it
- *  cost nothing. Ties fall to checks, then a stable name/agent/id order: two same-named routines on
- *  different agents or models keep separate places. */
+/** Every model run of the routine has a price (a partly priced routine's known spend is a floor). */
+const fullyPriced = (row: CronJobUsage) => row.model_runs === 0 || (row.cost_usd !== null && row.unknown_cost_runs === 0)
+
+/** The Usage page's ranking, highest first. By spend only when every run of every routine that called
+ *  a model was priced; otherwise by tokens, so a routine whose spend is wholly or partly unknown is
+ *  never ranked as if the unknown part cost nothing. Ties fall to checks, then a stable name/agent/id
+ *  order: two same-named routines on different agents or models keep separate places. */
 export function rankRoutines<T extends CronJobUsage>(rows: readonly T[]): { basis: RankBasis; rows: T[] } {
-  const basis: RankBasis = rows.every(row => row.model_runs === 0 || row.cost_usd !== null) ? 'cost' : 'tokens'
+  const basis: RankBasis = rows.every(fullyPriced) ? 'cost' : 'tokens'
   const spend = (row: T) => (basis === 'cost' ? (row.cost_usd ?? 0) : row.tokens)
 
   const ranked = [...rows].sort(

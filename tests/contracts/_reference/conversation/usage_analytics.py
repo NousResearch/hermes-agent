@@ -127,6 +127,7 @@ def _reference_run(root: Any, lineage: list[Any], calls: list[_Row]) -> dict[str
         "model": root.model, "billing_provider": root.billing_provider,
         "tokens": sum(record.input_tokens + record.output_tokens + record.cache_read_tokens + record.cache_write_tokens for record in lineage)
         + sum(row["input_tokens"] + row["output_tokens"] + row["cache_read_tokens"] + row["cache_write_tokens"] for row in aux),
+        "session_tokens": sum(record.input_tokens + record.output_tokens + record.cache_read_tokens for record in lineage),
         "api_calls": sum(record.api_call_count for record in lineage) + sum(row["api_call_count"] for row in aux),
         "cost_usd": None if kind == "unknown" else cost,
         "cost_kind": kind,

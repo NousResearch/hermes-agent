@@ -41,8 +41,10 @@ def forecast_checks(
     fires: list[datetime] = []
     cursor = start.isoformat()
     if parsed["kind"] == "once":
-        run_at = compute_next_run(parsed, timezone=timezone)
-        fires = [stamp for stamp in [_aware(run_at)] if stamp is not None and start <= stamp <= end]
+        # The parsed instant itself: ``compute_next_run`` judges a one-shot against the wall clock,
+        # not against ``start``.
+        run_at = _aware(parsed.get("run_at"))
+        fires = [run_at] if run_at is not None and start <= run_at <= end else []
     else:
         while len(fires) < _MAX_CHECKS:
             fire = _aware(compute_next_run(parsed, cursor, timezone=timezone))
@@ -88,6 +90,7 @@ def rollup_job_usage(runs: list[dict[str, Any]], attempts: dict[str, Any]) -> di
         "failed": int(attempts.get("failed") or 0) + int(attempts.get("unknown") or 0),
         "manual_runs": int(attempts.get("manual_runs") or 0),
         "tokens": tokens,
+        "share_tokens": sum(int(run.get("session_tokens") or 0) for run in runs),
         "api_calls": sum(run["api_calls"] for run in runs),
         "cost_usd": cost if priced else None,
         "included_runs": sum(1 for run in priced if run["cost_kind"] == "included"),

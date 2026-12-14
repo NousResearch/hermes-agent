@@ -113,7 +113,15 @@ python ~/.hermes/skills/blockchain/evm/scripts/evm_client.py stats
 ```
 
 ### 1. Wallet Portfolio
-Native balance + known ERC-20 tokens, sorted by USD value.
+Checks the native balance and up to 20 known ERC-20 tokens by default.
+Use `--limit N` to change the token limit. Zero token balances are omitted.
+
+If a balance, token decimals, or a required price is unavailable, report the
+result as incomplete. Check `partial` and `failed_queries` before interpreting
+an empty token list. Successful balances remain visible and `portfolio_total_usd`
+is `null`. When decimals are unknown, `raw_balance` holds the unscaled integer
+as a string and `balance` is `null`. If every balance query fails, `wallet`
+returns an error.
 ```bash
 python $SCRIPT wallet 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045
 python $SCRIPT wallet 0xd8dA... --chain bsc --no-prices   # faster
@@ -124,7 +132,9 @@ Scans all 8 chains simultaneously for the same address using threads.
 ```bash
 python $SCRIPT multichain 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045
 ```
-Output: per-chain native balance + token holdings + grand total USD.
+Each chain reports its native balance and known token holdings. Check each
+chain for `error` or `failed_queries`. An incomplete scan sets `partial` to
+`true` and `grand_total_usd` to `null`. Only complete chains have a numeric `total_usd`.
 
 ### 3. Compare (Gas + Prices)
 All 8 chains queried in parallel. Shows cheapest/most expensive chain.
@@ -191,7 +201,7 @@ Shows gwei price + USD cost for: transfer, ERC-20 transfer, approve, swap, NFT m
 ## Pitfalls
 - CoinGecko free tier: ~10-30 req/min. Use `--no-prices` for faster wallet scans.
 - Public RPCs may throttle. Set EVM_RPC_URL to a private endpoint for production.
-- `wallet` and `allowance` only check known token list (~30 tokens per chain). Use a block explorer for complete token discovery.
+- `wallet`, `multichain`, and `allowance` only check known tokens. Use a block explorer for complete token discovery.
 - `activity` scans recent blocks only (max 200). For full history, use Etherscan API.
 - `multichain` runs 8 parallel threads — can trigger rate limits on public RPCs.
 - ENS resolution depends on a single public endpoint (ensideas.com / ens.vitalik.ca) with no fallback. If that endpoint is down, `ens` will fail — re-run later or use a block explorer.

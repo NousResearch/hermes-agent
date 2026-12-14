@@ -1,7 +1,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { createElement, useEffect } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { group } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
@@ -60,15 +60,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $previewTabs.set([])
   $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
 
-// The behaviour a user sees: switching A -> B -> A shows A's Browser with the
-// page they left — the same guest, never torn down in between — and B's drawer
-// does not show it.
-it('keeps the same live Browser across session switches and opening sibling tabs in Classic', () => {
-  $shellChoice.set(false)
+beforeAll(() => {
   registry.register({
     area: 'panes',
     data: { placement: 'main', uncloseable: true },
@@ -79,7 +76,14 @@ it('keeps the same live Browser across session switches and opening sibling tabs
   declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
   watchContributedPanes()
   watchPreviewTiles()
+})
 
+// The behaviour a user sees: switching A -> B -> A shows A's Browser with the
+// page they left — the same guest, never torn down in between — and B's drawer
+// does not show it. Opening sibling tabs keeps it mounted too (in Classic the
+// third open gives the first tab a new dock anchor).
+it.each([false, true])('keeps the live Browser across session switches and sibling tabs (Portal: %s)', portal => {
+  $shellChoice.set(portal)
   $selectedStoredSessionId.set('sess-live-a')
   act(() => openPreview({ kind: 'url', label: 'A', source: 'https://a.example', url: 'https://a.example' }))
   const aTab = $previewTabs.get()[0]!.id
@@ -109,7 +113,6 @@ it('keeps the same live Browser across session switches and opening sibling tabs
   expect(disconnected).not.toContain(aGuest)
   expect(mounts.get(aTab)).toBe(1)
 
-  // On the third open the first tab gains a sibling as its dock anchor.
   act(newBrowserTab)
   act(newBrowserTab)
 

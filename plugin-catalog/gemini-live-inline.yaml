@@ -14,8 +14,9 @@ description: >-
   client to generativelanguage.googleapis.com over a single-use ephemeral token minted by the
   local plugin backend; the Gemini key stays on the backend and is read through Hermes's secret
   scope (with an optional fallback to the default profile's key when fallback_to_default_key is
-  enabled, never reading .env or auth.json files directly). Gemini receives voice instructions,
-  tool results, up to 12 recent text turns from the active chat at call start, and optional
+  enabled, never reading .env or auth.json files directly). Gemini receives the active profile's
+  display name, voice instructions (or up to 1,500 chars of SOUL.md when custom instructions are
+  unset), tool results, up to 12 recent text turns from the active chat at call start, and optional
   screen or webcam JPEG frames while sharing is on. On Gemini's free tier, Google may use this
   content to improve its products. The 30 prebuilt voice previews are served from bundled MP3
   clips in assets/voice-previews/ with zero API calls; previewing a custom voice ID or custom

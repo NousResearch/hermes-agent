@@ -75,3 +75,49 @@ def test_main_model_supports_audio_override_stays_on_the_main_model(monkeypatch)
     # The ``model:`` block describes the main model; a fallback or switched route keeps its own verdict.
     assert mi.decide_media_input_mode("audio", "openrouter", "anthropic/claude-sonnet-4", cfg) == "text"
     assert mi.decide_media_input_mode("audio", "openai-codex", "gpt-6.3-astra", cfg) == "native"
+
+
+def _wav(path, seconds: float, rate: int = 8000) -> None:
+    import wave
+
+    with wave.open(str(path), "wb") as w:  # 8 kHz 8-bit mono: 25 minutes is only 12 MB
+        w.setnchannels(1), w.setsampwidth(1), w.setframerate(rate)
+        w.writeframes(b"\x80" * int(seconds * rate))
+
+
+def test_clip_length_is_checked_without_ffprobe(tmp_path, monkeypatch):
+    monkeypatch.setattr(mi, "_resolve_ffmpeg_tool", lambda name: None)
+    long_wav, short_wav, ogg = tmp_path / "long.wav", tmp_path / "short.wav", tmp_path / "note.ogg"
+    _wav(long_wav, 25 * 60)
+    _wav(short_wav, 3)
+    ogg.write_bytes(b"OggS" + b"\0" * 4096)
+
+    parts, skipped = mi.build_native_media_parts("", audio_paths=[str(long_wav), str(short_wav), str(ogg)])
+
+    # A low-rate WAV under the byte cap is still timed from its header; anything else is refused, never cut.
+    assert skipped == [(str(long_wav), "the clip is 25m00s, over the model's 20-minute limit"),
+                       (str(ogg), "could not check the clip length")]
+    assert f"[Audio attached at: {short_wav} | 3.0s]" in parts[0]["text"]
+    assert [p["type"] for p in parts] == ["text", "input_audio"]
+
+
+def test_an_unreadable_clip_is_skipped_not_fatal(tmp_path, monkeypatch):
+    import pathlib
+
+    monkeypatch.setattr(mi, "_probe", lambda p: mi._Probe(3.0, False, True))
+    locked, ok = tmp_path / "locked.wav", tmp_path / "ok.wav"
+    _wav(locked, 3)
+    _wav(ok, 3)
+    real_read = pathlib.Path.read_bytes
+
+    def read_bytes(self):
+        if self.name == "locked.wav":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read(self)
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    parts, skipped = mi.build_native_media_parts("", audio_paths=[str(locked), str(ok)])
+
+    assert skipped == [(str(locked), "the file could not be read")]
+    assert [p["type"] for p in parts] == ["text", "input_audio"]
+

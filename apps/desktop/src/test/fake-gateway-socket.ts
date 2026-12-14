@@ -15,6 +15,8 @@ export class FakeWebSocket {
   // the JSON-RPC error a PRE-ping backend returns (a healthy, version-skewed
   // response that must NOT trigger a reconnect).
   static pingMode: 'pong' | 'silent' | 'method-not-found' = 'pong'
+  // Handshake latency (a remote's TCP + TLS + upgrade + gateway.ready), in fake-timer ms.
+  static openDelayMs = 0
 
   readyState = 0
   private listeners: Record<string, Set<Listener>> = {}
@@ -36,7 +38,7 @@ export class FakeWebSocket {
         this.readyState = FakeWebSocket.CLOSED
         this.emit('error', {})
       }
-    }, 0)
+    }, FakeWebSocket.openDelayMs)
   }
 
   addEventListener(type: string, fn: Listener) {

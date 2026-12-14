@@ -318,13 +318,14 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
 }
 
 /** Journal a send under its key (the retained one, else a new slot for `intent`) WITHOUT holding
- *  the socket send behind it. The submit dispatches the request in the same task and awaits this
- *  only where the entry must exist: before re-writing it (legacy downgrade), before retiring it
- *  (a retirement racing ahead of its write would leave a stale entry), and before reporting a
- *  failed send (an explicit retry adopts the entry by id). Waiting for the IPC ACK first let the
- *  optimistic render run ahead of `prompt.submit` on every Enter. The write lands moments after
- *  the send; only a crash inside that window loses the entry, and a lost entry can only drop the
- *  retry offer for that send, never duplicate an admitted one. */
+ *  the socket send behind it. Waiting for the IPC ACK first let the optimistic render run ahead of
+ *  `prompt.submit` on every Enter. The submit awaits this before sending only a payload nothing else
+ *  can rebuild (submit.ts sendSurvivesUnjournaled: a plain typed send is held whole by the composer
+ *  outbox until its outcome, a retried one is already on disk). Otherwise it awaits it only where
+ *  the entry must exist: before re-writing it (legacy downgrade), before retiring it (a retirement
+ *  racing ahead of its write would leave a stale entry), and before reporting a failed send (an
+ *  explicit retry adopts the entry by id). A write that fails after an accepted send never turns
+ *  that send into a failure: re-sending an admitted turn is the one outcome worse than a lost entry. */
 export function journalPreparedSubmission(
   retainedKey: string | undefined,
   intent: () => string,

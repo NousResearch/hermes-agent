@@ -15,6 +15,8 @@ import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } f
 
 import { useComposerSubmit } from './use-composer-submit'
 
+vi.mock('@/store/composer-outbox-landed', () => ({ sendLanded: vi.fn(async () => false) }))
+
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   retainGatewayForSessionTurn: vi.fn(async () => () => undefined)
@@ -40,29 +42,31 @@ afterEach(() => {
 // The real send path: the composer mints the send's identity and hands it to the submit hook. The
 // prepared-submission journal's native read (Electron IPC) never answers here, so any await on it
 // before the send shows up as a prompt.submit that has not gone out.
-function composerOverRealSubmit(text: string) {
+function composerOverRealSubmit(text: string, { gatewayAnswers = true, chat = 'a' } = {}) {
+  const stored = `stored-${chat}`
+  const runtime = `runtime-${chat}`
   let state: ClientSessionState = createClientSessionState()
   const read = vi.fn(() => new Promise<string>(() => undefined))
 
   bridge.hermesDesktop = { preparedSubmissions: { read, update: vi.fn(() => new Promise<void>(() => undefined)) } }
 
-  const requestGateway = vi.fn(async (_method: string, params?: Record<string, unknown>) => ({
-    session_id: 'runtime-a',
-    status: 'started',
-    submission_id: params?.submission_id
-  })) as unknown as GatewayRequest & ReturnType<typeof vi.fn>
+  const requestGateway = vi.fn((_method: string, params?: Record<string, unknown>) =>
+    gatewayAnswers
+      ? Promise.resolve({ session_id: runtime, status: 'started', submission_id: params?.submission_id })
+      : new Promise(() => undefined)
+  ) as unknown as GatewayRequest & ReturnType<typeof vi.fn>
 
   const submitDeps = {
-    activeSessionIdRef: { current: 'runtime-a' as string | null },
-    selectedStoredSessionIdRef: { current: 'stored-a' as string | null },
+    activeSessionIdRef: { current: runtime as string | null },
+    selectedStoredSessionIdRef: { current: stored as string | null },
     busyRef: { current: false },
     copy: en.desktop,
     createBackendSessionForSend: vi.fn(async () => null),
     getRoutedStoredSessionId: () => null,
-    getRuntimeIdForStoredSession: () => 'runtime-a',
+    getRuntimeIdForStoredSession: () => runtime,
     getRouteToken: () => 'same-route',
     requestGateway,
-    runtimeIdByStoredSessionIdRef: { current: new Map([['stored-a', 'runtime-a']]) },
+    runtimeIdByStoredSessionIdRef: { current: new Map([[stored, runtime]]) },
     resumeStoredSession: vi.fn(),
     syncAttachmentsForSubmit: vi.fn((sessionId: string) => ({ sessionId, attachments: [] })),
     updateSessionState: vi.fn((_sid: string, updater: (s: ClientSessionState) => ClientSessionState) => {
@@ -93,8 +97,8 @@ function composerOverRealSubmit(text: string) {
   const composer = renderHook(
     () =>
       useComposerSubmit({
-        activeQueueSessionKey: 'stored-a',
-        activeQueueSessionKeyRef: { current: 'stored-a' },
+        activeQueueSessionKey: stored,
+        activeQueueSessionKeyRef: { current: stored },
         attachments: [],
         busy: false,
         busyInputMode: 'interrupt',
@@ -103,7 +107,7 @@ function composerOverRealSubmit(text: string) {
           editor.textContent = ''
         }),
         disabled: false,
-        draftScopeRef: { current: 'stored-a' },
+        draftScopeRef: { current: stored },
         draftRef,
         drainNextQueued: vi.fn(async () => false),
         editorRef: { current: editor },
@@ -118,7 +122,7 @@ function composerOverRealSubmit(text: string) {
         queueCurrentDraft: vi.fn(() => true),
         queueEdit: null,
         queuedPrompts: [],
-        sessionId: 'runtime-a',
+        sessionId: runtime,
         setComposerText: vi.fn(),
         stashAt: vi.fn()
       }),
@@ -163,4 +167,48 @@ it('still looks up the retained entry for a retried submission id', async () => 
 
   expect(read).toHaveBeenCalled()
   expect(submits()).toHaveLength(0)
+})
+
+// The plain send leaves before its prepared-journal entry lands. A crash in that window (the frame
+// is out, the journal write and the reply are not) must lose nothing and duplicate nothing: the
+// composer's outbox, written synchronously at Enter, holds the exact words and identity the frame
+// carried, and the next page load offers them again under that id only when the owner never
+// admitted it. The server dedupes a re-send under the same id either way.
+it('a plain send cut off before its journal write lands comes back after a restart, once', async () => {
+  const { composer, submits } = composerOverRealSubmit('survive the crash', { gatewayAnswers: false, chat: 'crash' })
+
+  act(() => {
+    composer.result.current.submitDraft()
+  })
+
+  const [, frame] = submits()[0] as [string, Record<string, unknown>]
+
+  expect(Object.keys(frame).sort()).toEqual(['session_id', 'submission_id', 'text'])
+
+  // The page dies here: a fresh module graph is the next load, localStorage is what survived.
+  vi.resetModules()
+  const outbox = await import('@/store/composer-outbox')
+  const offered: Array<{ id: string; text: string }> = []
+  const handlers = { landed: vi.fn(), offer: (retry: { id: string; text: string }) => offered.push(retry) > 0, withdraw: vi.fn() }
+
+  await outbox.restoreInterruptedSend('stored-crash', handlers)
+
+  expect(offered).toEqual([expect.objectContaining({ id: frame.submission_id, text: frame.text })])
+
+  // Had the owner admitted it before the crash, the same entry is dropped, never offered.
+  const second = composerOverRealSubmit('admitted before the crash', { gatewayAnswers: false, chat: 'admitted' })
+
+  act(() => {
+    second.composer.result.current.submitDraft()
+  })
+
+  vi.resetModules()
+  const reloaded = await import('@/store/composer-outbox')
+  const landed = vi.mocked((await import('@/store/composer-outbox-landed')).sendLanded).mockResolvedValue(true)
+  offered.length = 0
+
+  await reloaded.restoreInterruptedSend('stored-admitted', handlers)
+
+  expect(offered).toEqual([])
+  expect(landed).toHaveBeenCalledWith('stored-admitted', expect.any(String), expect.any(Number))
 })

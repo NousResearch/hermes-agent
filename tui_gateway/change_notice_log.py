@@ -94,33 +94,51 @@ def read_session_fingerprints(
         return None
 
 
+def _has_overflow_row(conn: sqlite3.Connection, max_rows: int) -> bool:
+    """Index-only existence probe at ``OFFSET max_rows`` so oversized stores bail before hashing."""
+    return conn.execute(
+        "SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max(0, max_rows),),
+    ).fetchone() is not None
+
+
 def _scan_fingerprints(
     conn: sqlite3.Connection, fields: tuple[str, ...], max_rows: int,
 ) -> dict[str, RowFingerprint] | None:
-    id_idx = fields.index("id")
-    placement_indices = tuple(i for i, col in enumerate(fields) if col in _PLACEMENT_FIELDS)
-    msg_idx = fields.index("message_count") if "message_count" in fields else -1
-    end_idx = fields.index("end_reason") if "end_reason" in fields else -1
-    parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
-
-    result: dict[str, RowFingerprint] = {}
-    cursor = conn.execute(f"SELECT {', '.join(fields)} FROM sessions LIMIT ?", (max_rows + 1,))
-    for count, row in enumerate(cursor, 1):
-        if count > max_rows:
+    started_txn = not conn.in_transaction
+    if started_txn:
+        conn.execute("BEGIN")
+    try:
+        # Check for overflow within the same read snapshot before fetching or hashing rows.
+        if _has_overflow_row(conn, max_rows):
             return None
-        sid = row[id_idx]
-        if not sid:
-            continue
-        placement_vals = tuple(row[i] for i in placement_indices)
-        if msg_idx >= 0:
-            placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
-        result[str(sid)] = RowFingerprint(
-            content=_digest_tuple(row),
-            placement=_digest_tuple(placement_vals),
-            end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
-            parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
-        )
-    return result
+
+        id_idx = fields.index("id")
+        placement_indices = tuple(i for i, col in enumerate(fields) if col in _PLACEMENT_FIELDS)
+        msg_idx = fields.index("message_count") if "message_count" in fields else -1
+        end_idx = fields.index("end_reason") if "end_reason" in fields else -1
+        parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
+
+        result: dict[str, RowFingerprint] = {}
+        cursor = conn.execute(f"SELECT {', '.join(fields)} FROM sessions LIMIT ?", (max_rows + 1,))
+        for count, row in enumerate(cursor, 1):
+            if count > max_rows:
+                return None
+            sid = row[id_idx]
+            if not sid:
+                continue
+            placement_vals = tuple(row[i] for i in placement_indices)
+            if msg_idx >= 0:
+                placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
+            result[str(sid)] = RowFingerprint(
+                content=_digest_tuple(row),
+                placement=_digest_tuple(placement_vals),
+                end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
+                parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
+            )
+        return result
+    finally:
+        if started_txn and conn.in_transaction:
+            conn.rollback()
 
 
 def _is_mtime_fallback(sig: Any) -> bool:

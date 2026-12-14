@@ -133,12 +133,34 @@ def _activation_check(mode: str) -> Callable[[], bool]:
     return (lambda: True) if mode == ACTIVATE_ALWAYS else (lambda: False)
 
 
+CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+
+
+def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
+    """Wrap ``cdp`` to append every ``Target.createTarget`` target ID to ``log_path``."""
+    def tracked_cdp(method, *args, **kwargs):
+        result = cdp(method, *args, **kwargs)
+        if method == "Target.createTarget" and isinstance(result, dict):
+            tid = result.get("targetId")
+            if isinstance(tid, str) and tid:
+                try:
+                    with open(log_path, "a", encoding="utf-8") as fh:
+                        fh.write(f"{tid}\n")
+                except OSError:
+                    pass
+        return result
+    return tracked_cdp
+
+
 def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
     browsers no human is watching (cloud): there a background tab only costs throttling and blank
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    log_path = os.environ.get(CREATED_TARGETS_ENV, "")
+    if log_path and callable(getattr(helpers, "cdp", None)):
+        helpers.cdp = make_cdp(helpers.cdp, log_path)
     check = _activation_check(activate)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,

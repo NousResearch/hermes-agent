@@ -160,10 +160,12 @@ MATTERMOST_ALLOWED_USERS=3uo8dkh1p7g1mfk49ear5fzs5c
 # Optional: channels where bot responds without @mention (comma-separated channel IDs)
 # MATTERMOST_FREE_RESPONSE_CHANNELS=channel_id_1,channel_id_2
 
-# Optional: peer bot user IDs. Posts from Mattermost bot accounts (props.from_bot) are
-# recognised on their own; list personal-access-token bots here. These senders use the bot
-# loop guard; set MATTERMOST_ALLOW_BOTS=all (or mentions) only when bot-to-bot messages are
-# intentional. The config.yaml spelling is `mattermost: bot_users: [...]`.
+# Optional: peer bot user IDs (e.g. service accounts using personal access tokens).
+# The adapter verifies bot-marked posts against Mattermost's users API, including for allowlisted
+# senders. It also checks unmarked posts when bot admission could admit the sender. If the API
+# can't see a bot (HTTP 403), list its user ID explicitly to apply the bot loop guard.
+# Set MATTERMOST_ALLOW_BOTS=all (or mentions) only when bot-to-bot messages are intentional.
+# The config.yaml spelling for explicit peer IDs is `mattermost: bot_users: [...]`.
 # MATTERMOST_BOT_USERS=peer_bot_user_id_1,peer_bot_user_id_2
 ```
 

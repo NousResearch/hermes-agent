@@ -322,6 +322,27 @@ describe('useComposerTrigger — chip survival (the plaintext-demotion bug class
     expect(composerPlainText(editor)).toBe('please run /clean ')
     expect(editor.querySelector('[data-slash-kind]')).not.toBeNull()
   })
+
+  it('still opens slash-argument completion when a leading empty text node precedes the command', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    document.body.append(editor)
+    editor.append(document.createTextNode(''), document.createTextNode('/personality ali'))
+
+    const caret = document.createRange()
+    caret.setStart(editor.lastChild!, '/personality ali'.length)
+    caret.collapse(true)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(caret)
+
+    const { hook } = mountTrigger(editor, [item('/personality')])
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.trigger).toMatchObject({ kind: '/', query: 'personality ali' })
+  })
 })
 
 describe('sameTriggerState', () => {

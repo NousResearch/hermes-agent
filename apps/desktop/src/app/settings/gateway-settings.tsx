@@ -957,7 +957,9 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
   )
 }
 
-function ClassicUserDeviceSetting() {
+/** This computer (HADESK-627): whether agents on another machine may act on this one. The owner is
+ *  the window's own connection — a local one hides the row, as it always has. */
+function ThisComputerSection() {
   const connection = useStore($connection)
   const profile = useStore($activeGatewayProfile)
 
@@ -983,31 +985,34 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <>
-        {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
-          connections' Advanced disclosure. */}
-        <ConnectionsRegistrySection
-          advanced={
-            <>
+      /* Redesign (856:5142, HADESK-627): This computer follows the Machines card and the page closes
+         on Advanced — keychain, diagnostics, managed SSH updates and the fleet-wide update. */
+      <ConnectionsRegistrySection
+        advanced={
+          <>
+            <SettingsCard>
+              <GatewayDiagnosticsRows keychain={keychain} />
+            </SettingsCard>
+            <ManagedUpdatesSection />
+          </>
+        }
+        advancedCount={2}
+        afterMachines={
+          <>
+            <ThisComputerSection />
+            {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
+            {webAccessAvailable && (
               <SettingsCard>
-                <GatewayDiagnosticsRows keychain={keychain} />
+                <SettingsLinkRow
+                  description={t.settings.gateway.webAccess.intro}
+                  onClick={() => requestRoute('/settings?tab=web-access')}
+                  title={t.settings.gateway.webAccess.title}
+                />
               </SettingsCard>
-              <ManagedUpdatesSection />
-            </>
-          }
-          advancedCount={2}
-        />
-        {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
-        {webAccessAvailable && (
-          <SettingsCard>
-            <SettingsLinkRow
-              description={t.settings.gateway.webAccess.intro}
-              onClick={() => requestRoute('/settings?tab=web-access')}
-              title={t.settings.gateway.webAccess.title}
-            />
-          </SettingsCard>
-        )}
-      </>
+            )}
+          </>
+        }
+      />
     )
   ) : (
     <>
@@ -1023,7 +1028,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
       {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
-      <ClassicUserDeviceSetting />
+      <ThisComputerSection />
       {standalone ? null : (
         <>
           <ConnectionsRegistrySection />

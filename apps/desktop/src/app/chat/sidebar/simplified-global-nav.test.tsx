@@ -215,6 +215,32 @@ it('toggles the rail from the wing badge, which names and announces its state', 
   expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
 })
 
+it('collapses and expands in one layout pass instead of animating the painted width', () => {
+  mount('/')
+  const nav = screen.getByRole('navigation')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+  expect(nav.style.width).toBe('80px')
+  expect($globalNavDragWidth.get()).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.style.width).toBe('200px')
+  expect($globalNavDragWidth.get()).toBeNull()
+})
+
+it('settles a released drag on its target width in the same frame', () => {
+  mount('/')
+  const nav = screen.getByRole('navigation')
+
+  startDrag(200)
+  moveTo(280)
+  expect(Number.parseFloat(nav.style.width)).toBe(250)
+  fireEvent.pointerUp(window)
+
+  expect(nav.style.width).toBe('240px')
+  expect($globalNavDragWidth.get()).toBeNull()
+})
+
 it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {
   $widthClass.set('compact')
   globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')

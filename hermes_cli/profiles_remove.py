@@ -24,6 +24,13 @@ def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | Non
             f"`hermes profile delete {canon}`.")
 
 
+def unfinished_deletes() -> list[tuple[str, Path]]:
+    """``(name, dir)`` per profile whose delete did not finish: hidden from ``list_profiles`` (it
+    is tombstoned), but its files are still there, so no profile listing may hide it."""
+    from hermes_cli.profiles import _iter_named_profile_dirs
+    return [(d.name, d) for d in _iter_named_profile_dirs(incomplete_only=True)]
+
+
 def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:
     """A delete whose rmtree was refused or failed; names the state it left and how to finish."""
     # delete_profile recorded the delete as incomplete before its rmtree, so files it left (even with

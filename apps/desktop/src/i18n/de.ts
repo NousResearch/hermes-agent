@@ -5030,6 +5030,13 @@ export const deOverrides = {
         toggle: 'Systemressourcen'
       },
       contextUsagePanel: {
+        allowance: {
+          freshChat: 'Alle Chats dieses Tarifs teilen es. Ein neuer Chat schafft Kontextplatz, aber kein Kontingent.',
+          resetsIn: when => `setzt in ${when} zurück`,
+          title: 'Tarif-Kontingent',
+          unavailable: 'Verbrauch gerade nicht abrufbar',
+          used: percent => `${percent} verbraucht`
+        },
         categories: {
           conversation: 'Konversation',
           mcp: 'MCP',

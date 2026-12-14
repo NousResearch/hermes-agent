@@ -4544,6 +4544,13 @@ export const en: Translations = {
         toggle: 'System resources'
       },
       contextUsagePanel: {
+        allowance: {
+          freshChat: 'Every chat on this plan shares it. A new chat frees context, not allowance.',
+          resetsIn: when => `resets in ${when}`,
+          title: 'Plan allowance',
+          unavailable: 'Usage is not available right now',
+          used: percent => `${percent} used`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',

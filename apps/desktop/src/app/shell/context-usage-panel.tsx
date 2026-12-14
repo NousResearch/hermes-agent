@@ -1,10 +1,12 @@
-import { compactNumber } from '@hermes/shared'
+import { compactNumber, gaugeTitle } from '@hermes/shared'
 import { useContext, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
+import type { RouteAllowance } from '@/lib/route-allowance'
+import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import type { ContextBreakdown, ContextUsageCategory, UsageStats } from '@/types/hermes'
 
@@ -12,6 +14,8 @@ import type { CompactConversationAction } from './hooks/use-compact-conversation
 import { StatusbarMenuCloseContext } from './statusbar-controls'
 
 interface ContextUsagePanelProps {
+  /** The focused route's plan allowance; absent for routes with none (local, unmetered, pay-as-you-go). */
+  allowance?: RouteAllowance
   breakdown: ContextBreakdown | null
   /** Omitted by surfaces that cannot act on the session: numbers only. */
   compact?: CompactConversationAction
@@ -24,7 +28,7 @@ interface ContextUsagePanelProps {
  *  popover opens with its numbers already in hand. `usage` is the gauge's
  *  merged figure — measured occupancy when the backend has it, the estimate
  *  otherwise — so the header and the bar can never disagree. */
-export function ContextUsagePanel({ breakdown, compact, loading, usage }: ContextUsagePanelProps) {
+export function ContextUsagePanel({ allowance, breakdown, compact, loading, usage }: ContextUsagePanelProps) {
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel
   const contextMax = usage.context_max ?? 0
@@ -93,6 +97,57 @@ export function ContextUsagePanel({ breakdown, compact, loading, usage }: Contex
       {!loading && !categories.length && <p className="text-[0.6875rem] text-muted-foreground">{copy.empty}</p>}
 
       {compact && <CompactConversationRow compact={compact} />}
+
+      {allowance && <PlanAllowanceSection allowance={allowance} />}
+    </div>
+  )
+}
+
+/** The focused route's plan allowance beside its context: two different meters (this chat's
+ *  tokens vs. a share of the subscription every chat draws on), so each keeps its own unit and
+ *  the hint says which one a fresh chat resets. */
+function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
+  const { t } = useI18n()
+  const copy = t.shell.statusbar.contextUsagePanel.allowance
+
+  const words = {
+    day: t.modelPicker.today,
+    month: t.modelPicker.month,
+    top_tier: t.modelPicker.topTier,
+    week: t.modelPicker.week
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-(--ui-stroke-tertiary) pt-2" data-slot="context-allowance">
+      <p className="flex items-baseline justify-between gap-2">
+        <span className="font-medium text-foreground">{copy.title}</span>
+        <span className="truncate text-[0.6875rem] text-muted-foreground">{allowance.provider}</span>
+      </p>
+
+      {allowance.state === 'unavailable' ? (
+        <p className="text-[0.6875rem] text-muted-foreground" data-testid="context-allowance-unavailable">
+          {copy.unavailable}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {allowance.windows.map(window => {
+            const resets = formatResetsIn(window.resetsAtMs)
+
+            return (
+              <li className="flex items-center justify-between gap-2" key={window.id}>
+                <span className="truncate text-muted-foreground">{gaugeTitle({ label: window.id, title: window.title }, words)}</span>
+
+                <span className="shrink-0 tabular-nums text-foreground">
+                  {copy.used(formatPercentUsed(window.usedFraction))}
+                  {resets && <span className="text-muted-foreground"> · {copy.resetsIn(resets)}</span>}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      <p className="text-[0.6875rem] text-muted-foreground">{copy.freshChat}</p>
     </div>
   )
 }

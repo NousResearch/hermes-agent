@@ -467,6 +467,13 @@ export const zhHantChrome = {
         toggle: '系統資源'
       },
       contextUsagePanel: {
+        allowance: {
+          freshChat: '此方案下的所有對話共用此額度。新對話只會騰出上下文，不會恢復額度。',
+          resetsIn: when => `${when}後重設`,
+          title: '方案額度',
+          unavailable: '暫時無法取得用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '對話',
           mcp: 'MCP',

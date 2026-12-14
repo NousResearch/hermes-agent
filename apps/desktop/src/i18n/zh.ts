@@ -4428,6 +4428,13 @@ export const zhOverrides = {
         toggle: '系统资源'
       },
       contextUsagePanel: {
+        allowance: {
+          freshChat: '此套餐下的所有对话共享该额度。新对话只会腾出上下文，不会恢复额度。',
+          resetsIn: when => `${when}后重置`,
+          title: '套餐额度',
+          unavailable: '暂时无法获取用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '对话',
           mcp: 'MCP',

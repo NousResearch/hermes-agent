@@ -862,6 +862,40 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 
+  it("puts the focused session's own route allowance in the context popover, and swaps it with the session", () => {
+    const profile = $activeGatewayProfile.get()
+
+    queryClient.setQueryData(modelOptionsQueryKey(profile, 'rt-codex'), {
+      provider: 'openai-codex',
+      providers: [
+        { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' },
+        { name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows: [{ label: 'Session', used_percent: 30 }] } }
+      ]
+    } as unknown as ModelOptionsResult)
+    queryClient.setQueryData(modelOptionsQueryKey(profile, 'rt-local'), {
+      provider: 'custom:local',
+      providers: [
+        { is_user_defined: true, name: 'Local', slug: 'custom:local' },
+        { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' }
+      ]
+    } as unknown as ModelOptionsResult)
+
+    const popover = (sessionId: string) => {
+      setActiveSessionId(sessionId)
+      const item = renderStatusbarItems().statusbarItems.find(entry => entry.id === 'context-usage')
+      const { container, unmount } = render(<>{item?.menuContent as ReactNode}</>)
+      const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? null
+      unmount()
+
+      return section
+    }
+
+    expect(popover('rt-codex')).toContain('OpenAI Codex')
+    expect(popover('rt-codex')).toContain('30% used')
+    // A local route has no allowance; the signed-in Nous plan next to it is not this route's.
+    expect(popover('rt-local')).toBeNull()
+  })
+
   it('drops a fallback gauge whose reset has passed', () => {
     queryClient.setQueryData(
       cacheKey(),

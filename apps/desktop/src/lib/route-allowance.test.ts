@@ -1,0 +1,84 @@
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+import { describe, expect, it } from 'vitest'
+
+import { routeAllowance } from './route-allowance'
+
+const NOW = Date.parse('2026-12-13T12:00:00Z')
+
+function catalog(provider: string, rows: Partial<ModelOptionProvider>[]): ModelOptionsResult {
+  return {
+    provider,
+    providers: rows.map(row => ({ name: row.slug ?? '', slug: '', ...row }))
+  } as ModelOptionsResult
+}
+
+const codex: Partial<ModelOptionProvider> = {
+  name: 'OpenAI Codex',
+  slug: 'openai-codex',
+  usage: {
+    windows: [
+      { label: 'Session', resets_at: '2026-12-13T14:00:00Z', used_percent: 12 },
+      { label: 'Weekly', resets_at: '2026-12-01T00:00:00Z', used_percent: 90 }
+    ]
+  }
+}
+
+describe('routeAllowance', () => {
+  it("reads the session route's own row, never another provider's allowance", () => {
+    const options = catalog('openai-codex', [
+      {
+        name: 'Nous',
+        plan_usage: {
+          gauges: [{ label: 'day', left_fraction: 0.1, style: 'red' }],
+          kind: 'usage_window'
+        },
+        slug: 'nous'
+      },
+      codex
+    ])
+
+    // The weekly window's reset has passed, so it is no longer a current figure.
+    expect(routeAllowance(options, NOW)).toEqual({
+      provider: 'OpenAI Codex',
+      state: 'live',
+      windows: [
+        {
+          id: 'Session',
+          resetsAtMs: Date.parse('2026-12-13T14:00:00Z'),
+          usedFraction: 0.12
+        }
+      ]
+    })
+  })
+
+  it('shows no allowance for a route that has none', () => {
+    const unmetered = [
+      catalog('custom:local', [{ is_user_defined: true, name: 'Local', slug: 'custom:local' }, codex]),
+      catalog('openrouter', [{ name: 'OpenRouter', slug: 'openrouter' }]),
+      // A pool: which login serves the next turn is not known here.
+      catalog('openai-codex', [
+        {
+          ...codex,
+          usage: {
+            accounts: [{ id: 'a', state: 'ready', windows: [] }],
+            windows: []
+          }
+        }
+      ]),
+      // An on-demand provider the picker has not read yet.
+      catalog('openai-codex', [{ ...codex, usage: { on_demand: true } }]),
+      undefined
+    ]
+
+    for (const options of unmetered) {
+      expect(routeAllowance(options, NOW)).toBeUndefined()
+    }
+  })
+
+  it('says unavailable instead of drawing a gauge when the backend could not read usage', () => {
+    expect(routeAllowance(catalog('openai-codex', [{ ...codex, usage: { unavailable: true } }]), NOW)).toEqual({
+      provider: 'OpenAI Codex',
+      state: 'unavailable'
+    })
+  })
+})

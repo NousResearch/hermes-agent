@@ -41,6 +41,7 @@ import {
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { planGaugeFromPlanUsage } from '@/lib/plan-gauge'
 import { queryClient } from '@/lib/query-client'
+import { routeAllowance } from '@/lib/route-allowance'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
@@ -472,6 +473,9 @@ export function useStatusbarItems({
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
     [cachedModelOptions]
   )
+  // The context popover's plan section reads the same cached catalog for the FOCUSED route, so
+  // focusing another pane swaps its context and its allowance together.
+  const allowance = useMemo(() => routeAllowance(cachedModelOptions), [cachedModelOptions])
   const planGauge = currentUsage.plan_gauge ?? accountPlanGauge
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
@@ -778,6 +782,7 @@ export function useStatusbarItems({
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: (
           <ContextUsagePanel
+            allowance={allowance}
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
@@ -858,6 +863,7 @@ export function useStatusbarItems({
       ...(backendVersionItem ? [backendVersionItem] : [])
     ],
     [
+      allowance,
       approvalModeItem,
       backendVersionItem,
       busy,

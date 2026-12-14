@@ -108,6 +108,34 @@ describe('ContextUsagePanel', () => {
     expect(screen.getByText('Conversation')).toBeTruthy()
   })
 
+  it('keeps a nearly full context apart from an ample plan allowance', () => {
+    const full = { ...usage, context_percent: 96, context_used: 261_000 }
+
+    const allowance = {
+      provider: 'OpenAI Codex',
+      state: 'live' as const,
+      windows: [{ id: 'Session', resetsAtMs: Date.now() + 3 * 3_600_000 + 60_000, usedFraction: 0.12 }]
+    }
+
+    const { container } = render(
+      <ContextUsagePanel allowance={allowance} breakdown={breakdown} loading={false} usage={full} />
+    )
+
+    expect(screen.getByText('96% Full')).toBeTruthy()
+    const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
+    expect(section).toContain('Plan allowance')
+    expect(section).toContain('OpenAI Codex')
+    expect(section).toContain('12% used')
+    expect(section).toContain('resets in 3h')
+    expect(section).toContain('A new chat frees context, not allowance.')
+  })
+
+  it('draws no allowance section for a route without one', () => {
+    const { container } = render(<ContextUsagePanel breakdown={breakdown} loading={false} usage={usage} />)
+
+    expect(container.querySelector('[data-slot="context-allowance"]')).toBeNull()
+  })
+
   it('reports the live compression count, zero included, and never invents one', () => {
     const { rerender } = render(<ContextUsagePanel breakdown={breakdown} loading={false} usage={usage} />)
 

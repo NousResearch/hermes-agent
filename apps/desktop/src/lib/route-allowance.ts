@@ -1,0 +1,97 @@
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+
+/** One allowance window of the focused route's plan: a share of a subscription, never tokens. */
+export interface RouteAllowanceWindow {
+  /** The server's window id (`day`, `week`, … on a Nous plan; the provider's own label otherwise). */
+  id: string
+  /** Server-sent display title, when it has one. */
+  title?: string
+  usedFraction: number
+  resetsAtMs: null | number
+}
+
+export type RouteAllowance =
+  | { provider: string; state: 'live'; windows: RouteAllowanceWindow[] }
+  | { provider: string; state: 'unavailable' }
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function clamp(value: number) {
+  return Math.min(1, Math.max(0, value))
+}
+
+function routeRow(options: ModelOptionsResult): ModelOptionProvider | undefined {
+  const slug = options.provider?.trim().toLowerCase()
+
+  return (
+    (slug ? options.providers.find(row => row.slug === slug) : undefined) ??
+    options.providers.find(row => row.is_current)
+  )
+}
+
+function planWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {
+  return (row.plan_usage?.gauges ?? [])
+    .filter(gauge => finite(gauge.left_fraction))
+    .map(gauge => ({
+      id: gauge.label,
+      resetsAtMs: finite(gauge.resets_at_ms) && gauge.resets_at_ms > 0 ? gauge.resets_at_ms : null,
+      title: gauge.title,
+      usedFraction: clamp(1 - gauge.left_fraction)
+    }))
+}
+
+function providerWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {
+  return (row.usage?.windows ?? [])
+    .filter(window => finite(window.used_percent))
+    .map(window => {
+      const reset = window.resets_at ? Date.parse(window.resets_at) : NaN
+
+      return {
+        id: window.label,
+        resetsAtMs: Number.isFinite(reset) ? reset : null,
+        usedFraction: clamp(window.used_percent / 100)
+      }
+    })
+}
+
+/**
+ * The focused route's subscription allowance, read from the model catalog the session already
+ * cached (never fetched here). Undefined when the route has none to show: an unmetered or local
+ * route, a pay-as-you-go key, a multi-account pool (which login serves the next turn is not known
+ * here, so any one account's numbers would be a guess), or an on-demand provider the picker has
+ * not read. A window whose reset has passed is no longer current and is dropped.
+ */
+export function routeAllowance(
+  options: ModelOptionsResult | null | undefined,
+  nowMs = Date.now()
+): RouteAllowance | undefined {
+  const row = options ? routeRow(options) : undefined
+
+  if (!row || row.is_user_defined) {
+    return undefined
+  }
+
+  const provider = row.name || row.slug
+
+  if (row.plan_usage?.kind === 'usage_window') {
+    const windows = planWindows(row).filter(window => window.resetsAtMs === null || window.resetsAtMs > nowMs)
+
+    return windows.length ? { provider, state: 'live', windows } : undefined
+  }
+
+  const usage = row.usage
+
+  if (!usage || usage.accounts?.length) {
+    return undefined
+  }
+
+  if (usage.unavailable) {
+    return { provider, state: 'unavailable' }
+  }
+
+  const windows = providerWindows(row).filter(window => window.resetsAtMs === null || window.resetsAtMs > nowMs)
+
+  return windows.length ? { provider, state: 'live', windows } : undefined
+}

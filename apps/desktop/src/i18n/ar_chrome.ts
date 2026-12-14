@@ -544,6 +544,13 @@ export const arChrome = {
       contextUsage: 'استخدام السياق',
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
+          resetsIn: when => `تُعاد بعد ${when}`,
+          title: 'حصة الخطة',
+          unavailable: 'الاستخدام غير متاح حاليًا',
+          used: percent => `${percent} مستخدم`
+        },
         compact: {
           action: 'ضغط المحادثة',
           busyHint: 'أكمل الرد الحالي أو أوقفه أولًا',

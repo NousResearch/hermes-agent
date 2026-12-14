@@ -189,5 +189,5 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
         void refresh(true)
       }
     }
-  }, [active, paneVisible, refresh, sessionId])
+  }, [active, gatewayState, ownerKey, paneVisible, refresh, sessionId])
 }

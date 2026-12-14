@@ -34,9 +34,12 @@ python "$S" --report "$R" merge --rewrite lane1=lane1.md --rewrite lane2=lane2.m
 
 Sources are merged by normalized URL, so a page both writers found becomes one
 report id. Quotes, read events, classes and claims carry over. Each draft is
-rewritten in one pass (no chained remaps). A second `--rewrite` of the same
-draft is refused, and a draft citing an id its fragment never assigned fails
-with the ids named. The id map is kept in the manifest.
+rewritten in one pass (no chained remaps), and only once: the manifest records
+the draft path, so a later `--rewrite` of it is skipped even after the prose was
+edited (its numbers are report ids by then, and converting them again would
+point claims at other sources). A draft citing an id its fragment never
+assigned fails with the ids named. The id map is kept in the manifest, and a
+claim's resolving account is remapped together with its accounts.
 
 ## 2. Record what was actually read
 
@@ -91,16 +94,22 @@ python "$S" --report "$R" publish draft.md --out report.md --limitations --recei
 ```
 
 - **Source limitations** shows independent origins vs sources, which copies
-  were grouped and why, the class mix counted by origin (it flags evidence that
-  is vendor-only), cited sources not fully read with their notes, and open claims
-  with every account.
+  were grouped and why, the class mix counted once per origin under the
+  original's class (a reprint classed `news` does not turn one vendor release
+  into news evidence; it flags evidence that is vendor-only), cited sources not
+  fully read with their notes, and open claims with every account. When
+  published, the Sources block also lists the origins and claim accounts the
+  appendix names, so every reference in it resolves.
 - **Inputs used** lists read public sources and private inputs by alias (cited
   ones are marked), gives only a count of files that were merely listed, and
   lists unresolved questions. It is built from recorded read events and
   citations, never from the session trace.
-- **publish** verifies the draft against the ledger first. If verification
-  fails, nothing is written. Otherwise it writes one file. Absolute and home
-  paths in titles, aliases and notes become `[local path]`, URL credentials are
-  dropped, and query values whose key looks secret (`token`, `key`, `sig`,
-  `auth`, `session`, `code`, ...) become `REDACTED`. The ledger and manifest
-  stay in `.citations/`.
+- **publish** verifies the composed document against the ledger in memory
+  first. If verification fails, nothing is written and an existing `--out`
+  stays exactly as it was. Otherwise the reader-safe copy replaces `--out` in
+  one atomic step. One text policy covers every section (prose, titles,
+  aliases, quotes, notes, claims and URLs): any absolute local path (`~/x`,
+  `/any/root/x`, `C:\x`, `C:/x`, `\\server\share`) becomes `[local path]`, URL
+  credentials are dropped, and query values whose key looks secret (`token`,
+  `key`, `sig`, `auth`, `session`, `code`, ...) become `REDACTED`. The ledger
+  and manifest stay in `.citations/`.

@@ -13,7 +13,7 @@ written before these fields existed loads and renders exactly as before:
   claim stays unresolved until someone resolves it with a reason.
 * ``kind: "private"`` — a local input known to readers only by its alias.
 
-The renderers produce reader-safe text: home and absolute paths are redacted,
+The renderers produce reader-safe text: absolute local paths are redacted,
 URL credentials are dropped and secret-looking query values are masked.
 """
 
@@ -51,11 +51,20 @@ _TRUNCATION_MARKERS = ("[TRUNCATED]", "[... middle omitted", "stored copy trunca
 _SECRET_QUERY_KEYS = re.compile(
     r"(token|key|sig|signature|auth|session|secret|password|passwd|code|credential)", re.IGNORECASE
 )
+_PATH_TAIL = r"[^\s'\"<>()\]]*"
+# Any absolute local path, whatever its root: ``~/x``, ``/any/root/x`` (two or
+# more segments, so ``and/or`` and URL paths, which follow a word character,
+# never match), ``C:\x`` or ``C:/x``, and ``\\server\share``.  A root-relative
+# markdown link target (``](/docs/x)``) is left alone.
 _ABS_PATH_RE = re.compile(
-    r"(?:(?<![\w.:/])~[/\\][^\s'\"<>()\]]*"
-    r"|(?<![\w.:/])/(?:home|Users|root|tmp|var|private|mnt|opt|srv|etc)/[^\s'\"<>()\]]*"
-    r"|\b[A-Za-z]:\\[^\s'\"<>()\]]*)"
+    r"(?<![\w.:/\\~])(?<!\]\()(?:"
+    r"~[/\\]" + _PATH_TAIL
+    + r"|/[^\s/'\"<>()\][]+/" + _PATH_TAIL
+    + r"|[A-Za-z]:[\\/]" + _PATH_TAIL
+    + r"|\\\\[^\s\\'\"<>()\]]+\\" + _PATH_TAIL
+    + r")"
 )
+_URL_RE = re.compile(r"https?://[^\s\"'<>)\]}]+")
 
 
 def _today() -> str:
@@ -214,13 +223,16 @@ def resolve_claim(data: dict[str, Any], claim_id: str, by: int, reason: str | No
 
 
 def redact_text(text: str) -> str:
-    return _ABS_PATH_RE.sub("[local path]", text or "")
+    """Reader-safe text: URLs lose credentials and secret query values, and
+    every absolute local path becomes ``[local path]``."""
+    masked = _URL_RE.sub(lambda m: redact_url(m.group(0)), text or "")
+    return _ABS_PATH_RE.sub("[local path]", masked)
 
 
 def redact_url(url: str) -> str:
     parts = urlsplit(url)
     if not parts.scheme.startswith("http"):
-        return redact_text(url)
+        return _ABS_PATH_RE.sub("[local path]", url)
     pairs = parse_qsl(parts.query, keep_blank_values=True)
     if "@" not in parts.netloc and not any(_SECRET_QUERY_KEYS.search(k) for k, _ in pairs):
         return url
@@ -266,15 +278,25 @@ def _origin_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]
     return lines
 
 
+def _origin_class(root: int, members: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]) -> str:
+    """One class per origin: the original's, else the first classified copy's."""
+    named = [_class_name(by_id[root])] if root in by_id else []
+    named += [_class_name(m) for m in members]
+    return next((n for n in named if n), "")
+
+
 def _class_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]) -> list[str]:
-    origins_by_class: dict[str, set[int]] = {}
-    unclassified = []
+    groups: dict[int, list[dict[str, Any]]] = {}
     for s in picked:
-        name = _class_name(s)
-        if not name:
-            unclassified.append(s["id"])
-            continue
-        origins_by_class.setdefault(name, set()).add(origin_root(by_id, s["id"]))
+        groups.setdefault(origin_root(by_id, s["id"]), []).append(s)
+    origins_by_class: dict[str, set[int]] = {}
+    unclassified: list[int] = []
+    for root, members in groups.items():
+        name = _origin_class(root, members, by_id)
+        if name:
+            origins_by_class.setdefault(name, set()).add(root)
+        else:
+            unclassified += [m["id"] for m in members]
     lines = []
     if origins_by_class:
         parts = [f"{n} {len(o)} origin(s)" for n, o in sorted(origins_by_class.items())]

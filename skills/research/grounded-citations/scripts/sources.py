@@ -34,6 +34,10 @@ own fragment, ``merge`` folds fragments into the report ledger by normalized
 source and rewrites worker drafts to the merged ids, and ``publish`` writes one
 shareable document.
 
+This file is the CLI: parsing, dispatch and tool-output ingestion.  Ledger
+storage, rendering and verification live in ``citation_ledger.py``; report
+scope (fragments, merge, rewrite, publish) in ``citation_reports.py``.
+
 Ledger path resolution (first wins):
   --ledger PATH
   --report DIR [--worker NAME]
@@ -44,43 +48,45 @@ Ledger path resolution (first wins):
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import citation_provenance as provenance
 from _hermes_home import get_hermes_home
-
-SCHEMA_VERSION = 1
-_REPORT_DIR = ".citations"
-_WORKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-
-# A citation marker in prose: [12].  Markdown links ([text](url)) and
-# reference-style labels are excluded by requiring digits only and no
-# following "(" or ":".
-_CITE_RE = re.compile(r"\[(\d{1,4})\](?![(:])")
-_SOURCES_HEADER_RE = re.compile(r"^\s*(?:#{1,6}\s*)?(?:\*\*)?sources:?(?:\*\*)?\s*$", re.IGNORECASE)
-_SOURCE_LINE_RE = re.compile(r"^\s*\[(\d{1,4})\]\s*[-–:]?\s*(\S+)")
-_URL_IN_TEXT_RE = re.compile(r"https?://[^\s\"'<>)\]}]+")
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-# Explicit declaration that a claim comes from model knowledge, not a source.
-_UNVERIFIED_RE = re.compile(r"\[unverified\]", re.IGNORECASE)
+from citation_ledger import (
+    SCHEMA_VERSION,
+    LedgerLock,
+    add_sources,
+    cited_ids,
+    entry_by_id,
+    load_ledger,
+    match_key,
+    normalize_url,
+    normalize_ws,
+    record_reads,
+    render_sources,
+    save_ledger,
+    strip_sources_block,
+    update_entries,
+    verify_draft,
+)
+from citation_reports import (
+    ensure_report,
+    merge_fragments,
+    publish,
+    report_ledger_path,
+    rewrite_worker_draft,
+)
 
 
 # ---------------------------------------------------------------------------
-# Ledger I/O
+# Ledger path and ingestion
 # ---------------------------------------------------------------------------
-
-
-def report_store(report: str | Path) -> Path:
-    """The private per-report directory holding ledger, manifest and fragments."""
-    return Path(report).expanduser() / _REPORT_DIR
 
 
 def resolve_ledger_path(
@@ -91,140 +97,11 @@ def resolve_ledger_path(
     if worker and not report:
         raise SystemExit("error: --worker needs --report DIR")
     if report:
-        if worker is None:
-            return report_store(report) / "ledger.json"
-        if not _WORKER_RE.match(worker):
-            raise SystemExit("error: --worker takes letters, digits, '.', '_' or '-'")
-        return report_store(report) / "fragments" / f"{worker}.json"
+        return report_ledger_path(report, worker)
     env = os.environ.get("HERMES_CITATION_LEDGER", "").strip()
     if env:
         return Path(env).expanduser()
     return get_hermes_home() / "cache" / "citations" / "ledger.json"
-
-
-def normalize_url(url: str) -> str:
-    """Canonicalize a URL for ledger identity.
-
-    Strips the fragment and a trailing slash so ``/page``, ``/page/`` and
-    ``/page#section`` are one source.  Query strings are significant and are
-    kept — they usually select different content.
-    """
-    u = (url or "").strip()
-    if "#" in u:
-        u = u.split("#", 1)[0]
-    stripped = u.rstrip("/")
-    return stripped or u
-
-
-def load_ledger(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {"version": SCHEMA_VERSION, "sources": []}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        raise SystemExit(f"error: ledger at {path} is unreadable ({exc}); run `reset` to start over")
-    if not isinstance(data, dict) or not isinstance(data.get("sources"), list):
-        raise SystemExit(f"error: ledger at {path} has an unexpected shape; run `reset`")
-    return data
-
-
-def save_ledger(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-class _LedgerLock:
-    """Best-effort cross-process lock (O_EXCL lockfile, stdlib only).
-
-    Parallel subagents can share one ledger via --ledger; without a lock two
-    concurrent ``add`` calls can assign the same id.  Falls through after the
-    timeout rather than blocking a task forever — a stale lock must never
-    wedge the ledger.
-    """
-
-    def __init__(self, path: Path, timeout: float = 5.0) -> None:
-        self.lock_path = path.with_suffix(path.suffix + ".lock")
-        self.timeout = timeout
-        self.fd: int | None = None
-
-    def __enter__(self) -> _LedgerLock:
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                self.fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
-            except FileExistsError:
-                if time.monotonic() >= deadline:
-                    # Assume a stale lock from a crashed run.
-                    try:
-                        self.lock_path.unlink()
-                    except OSError:
-                        return self
-                    continue
-                time.sleep(0.05)
-
-    def __exit__(self, *_exc: object) -> None:
-        if self.fd is not None:
-            try:
-                os.close(self.fd)
-            except OSError:
-                pass
-        try:
-            self.lock_path.unlink()
-        except OSError:
-            pass
-
-
-# ---------------------------------------------------------------------------
-# Core operations
-# ---------------------------------------------------------------------------
-
-
-def _by_url(sources: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {s["url"]: s for s in sources}
-
-
-def add_sources(
-    path: Path,
-    urls: Iterable[str],
-    title: str | None = None,
-    accessed: str | None = None,
-) -> list[dict[str, Any]]:
-    """Register urls, returning their ledger entries (existing or new)."""
-    urls = [u for u in (str(u).strip() for u in urls) if u]
-    if not urls:
-        return []
-    with _LedgerLock(path):
-        data = load_ledger(path)
-        sources = data["sources"]
-        index = _by_url(sources)
-        out: list[dict[str, Any]] = []
-        changed = False
-        for raw in urls:
-            key = normalize_url(raw)
-            existing = index.get(key)
-            if existing is not None:
-                if title and not existing.get("title"):
-                    existing["title"] = title
-                    changed = True
-                out.append(existing)
-                continue
-            entry = {
-                "id": len(sources) + 1,
-                "url": key,
-                "title": (title or "").strip(),
-                "accessed": accessed or time.strftime("%Y-%m-%d"),
-            }
-            sources.append(entry)
-            index[key] = entry
-            out.append(entry)
-            changed = True
-        if changed:
-            save_ledger(path, data)
-    return out
 
 
 def urls_from_json(payload: Any) -> list[tuple[str, str]]:
@@ -281,33 +158,6 @@ def read_events_from_json(payload: Any) -> list[tuple[str, str, str]]:
     return events
 
 
-def update_entries(path: Path, mutate: Callable[[dict[str, Any]], Any]) -> Any:
-    """Load, mutate and save the ledger under its lock; returns mutate's value."""
-    with _LedgerLock(path):
-        data = load_ledger(path)
-        result = mutate(data)
-        save_ledger(path, data)
-    return result
-
-
-def _entry(data: dict[str, Any], sid: int) -> dict[str, Any]:
-    entry = next((s for s in data["sources"] if s["id"] == sid), None)
-    if entry is None:
-        raise SystemExit(f"error: no source [{sid}] in the ledger")
-    return entry
-
-
-def record_reads(path: Path, events: Iterable[tuple[str, str, str]], via: str) -> None:
-    def mutate(data: dict[str, Any]) -> None:
-        index = _by_url(data["sources"])
-        for url, state, note in events:
-            entry = index.get(normalize_url(url))
-            if entry is not None:
-                provenance.record_read(entry, state, via=via, note=note)
-
-    update_entries(path, mutate)
-
-
 def add_private_input(path: Path, file_path: str, alias: str, state: str, via: str) -> dict[str, Any]:
     """Register a local input under a reader-facing alias; the path stays in the ledger only."""
     alias = " ".join((alias or "").split())
@@ -317,7 +167,7 @@ def add_private_input(path: Path, file_path: str, alias: str, state: str, via: s
     entry = add_sources(path, [key], title=alias)[0]
 
     def mutate(data: dict[str, Any]) -> dict[str, Any]:
-        stored = _entry(data, entry["id"])
+        stored = entry_by_id(data, entry["id"])
         stored.update(kind="private", alias=alias, path=str(Path(file_path).expanduser().resolve()))
         provenance.record_read(stored, state, via=via)
         return stored
@@ -330,38 +180,11 @@ def add_private_input(path: Path, file_path: str, alias: str, state: str, via: s
 # ---------------------------------------------------------------------------
 
 
-def _normalize_ws(text: str) -> str:
-    """Collapse all whitespace runs to single spaces for verbatim matching."""
-    return " ".join((text or "").split())
-
-
-# Markdown artifacts that retrieval tools inject into otherwise-identical prose.
-# ``web_extract`` returns markdown, so the most citation-worthy sentences are
-# exactly the ones carrying inline links and emphasis around terms:
-#   "including _[ERAP1](https://…/erap1/)_, _[IL1A](…)_, have also been…"
-# reads identically to the page a human sees.  Matching has to see through that
-# markup, or the skill pushes the agent toward weaker evidence fragments.
-_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*\)")
-_MD_NOISE_RE = re.compile(r"[*_`~]|\\(?=[^\w\s])")
-
-
-def _match_key(text: str) -> str:
-    """Canonicalize text for verbatim comparison.
-
-    Whitespace-, case-, and markdown-insensitive: inline links collapse to
-    their label, emphasis/code markers and backslash escapes are dropped.  The
-    stored quote keeps whatever the caller passed, so the rendered evidence
-    block shows clean prose rather than extractor artifacts.
-    """
-    collapsed = _MD_LINK_RE.sub(r"\1", text or "")
-    return _normalize_ws(_MD_NOISE_RE.sub("", collapsed)).casefold()
-
-
 def quote_in_evidence(quote: str, evidence: str) -> bool:
     """True when ``quote`` appears verbatim in the fetched ``evidence`` text,
     ignoring whitespace, case, and markdown markup on either side."""
-    q = _match_key(quote)
-    return bool(q) and q in _match_key(evidence)
+    q = match_key(quote)
+    return bool(q) and q in match_key(evidence)
 
 
 def attach_quote(path: Path, source_id: int, quote: str, evidence: str) -> dict[str, Any]:
@@ -370,377 +193,24 @@ def attach_quote(path: Path, source_id: int, quote: str, evidence: str) -> dict[
     a quote the page does not contain is exactly the fabrication this guards
     against."""
     quote = (quote or "").strip()
-    if len(_normalize_ws(quote).split()) < 3:
+    if len(normalize_ws(quote).split()) < 3:
         raise SystemExit("error: quote too short — use at least 3 words of verbatim text")
     if not quote_in_evidence(quote, evidence):
         raise SystemExit(
             "error: quote not found verbatim in the evidence text — "
             "copy the exact wording from the fetched page, do not paraphrase"
         )
-    with _LedgerLock(path):
+    with LedgerLock(path):
         data = load_ledger(path)
         entry = next((s for s in data["sources"] if s["id"] == source_id), None)
         if entry is None:
             raise SystemExit(f"error: no source [{source_id}] in the ledger")
         quotes = entry.setdefault("quotes", [])
-        norm = _match_key(quote)
-        if not any(_match_key(q.get("text", "")) == norm for q in quotes):
+        norm = match_key(quote)
+        if not any(match_key(q.get("text", "")) == norm for q in quotes):
             quotes.append({"text": quote, "added": time.strftime("%Y-%m-%d")})
             save_ledger(path, data)
     return entry
-
-
-def render_sources(
-    sources: list[dict[str, Any]],
-    style: str = "markdown",
-    only: set[int] | None = None,
-) -> str:
-    picked = [s for s in sources if only is None or s["id"] in only]
-    picked.sort(key=lambda s: s["id"])
-    if not picked:
-        return ""
-    lines: list[str] = []
-    if style == "bibtex":
-        for s in picked:
-            key = f"source{s['id']}"
-            title = s.get("title") or s["url"]
-            lines.append(
-                "@misc{{{},\n  title = {{{}}},\n  howpublished = {{\\url{{{}}}}},\n  note = {{Accessed {}}}\n}}".format(key, title, s["url"], s.get("accessed", ""))
-            )
-        return "\n".join(lines)
-    if style == "footnotes":
-        for s in picked:
-            title = s.get("title")
-            suffix = f" — {title}" if title else ""
-            lines.append(f"[^{s['id']}]: {s['url']}{suffix}")
-        return "\n".join(lines)
-    header = "Sources:" if style == "plain" else "## Sources"
-    lines.append(header)
-    if style != "plain":
-        lines.append("")
-    for s in picked:
-        title = s.get("title")
-        suffix = f" — {title}" if title else ""
-        if s.get("kind") == "private":
-            suffix += " (private input)"
-        lines.append(f"[{s['id']}] {s['url']}{suffix}")
-        if style == "evidence":
-            for q in s.get("quotes", []):
-                lines.append(f'    > "{q.get("text", "")}"')
-    return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# Verification
-# ---------------------------------------------------------------------------
-
-
-def _split_draft(text: str) -> tuple[str, dict[int, str]]:
-    """Split a draft into (prose, sources_block_map).
-
-    The sources block is everything after the last ``Sources`` header; its
-    ``[n] url`` lines are parsed out so they aren't counted as prose citations.
-    Fenced code blocks are dropped from prose.
-    """
-    lines = text.splitlines()
-    header_idx = -1
-    for i, line in enumerate(lines):
-        if _SOURCES_HEADER_RE.match(line):
-            header_idx = i
-    listed: dict[int, str] = {}
-    if header_idx >= 0:
-        for line in lines[header_idx + 1:]:
-            m = _SOURCE_LINE_RE.match(line)
-            if m:
-                url_match = _URL_IN_TEXT_RE.search(line)
-                listed[int(m.group(1))] = url_match.group(0) if url_match else m.group(2)
-        body_lines = lines[:header_idx]
-    else:
-        body_lines = lines
-    prose: list[str] = []
-    in_fence = False
-    for line in body_lines:
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            prose.append(line)
-    return "\n".join(prose), listed
-
-
-def _strip_sources_block(text: str) -> str:
-    """Return the draft with its trailing Sources block removed.
-
-    Everything from the last Sources header onward goes; a draft with no such
-    header is returned unchanged.  This is what makes ``render --replace-in``
-    idempotent instead of stacking duplicate blocks.
-    """
-    lines = text.splitlines()
-    header_idx = -1
-    for i, line in enumerate(lines):
-        if _SOURCES_HEADER_RE.match(line):
-            header_idx = i
-    if header_idx < 0:
-        return text
-    return "\n".join(lines[:header_idx])
-
-
-def _sentences(prose: str) -> list[str]:
-    """Rough sentence split over prose lines, skipping headings and tables."""
-    out: list[str] = []
-    for line in prose.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("|"):
-            continue
-        if stripped.startswith(">"):
-            stripped = stripped.lstrip("> ").strip()
-        for part in re.split(r"(?<=[.!?])\s+", stripped):
-            part = part.strip()
-            if len(part.split()) >= 4:
-                out.append(part)
-    return out
-
-
-def verify_draft(
-    draft_path: Path,
-    sources: list[dict[str, Any]],
-    strict: bool = False,
-    min_coverage: float | None = None,
-    require_evidence: bool = False,
-) -> tuple[int, list[str], list[str]]:
-    """Return (exit_code, errors, warnings)."""
-    text = draft_path.read_text(encoding="utf-8")
-    prose, listed = _split_draft(text)
-    by_id = {s["id"]: s for s in sources}
-
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    cited = [int(m) for m in _CITE_RE.findall(prose)]
-    cited_set = set(cited)
-
-    unknown = sorted(i for i in cited_set if i not in by_id)
-    if unknown:
-        errors.append(
-            "citations not in the ledger (hallucinated or renumbered): "
-            + ", ".join(f"[{i}]" for i in unknown)
-        )
-
-    if cited_set and not listed:
-        errors.append("draft cites sources but has no `Sources:` block — run `render --cited-in`")
-
-    missing_from_block = sorted(cited_set - set(listed)) if listed else []
-    if missing_from_block:
-        errors.append(
-            "cited but absent from the Sources block: "
-            + ", ".join(f"[{i}]" for i in missing_from_block)
-        )
-
-    for sid, url in sorted(listed.items()):
-        entry = by_id.get(sid)
-        if entry is None:
-            errors.append(f"Sources block lists [{sid}], which is not in the ledger")
-            continue
-        if normalize_url(url) != entry["url"]:
-            errors.append(
-                f"Sources block URL for [{sid}] does not match the ledger "
-                f"(block: {url} / ledger: {entry['url']}) — re-run `render`"
-            )
-
-    extra_in_block = sorted(set(listed) - cited_set)
-    if extra_in_block:
-        warnings.append(
-            "listed in Sources but never cited inline: "
-            + ", ".join(f"[{i}]" for i in extra_in_block)
-        )
-
-    registered_uncited = sorted(set(by_id) - cited_set)
-    if registered_uncited:
-        warnings.append(
-            "registered in the ledger but not cited in this draft: "
-            + ", ".join(f"[{i}]" for i in registered_uncited)
-        )
-
-    sentences = _sentences(prose)
-    cited_sentences = [s for s in sentences if _CITE_RE.search(s)]
-    unverified_sentences = [s for s in sentences if _UNVERIFIED_RE.search(s)]
-    covered = [s for s in sentences if _CITE_RE.search(s) or _UNVERIFIED_RE.search(s)]
-    coverage = (len(covered) / len(sentences)) if sentences else 0.0
-    if min_coverage is not None and sentences and coverage < min_coverage:
-        errors.append(
-            f"citation coverage {coverage:.0%} is below the required {min_coverage:.0%} "
-            f"({len(covered)}/{len(sentences)} sentences cited or marked [unverified])"
-        )
-
-    if require_evidence:
-        unevidenced = sorted(
-            i for i in cited_set if i in by_id and not by_id[i].get("quotes")
-        )
-        if unevidenced:
-            errors.append(
-                "cited sources carry no verbatim evidence quote (run `quote` with the "
-                "fetched page text): " + ", ".join(f"[{i}]" for i in unevidenced)
-            )
-
-    not_read = [i for i in sorted(cited_set) if i in by_id and by_id[i].get("reads") and not provenance.fully_read(by_id[i])]
-    if not_read:
-        warnings.append(
-            "cited but not read in full (" + "; ".join(f"[{i}] {provenance.read_badge(by_id[i])}" for i in not_read)
-            + ") — the claim rests on what was actually returned"
-        )
-
-    over_cited = [s for s in sentences if len(_CITE_RE.findall(s)) > 3]
-    if over_cited:
-        warnings.append(f"{len(over_cited)} sentence(s) carry more than 3 citations")
-
-    code = 1 if errors else (1 if (strict and warnings) else 0)
-    quoted = sum(1 for s in sources if s.get("quotes"))
-    stats = (
-        f"{len(sentences)} prose sentence(s), {len(covered)} with declared provenance "
-        f"({coverage:.0%}) — {len(cited_sentences)} cited, "
-        f"{len(unverified_sentences)} marked [unverified] (a sentence may be both); "
-        f"{len(cited_set)} distinct source(s) cited, "
-        f"{len(by_id)} in ledger ({quoted} with evidence quotes)"
-    )
-    warnings.insert(0, f"stats: {stats}")
-    return code, errors, warnings
-
-
-# ---------------------------------------------------------------------------
-# Report scope: per-report ledger, worker fragments, merge, publish
-# ---------------------------------------------------------------------------
-
-
-def _manifest_path(report: str | Path) -> Path:
-    return report_store(report) / "manifest.json"
-
-
-def ensure_report(report: str | Path) -> dict[str, Any]:
-    """Create the report's private store on first use; return its manifest."""
-    store = report_store(report)
-    (store / "fragments").mkdir(parents=True, exist_ok=True)
-    store.chmod(0o700)
-    path = _manifest_path(report)
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    manifest = {"version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "merges": {}, "rewritten": {}}
-    save_ledger(path, manifest)
-    return manifest
-
-
-def _merge_list(target: dict[str, Any], key: str, items: list[dict[str, Any]], ident: Callable[[dict[str, Any]], Any]) -> None:
-    have = {ident(x) for x in target.get(key, [])}
-    for item in items:
-        if ident(item) not in have:
-            target.setdefault(key, []).append(item)
-            have.add(ident(item))
-
-
-def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[int, int]) -> None:
-    _merge_list(target, "reads", src.get("reads", []), lambda r: (r.get("state"), r.get("via"), r.get("note")))
-    _merge_list(target, "quotes", src.get("quotes", []), lambda q: _match_key(q.get("text", "")))
-    for key in ("class", "kind", "alias", "path", "origin_reason"):
-        if key in src and key not in target:
-            target[key] = src[key]
-    origin = src.get("origin")
-    if origin is not None and "origin" not in target and origin in local_map:
-        target["origin"] = local_map[origin]
-
-
-def _merge_claims(data: dict[str, Any], claims: list[dict[str, Any]], local_map: dict[int, int]) -> None:
-    existing = data.setdefault("claims", [])
-    seen = {(c["text"], tuple(c["accounts"])) for c in existing}
-    for claim in claims:
-        accounts = sorted({local_map[a] for a in claim.get("accounts", []) if a in local_map})
-        if (claim.get("text"), tuple(accounts)) in seen:
-            continue
-        existing.append({**claim, "id": f"C{len(existing) + 1}", "accounts": accounts})
-        seen.add((claim.get("text"), tuple(accounts)))
-
-
-def merge_fragments(report: str | Path) -> dict[str, dict[int, int]]:
-    """Fold every worker fragment into the report ledger by normalized source.
-
-    Returns ``{worker: {local id: report id}}``.  Re-running is a no-op: the
-    same URL always lands on the same report id.
-    """
-    ensure_report(report)
-    canonical = resolve_ledger_path(report=str(report))
-    mapping: dict[str, dict[int, int]] = {}
-    for frag in sorted((report_store(report) / "fragments").glob("*.json")):
-        fdata = load_ledger(frag)
-        frag_sources = sorted(fdata["sources"], key=lambda s: s["id"])
-        local_map: dict[int, int] = {}
-        for s in frag_sources:
-            entry = add_sources(canonical, [s["url"]], title=s.get("title") or None, accessed=s.get("accessed"))[0]
-            local_map[s["id"]] = entry["id"]
-
-        def mutate(data: dict[str, Any], frag_sources=frag_sources, fdata=fdata, local_map=local_map) -> None:
-            by_id = {e["id"]: e for e in data["sources"]}
-            for s in frag_sources:
-                _merge_entry(by_id[local_map[s["id"]]], s, local_map)
-            _merge_claims(data, fdata.get("claims", []), local_map)
-
-        update_entries(canonical, mutate)
-        mapping[frag.stem] = local_map
-    manifest = ensure_report(report)
-    manifest["merges"] = {w: {str(k): v for k, v in m.items()} for w, m in mapping.items()}
-    save_ledger(_manifest_path(report), manifest)
-    return mapping
-
-
-def rewrite_citations(text: str, local_map: dict[int, int]) -> tuple[str, list[int]]:
-    """Map every ``[n]`` to its merged id in one pass (no chained remaps)."""
-    unknown: set[int] = set()
-
-    def sub(m: re.Match[str]) -> str:
-        local = int(m.group(1))
-        if local not in local_map:
-            unknown.add(local)
-            return m.group(0)
-        return f"[{local_map[local]}]"
-
-    return _CITE_RE.sub(sub, text), sorted(unknown)
-
-
-def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map: dict[int, int]) -> str:
-    """Rewrite one worker draft in place, once; a second call is refused."""
-    manifest = ensure_report(report)
-    key = str(draft.resolve())
-    text = draft.read_text(encoding="utf-8")
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    if manifest.get("rewritten", {}).get(key) == digest:
-        return f"{draft.name}: already rewritten to report ids"
-    new_text, unknown = rewrite_citations(text, local_map)
-    if unknown:
-        raise SystemExit(
-            f"error: {draft.name} cites ids that {worker}'s fragment never assigned: "
-            + ", ".join(f"[{i}]" for i in unknown)
-        )
-    draft.write_text(new_text, encoding="utf-8")
-    manifest.setdefault("rewritten", {})[key] = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
-    save_ledger(_manifest_path(report), manifest)
-    return f"{draft.name}: citations rewritten to report ids"
-
-
-def compose_publication(
-    data: dict[str, Any], draft_text: str, style: str, limitations: bool, receipt: bool, redact: bool = True
-) -> str:
-    """The shareable document; ``redact=False`` keeps ledger URLs for verification."""
-    prose, _ = _split_draft(draft_text)
-    cited = {int(m) for m in _CITE_RE.findall(prose)}
-    sources = sorted(data["sources"], key=lambda s: s["id"])
-    if redact:
-        sources = [{**s, "url": provenance.redact_url(s["url"])} for s in sources]
-    parts = [_strip_sources_block(draft_text).rstrip("\n")]
-    block = render_sources(sources, style=style, only=cited)
-    if block:
-        parts.append(block)
-    if limitations and (appendix := provenance.render_limitations(data, only=cited)):
-        parts.append(appendix)
-    if receipt and (page := provenance.render_receipt(data, cited=cited)):
-        parts.append(page)
-    return "\n\n".join(parts) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -886,8 +356,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _cited_ids(draft_path: str | None) -> set[int] | None:
     if not draft_path:
         return None
-    prose, _ = _split_draft(Path(draft_path).read_text(encoding="utf-8"))
-    return {int(m) for m in _CITE_RE.findall(prose)}
+    return cited_ids(Path(draft_path).read_text(encoding="utf-8"))
 
 
 def _sorted_sources(path: Path) -> list[dict[str, Any]]:
@@ -895,7 +364,7 @@ def _sorted_sources(path: Path) -> list[dict[str, Any]]:
 
 
 def _cmd_reset(args: argparse.Namespace, path: Path) -> int:
-    with _LedgerLock(path):
+    with LedgerLock(path):
         save_ledger(path, {"version": SCHEMA_VERSION, "sources": []})
     print(f"ledger reset: {path}")
     return 0
@@ -977,7 +446,7 @@ def _cmd_render(args: argparse.Namespace, path: Path) -> int:
         return 1
     if args.replace_in:
         target = Path(args.replace_in)
-        body = _strip_sources_block(target.read_text(encoding="utf-8"))
+        body = strip_sources_block(target.read_text(encoding="utf-8"))
         target.write_text(body.rstrip("\n") + "\n\n" + block + "\n", encoding="utf-8")
         print(f"Sources block rewritten in {target}")
         return 0
@@ -1008,7 +477,7 @@ def _cmd_verify(args: argparse.Namespace, path: Path) -> int:
 
 def _cmd_read(args: argparse.Namespace, path: Path) -> int:
     def mutate(data: dict[str, Any]) -> dict[str, Any]:
-        entry = _entry(data, args.id)
+        entry = entry_by_id(data, args.id)
         provenance.record_read(entry, args.state, via=args.via, note=args.note)
         return entry
 
@@ -1026,7 +495,7 @@ def _cmd_input(args: argparse.Namespace, path: Path) -> int:
 def _cmd_classify(args: argparse.Namespace, path: Path) -> int:
     def mutate(data: dict[str, Any]) -> None:
         for sid in args.ids:
-            provenance.set_class(_entry(data, sid), args.name, args.reason)
+            provenance.set_class(entry_by_id(data, sid), args.name, args.reason)
 
     update_entries(path, mutate)
     print(", ".join(f"[{i}]" for i in args.ids) + f" classified as {args.name}")
@@ -1091,21 +560,14 @@ def _cmd_merge(args: argparse.Namespace, path: Path) -> int:
 
 
 def _cmd_publish(args: argparse.Namespace, path: Path) -> int:
-    draft = Path(args.draft)
-    out = Path(args.out)
-    data = load_ledger(path)
-    text = draft.read_text(encoding="utf-8")
-    compose = (args.style, args.limitations, args.receipt)
-    out.write_text(compose_publication(data, text, *compose, redact=False), encoding="utf-8")
-    code, errors, _ = verify_draft(out, sorted(data["sources"], key=lambda s: s["id"]))
-    if code:
-        out.unlink()
-        for e in errors:
-            print(f"FAIL: {e}", file=sys.stderr)
-        print("not published: fix the draft's citations first")
+    text = Path(args.draft).read_text(encoding="utf-8")
+    errors = publish(load_ledger(path), text, Path(args.out), args.style, args.limitations, args.receipt)
+    for e in errors:
+        print(f"FAIL: {e}", file=sys.stderr)
+    if errors:
+        print(f"not published: fix the draft's citations first ({args.out} left unchanged)")
         return 1
-    out.write_text(compose_publication(data, text, *compose), encoding="utf-8")
-    print(f"published {out} (ledger and manifest stay private)")
+    print(f"published {args.out} (ledger and manifest stay private)")
     return 0
 
 

@@ -64,7 +64,9 @@ Mention a URL only if the user would plausibly want the link.
 ## Prerequisites
 
 None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3;
-its provenance helpers live beside it in `scripts/citation_provenance.py`.
+its helpers live beside it: `scripts/citation_ledger.py` (ledger storage and
+verification), `scripts/citation_reports.py` (report scope and publishing) and
+`scripts/citation_provenance.py` (read state, origins, claims, redaction).
 Retrieval comes from whatever is configured: `web_search`, `web_extract`,
 `browser_exec`, or `terminal` (curl, CLIs).
 
@@ -249,8 +251,9 @@ as you go; `references/report-provenance.md` has the full procedure.
   it stays unresolved until `resolve` names the winning account and why.
 - **Share one document.** `publish` verifies citations, appends the optional
   `limitations` appendix and `receipt` page, and writes a single file. Local
-  inputs appear only by `--alias`; paths and secret-looking query values are
-  redacted, and files merely listed are counted, never named.
+  inputs appear only by `--alias`; absolute paths and secret-looking query
+  values are redacted everywhere in the copy, prose included, and files merely
+  listed are counted, never named. A failed check leaves `--out` untouched.
 
 **What `--min-coverage` counts.** Coverage is
 `sentences with declared provenance / prose sentences`. A prose sentence is a
@@ -280,7 +283,8 @@ and read the `info: stats:` line to see the counts before picking a number.
 - **Parallel subagents.** Give each writer `--report DIR --worker <name>` so
   it numbers its own fragment, then run `merge --rewrite <name>=<draft>` once
   in the parent: shared URLs collapse to one report id and each draft is
-  rewritten to those ids. Never point writers at one `--ledger` and merge
+  rewritten to those ids exactly once (later merges leave it alone, even after
+  edits, so keep citing report ids from then on). Never point writers at one `--ledger` and merge
   unqualified numbers by hand.
 - **Quoting from a snippet instead of the page.** Evidence quotes must come
   from the extracted page text, not a search-result description — `web_extract`

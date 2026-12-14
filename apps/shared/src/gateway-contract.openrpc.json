@@ -1105,6 +1105,24 @@
       }
     },
     {
+      "name": "goals.related",
+      "summary": "Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GoalsRelatedParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GoalsRelatedResult"
+        }
+      }
+    },
+    {
       "name": "groups.approve",
       "summary": "Resolve one exact pending approval raised by a local or peer room member.",
       "params": [
@@ -20975,6 +20993,50 @@
         "title": "GoalSnapshot",
         "type": "object"
       },
+      "GoalsRelatedParams": {
+        "additionalProperties": false,
+        "description": "``session_id`` is the STORED chat id; links resolve in ``profile``'s own store.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "GoalsRelatedParams",
+        "type": "object"
+      },
+      "GoalsRelatedResult": {
+        "additionalProperties": false,
+        "properties": {
+          "goals": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedGoalRow"
+            },
+            "title": "Goals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "goals"
+        ],
+        "title": "GoalsRelatedResult",
+        "type": "object"
+      },
       "GroupsApproveParams": {
         "additionalProperties": false,
         "properties": {
@@ -24613,6 +24675,46 @@
           "enabled"
         ],
         "title": "LegacyPluginRow",
+        "type": "object"
+      },
+      "LinkedChatRow": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/goals/related.py::LinkedChat`` \u2014 ``available`` is an exact-id hit in the\nprofile's session store; an unavailable link is never re-resolved by title.",
+        "properties": {
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "linked_at": {
+            "title": "Linked At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "profile",
+          "session_id",
+          "title",
+          "available",
+          "current",
+          "linked_at"
+        ],
+        "title": "LinkedChatRow",
         "type": "object"
       },
       "ListedProfileRoom": {
@@ -37466,6 +37568,38 @@
           "root"
         ],
         "title": "RecordRepoItem",
+        "type": "object"
+      },
+      "RelatedGoalRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "chats": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedChatRow"
+            },
+            "title": "Chats",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "chats"
+        ],
+        "title": "RelatedGoalRow",
         "type": "object"
       },
       "RelayAgentRow": {

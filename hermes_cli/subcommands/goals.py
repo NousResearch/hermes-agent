@@ -91,8 +91,13 @@ def _cmd_show(args, portfolio) -> int:
     if goal.kind == "idea" or goal.promoted_at:
         print(f"  Origin: {goal.origin}" + (f" ({goal.evidence})" if goal.evidence else ""))
     print(f"  Milestones: {_rollup_text(portfolio.rollup(goal.id)) or 'none'}")
-    for sid in linked:
-        print(f"  Linked chat {sid}: {_loop_status(sid)}")
+    from hermes_cli.goals.related import current_profile_sessions
+
+    with current_profile_sessions() as (_profile, lookup):
+        for sid in linked:
+            row = lookup(sid)
+            name = f" ({row['title']})" if row and row.get("title") else ""
+            print(f"  Linked chat {sid}{name}: " + (_loop_status(sid) if row else "unavailable (chat removed)"))
     print("  History:")
     for event in portfolio.history(goal.id):
         print(f"    {_when(event.at)}  {event.action}" + (f"  {event.detail}" if event.detail else ""))

@@ -272,6 +272,24 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5031, f"session.control.read failed: {exc}")
 
 
+@method("goals.related")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Tracked goals linking one stored chat, each with its linked chats (exact ids, read-only)."""
+    from hermes_cli.goals.related import current_profile_sessions, related_chats
+
+    stored_id = str(params.get("session_id") or "").strip()
+    if not stored_id:
+        return _err(rid, 4001, "session_id is required")
+    try:
+        with current_profile_sessions() as (profile, lookup):
+            goals = related_chats(stored_id, profile=profile, lookup=lookup)
+        return _ok(rid, {"goals": [goal.to_dict() for goal in goals]})
+    except Exception as exc:
+        logger.debug("goals.related failed: %s", exc, exc_info=True)
+        return _err(rid, 5031, f"goals.related failed: {exc}")
+
+
 @method("session.control")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

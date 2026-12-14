@@ -1074,6 +1074,29 @@ export interface HeartbeatSnapshot {
   last_fired_at: number
   fire_count: number
 }
+/** ``session_id`` is the STORED chat id; links resolve in ``profile``'s own store. */
+export interface GoalsRelatedParams {
+  profile?: string | null
+  session_id: string
+}
+export interface GoalsRelatedResult {
+  goals: RelatedGoalRow[]
+}
+export interface RelatedGoalRow {
+  id: string
+  title: string
+  status: string
+  chats: LinkedChatRow[]
+}
+/** ``hermes_cli/goals/related.py::LinkedChat`` — ``available`` is an exact-id hit in the profile's session store; an unavailable link is never re-resolved by title. */
+export interface LinkedChatRow {
+  profile: string
+  session_id: string
+  title: string
+  available: boolean
+  current: boolean
+  linked_at: number
+}
 /** ``action`` is validated by the handler (unknown / gate actions answer ``4004``), so it stays a string on the wire; ``SessionControlAction`` lists the accepted set. */
 export interface SessionControlParams {
   profile?: string | null
@@ -7000,6 +7023,8 @@ export interface RpcMethods {
   'free_tier.status': { params: ProfileParams; result: FreeTierStatusResult }
   /** What THIS build enforces (a client withholds a feature unless advertised). */
   'gateway.capabilities': { params: PingParams; result: GatewayCapabilitiesResult }
+  /** Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each. */
+  'goals.related': { params: GoalsRelatedParams; result: GoalsRelatedResult }
   /** Resolve one exact pending approval raised by a local or peer room member. */
   'groups.approve': { params: GroupsApproveParams; result: GroupsApproveResult }
   /** Read one committed attachment for a live room viewer. */
@@ -7484,6 +7509,7 @@ export const RPC_METHODS = [
   'free_tier.provision',
   'free_tier.status',
   'gateway.capabilities',
+  'goals.related',
   'groups.approve',
   'groups.attachment.download',
   'groups.attachment.upload',

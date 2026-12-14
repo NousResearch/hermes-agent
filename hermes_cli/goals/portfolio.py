@@ -411,6 +411,21 @@ def links(goal_id: str) -> list[str]:
             "SELECT session_id FROM goal_links WHERE goal_id = ? ORDER BY linked_at", (goal.id,))]
 
 
+def goals_linking(session_id: str) -> list[tuple[TrackedGoal, list[tuple[str, float]]]]:
+    """Unretired goals that link ``session_id``, in rank order, each with all of its links
+    ``(session_id, linked_at)`` oldest first. A profile with no tracker yet reads as none: this
+    read never creates ``portfolio.db``."""
+    if not portfolio_path().is_file():
+        return []
+    with _db(write=False) as conn:
+        goals = [TrackedGoal(**dict(r)) for r in conn.execute(
+            f"SELECT {_COLUMNS} FROM goals WHERE status != 'retired' AND id IN "
+            "(SELECT goal_id FROM goal_links WHERE session_id = ?) ORDER BY rank, created_at", (session_id,))]
+        return [(goal, [(r[0], r[1]) for r in conn.execute(
+            "SELECT session_id, linked_at FROM goal_links WHERE goal_id = ? ORDER BY linked_at", (goal.id,))])
+                for goal in goals]
+
+
 def history(goal_id: str) -> list[GoalEvent]:
     with _db(write=False) as conn:
         goal = _row(conn, goal_id)

@@ -271,20 +271,15 @@ def _migrate_to_12(config: dict[str, Any], results: dict[str, Any], quiet: bool)
                 _print(f"    → {key}: {providers_dict[key].get('api', '')}")
 
 
-RETIRED_MODEL_ENV_VARS: tuple[str, ...] = ("LLM_MODEL", "OPENAI_MODEL")
-
-
 def _migrate_to_13(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env (written by the old setup wizard;
     # nothing reads them — config.yaml is the sole source of truth).
     if _local_files_allowed():
-        _defer(
-            ClearEnv(
-                names=RETIRED_MODEL_ENV_VARS,
-                notice_template="  ✓ Cleared {name} from .env (no longer used — config.yaml is source of truth)",
-                quiet=quiet,
-            )
-        )
+        _defer(ClearEnv(
+            names=("LLM_MODEL", "OPENAI_MODEL"),
+            notice_template="  ✓ Cleared {name} from .env (no longer used — config.yaml is source of truth)",
+            quiet=quiet,
+        ))
 
 
 _LOCAL_WHISPER_MODELS = frozenset({
@@ -1149,19 +1144,10 @@ STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
 
 
 def migration_due_for_doc(raw: dict[str, Any], current_ver: int, latest_ver: int) -> bool:
-    """Pure in-memory check: whether *raw* has migration work at *current_ver* -> *latest_ver*.
-
-    At the latest stamp, probes only :data:`STAMP_INDEPENDENT_STEPS` on a private copy of *raw*
-    with ``config_only=True`` (zero disk I/O, zero side effects). A newer build's stamp is never due.
-    """
+    """Pure in-memory check: whether *raw* has migration work at *current_ver* -> *latest_ver*."""
     if current_ver != latest_ver:
         return current_ver < latest_ver
-    return plan_migrations(
-        raw,
-        MIGRATIONS[-1][0],
-        config_only=True,
-        check_mcp=False,
-    ).doc_changed
+    return plan_migrations(raw, MIGRATIONS[-1][0], config_only=True, check_mcp=False).doc_changed
 
 
 def migration_due(current_ver: int, latest_ver: int) -> bool:
@@ -1172,13 +1158,10 @@ def migration_due(current_ver: int, latest_ver: int) -> bool:
 
 
 def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
-    """Return whether ``migrate_config`` can acquire ``_path_write_lock(cfg_path, "config")``.
+    """Return whether ``migrate_config`` can hold ``_path_write_lock(cfg_path, "config")``.
 
-    When *cfg_path* lives inside a ``0o555`` home directory, probes via :func:`plan_migrations`:
-    if the pass will queue file-writing effects (matching :func:`_effects_need_writable_home` in
-    :func:`finish_migration_effects`), secures the directory *now* so ``_path_write_lock`` can be
-    held across the real read -> migrate -> effects -> commit cycle with no race window. Leaves a
-    ``0o555`` home with no file-writing effects untouched so read-only write-failure paths fail closed.
+    For a ``0o555`` home, probes via :func:`plan_migrations`: secures the dir first iff file-writing
+    effects will run so the lock covers the real read -> migrate -> commit cycle without a race.
     """
     cfg = _cfg()
     if not (cfg.supports_file_tooling() and cfg.config_exists(cfg_path) and cfg_path.parent.is_dir()):
@@ -1189,23 +1172,15 @@ def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
     probe_orig = cfg.read_raw_config()
     if not isinstance(probe_orig, cfg.FailedConfigRead):
         plan = plan_migrations(
-            probe_orig,
-            0 if probe_stamp is None else probe_stamp,
-            target_ver=probe_latest,
-            unversioned=probe_stamp is None,
-            check_mcp=True,
-        )
+            probe_orig, 0 if probe_stamp is None else probe_stamp,
+            target_ver=probe_latest, unversioned=probe_stamp is None, check_mcp=True)
         if _effects_need_writable_home(plan.effects):
             cfg._secure_dir(cfg_path.parent)
     return os.access(cfg_path.parent, os.W_OK)
 
 
 def compute_migration_stamp(
-    current_ver: int,
-    latest_ver: int,
-    *,
-    has_explicit_version: bool,
-    failed_step: Optional[int],
+    current_ver: int, latest_ver: int, *, has_explicit_version: bool, failed_step: Optional[int],
 ) -> Optional[int]:
     """Target ``_config_version`` stamp after a migration pass (single owner)."""
     if failed_step is None:
@@ -1214,25 +1189,13 @@ def compute_migration_stamp(
 
 
 def _execute_migration_pass(
-    original: dict[str, Any],
-    current_ver: int,
-    latest_ver: int,
-    *,
-    has_explicit_version: bool,
-    unreadable: bool,
-    read_error: Optional[str],
-    results: dict[str, Any],
-    effects: list[QueuedEffect],
-    quiet: bool,
-    config_only: bool = False,
-    check_mcp: bool = True,
-    stop_at_failure: bool = True,
+    original: dict[str, Any], current_ver: int, latest_ver: int, *,
+    has_explicit_version: bool, unreadable: bool, read_error: Optional[str],
+    results: dict[str, Any], effects: list[QueuedEffect], quiet: bool,
+    config_only: bool = False, check_mcp: bool = True, stop_at_failure: bool = True,
     inputs: Optional[MigrationInputs] = None,
 ) -> tuple[dict[str, Any], Optional[int], Optional[str], bool]:
-    """Shared migration-pass engine used by both :func:`plan_migrations` and ``migrate_config``.
-
-    Returns ``(migrated_doc, stamp_to, refused_reason, floor_or_unreadable_refused)``.
-    """
+    """Shared pass engine for :func:`plan_migrations` and ``migrate_config``."""
     from hermes_cli.config_version_stamp import newer_stamp_message
 
     floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
@@ -1244,38 +1207,22 @@ def _execute_migration_pass(
     try:
         if floor_refused or newer or unreadable:
             refused_reason = (
-                f"config.yaml could not be read, so it was not migrated: {read_error}"
-                if unreadable
-                else newer_stamp_message(current_ver)
-                if newer
-                else support_floor_message()
+                f"config.yaml could not be read, so it was not migrated: {read_error}" if unreadable
+                else newer_stamp_message(current_ver) if newer else support_floor_message()
             )
             results.setdefault("warnings", []).append(refused_reason)
             if unreadable:
                 results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
                 results["failed_warning"] = refused_reason
-        else:
-            config = run_migrations(
-                current_ver,
-                results,
-                quiet,
-                config=config,
-                effects=effects,
-                unversioned=not has_explicit_version,
-                config_only=config_only,
-                stop_at_failure=stop_at_failure,
-                max_version=latest_ver,
-            )
-
-        if floor_refused or newer or unreadable:
             stamp_to: Optional[int] = None
         else:
+            config = run_migrations(
+                current_ver, results, quiet, config=config, effects=effects,
+                unversioned=not has_explicit_version, config_only=config_only,
+                stop_at_failure=stop_at_failure, max_version=latest_ver)
             stamp_to = compute_migration_stamp(
-                current_ver,
-                latest_ver,
-                has_explicit_version=has_explicit_version,
-                failed_step=results.get("failed_step"),
-            )
+                current_ver, latest_ver, has_explicit_version=has_explicit_version,
+                failed_step=results.get("failed_step"))
 
         if check_mcp and not (newer or unreadable):
             disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
@@ -1286,60 +1233,30 @@ def _execute_migration_pass(
 
 
 def plan_migrations(
-    doc: dict[str, Any],
-    current_ver: int,
-    *,
-    target_ver: Optional[int] = None,
-    unversioned: bool = False,
-    config_only: bool = False,
-    check_mcp: bool = False,
-    stop_at_failure: bool = True,
-    quiet: bool = True,
-    inputs: Optional[MigrationInputs] = None,
+    doc: dict[str, Any], current_ver: int, *, target_ver: Optional[int] = None,
+    unversioned: bool = False, config_only: bool = False, check_mcp: bool = False,
+    stop_at_failure: bool = True, quiet: bool = True, inputs: Optional[MigrationInputs] = None,
 ) -> ConfigMigrationPlan:
-    """Run the migration pass purely in memory and return an inspectable :class:`ConfigMigrationPlan`.
-
-    Never mutates *doc*, never reads or writes the active home's files or ``.env`` (steps receive
-    explicit *inputs*, defaulting to empty :class:`MigrationInputs`), and never prints to stdout:
-    every notice and external side effect is returned as plain frozen :data:`MigrationEffect` data.
-    """
+    """Pure in-memory migration pass: never mutates *doc*, reads/writes the active home, or prints."""
     target_latest = MIGRATIONS[-1][0] if target_ver is None else target_ver
     results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
     effects: list[QueuedEffect] = []
     migrated, stamp_to, refused_reason, _ = _execute_migration_pass(
-        doc,
-        current_ver,
-        target_latest,
-        has_explicit_version=not unversioned,
-        unreadable=False,
-        read_error=None,
-        results=results,
-        effects=effects,
-        quiet=quiet,
-        config_only=config_only,
-        check_mcp=check_mcp,
-        stop_at_failure=stop_at_failure,
-        inputs=MigrationInputs() if inputs is None else inputs,
-    )
+        doc, current_ver, target_latest, has_explicit_version=not unversioned,
+        unreadable=False, read_error=None, results=results, effects=effects, quiet=quiet,
+        config_only=config_only, check_mcp=check_mcp, stop_at_failure=stop_at_failure,
+        inputs=MigrationInputs() if inputs is None else inputs)
     plain_effects = tuple(
         eff for eff in (unwrap_migration_effect(item) for item in effects)
         if isinstance(eff, MigrationEffect)
     )
     doc_changed = migrated != doc
-    needs_write = doc_changed or (stamp_to is not None and current_ver < stamp_to)
     return ConfigMigrationPlan(
-        document=migrated,
-        doc_changed=doc_changed,
-        needs_write=needs_write,
-        effects=plain_effects,
-        config_added=tuple(results["config_added"]),
-        env_added=tuple(results["env_added"]),
-        warnings=tuple(results["warnings"]),
-        failed_step=results.get("failed_step"),
-        failed_warning=results.get("failed_warning"),
-        stamp_to=stamp_to,
-        refused_reason=refused_reason,
-    )
+        document=migrated, doc_changed=doc_changed,
+        needs_write=doc_changed or (stamp_to is not None and current_ver < stamp_to),
+        effects=plain_effects, config_added=tuple(results["config_added"]),
+        warnings=tuple(results["warnings"]), failed_step=results.get("failed_step"),
+        stamp_to=stamp_to, refused_reason=refused_reason)
 
 
 def _bind_step_effects(step_effects: list[QueuedEffect], results: dict[str, Any]) -> list[QueuedEffect]:

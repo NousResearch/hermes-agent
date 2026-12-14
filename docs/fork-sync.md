@@ -276,6 +276,49 @@ and ship. The kept `.github/` files (`CODEOWNERS`, issue/PR templates,
 `actionlint.yaml`, `blob-size-allowlist.txt`, `dependabot.yml`, `scripts/`)
 remain upstream-owned and follow the normal rules.
 
+## Dormant upstream release and CI tooling
+
+These paths are upstream-owned and kept on purpose, under the normal
+fork-sync rules: no `# house:` marker, no divergence-ledger row. But nothing
+on this fork runs them — the Woodpecker gate (`gate.yaml`, `nmm-suite.yaml`)
+never invokes them, and the GitHub Actions workflows that used to are
+house-deleted (card `t_f19ab9cf`):
+
+- `scripts/release.py`, `scripts/render-builds-table.py`, `scripts/releases/`
+  — upstream's release machinery.
+- `scripts/ci/skills_index_watchdog_issue.py`, `scripts/ci/skills_index_probe.py`,
+  `scripts/ci/catalog_dead_repos.py`, `scripts/ci/live_comment.py`,
+  `scripts/ci/pr_diff_report.py`, `scripts/build_skills_index.py` — the
+  GitHub-robot helpers upstream's workflows called (issue openers, PR
+  commenters, index builders).
+- `tests/install/e2e-assets/red-tracker.mjs`,
+  `website/docs/developer-guide/stable-releases.md`, and the tests of the
+  scripts above.
+
+They are kept because upstream churns these paths heavily: in the 60 days to
+2026-12-13, `upstream/main` had 163 commits touching `scripts/releases/`,
+341 touching `scripts/ci/`, and 139 touching the release tests
+(`tests/scripts/test_release*`). Deleting them the KEEP-DELETED way would turn
+every upstream merge into delete/modify conflicts.
+
+**Do not run `scripts/release.py` or anything in `scripts/releases/` on this
+fork.** They start GitHub Actions workflows the fork deleted
+(`stable-release.yml`, `desktop-bundled-release.yml`). The repo has two
+remotes, so `resolve_push_remote` demands an explicit `--remote`, and neither
+answer ends well: with `origin` the script pushes the release tag and runs
+`gh release create` against `elight/hermes-agent`, then fails when it
+dispatches the missing workflow; with `upstream` it does the same against
+NousResearch's repository.
+
+The fork does not publish releases. `main` is production, and installs
+receive updates from `main` via `hermes update`: unconfigured official
+checkouts track `stable`, forks keep `main` (see the
+`hermes_cli/update_channel.py` docstring).
+
+The issue text and URLs inside these scripts still name the deleted
+workflows (as does `plugin-catalog/README.md`'s weekly-PR paragraph). They
+stay exactly as upstream wrote them; do not "fix" the references.
+
 ## Reading the log
 
 One logfmt line per decision, so `grep event=merge` answers "what moved".

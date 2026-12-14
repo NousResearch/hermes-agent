@@ -234,31 +234,24 @@ def _env_on(text: str) -> set[str]:
     return on
 
 
-def _platform_blocks(cfg: dict[str, Any], pid: str, shorthand: bool = True) -> list[dict[str, Any]]:
-    """Every block the gateway reads ``enabled`` from for ``pid`` (gateway/config_loader.py).
-    Without ``shorthand``, only the platform namespaces: a top-level or ``gateway.<pid>`` block is
-    then a Hermes config section of that name, not the bot's."""
+def _platform_blocks(cfg: dict[str, Any], pid: str) -> list[dict[str, Any]]:
+    """Every block the gateway reads ``enabled`` from for ``pid`` (gateway/config_loader.py)."""
     gateway = cfg["gateway"] if isinstance(cfg.get("gateway"), dict) else {}
-    holders = (cfg.get("platforms"), cfg, gateway, gateway.get("platforms")) if shorthand \
-        else (cfg.get("platforms"), gateway.get("platforms"))
+    holders = (cfg.get("platforms"), cfg, gateway, gateway.get("platforms"))
     return [h[pid] for h in holders if isinstance(h, dict) and isinstance(h.get(pid), dict)]
-
-
-def _config_sections() -> set[str]:
-    """Names of Hermes config sections (top level and under ``gateway``)."""
-    from hermes_cli.config import DEFAULT_CONFIG, _known_top_level_keys
-    gateway_keys = DEFAULT_CONFIG["gateway"] if isinstance(DEFAULT_CONFIG.get("gateway"), dict) else {}
-    return _known_top_level_keys() | set(gateway_keys)
 
 
 def _declared_platforms(cfg: dict[str, Any], legacy: Optional[dict[str, Any]]) -> set[str]:
     # Profile-only plugins aren't registered in the importing home. Trust explicit platform
-    # namespaces, not arbitrary top-level sections like cron, without running imported code.
+    # namespaces, not arbitrary top-level sections like cron, without running imported code. An id
+    # that names a Hermes config section is never one: its shorthand block is that section.
+    from hermes_cli.config import DEFAULT_CONFIG, _known_top_level_keys
     ids = set(legacy or {})
     for section in (cfg, cfg.get("gateway")):
         if isinstance(section, dict) and isinstance(section.get("platforms"), dict):
             ids.update(pid for pid in section["platforms"] if isinstance(pid, str))
-    return ids - _NOT_BOTS
+    gateway_keys = DEFAULT_CONFIG["gateway"] if isinstance(DEFAULT_CONFIG.get("gateway"), dict) else {}
+    return ids - _NOT_BOTS - _known_top_level_keys() - set(gateway_keys)
 
 
 def _legacy_flags(raw: bytes) -> dict[str, Any]:
@@ -288,10 +281,9 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     bots = _bot_platforms() if bots is None else bots
     out, env, off = copy.deepcopy(cfg), _env_on(env_text), []
     extra = _declared_platforms(cfg, legacy) - bots.keys()
-    sections = _config_sections() if extra else set()
     for pid in [*bots, *sorted(extra)]:
         label, names = bots.get(pid, (pid, ()))
-        blocks = _platform_blocks(out, pid, shorthand=pid in bots or pid not in sections)
+        blocks = _platform_blocks(out, pid)
         flags = [block["enabled"] for block in blocks if "enabled" in block]
         # gateway.json is the base layer: its ``true`` turns a bot on, but only a config.yaml
         # ``false`` is explicit to the gateway, so an env token still enables over a legacy ``false``.

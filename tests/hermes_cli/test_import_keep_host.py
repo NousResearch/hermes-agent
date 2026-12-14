@@ -1201,15 +1201,13 @@ def test_a_delete_that_starts_while_the_undo_point_is_taken_refuses_the_transfer
 
 def test_a_platform_id_that_names_a_config_section_is_not_switched_off(homes, monkeypatch):
     """Only the platform namespaces declare unregistered bots; an id that is also a Hermes config
-    section keeps that section exactly as it is, while its platform entry is still switched off."""
+    section keeps that section exactly as it is."""
     src, dst, tmp = homes
     _write(src, "profiles/work/config.yaml", "compression: {enabled: false}\n"
            "platforms: {compression: {enabled: true}}\n")
     _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
 
-    cfg = _yaml(dst / "profiles/work/config.yaml")
-    assert cfg["compression"] == {"enabled": False}
-    assert cfg["platforms"]["compression"]["enabled"] is False
+    assert _yaml(dst / "profiles/work/config.yaml")["compression"] == {"enabled": False}
 
 
 def test_a_delete_that_starts_after_the_last_check_keeps_its_record(homes, monkeypatch):

@@ -12,7 +12,25 @@ let observer: MutationObserver | null = null
 
 // These root vars position chrome, not palette/font tokens. Keep every other
 // inline declaration (including arbitrary skin vars and !important) observable.
-const GEOMETRY_VARS = new Set(['--workspace-left', '--workspace-right', '--glass-rail-edge', '--toast-floor-height'])
+const GEOMETRY_VARS = new Set([
+  '--workspace-left',
+  '--workspace-right',
+  '--glass-rail-edge',
+  '--toast-floor-height',
+  // Written per pointermove while the nav rail / a sash drags.
+  '--portal-rail-width',
+  '--portal-sidebar-width',
+  '--developer-tool-panel-width',
+  // Window chrome and the visual viewport (soft keyboard, resize, scrollbar gutter).
+  '--portal-band-start',
+  '--portal-page-scrollbar-gutter',
+  '--titlebar-band-height',
+  '--window-native-start',
+  '--window-native-top',
+  '--window-controls-right',
+  '--browser-viewport-height',
+  '--browser-viewport-top'
+])
 
 // Authored CSS can derive colours/fonts from geometry, but only by naming the variable. A skin
 // whose customCSS never does (the redesign's default Portal skin) must not turn every pane-resize

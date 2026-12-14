@@ -88,6 +88,37 @@ describe('theme repaint subscriptions', () => {
     expect(second).toHaveBeenCalledTimes(2)
   })
 
+  it('publishes no repaint for chrome geometry written per drag/viewport frame', async () => {
+    const repaint = vi.fn()
+    disposers.push(onThemeRepaint(repaint))
+
+    const geometry = [
+      '--portal-rail-width',
+      '--portal-sidebar-width',
+      '--portal-band-start',
+      '--portal-page-scrollbar-gutter',
+      '--developer-tool-panel-width',
+      '--titlebar-band-height',
+      '--window-native-start',
+      '--window-native-top',
+      '--window-controls-right',
+      '--browser-viewport-height',
+      '--browser-viewport-top'
+    ]
+
+    for (const name of geometry) {
+      for (const value of ['240px', '241px']) {
+        root.style.setProperty(name, value)
+        await flush()
+      }
+
+      root.style.removeProperty(name)
+      await flush()
+    }
+
+    expect(repaint).toHaveBeenCalledTimes(0)
+  })
+
   it('preserves arbitrary inline styles, removals, priority changes, and root theme attributes', async () => {
     const repaint = vi.fn()
     disposers.push(onThemeRepaint(repaint))

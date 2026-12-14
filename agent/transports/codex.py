@@ -599,6 +599,21 @@ def _native_compaction_active(context_management: Any) -> bool:
     return isinstance(context_management, list) and bool(context_management)
 
 
+def _carries_video_items(items: Any) -> bool:
+    """True when converted input holds a video reference or a replayed video call (the tool must be declared)."""
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type") or "").startswith("video_"):
+            return True
+        content = item.get("content")
+        if isinstance(content, list) and any(
+            isinstance(p, dict) and p.get("type") == "input_video_reference" for p in content
+        ):
+            return True
+    return False
+
+
 def _coerce_timeout(timeout: Any) -> Optional[float]:
     """Finite positive number -> float; anything else (None, bool, str, inf) -> None."""
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < float(timeout) < float("inf"):
@@ -731,6 +746,7 @@ class ResponsesApiTransport(ProviderTransport):
             current_issuer_kind=self._resolve_issuer_kind(kwargs, endpoint),
             current_issuer_model=self._last_issuer_model,
             native_compaction_eligible=_native_compaction_active(kwargs.get("context_management")),
+            client_video_read=kwargs.get("client_video_read") is True,
         )
 
     def convert_tools(self, tools: Optional[list[dict[str, Any]]]) -> Any:
@@ -802,6 +818,11 @@ class ResponsesApiTransport(ProviderTransport):
         request_overrides = params.get("request_overrides") or {}
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
         wire_model = _strip_ctx_variant(request_overrides.get("model", model))
+        # GPT-6.3 Astra's client video_read tool exists only on the OpenAI API (the Codex backend 400s it).
+        from agent.transports.video_read import WIRE_TOOL, model_reads_video
+        client_video_read = (
+            not is_codex_backend and _is_openai_api_origin(params.get("base_url")) and model_reads_video(wire_model)
+        )
         kwargs: dict[str, Any] = {
             # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
             "model": wire_model,
@@ -810,9 +831,12 @@ class ResponsesApiTransport(ProviderTransport):
                 payload_messages, is_xai_responses=is_xai_responses, endpoint=endpoint,
                 replay_encrypted_reasoning=replay_encrypted_reasoning, base_url=params.get("base_url"),
                 is_codex_backend=is_codex_backend, context_management=context_management, model=wire_model,
+                client_video_read=client_video_read,
             ),
             "store": False,
         }
+        if client_video_read and _carries_video_items(kwargs["input"]):
+            response_tools = [*(response_tools or []), dict(WIRE_TOOL)]
         # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.
         if response_tools:
             kwargs["tools"] = response_tools

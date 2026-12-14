@@ -66,6 +66,40 @@ hermes goals show g-12fa505c                                          # intent, 
 
 The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own.
 
+### Starting from a vague ambition: `hermes goals start`
+
+When all you have is "I want to write more", `hermes goals start` turns it into a tracked goal with one concrete first step. Pick a starter, answer one question, and Hermes previews the result before anything is saved:
+
+```text
+$ hermes goals start writing
+  How much writing a week would feel like progress? [three 30-minute sessions]:
+
+  Preview (nothing is saved yet)
+    Goal: Make time for writing
+    Success looks like: You write three 30-minute sessions a week, most weeks.
+    First step: Write for 30 minutes once, at a time you choose
+      (a milestone you can mark done or retire; nothing is scheduled or started)
+    Data needed: Nothing from your accounts. Hermes does not read your calendar or reserve time; you choose when.
+
+  Keep this goal? (Y/n): y
+  Add the first step as a milestone? (Y/n): n
+Tracking g-3f9a21c0: Make time for writing.
+First step not added. Add a milestone any time: hermes goals add "<title>" --parent g-3f9a21c0
+Nothing was scheduled or started.
+```
+
+| Starter | Question it asks | First step it offers |
+|---|---|---|
+| `writing` | How much writing a week would feel like progress? | A single 30-minute writing session, at a time you choose |
+| `learning` | What do you want to learn, and how will you know you can do it? | 20 minutes with one beginner resource |
+| `moving` | What kind of movement, and how often? | One walk or workout this week, noted afterwards |
+| `custom` | Your own title, then: what would tell you it is done? | 15 minutes on the first piece of your goal |
+| `track` | Only the title | None: the goal is kept as is |
+
+- **Nothing outside the list changes.** A starter never reads an account, books calendar time, creates a job or starts a turn. The first step is a manual milestone of the new goal, which you can mark `done` or `retire` like any other.
+- **Declining is safe.** Saying no to the first step keeps the goal on its own. Saying no to "Keep this goal?", pressing Ctrl-C at any prompt, or choosing Cancel in the picker saves nothing.
+- **Scripts and previews.** `--answer`, `--title`, `--first-step` / `--no-first-step` answer the prompts up front; without a terminal the first step is added only with `--first-step`. `--preview` prints the preview and saves nothing; `--json` prints machine-readable output and never prompts. Run `hermes goals start` with no starter in a terminal to choose one from a menu.
+
 ## Quick start
 
 ```

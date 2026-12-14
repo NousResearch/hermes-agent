@@ -254,11 +254,118 @@ def _cmd_unlink(args, portfolio) -> int:
     return 0
 
 
+class _Cancelled(Exception):
+    """Ctrl-C or end of input during a starter: nothing is saved."""
+
+
+def _ask(question: str, default: str = "") -> str:
+    from hermes_cli.cli_output import line_input
+
+    suffix = f" [{default}]" if default else ""
+    try:
+        value = line_input(f"  {question}{suffix}: ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        raise _Cancelled from None
+    return value or default
+
+
+def _confirm(question: str, default: bool) -> bool:
+    from agent.i18n import t
+
+    answer = _ask(f"{question} ({t('cli.shared.yes_no_default_yes' if default else 'cli.shared.yes_no_default_no')})")
+    if not answer:
+        return default
+    yes_initial = t("cli.shared.yes_initial").strip().lower()
+    return answer.lower().startswith(("y", yes_initial) if yes_initial else "y")
+
+
+def _pick_starter(starters) -> str | None:
+    from agent.i18n import t
+    from hermes_cli.curses_ui import curses_single_select
+
+    index = curses_single_select(t("goal_starters.pick_title"), [starters.label(s) for s in starters.STARTERS],
+                                 cancel_label=t("goal_starters.cancel"))
+    return None if index is None else starters.STARTERS[index]
+
+
+def _starter_plan(args, starters, interactive: bool):
+    from agent.i18n import t
+
+    name = args.starter or (_pick_starter(starters) if interactive else None)
+    if name is None:
+        return None
+    title = args.title or ""
+    if name in (starters.CUSTOM, starters.TRACK_ONLY) and not title and interactive:
+        title = _ask(t(f"goal_starters.{name}.title_question"))
+    answer, asked = args.answer or "", starters.question(name)
+    if asked and not answer and interactive:
+        answer = _ask(asked, starters.default_answer(name))
+    return starters.preview(name, answer=answer, title=title)
+
+
+def _print_preview(plan) -> None:
+    from agent.i18n import t
+
+    print(f"\n  {t('goal_starters.preview_heading')}")
+    print(f"    {t('goal_starters.preview_goal')}: {plan.title}")
+    if not plan.first_step:
+        print(f"    {t('goal_starters.track.preview_note')}")
+        return
+    print(f"    {t('goal_starters.preview_success')}: {plan.success}")
+    print(f"    {t('goal_starters.preview_first_step')}: {plan.first_step}")
+    print(f"      ({t('goal_starters.preview_first_step_note')})")
+    print(f"    {t('goal_starters.preview_data')}: {plan.data_needed}\n")
+
+
+def _cmd_start(args, portfolio) -> int:
+    from agent.i18n import t
+    from hermes_cli.goals import starters
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not args.json
+    try:
+        plan = _starter_plan(args, starters, interactive)
+        if plan is None and not interactive:
+            print(t("goal_starters.needs_terminal", keys=" | ".join(starters.STARTERS)), file=sys.stderr)
+            return 2
+        if plan is None:
+            print(t("goal_starters.not_kept"))
+            return 0
+        if args.preview:
+            if args.json:
+                print(json.dumps(plan.to_dict(), indent=2))
+            else:
+                _print_preview(plan)
+            return 0
+        if interactive:
+            _print_preview(plan)
+            if not _confirm(t("goal_starters.confirm_keep"), True):
+                print(t("goal_starters.not_kept"))
+                return 0
+        add_step = bool(plan.first_step) and (
+            _confirm(t("goal_starters.confirm_first_step"), True) if interactive and args.first_step is None
+            else bool(args.first_step))
+    except _Cancelled:
+        print(t("goal_starters.not_kept"))
+        return 130
+    goal, step = starters.keep(plan, add_first_step=add_step)
+    if args.json:
+        print(json.dumps({"goal": goal.to_dict(), "first_step": step.to_dict() if step else None,
+                          "scheduled_anything": False}, indent=2))
+        return 0
+    print(t("goal_starters.kept_with_step", id=goal.id, title=goal.title, step_id=step.id) if step
+          else t("goal_starters.kept", id=goal.id, title=goal.title))
+    if plan.first_step and not step:
+        print(t("goal_starters.first_step_skipped", id=goal.id))
+    print(t("goal_starters.nothing_started"))
+    return 0
+
+
 _HANDLERS: dict[str, Callable] = {
     "list": _cmd_list, "show": _cmd_show, "add": _cmd_add, "propose": _cmd_propose, "promote": _cmd_promote,
     "edit": _cmd_edit, "pause": _status_cmd("paused"), "activate": _status_cmd("active"), "done": _status_cmd("done"),
     "retire": _cmd_retire, "restore": _cmd_restore, "nest": _cmd_nest, "move": _cmd_move, "rank": _cmd_rank,
-    "link": _cmd_link, "unlink": _cmd_unlink,
+    "link": _cmd_link, "unlink": _cmd_unlink, "start": _cmd_start,
 }
 
 
@@ -345,6 +452,24 @@ def _build_order_links(sub) -> None:
         p.add_argument("session", help="Session id of the chat")
 
 
+def _build_start(sub) -> None:
+    p = sub.add_parser("start", help="Turn a vague ambition into a tracked goal with one first step (starts nothing)",
+                       description="Pick a starter, answer one question, and preview what success looks like, the "
+                                   "first step and the data it needs before anything is saved. The first step is a "
+                                   "milestone you can decline; nothing is scheduled, booked or run.")
+    p.add_argument("starter", nargs="?",
+                   help="writing, learning, moving, custom or track (omit in a terminal to pick one)")
+    p.add_argument("--title", help="Goal title (custom and track)")
+    p.add_argument("--answer", help="Answer to the starter's question")
+    step = p.add_mutually_exclusive_group()
+    step.add_argument("--first-step", dest="first_step", action="store_const", const=True,
+                      help="Add the first step as a milestone without asking")
+    step.add_argument("--no-first-step", dest="first_step", action="store_const", const=False,
+                      help="Keep the goal but decline the first step")
+    p.add_argument("--preview", action="store_true", help="Show the preview and save nothing")
+    add_json_flag(p, "Print JSON (never prompts)")
+
+
 def build_goals_parser(subparsers) -> None:
     """Attach ``hermes goals`` to ``subparsers``."""
     parser = subparsers.add_parser(
@@ -357,4 +482,5 @@ def build_goals_parser(subparsers) -> None:
     _build_create(sub)
     _build_lifecycle(sub)
     _build_order_links(sub)
+    _build_start(sub)
     parser.set_defaults(func=cmd_goals)

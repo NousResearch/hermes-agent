@@ -6,6 +6,8 @@
   finishes its card), judged by ``manager``'s judge.
 - ``portfolio``: tracked goals and ideas kept per profile without running anything
   (``hermes goals``); links chats but never drives their loops. Imported by module path.
+- ``starters``: goal starters (``hermes goals start``) that preview a tracked goal and one optional
+  first-step milestone before saving through ``portfolio``. Imported by module path.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

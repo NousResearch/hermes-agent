@@ -523,7 +523,13 @@ class ResponseCache:
 
 
 # One instance per surfaced shape; tests and the (rare) operator reset use reset().
-PROJECTS_TREE = ResponseCache()
+# PROJECTS_TREE holds PER-PROFILE slices from both tree surfaces: the JSON-RPC twin
+# (t_2e52e27b: 4-tuple keys with the repo-discovery policy tail, one profile per
+# backend) and the HTTP fan-out fold (t_990f9134: 3-tuple
+# ``(home, preview_limit, session_limit)`` keys, discovery off, every profile in the
+# process). Up to two entries per profile means it needs the per-profile slice bound
+# (like SIDEBAR_SLICES), not the 32-entry assembled-response bound.
+PROJECTS_TREE = ResponseCache(max_entries=_MAX_PROFILE_ROWS_ENTRIES)
 PROFILES_SESSIONS = ResponseCache()
 PROFILES_SESSION_ROWS = ResponseCache(max_entries=_MAX_PROFILE_ROWS_ENTRIES)
 API_SESSIONS = ResponseCache()

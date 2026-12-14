@@ -19,7 +19,9 @@ traffic invisible and membership changes immediate. Pinned here, per the card:
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import threading
 
 import pytest
 
@@ -36,6 +38,7 @@ from persistence.sqlite.conversation._store.sessions import (
     update_session_cwd,
 )
 from persistence.sqlite.conversation._store.titles import set_session_title
+from tui_gateway import session_list_cache as slc
 
 
 @pytest.fixture
@@ -269,3 +272,159 @@ def test_profile_removal_unlinks_file_and_evicts_writer_handle(holder):
     set_session_pinned(holder, "s1", False)  # same process writes after the delete
     assert path.exists()  # evicted handle -> fresh connection recreated the path
     assert _drain(holder) == ["s1"]  # and the tombstone is REAL, not ghost-written
+
+
+# ── churn law (t_f527aee3, 2026-12-13): contention never unlinks the gate ────
+#
+# Measured live: a busy profile's gate file went through 22 inode transitions in
+# 900 s with zero observable absence while committed tombstones vanished silently.
+# Two unlinkers, both pinned below: truncate discarded on "database is locked"
+# (race_repro3 on the parent card), and an alternating-thread tap treated the
+# cached connection's cross-thread ProgrammingError as file DAMAGE — an unlink
+# needing NO lock and NO other process (the dominant churn engine).
+
+def test_truncate_defers_on_lock_and_keeps_pending_tombstone(holder):
+    """A truncate racing a writer's EXCLUSIVE lock DEFERS: the healthy file
+    survives untouched (same mtime, size, inode) and the committed tombstone
+    lands next poll. The earlier revision discarded on ANY open error and
+    unlinked the DB with the pending tombstone inside it."""
+    deltas.tombstone_writes(holder.db_path, ["held"])
+    gate = deltas.gate_signature(holder.db_path)
+    assert gate is not None
+    blocker = sqlite3.connect(
+        deltas.deltas_path_for(holder.db_path), isolation_level=None
+    )
+    blocker.execute("BEGIN EXCLUSIVE")
+    try:
+        deltas.truncate_deltas(holder.db_path)  # open blocks, busy timeout, DEFER
+    finally:
+        blocker.execute("COMMIT")
+        blocker.close()
+    assert deltas.gate_signature(holder.db_path) == gate  # file intact: same inode
+    assert deltas.consume_deltas(holder.db_path) == (["held"], True)  # not lost
+
+
+def test_truncate_damage_still_self_heals(holder):
+    """The flip side of the defer fix: REAL damage must still be repaired —
+    discard, recreate, healthy empty gate. Only lock/busy defers."""
+    deltas.tombstone_writes(holder.db_path, ["junked"])
+    deltas.deltas_path_for(holder.db_path).write_bytes(
+        b"this is not a sqlite database at all"
+    )
+    deltas.truncate_deltas(holder.db_path)
+    assert deltas.consume_deltas(holder.db_path) == ([], True)  # repaired, empty
+    deltas.tombstone_writes(holder.db_path, ["post-heal"])
+    assert deltas.consume_deltas(holder.db_path) == (["post-heal"], True)
+
+
+def test_alternating_thread_tap_never_discards(holder):
+    """A tap from a different thread must SHARE the cached handle (the connection
+    is opened threadsafe and serialised per handle). The earlier revision shared a
+    same-thread connection, so the second thread's tap raised ProgrammingError,
+    that was classified as DAMAGE, and the discard+recreate UNLINKED a healthy
+    file — losing the first thread's committed tombstone. The live box measured
+    this per thread-alternation on busy profiles."""
+    deltas.tombstone_writes(holder.db_path, ["A1"])
+    gate_a = deltas.gate_signature(holder.db_path)
+    assert gate_a is not None
+    errors: list[BaseException] = []
+
+    def _tap_b():
+        try:
+            deltas.tombstone_writes(holder.db_path, ["B1"])
+        except BaseException as exc:  # surfaced via the list, never silenced
+            errors.append(exc)
+
+    t = threading.Thread(target=_tap_b)
+    t.start()
+    t.join()
+    assert not errors
+    gate_b = deltas.gate_signature(holder.db_path)
+    assert gate_b is not None and gate_b[2] == gate_a[2]  # same inode: no unlink
+    assert deltas.consume_deltas(holder.db_path) == (["A1", "B1"], True)  # both live
+
+
+def test_ghost_writer_handle_reopens_and_retaps(holder):
+    """Another process replacing the deltas file under the cached writer handle
+    (a damage repair elsewhere, a pre-fix truncate, a profile delete+recreate)
+    must NOT leave this process ghost-writing into the handle's dead inode: the
+    inode ghost guard reopens ON TOP of the current file and the tombstone lands
+    beside whatever the other process already committed there. The earlier
+    revision did survive (SQLite flags writes to a deleted file) but survived by
+    DISCARDING the new file — deleting the other process's pending tombstones."""
+    deltas.tombstone_writes(holder.db_path, ["cached"])
+    assert deltas.consume_deltas(holder.db_path) == (["cached"], True)
+    path = deltas.deltas_path_for(holder.db_path)
+    before = deltas.gate_signature(holder.db_path)
+    assert before is not None
+    old_ino = before[2]
+    # A second process replaces the file under us: unlink + fresh create, and
+    # commits a tombstone of its own into the fresh file.
+    os.unlink(path)
+    interloper = deltas._connect(path, write=True)
+    interloper.execute("INSERT OR IGNORE INTO deltas(session_id) VALUES ('keeper')")
+    interloper.commit()
+    interloper.close()
+    replaced = deltas.gate_signature(holder.db_path)
+    assert replaced is not None and replaced[2] != old_ino
+    deltas.tombstone_writes(holder.db_path, ["ghosted"])
+    ids, healthy = deltas.consume_deltas(holder.db_path)
+    assert healthy and ids is not None  # not None: consumed cleanly
+    assert sorted(ids) == ["ghosted", "keeper"]  # (consume scans rowid order)
+
+
+def test_gate_less_profile_still_caches_via_fallback_store(holder):
+    """Card t_f527aee3 do-3: a profile whose gate file is ABSENT and cannot be
+    recreated (read-only profile dir) must NOT lose caching — observe_gate
+    degrades that profile to the bounded state.db-signature fallback. The only
+    None a surface may see is 'no state.db at all'."""
+    slc.reset()
+    create_session(holder, "s1", "cli")  # settle a first-sight observation
+    first = slc.observe_gate(holder.db_path)
+    assert first is not None and first[0] != "fallback-store"
+    path = deltas.deltas_path_for(holder.db_path)
+    try:
+        deltas._reset_writer_connections_for_tests()  # this process: no cached handle
+        os.unlink(path)  # the gate is gone
+        holder.db_path.parent.chmod(0o500)  # and cannot be re-created
+        assert deltas.gate_signature(holder.db_path) is None
+        sig = slc.observe_gate(holder.db_path)
+        assert sig is not None  # NOT None: the profile stays cacheable
+        assert sig[0] == "fallback-store"  # bounded state.db signature
+    finally:
+        holder.db_path.parent.chmod(0o700)
+        slc.reset()
+        deltas._reset_writer_connections_for_tests()
+
+
+def test_first_sight_under_lock_never_unlinks_and_self_heals(holder):
+    """Card t_f527aee3 do-1/3 on the exact lock shape the RCA measured: a
+    first-sight observation racing a foreign EXCLUSIVE lock must DEFER — the
+    deltas file (here: the zero-byte file the lock-holder itself created) is
+    left PRESENT and untouched. The deployed pre-fix revision unlinked it
+    ("damage or lock-during-create: the file is disposable"), which is the
+    unlink half of the live churn. The locked poll may transiently return None
+    (consume-defer with no previous signature — retry-next-poll law), and the
+    very next poll rides the real gate: a profile is never permanently
+    gate-less while its profile dir is writable."""
+    slc.reset()
+    path = deltas.deltas_path_for(holder.db_path)
+    assert not path.exists()  # fresh profile: no gate yet
+    blocker = sqlite3.connect(str(path), isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")  # holder CREATES the file and locks it
+    try:
+        assert path.exists()
+        sig = slc.observe_gate(holder.db_path)  # truncate + consume DEFER
+        assert path.exists()  # the fix's tell: pre-fix this unlink-left-absent
+        assert sig is None or sig[0] != "fallback-store"  # transient, per law
+    finally:
+        try:
+            blocker.execute("COMMIT")  # may fail: holder created the file it locks
+        except Exception:  # health: allow BLE001 -- the lock drops at close regardless
+            pass
+        blocker.close()
+    sig2 = slc.observe_gate(holder.db_path)  # next poll rides the real gate
+    assert sig2 is not None and sig2[0] != "fallback-store"
+    assert path.exists()  # and the gate is still there, healthy
+    slc.reset()
+    deltas._reset_writer_connections_for_tests()

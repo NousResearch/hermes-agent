@@ -1,14 +1,18 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $connectionsRegistry } from './connections'
 import { $profiles } from './profile'
 import {
   $cronRunReadOnlyVerdicts,
+  $kanbanWorkerWatch,
   $readOnlyStoredTranscripts,
   clearStoredTranscriptReadOnly,
   isCronRunReadOnly,
+  isKanbanWorkerWatch,
   isReadOnlyRuntimeId,
   isStoredTranscriptReadOnly,
+  markKanbanWorkerWatch,
   markStoredTranscriptReadOnly,
   readOnlyRuntimeIdFor,
   recordCronRunVerdict,
@@ -29,6 +33,7 @@ beforeEach(() => {
   $profiles.set([])
   $readOnlyStoredTranscripts.set(new Set())
   $cronRunReadOnlyVerdicts.set(new Map())
+  $kanbanWorkerWatch.set(new Set())
 })
 
 afterEach(() => {
@@ -141,6 +146,71 @@ describe('read-only stored-transcript resume (#94724 no-owner recovery)', () => 
     expect(isStoredTranscriptReadOnly('stored-9')).toBe(true)
     clearStoredTranscriptReadOnly('stored-9')
     expect(isStoredTranscriptReadOnly('stored-9')).toBe(false)
+  })
+})
+
+describe('kanban worker watch refusal (4132, #68779)', () => {
+  const refusal = () =>
+    new JsonRpcGatewayError(
+      '⛔ Session kb-1 is a Kanban worker transcript. Resuming it here would create a writer the Kanban board cannot observe or supervise — retry or unblock the card on the board instead, so the dispatcher owns the next run.',
+      { code: 4132 }
+    )
+
+  it('opens the stored transcript read-only and latches kanban watch mode', async () => {
+    const transcript = { messages: [{ content: 'worker progress', role: 'assistant' }], session_id: 'kb-1' }
+
+    const outcome = await resumeWithStoredTranscriptFallback(
+      'kb-1',
+      async () => {
+        throw refusal()
+      },
+      async () => transcript
+    )
+
+    expect(outcome.mode).toBe('read-only')
+
+    if (outcome.mode === 'read-only') {
+      expect(outcome.kanbanWorker).toBe(true)
+      expect(outcome.transcript).toBe(transcript)
+      expect((outcome.error as JsonRpcGatewayError).code).toBe(4132)
+    }
+
+    expect(isStoredTranscriptReadOnly('kb-1')).toBe(true)
+    expect(isKanbanWorkerWatch('kb-1')).toBe(true)
+  })
+
+  it('rethrows the ORIGINAL refusal when even the stored read fails', async () => {
+    await expect(
+      resumeWithStoredTranscriptFallback(
+        'kb-2',
+        async () => {
+          throw refusal()
+        },
+        async () => {
+          throw new Error('stored row unreadable')
+        }
+      )
+    ).rejects.toBeInstanceOf(JsonRpcGatewayError)
+
+    expect(isStoredTranscriptReadOnly('kb-2')).toBe(false)
+    expect(isKanbanWorkerWatch('kb-2')).toBe(false)
+  })
+
+  it('a later live resume clears the kanban watch latch (defensive client guarantee)', async () => {
+    markKanbanWorkerWatch('kb-3')
+    markStoredTranscriptReadOnly('kb-3')
+
+    const outcome = await resumeWithStoredTranscriptFallback(
+      'kb-3',
+      async () => ({ session_id: 'runtime-3' }),
+      async () => {
+        throw new Error('stored read must not run on the live path')
+      }
+    )
+
+    expect(outcome.mode).toBe('live')
+    expect(isKanbanWorkerWatch('kb-3')).toBe(false)
+    expect(isStoredTranscriptReadOnly('kb-3')).toBe(false)
   })
 })
 

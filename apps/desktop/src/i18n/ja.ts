@@ -3712,6 +3712,9 @@ export const jaOverrides = {
     readOnlyTranscriptBody:
       'この古いチャットを所有するバックエンドがまだ接続されていないため、読み取り専用のトランスクリプトとして開きました。履歴は無事です。バックエンドが所有を認識するまで送信は無効です。',
     readOnlyTranscriptSendBlocked: 'このチャットは読み取り専用トランスクリプトとして開いています。送信は無効です。',
+    kanbanWorkerWatchTitle: 'Kanban ワーカーのトランスクリプト',
+    kanbanWorkerWatchBody:
+      'このチャットは Kanban ワーカーのトランスクリプトであるため、読み取り専用として開かれます。進捗は確認できますが、送信は無効です。作業を続けるには、ボード上のカードを再試行するか、ブロックを解除してください。',
     resumeStrandedTitle: 'このセッションを読み込めませんでした',
     resumeStrandedBody:
       'このセッションへの接続に失敗し、自動再試行も停止しました。ゲートウェイが実行中か確認してから、もう一度お試しください。',

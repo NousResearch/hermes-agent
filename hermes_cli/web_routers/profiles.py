@@ -11,18 +11,14 @@ so a test's ``monkeypatch.setattr(<owning module>, "_helper", ...)`` keeps worki
 
 import asyncio
 import contextlib
-import copy
-import functools
 from hermes_cli.web_read_coalescing import coalesced_read
-import inspect
+import functools
 import json
 import logging
 import re
 import subprocess
 import sys
-import threading
 import time
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -243,89 +239,16 @@ def _corrupt_profile_stores(targets) -> dict[str, str]:
             if storage_health(profile_scope(home=Path(home))).storage_state() is StorageState.CORRUPT}
 
 
-# Sidebar route-local kill switch (t_15ff704c). The caching itself moved onto the
-# shared bounded-staleness cache (tui_gateway.session_list_cache: store signatures,
-# stale-while-revalidate, per-key single flight, bust epoch, and the fleet-wide
-# HERMES_SESSION_LIST_CACHE_TTL_S kill switch). Setting this constant to 0 bypasses
-# BOTH sidebar layers for this process — the seam the immediacy suites (browse schema
-# drift, isolated-scope listing, persistence seam) monkeypatch when a test genuinely
-# IS about read-after-write immediacy. TTL semantics: session_list_cache module.
+# Route-local kill switch shared by the two polled fan-outs that used to run their
+# own caching (the sidebar of t_15ff704c and the projects/tree fan-out of
+# t_990f9134). The caching itself now rides the shared bounded-staleness cache
+# (tui_gateway.session_list_cache: store signatures, stale-while-revalidate, per-key
+# single flight, bust epoch, and the fleet-wide HERMES_SESSION_LIST_CACHE_TTL_S kill
+# switch). Setting this constant to 0 bypasses every layer for BOTH routes in this
+# process — the seam the immediacy suites (browse schema drift, isolated-scope
+# listing, persistence seam) monkeypatch when a test genuinely IS about
+# read-after-write immediacy. TTL semantics: session_list_cache module.
 _SIDEBAR_CACHE_TTL_SECONDS = 5.0
-#: Entry bound for :func:`_polled_fanout_cache` below (the retired sidebar decorator,
-#: kept only for its one remaining consumer).
-_POLLED_FANOUT_CACHE_MAX_ENTRIES = 32
-
-
-def _polled_fanout_cache(func):
-    """Coalesce concurrent polled fan-out scans and briefly reuse their response.
-
-    This is the sidebar's retired single-flight decorator (t_15ff704c moved the
-    sidebar onto the shared bounded-staleness cache in ``tui_gateway.session_list_cache``
-    — signatures, stale-while-revalidate, normalized keys, bust coverage). It remains
-    ONLY for ``GET /api/profiles/projects/tree``, whose fold belongs to the sibling
-    projects.tree cache lane, not here. Do not add new users: polled session-list
-    surfaces go to ``session_list_cache``.
-
-    Every uncached refresh opens every profile database; desktop poll bursts overlap
-    identical scans in AnyIO worker threads, starving the uvicorn loop for the GIL.
-    The TTL bounds UI staleness; the single-flight lock guarantees one expensive scan
-    at a time. Cached values are copied on store and hit so serialization or a caller
-    cannot mutate shared state.
-    """
-    signature = inspect.signature(func)
-    cache = OrderedDict()
-    cache_lock = threading.Lock()
-    refresh_lock = threading.Lock()
-    miss = object()
-
-    def _lookup(key):
-        now = time.monotonic()
-        with cache_lock:
-            item = cache.get(key)
-            if item is None or now >= item[0]:
-                cache.pop(key, None)
-                return miss
-            cache.move_to_end(key)
-            return copy.deepcopy(item[1])
-
-    @functools.wraps(func)
-    def wrapped(*args, **kwargs):
-        ttl = _SIDEBAR_CACHE_TTL_SECONDS
-        if ttl <= 0:
-            return func(*args, **kwargs)
-
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        key = tuple(bound.arguments.items())
-        cached = _lookup(key)
-        if cached is not miss:
-            return cached
-
-        # A plain Lock is intentional: FastAPI executes this sync handler in the AnyIO
-        # worker pool, so contenders sleep without holding the GIL.
-        with refresh_lock:
-            cached = _lookup(key)
-            if cached is not miss:
-                return cached
-            result = func(*args, **kwargs)
-            # A 200 carrying errors[] is a FAILED profile scan, not a successful empty page.
-            # Caching it would hold the empty recents in front of a store that has already
-            # recovered, for the whole TTL.
-            if isinstance(result, dict) and result.get("errors"):
-                return result
-            try:
-                snapshot = copy.deepcopy(result)
-            except Exception:  # health: allow BLE001 -- deepcopy fails only on exotic payloads; the uncached response must still return unscathed and the next poll retries
-                _log.exception("polled fan-out response could not be cached")
-                return result
-            with cache_lock:
-                cache[key] = (time.monotonic() + ttl, snapshot)
-                cache.move_to_end(key)
-                while len(cache) > _POLLED_FANOUT_CACHE_MAX_ENTRIES:
-                    cache.popitem(last=False)
-            return result
-
-    return wrapped
 
 
 def _profile_state_db(home) -> Optional[Path]:
@@ -881,8 +804,63 @@ def _merge_profile_tree(
         existing["previewSessions"] = previews[:preview_limit]
 
 
+def _profile_tree_slice(name: str, home, preview_limit: int, session_limit: int,
+                        errors: list[dict[str, str]]) -> Optional[dict[str, Any]]:
+    """One profile's tree slice (``projects`` + ``scoped_session_ids``) on the shared
+    ``PROJECTS_TREE`` cache, or None (no store / failed read — the reason is already
+    in ``errors``). This is the t_990f9134 fold: the route used to ride the retired
+    ``_polled_fanout_cache``, whose process-wide refresh lock made every caller pay
+    the full fan-out while any profile errored (an ``errors[]`` payload is never
+    cached), with no store signatures and no stale-while-revalidate.
+
+    Per-profile bounded staleness under the module rules, exactly like the JSON-RPC
+    twin (t_2e52e27b): the signature is the profile's DELTAS GATE plus its
+    ``projects.db`` file signature — a membership/identity commit moves the gate and
+    re-reads THIS slice synchronously; a message storm moves neither and costs one
+    ``stat()`` each; project writes move the sidecar file. A failed read (None) is
+    never cached (sidebar doctrine), so a broken profile pays its own re-read each
+    poll while the warm siblings keep serving. SWR legs inherit the module rules,
+    and ``bust_profile_tree``'s per-home prefix reaches these entries because the
+    key starts with the home string. The twin's keys carry a repo-discovery policy
+    tail (4-tuple); this fan-out runs discovery OFF, so its 3-tuple entries never
+    collide with the twin's. The route-local kill (``_SIDEBAR_CACHE_TTL_SECONDS``,
+    the immediacy suites' seam) bypasses the layer entirely;
+    ``HERMES_SESSION_LIST_CACHE_TTL_S`` obeys the module.
+    """
+    from tui_gateway import server as gateway_server
+    from tui_gateway import session_list_cache
+
+    def _build() -> Optional[dict[str, Any]]:
+        def _read(store):
+            # projects.db, config and the junk filters all resolve through the home
+            # override (HX016): an SWR leg runs without the request's scope.
+            with _hermes_home_scope(home):
+                tree, _active_id = gateway_server._build_project_tree(
+                    None, preview_limit=preview_limit, hydrate=False,
+                    session_limit=session_limit, include_discovered=False, persistence=store)
+                return {"projects": tree["projects"],
+                        "scoped_session_ids": tree["scoped_session_ids"]}
+
+        return _read_profile_db(name, home, errors, _read)
+
+    if _SIDEBAR_CACHE_TTL_SECONDS <= 0:
+        return _build()
+
+    def _signature():
+        # projects.db resolves under THIS profile's home. One request loops every
+        # profile, so (unlike the twin, which serves one launch-scoped home) the
+        # scope is entered per observation, not captured once per request.
+        from hermes_cli import projects_db as pdb
+        with _hermes_home_scope(home):
+            projects_sig = session_list_cache.file_signature(pdb.projects_db_path())
+        return (_profile_gate_sig(home), projects_sig)
+
+    return session_list_cache.PROJECTS_TREE.get_or_compute(
+        (str(home), preview_limit, session_limit), _signature(), _build,
+        cacheable=lambda slice_: slice_ is not None, signature_fn=_signature)
+
+
 @sessions_router.get("/api/profiles/projects/tree")
-@_polled_fanout_cache
 def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
     """Project tree for every profile at once, for the all-profiles sidebar.
 
@@ -895,21 +873,24 @@ def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000
 
     ``profile`` limits the scan to that one profile: a native grant may read only its own, so
     the Desktop merges one such read per profile by each project's ``mergeKey``.
+
+    Bounded-staleness cache (t_990f9134, the lane's last fold — "Do not add new users:
+    polled session-list surfaces go to ``session_list_cache``"): each profile's slice
+    rides ``PROJECTS_TREE`` beside the RPC twin; the merged answer is reassembled
+    (merge + sort, no store open for warm profiles) per request, so one profile's
+    churn or error never forces a synchronous rebuild of another. Freshness contract:
+    :func:`_profile_tree_slice`.
     """
-    from tui_gateway import server as gateway_server
     merged: dict[str, dict[str, Any]] = {}
     scoped_session_ids: list[str] = []
     errors: list[dict[str, str]] = []
 
     for name, home in _scoped_profile_targets("GET /api/profiles/projects/tree", profile):
-        def _read(store, name=name, home=home):
-            with _hermes_home_scope(home):
-                tree, _active_id = gateway_server._build_project_tree(
-                    None, preview_limit=preview_limit, hydrate=False, session_limit=session_limit,
-                    include_discovered=False, persistence=store)
-                _merge_profile_tree(merged, tree["projects"], name, preview_limit)
-                scoped_session_ids.extend(tree["scoped_session_ids"])
-        _read_profile_db(name, home, errors, _read)
+        slice_ = _profile_tree_slice(name, home, preview_limit, session_limit, errors)
+        if slice_ is None:
+            continue
+        _merge_profile_tree(merged, slice_["projects"], name, preview_limit)
+        scoped_session_ids.extend(slice_["scoped_session_ids"])
 
     # active_id is None: ownership is per profile, so no project is "the active one" here.
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)

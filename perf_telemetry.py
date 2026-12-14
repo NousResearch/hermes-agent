@@ -156,6 +156,11 @@ def install(log_dir: Any = None) -> bool:
             else:
                 directory = hermes_logging.mkdir_under_hermes_home(
                     hermes_logging.get_hermes_home() / "logs")
+            # One dedicated file per process (ADR-293), one rotation budget, and never
+            # profile-routed: record-home routing would rewrite this handler into a router
+            # once the multiplexer adopts a second home, moving every worker RPC's line (served
+            # under its profile's HOME override) into a per-profile file while the metrics keep
+            # counting per-process — the artefacts silently disagree (87% loss, t_564409b9).
             hermes_logging._add_rotating_handler(  # house seam (ADR-293 card): shared queue listener
                 directory / LOG_FILENAME,
                 level=logging.INFO,
@@ -163,6 +168,7 @@ def install(log_dir: Any = None) -> bool:
                 backup_count=_BACKUPS,
                 formatter=TelemetryLogfmtFormatter(),
                 log_filter=hermes_logging._ComponentFilter((TELEMETRY_LOGGER_NAME,)),
+                profile_routable=False,
             )
             # Records must reach the queue without walking root's other handlers: on the stdio
             # sidecar a root StreamHandler (--verbose) would print telemetry into the JSON-RPC
@@ -215,6 +221,9 @@ def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
         if ms is not None:
             parts.append(f"ms={ms:.2f}")
         parts.append(f"conn={_value(conn)}")
+        profile = _profile_of_context()
+        if profile:
+            parts.append(f"profile={_value(profile)}")
         parts.append(f"kind={kind}")
         if status is not None:
             parts.append(f"status={_value(status)}")
@@ -235,6 +244,24 @@ def _value(val: Any) -> str:
     if " " in text or "=" in text:
         return '"' + text.replace('"', "'") + '"'
     return text
+
+
+def _profile_of_context() -> str | None:
+    """Profile id when this exchange is served under another profile's HOME override, else None.
+
+    The raw line no longer routes to a per-profile file (t_564409b9: routing split the stream
+    that Prometheus counts whole), so the owning profile rides on the line — per-profile
+    forensics stay a grep. Absent on process-home records; a HOME that names no profile
+    yields no field. Runs on the emitting thread, where the contextvar is live (the listener
+    thread that formats would see it gone). Decorative: never drops a record.
+    """
+    try:
+        from hermes_constants import get_hermes_home_override, profile_name_for_home
+
+        override = get_hermes_home_override()
+        return profile_name_for_home(override) if override else None
+    except Exception:  # health: allow BLE001 -- attribution field, never at the record's expense
+        return None
 
 
 # ── transport identity (proto + conn tags) ──────────────────────────────────
@@ -263,6 +290,22 @@ def _rpc_status(resp: Any) -> str:
     return "error" if isinstance(resp, dict) and "error" in resp else "ok"
 
 
+def _err_code_of(resp: Any) -> int | None:
+    """The JSON-RPC contract code carried by an error response (None: no envelope code).
+
+    The code is the error-CLASS identity (session.resume answers 4007/4009/5035/4130/4132/
+    -32603 ...), and card t_af61cac4 proved an error burst is unattributable without it.
+    Strict int, bool excluded (Python ints include bool; bool is never a code): a string
+    code or a flat-string error leaves the record class-unnamed rather than inventing one.
+    Raw-log field only — the metrics label set stays the ADR-293 five.
+    """
+    if isinstance(resp, dict) and isinstance(resp.get("error"), dict):
+        code = resp["error"].get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    return None
+
+
 def _method_of(req: Any) -> str:
     if isinstance(req, dict):
         method = req.get("method")
@@ -272,13 +315,58 @@ def _method_of(req: Any) -> str:
     return "<invalid-request>"
 
 
+# ── session attribution (card t_e145383a, requested on t_96e93eed) ──────────
+# Which CHAT an exchange belongs to: the resume retry question (same chat retried, or a
+# convoy of different chats?) is unanswerable from conn= alone and the gateway journal
+# logs zero resume lines. Raw-log field only — session ids are high-cardinality and stay
+# OUT of the metrics label set (ADR-293 Decision 8), same rule that keeps err_code raw-only.
+_SESSION_ID_MAX = 128  # same discipline as op[:200]: one hostile value cannot eat the line
+
+
+def _clean_session_id(val: Any) -> str | None:
+    """Usable session id: non-empty str, capped. Non-str values are refused, not coerced
+    (the err_code doctrine): a malformed envelope leaves the field off rather than inventing."""
+    if not isinstance(val, str):
+        return None
+    val = val.strip()
+    return val[:_SESSION_ID_MAX] or None
+
+
+def _params_of(req: Any) -> Any:
+    return req.get("params") if isinstance(req, dict) else None
+
+
+def _session_id_of(params: Any, resp: Any) -> str | None:
+    """The session this exchange names: prefer ``result.session_id``, fall back to the
+    request params (``session_id``, then the minted ``session_key``). None = field omitted.
+
+    The params fallback is the load-bearing half: an error envelope carries no result, so
+    a refusal/retry burst is attributable ONLY through the request — that is exactly the
+    shape (slow session.resume rows, 96 errors/3 h) the PE must classify.
+    """
+    if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
+        sid = _clean_session_id(resp["result"].get("session_id"))
+        if sid is not None:
+            return sid
+    if isinstance(params, dict):
+        for key in ("session_id", "session_key"):
+            sid = _clean_session_id(params.get(key))
+            if sid is not None:
+                return sid
+    return None
+
+
 # ── completion helpers (one per hook; all no-op on a None stamp) ────────────
 
 
-def emit_error(*, proto: str, surface: str, op: str, conn: str,
-               ms: float | None = None, status: Any = "error") -> None:
-    """A malformed/pre-method failure (JSON-RPC parse error): kind=error, never kind=request."""
-    emit(proto=proto, surface=surface, op=op, conn=conn, kind="error", ms=ms, status=status)
+def emit_error(*, proto: str, surface: str, op: str, conn: str, ms: float | None = None,
+               status: Any = "error", err_code: int | None = None) -> None:
+    """A malformed/pre-method failure (JSON-RPC parse error): kind=error, never kind=request.
+
+    ``err_code`` names the class the same way the finish_* helpers do; None leaves it off.
+    """
+    emit(proto=proto, surface=surface, op=op, conn=conn, kind="error", ms=ms, status=status,
+         err_code=err_code)
 
 
 def finish_stdio(t0: float | None, req: Any, resp: Any) -> None:
@@ -292,7 +380,8 @@ def finish_stdio(t0: float | None, req: Any, resp: Any) -> None:
         return
     emit(proto="stdio", surface="tui_gateway.rpc", op=_method_of(req),
          conn=f"pid{os.getpid()}", ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp))
+         status=_rpc_status(resp), err_code=_err_code_of(resp),
+         session_id=_session_id_of(_params_of(req), resp))
 
 
 def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
@@ -312,21 +401,26 @@ def finish_ws(t0: float | None, req: Any, resp: Any, transport: Any) -> None:
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of(req),
          conn=_conn_of(transport), ms=(time.monotonic() - t0) * 1000.0,
-         status=_rpc_status(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers,
+         session_id=_session_id_of(_params_of(req), resp))
 
 
-def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any) -> None:
+def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any,
+                params: Any = None) -> None:
     """Pool-lane RPC closed AT THE RESPONSE WRITE (rpc_dispatch ``run()``, after ``t.write``).
 
     ``t0_submit`` is the dispatch-time stamp, so ``ms`` covers queue + handler + write — the
     full round trip for exchanges whose reply arrives long after dispatch returned.
+    ``params`` is the request's params dict (dispatch passes it from the normalized frame):
+    the session-attribution fallback for error responses, which carry no result.
     """
     if t0_submit is None:
         return
     peers = _peers_of(transport)
     emit(proto=_proto_of(transport), surface="tui_gateway.rpc", op=_method_of({"method": method}),
          conn=_conn_of(transport), ms=(time.monotonic() - t0_submit) * 1000.0,
-         status=_rpc_status(resp), peers=peers)
+         status=_rpc_status(resp), err_code=_err_code_of(resp), peers=peers,
+         session_id=_session_id_of(params, resp))
 
 
 def finish_http(t0: float | None, *, surface: str, path: str, route: str | None,

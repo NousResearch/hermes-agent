@@ -354,3 +354,37 @@ def test_branch_reset_keeps_fitted_renditions_and_new_session_drops_them(shots):
     agent.reset_session_state()
     assert apply_fitted_renditions(agent, [{"role": "user", "content": "fresh session"}]) == 0
     assert fitted_renditions(agent) == {}
+
+
+def test_select_context_omit_then_restore_preserves_fitted_renditions(shots):
+    """Greptile P1 #4909870891: when select_context() temporarily omits older images for one
+    request while retained history still holds them, fitted renditions must survive the omission
+    and still swap in when those images return on a later turn."""
+    from agent.conversation_compression_image_shrink import (
+        apply_fitted_renditions, fit_turn_uploads, fitted_renditions,
+    )
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = _make_agent()
+    retained = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]},
+        {"role": "assistant", "content": "noted"},
+        {"role": "user", "content": "follow up without images"},
+    ]
+    fit = fit_turn_uploads(agent, [retained[0]], f"limit is {_LIMIT} bytes")
+    assert fit is not None and fit.verdict is Fit.SHRUNK
+    assert len(fitted_renditions(agent)) == len(shots)
+
+    # Request 1: select_context() omits the older image message, sending only the latest text turn.
+    selected_subset = [retained[2]]
+    assert apply_fitted_renditions(agent, selected_subset, retained_messages=retained) == 0
+    assert len(fitted_renditions(agent)) == len(shots)
+
+    # Request 2: the omitted image turn returns in the selected request → fitted JPEGs still swap in.
+    restored = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]},
+        {"role": "assistant", "content": "noted"},
+        {"role": "user", "content": "now compare them again"},
+    ]
+    assert apply_fitted_renditions(agent, restored, retained_messages=restored) == len(shots)
+    assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(restored, "user"))

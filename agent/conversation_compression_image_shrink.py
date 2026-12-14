@@ -275,11 +275,18 @@ def _latch_rendition(agent: Any, orig_url: str, new_url: str) -> None:
     store[_url_digest(orig_url)] = _Rendition(url=new_url, digest=_url_digest(new_url), orig_len=len(orig_url))
 
 
-def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
+def apply_fitted_renditions(
+    agent: Any, api_messages: list, *, retained_messages: Optional[list] = None,
+) -> int:
     """Swap latched renditions into the per-call ``api_messages``; returns parts swapped.
-    Runs before the send-path image eviction, so eviction counts the fitted bytes."""
+    Runs before the send-path image eviction, so eviction counts the fitted bytes.
+    When ``retained_messages`` is given (full pre-selection history), pruning checks it rather
+    than the request-only ``api_messages`` subset so temporary ``select_context()`` omissions
+    do not drop smaller renditions before those images return."""
     store = _fitted_store(agent)
     if not store:
+        if getattr(agent, "_rendition_digest_memo", None):
+            agent._rendition_digest_memo = {}
         return 0
     orig_lengths = {r.orig_len for r in store.values()}
     prev_memo = getattr(agent, "_rendition_digest_memo", None)
@@ -293,6 +300,7 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
         return d
 
     swapped = 0
+    prune_same = retained_messages is None or retained_messages is api_messages
     over_cap = len(store) > _MAX_FITTED_RENDITIONS
     active_digests: Optional[set[str]] = set() if over_cap else None
     seen_lengths: set[int] = set()
@@ -305,23 +313,37 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
             url = _part_image_url(part)
             if not url:
                 continue
-            seen_lengths.add(len(url))
-            if active_digests is not None or len(url) in orig_lengths:
+            if prune_same:
+                seen_lengths.add(len(url))
+            if (prune_same and active_digests is not None) or len(url) in orig_lengths:
                 digest = _digest_cached(url)
-                if active_digests is not None:
+                if prune_same and active_digests is not None:
                     active_digests.add(digest)
                 if (rec := store.get(digest)) is not None:
                     replacements[i] = rec.url
         if replacements:
             _replace_parts(msg, replacements)
             swapped += len(replacements)
-    agent._rendition_digest_memo = next_memo
-    # Drop renditions whose original and fitted lengths no longer appear in this request
-    # (frees /new, /resume, and post-compaction memory immediately while /branch keeps copied images).
+    if not prune_same and retained_messages is not None:
+        for msg in retained_messages:
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                url = _part_image_url(part)
+                if not url:
+                    continue
+                seen_lengths.add(len(url))
+                if active_digests is not None:
+                    active_digests.add(_digest_cached(url))
+    # Drop renditions whose original and fitted lengths no longer appear in retained history
+    # (frees /new, /resume, and post-compaction memory immediately while /branch and temporary
+    # select_context() omissions keep copied/retained images).
     for key in [k for k, r in store.items() if r.orig_len not in seen_lengths and len(r.url) not in seen_lengths]:
         store.pop(key, None)
     if active_digests is not None:
         _prune_inactive_renditions(store, active_digests)
+    agent._rendition_digest_memo = next_memo if store else {}
     return swapped
 
 

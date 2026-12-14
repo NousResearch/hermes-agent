@@ -121,6 +121,7 @@ def assemble_api_request(
     _sel_incoming = (
         messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
     )
+    _retained_api_messages = api_messages
     api_messages = _apply_context_engine_selection(
         agent, api_messages, messages, _sel_incoming, logger=request_logger
     )
@@ -143,7 +144,8 @@ def assemble_api_request(
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     # Uploads a 413 already fitted go out as their fitted renditions, before eviction counts bytes.
-    apply_fitted_renditions(agent, api_messages)
+    # Prune against pre-selection retained history so request-only select_context() omissions keep renditions.
+    apply_fitted_renditions(agent, api_messages, retained_messages=_retained_api_messages)
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER

@@ -120,11 +120,40 @@ function nearbyText(root: Element, probe: Range, clippedTop: number | null, limi
   if (clippedTop === null || nodes.length <= limit) {
     return nodes
   }
-  const first = firstAtY(nodes.length, clippedTop, index => {
+  const textBox = (index: number) => {
     probe.selectNodeContents(nodes[index])
     return probe.getBoundingClientRect()
-  })
-  return nodes.slice(first, first + limit)
+  }
+  // Text jumps back up at each column boundary. Only row bottoms stay ordered.
+  const first = firstAtY(
+    nodes.length,
+    clippedTop,
+    index => nodes[index].parentElement?.closest('tr')?.getBoundingClientRect() ?? textBox(index)
+  )
+  const row = nodes[first]?.parentElement?.closest('tr')
+  if (!row || row.getBoundingClientRect().top >= clippedTop) {
+    return nodes.slice(first, first + limit)
+  }
+
+  // Skip each cell's clipped prefix so it cannot crowd later visible rows out of the budget.
+  const visible: Node[] = []
+  let cursor = first
+  let searches = 0
+  for (const cell of row.cells) {
+    const start = cursor
+    while (cursor < nodes.length && cell.contains(nodes[cursor])) {
+      cursor++
+    }
+    if (cursor === start) {
+      continue
+    }
+    const from = start + firstAtY(cursor - start, clippedTop, index => textBox(start + index))
+    visible.push(...nodes.slice(from, Math.min(cursor, from + limit - visible.length)))
+    if (visible.length === limit || ++searches === limit) {
+      break
+    }
+  }
+  return visible.concat(nodes.slice(cursor, cursor + limit - visible.length))
 }
 
 function visibleWords(node: Node, probe: Range, top: number) {

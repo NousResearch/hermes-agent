@@ -38,6 +38,11 @@ interface HeldCredentials {
  *  `speech/voice/live_auth.py` `_ORDER`: the user's own credentials first (the subscription
  *  sign-in, then the API key), a paid Nous account last. */
 export function nextLiveCredential(auth: LiveAuthMode, held: HeldCredentials): LiveCredentialKind | null {
+  return liveCredentialChain(auth, held)[0] ?? null
+}
+
+/** Every held credential `auth` would try, in the backend's order (speech/voice/live_auth.py `_ORDER`). */
+function liveCredentialChain(auth: LiveAuthMode, held: HeldCredentials): LiveCredentialKind[] {
   const order: Record<LiveAuthMode, readonly LiveCredentialKind[]> = {
     api_key: ['api_key'],
     auto: ['subscription', 'api_key', 'nous'],
@@ -51,7 +56,7 @@ export function nextLiveCredential(auth: LiveAuthMode, held: HeldCredentials): L
     subscription: held.subscription
   }
 
-  return order[auth].find(kind => holds[kind]) ?? null
+  return order[auth].filter(kind => holds[kind])
 }
 
 /** Whose API key each engine reads, as the Keys page names it. */
@@ -190,7 +195,8 @@ function EngineNeeds({ account, nous, vendor }: { account?: string; nous: boolea
   )
 }
 
-/** The row's "Next call: …" line: the credential the next call uses, else why none can. */
+/** The row's "Next call: …" line: the credential the next call uses (under Auto, every held one
+ *  in the order the backend tries them), else why none can. */
 function nextCallLine(
   c: Translations['composer'],
   auth: LiveAuthMode,
@@ -198,16 +204,28 @@ function nextCallLine(
   plan: string,
   vendor: string
 ): string {
-  const next = nextLiveCredential(auth, held)
+  const chain = liveCredentialChain(auth, held)
 
   const lines: Record<LiveCredentialKind, () => string> = {
     api_key: () => c.voiceAccessNextApiKey(vendor),
     nous: () => c.voiceAccessNextNous,
-    subscription: () => c.voiceAccessNextSubscription(plan, held.apiKey && auth === 'auto')
+    subscription: () => c.voiceAccessNextSubscription(plan)
   }
 
-  if (next) {
-    return lines[next]()
+  const steps: Record<LiveCredentialKind, string> = {
+    api_key: c.voiceAccessStepApiKey(vendor),
+    nous: c.voiceAccessStepNous,
+    subscription: c.voiceAccessStepPlan(plan)
+  }
+
+  if (chain.length > 1) {
+    return c.voiceAccessNextChain(
+      chain.map(kind => steps[kind]).reduce((before, after) => c.voiceAccessThen(before, after))
+    )
+  }
+
+  if (chain[0]) {
+    return lines[chain[0]]()
   }
 
   return held.apiKey || held.subscription || held.nous ? c.voiceAccessNextPinned : c.voiceAccessNextNone

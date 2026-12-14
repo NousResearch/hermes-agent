@@ -18,7 +18,8 @@ def _ctx(tmp_path, spawn_result=None, ledger=None):
 
     ctx = ExecuteContext(session_id="s1", cwd=tmp_path, config=CONFIG,
                          planner_route={"provider": "nous", "model": "planner-model"},
-                         spawn=spawn, lookup=lambda _id: ledger, chat_cost=0.5)
+                         spawn=spawn, lookup=lambda _id: ledger,
+                         chat_usage=lambda: {"cost_usd": 0.5, "input_tokens": 900, "output_tokens": 80})
     return ctx, calls
 
 
@@ -58,7 +59,7 @@ def test_editing_one_requirement_voids_only_its_claim(tmp_path, monkeypatch):
     (call,) = calls
     assert call["credentials_cfg"]["model"] == "exec-model" and "Add greet() to app.py" in call["context"]
     status = run_execute_command(ctx, "status")
-    assert status.count(" done ") == 2 and "executor run $0.0100" in status and "this chat so far $0.5000" in status
+    assert status.count(" done ") == 2 and "executor run $0.0100, 100 in / 20 out" in status and "this chat $0.5000, 900 in" in status
     plan.write_text(PLAN.replace("'hi'", "'hello'"), encoding="utf-8")
     status = run_execute_command(ctx, "status")
     assert "R1  done" in status

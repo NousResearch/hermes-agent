@@ -381,6 +381,34 @@ Credentials resolve exactly like a `delegation.provider` pin (full runtime-provi
 
 `/review` is deliberately separate from `/refine`: `/refine` reviews the conversation to update memory and skills, `/review` reviews the *work product* the conversation created.
 
+## Planner and executor (`/execute`)
+
+Your chat's model plans; a model you name does the work. Write a plan with `/plan <task>` (it lands in `.hermes/plans/`), read it, then hand it to an executor preset:
+
+```yaml
+delegation:
+  executors:
+    fast:
+      provider: openrouter
+      model: google/gemini-3-flash-preview
+```
+
+```
+/execute --with fast            # newest plan in .hermes/plans/
+/execute auth --with fast       # a plan whose file name contains "auth", or a path
+/execute accept                 # start it
+/execute reject                 # drop it: no executor runs
+/execute status                 # per-requirement claims, executor and chat cost
+```
+
+- **Nothing runs before you accept.** The proposal lists every requirement (each list item of the plan, code blocks excluded), the executor's route and this chat's route. If the plan file changes between the proposal and `accept`, accept is refused until you propose again.
+- **The executor gets the accepted plan and little else:** the plan text, its requirement ids and the workspace it lives in. It runs as a background subagent and its result returns to the chat like any subagent completion. This chat's own model, provider and fallback chain are untouched.
+- **The chosen route or nothing.** The executor runs with fallback disabled. If its provider fails, `/execute` says so, notes that no other model was tried, and offers `/execute accept` (retry), another preset, or `/execute reject`.
+- **Claims follow the requirement text.** The executor reports `done`, `not_done` or `blocked` per requirement. `/execute status` re-reads the plan: a requirement edited or removed after the run shows its old claim as void, and a new or edited requirement shows as not claimed.
+- **Two cost scopes.** Status shows the executor run's own cost and tokens beside this chat's total.
+
+One handoff is tracked per chat (`<HERMES_HOME>/plan_executions/`). Executor presets take the same keys as `auxiliary.review`: `provider`, `model`, `base_url`, `api_key`, `api_mode`.
+
 ## Inherited Tool Access
 
 `delegate_task` does not accept a model-facing `toolsets` parameter. Each subagent inherits the parent's enabled toolsets so the model cannot grant a child capabilities that the parent does not have. Configure the parent's tools before starting the conversation if delegated work needs additional capabilities.

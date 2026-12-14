@@ -219,6 +219,27 @@ class GatewayGoalCommandsMixin:
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
 
+    async def _handle_execute_command(self, event: MessageEvent) -> str:
+        """Handle /execute — propose, accept, reject or check a plan handoff to a named executor
+        (``agent/plan_execution.py``). Accept spawns the executor like /review spawns its reviewer."""
+        args = (event.get_command_args() or "").strip()
+        quick_key = (self._session_key_for_source(event.source) if event.source else None) or ""
+        if quick_key in self._running_agents:
+            return t("gateway.shared.agent_running_retry_later", command="execute")
+        agent = self._cached_agent_for(quick_key) if quick_key else None
+        from approval.context import reset_current_session_key, set_current_session_key
+
+        def _dispatch():
+            from agent.plan_execution import execute_for_agent
+            token = set_current_session_key(quick_key)
+            try:
+                return execute_for_agent(agent, args, quick_key)
+            finally:
+                reset_current_session_key(token)
+
+        # With context: the executor subagent must spawn under this session's profile scope.
+        return await self._run_in_executor_with_context(_dispatch)
+
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
         try:

@@ -314,6 +314,11 @@ class CLICommandsSessionToolsMixin:
         _say_block(f"  {_t('profile.profile', profile=reply.data['profile'])}",
                    f"  {_t('profile.home', home=reply.data['home'])}")
 
+    def _handle_execute_command(self, cmd: str):
+        """/execute — hand a saved /plan to a named executor once accepted (agent/plan_execution.py)."""
+        from agent.plan_execution import execute_for_agent
+        _cp(*_lines(execute_for_agent(getattr(self, "agent", None), cmd.partition(" ")[2], "")))
+
 
 def _stop_background_work() -> None:
     """``/stop``'s cleanup: kill the background processes, then interrupt the background (async)

@@ -71,6 +71,27 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
     return format_dispatch_note(result, arg or "")
 
 
+def _format_live_execute_output(sid: str, session: Optional[dict], arg: str) -> str:
+    """/execute against the live session's agent; accept spawns the executor on the async delegation
+    rail with the same session binding and profile scope /review uses."""
+    agent = (session or {}).get("agent")
+    if session is None or agent is None:
+        return "Send a message first: /execute works on an existing chat."
+    if _session_uses_compute_host(session):
+        return "/execute runs on the local agent only for now — this session's agent lives on a remote compute host."
+    if session.get("running"):
+        return "session busy — wait for the current turn to finish, then /execute"
+    tokens = _set_session_context(session["session_key"], ui_session_id=sid)
+    runtime_token = _current_runtime_session_record.set(session)
+    try:
+        from agent.plan_execution import execute_for_agent
+        with _session_profile_runtime_scope(session):
+            return execute_for_agent(agent, arg or "", session["session_key"])
+    finally:
+        _current_runtime_session_record.reset(runtime_token)
+        _clear_session_context(tokens)
+
+
 def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> str:
     """Dispatch /refine against the live session's agent: spawn the background
     memory/skills review directly instead of forking the isolated slash worker."""
@@ -386,6 +407,7 @@ _LIVE_SLASH_OUTPUT = {
                  lambda sid, session, arg: _mirror_slash_side_effects(sid, session, f"/compress {arg}".strip())),
     "usage": (_NO_AGENT_USAGE, _format_live_usage_output),
     "review": (None, _format_live_review_output),
+    "execute": (None, _format_live_execute_output),
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),

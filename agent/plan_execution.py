@@ -342,16 +342,19 @@ def claim_report(record: ExecutionRecord, plan_text: Optional[str]) -> list[str]
     return lines
 
 
-def _cost_lines(record: ExecutionRecord, chat_cost: Optional[float]) -> list[str]:
+def _scope_text(usage: Mapping[str, Any], priced: bool) -> str:
+    parts = [f"${usage['cost_usd']:.4f}"] if priced and isinstance(usage.get("cost_usd"), (int, float)) else []
+    if usage.get("input_tokens") is not None:
+        parts.append(f"{usage.get('input_tokens') or 0} in / {usage.get('output_tokens') or 0} out tokens")
+    return ", ".join(parts) or "not reported"
+
+
+def _cost_lines(record: ExecutionRecord, chat_usage: Mapping[str, Any]) -> list[str]:
+    """Two scopes, never summed: the executor run alone, and this chat's own calls (its session row)."""
     cost = record.executor_cost or {}
-    parts = []
-    if isinstance(cost.get("cost_usd"), (int, float)) and cost.get("cost_status") not in (None, "", "unknown"):
-        parts.append(f"${cost['cost_usd']:.4f}")
-    if cost.get("input_tokens") is not None:
-        parts.append(f"{cost.get('input_tokens') or 0} in / {cost.get('output_tokens') or 0} out tokens")
-    executor = ", ".join(parts) or "not reported yet"
-    chat = f"${chat_cost:.4f}" if isinstance(chat_cost, (int, float)) else "unknown"
-    return [f"Cost: executor run {executor} · this chat so far {chat}"]
+    executor = _scope_text(cost, cost.get("cost_status") not in (None, "", "unknown"))
+    chat = _scope_text(chat_usage, bool(chat_usage.get("cost_usd")))
+    return [f"Cost: executor run {executor} · this chat {chat}"]
 
 
 def _status(ctx: ExecuteContext, _arg: str) -> str:
@@ -365,14 +368,14 @@ def _status(ctx: ExecuteContext, _arg: str) -> str:
     head = [f"Plan {plan.name} · executor '{record.executor}' ({_route_label(record.executor_route)}) · "
             f"this chat on {_route_label(record.planner_route)}", f"State: {record.state}"]
     if record.state == "failed":
-        return "\n".join(head + [_failure_prompt(record)] + _cost_lines(record, ctx.chat_cost))
+        return "\n".join(head + [_failure_prompt(record)] + _cost_lines(record, ctx.chat_usage()))
     if record.state in ("proposed", "rejected"):
         return "\n".join(head)
     try:
         plan_text: Optional[str] = plan.read_text(encoding="utf-8")
     except OSError:
         plan_text = None
-    return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_cost))
+    return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_usage()))
 
 
 @dataclass
@@ -384,7 +387,7 @@ class ExecuteContext:
     planner_route: Mapping[str, str]
     spawn: Callable[..., dict[str, Any]]
     lookup: Callable[[str], Optional[dict[str, Any]]]
-    chat_cost: Optional[float] = None
+    chat_usage: Callable[[], Mapping[str, Any]] = dict
 
 
 _VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
@@ -407,6 +410,18 @@ def run_execute_command(ctx: ExecuteContext, arg: str) -> str:
         return str(exc)
 
 
+def execute_for_agent(agent: Any, arg: str, session_key: Optional[str]) -> str:
+    """``/execute`` for a live chat agent, from any surface: the session's own workspace and profile config.
+
+    ``session_key`` is the surface's key for the session's terminal cwd record (``""`` = the CLI's default)."""
+    if agent is None:
+        return "Send a message first: /execute works on an existing chat."
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.init_command import _resolve_session_cwd
+    ctx = context_for_agent(agent, Path(_resolve_session_cwd(session_key)), load_config_readonly() or {})
+    return run_execute_command(ctx, arg)
+
+
 def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> ExecuteContext:
     """The ExecuteContext for a live parent agent: spawns through delegate_task, reads the durable ledger."""
     def spawn(**kwargs: Any) -> dict[str, Any]:
@@ -419,7 +434,21 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
         from agent.subagents.background import get_durable_delegation
         return get_durable_delegation(delegation_id)
 
+    session_id = str(getattr(agent, "session_id", "") or "")
+
+    def chat_usage() -> Mapping[str, Any]:
+        # The chat's own session row: on a gateway-backed CLI the turns run in the gateway, not this agent object.
+        from persistence_assembly import open_persistence_reader
+        try:
+            with open_persistence_reader(get_hermes_home()) as reader:
+                record = reader.sessions.get(session_id)
+        except Exception:  # no store yet, or held by a writer: the chat scope is just not reported
+            return {}
+        row = record.as_session_row() if record is not None else {}
+        return {"cost_usd": row.get("estimated_cost_usd"), "input_tokens": row.get("input_tokens"),
+                "output_tokens": row.get("output_tokens")}
+
     return ExecuteContext(
-        session_id=str(getattr(agent, "session_id", "") or ""), cwd=cwd, config=config,
+        session_id=session_id, cwd=cwd, config=config,
         planner_route={"provider": str(getattr(agent, "provider", "") or ""), "model": str(getattr(agent, "model", "") or "")},
-        spawn=spawn, lookup=lookup, chat_cost=getattr(agent, "session_estimated_cost_usd", None))
+        spawn=spawn, lookup=lookup, chat_usage=chat_usage)

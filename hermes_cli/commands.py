@@ -158,6 +158,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[focus instructions]"),
     CommandDef("review", "Spawn an independent subagent to review the work just discussed (PR, code, docs)", "Session",
                args_hint="[review instructions]"),
+    CommandDef("execute", "Run a saved /plan on a named executor model, only after you accept it", "Session",
+               args_hint="[plan] --with <executor> | accept | reject | status"),
     CommandDef("loop", "Re-run a prompt on a recurring interval in this session", "Session",
                args_hint="[interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]"
                          " | status | pause | resume | stop",

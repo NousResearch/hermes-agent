@@ -272,6 +272,10 @@ function lifecycleGateway(older: Array<{ room_id: string; name: string; members:
     return ({
       'groups.create': { room: state.room },
       'groups.list': { rooms: state.ended ? [] : [...older, state.room], next_offset: null },
+      'groups.list_all': {
+        rooms: state.ended ? [] : [...older, state.room].map(room => ({ ...room, profile: 'default' })),
+        next_offset: null
+      },
       'groups.state': { room: { ...state.room, room_id: params.room_id, latest_seq: 0 }, driver_status: {} },
       'groups.log': { events: [] },
       'groups.send': { event: {}, client_event_id: params.event_id, accepted: true, driver_started: true },

@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Цель приостановлена: {goal}"
     no_resume: "Нет цели для возобновления."
     resumed: "▶ Цель возобновлена: {goal}\nПродолжаю прямо сейчас — немедленно сделаю следующий шаг."
+    round_budget: "Ещё {turns} ходов до следующей паузы."
+    continue_range: "/goal continue: N должно быть от 1 до {max} ходов."
     invalid: "Недопустимая цель: {error}"
     set: "⊙ Цель задана (бюджет {budget} ходов): {goal}\nЯ продолжу работу, пока цель не будет достигнута, вы её не приостановите/очистите, или бюджет не исчерпается.\nУправление: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add требует явно настроенного администратора шлюза (allow_admin_from для ЛС, group_allow_admin_from для групп)."
@@ -310,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp отменено. MCP-инструменты без изменений."
     always_followup: "ℹ️ Будущие вызовы `/reload mcp` будут выполняться без подтверждения. Снова включить можно через `approvals.mcp_reload_confirm: true` в config.yaml."
+    always_save_failed: "⚠️ Не удалось сохранить эту настройку, поэтому `/reload mcp` в следующий раз снова спросит. Чтобы отключить запрос навсегда, задайте `approvals.mcp_reload_confirm: false` в config.yaml."
     confirm_prompt: "⚠️ **Подтверждение /reload mcp**\n\nПерезагрузка MCP-серверов перестраивает набор инструментов для этого сеанса и **сбрасывает кеш промпта провайдера** — следующее сообщение повторно отправит все входные токены. На моделях с длинным контекстом или высоким уровнем рассуждений это может быть дорого.\n\nВыберите:\n• **Одобрить один раз** — перезагрузить сейчас\n• **Всегда одобрять** — перезагрузить и навсегда отключить этот запрос\n• **Отменить** — оставить MCP-инструменты без изменений\n\n_Текстовая альтернатива: ответьте `/approve`, `/always` или `/cancel`._"
     header: "🔄 **MCP-серверы перезагружены**\n"
     reconnected: "♻️ Переподключено: {names}"
@@ -318,6 +321,7 @@ gateway:
     none_connected: "Нет подключённых MCP-серверов."
     tools_available: "\n🔧 {tools} инструмент(ов) доступно с {servers} сервер(ов)"
     failed: "❌ Ошибка перезагрузки MCP: {error}"
+    not_connected: "⚠️ Не подключились: {names}"
   reload_skills:
     header: "🔄 **Навыки перезагружены**\n"
     no_new: "Новых навыков не обнаружено."
@@ -1499,6 +1503,8 @@ slash:
     model-runtime: "Переключить среду codex app-server для моделей OpenAI/Codex"
     status-egress: "Показать состояние egress-прокси Docker"
     help-pages: "Просмотреть все команды и навыки (по страницам)"
+    reload-mcp: "Перезагрузить MCP-серверы из конфигурации"
+    reload-skills: "Пересканировать {home}/skills/ на новые или удалённые навыки"
   rewind:
     description: "Откатиться к более раннему запросу, чтобы изменить и отправить его заново, или ответвиться оттуда (Esc Esc)"
   approve:
@@ -2171,6 +2177,8 @@ cli:
     redirected_turn: "↪ Текущий ход перенаправлен: '{preview}'"
     model_selection_failed: "✗ Не удалось выбрать модель: {error}"
     auto_attached_image: "📎 Автоматически прикреплено изображение: {name}"
+    auto_attached_audio: "📎 Аудио прикреплено автоматически: {name} ({duration})"
+    auto_attached_video: "📎 Видео прикреплено автоматически: {name} ({duration})"
     detected_file: "📄 Обнаружен файл: {name}"
     images_attached_one: "📎 {count} изображение прикреплено"
     images_attached_other: "📎 Изображений прикреплено: {count}"
@@ -2551,6 +2559,8 @@ cli:
     context_injection_refused: "Внедрение контекста отклонено."
     skipped_unreadable_images: "⚠ пропущено нечитаемых путей к изображениям: {count}"
     attaching_images_natively: "📎 прикрепляем изображения нативно ({count} шт., модель поддерживает зрение): {names}"
+    attaching_media_natively: "📎 отправка {count} вложени(й) напрямую (модель принимает аудио/видео): {names}"
+    media_sent_as_path: "⚠ {name} отправлен как путь к файлу: {reason}"
     new_message_interrupting: "⚡ Обнаружено новое сообщение, прерываем..."
     unknown_error: "Неизвестная ошибка"
     continuous_voice_stopped: "Непрерывный голосовой режим остановлен из-за ошибки."

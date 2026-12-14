@@ -455,6 +455,8 @@ declare global {
       getStagedFileForAttach?: (path: string) => HermesStagedUpload | undefined
       /** Browser-picked display name; never replaces the host path or source identity. */
       getStagedFileDisplayName?: (path: string) => string | undefined
+      /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
+      getStagedMediaMime?: (path: string) => string | undefined
       normalizePreviewTarget: (target: string, baseDir?: string) => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
@@ -637,7 +639,7 @@ declare global {
         worktreeList: (repoPath: string) => Promise<HermesGitWorktree[]>
         worktreeAdd: (
           repoPath: string,
-          options?: { name?: string; branch?: string; base?: string; existingBranch?: string }
+          options?: HermesWorktreeAddOptions
         ) => Promise<{ path: string; branch: string; repoRoot: string }>
         worktreeRemove: (
           repoPath: string,
@@ -1898,6 +1900,16 @@ export interface HermesPreviewWatchOptions {
 export interface HermesPreviewWatch {
   id: string
   path: string
+}
+
+// What the "Start work" flow asks `git worktree add` for.
+export interface HermesWorktreeAddOptions {
+  name?: string
+  branch?: string
+  base?: string
+  existingBranch?: string
+  /** Skip the free-disk-space check: the user chose "Create anyway". */
+  ignoreDiskSpace?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

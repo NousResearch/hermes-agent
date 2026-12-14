@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ 目標已暫停：{goal}"
     no_resume: "沒有可恢復的目標。"
     resumed: "▶ 目標已恢復：{goal}\n立即繼續 — 我馬上進行下一步。"
+    round_budget: "再進行 {turns} 輪後會再次暫停。"
+    continue_range: "/goal continue：N 必須介於 1-{max} 輪。"
     invalid: "無效目標：{error}"
     set: "⊙ 目標已設定（{budget} 輪預算）：{goal}\n我會持續工作直到目標完成、你暫停／清除目標，或預算耗盡。\n控制指令：/goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add 需要明確設定的閘道管理員（私訊用 allow_admin_from，群組用 group_allow_admin_from）。"
@@ -310,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 已取消 /reload mcp。MCP 工具未變更。"
     always_followup: "ℹ️ 後續 `/reload mcp` 呼叫將不再要求確認。可在 `config.yaml` 中將 `approvals.mcp_reload_confirm: true` 重新啟用。"
+    always_save_failed: "⚠️ 無法儲存該偏好，因此下次 `/reload mcp` 仍會詢問。如需永久關閉，請在 config.yaml 中設定 `approvals.mcp_reload_confirm: false`。"
     confirm_prompt: "⚠️ **確認 /reload mcp**\n\n重新載入 MCP 伺服器會為本工作階段重建工具集，並**使提供方提示快取失效** — 下一則訊息將重新傳送完整輸入 token。在長上下文或高推理模型上，這可能成本較高。\n\n請選擇：\n• **批准一次** — 立即重新載入\n• **永遠批准** — 立即重新載入並永久關閉此提示\n• **取消** — 保持 MCP 工具不變\n\n_文字備援：回覆 `/approve`、`/always` 或 `/cancel`。_"
     header: "🔄 **MCP 伺服器已重新載入**\n"
     reconnected: "♻️ 已重新連線：{names}"
@@ -318,6 +321,7 @@ gateway:
     none_connected: "沒有已連線的 MCP 伺服器。"
     tools_available: "\n🔧 來自 {servers} 個伺服器的 {tools} 個工具可用"
     failed: "❌ MCP 重新載入失敗：{error}"
+    not_connected: "⚠️ 未連線：{names}"
   reload_skills:
     header: "🔄 **技能已重新載入**\n"
     no_new: "未偵測到新技能。"
@@ -1499,6 +1503,8 @@ slash:
     model-runtime: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
     status-egress: "顯示 Docker 出口代理狀態"
     help-pages: "瀏覽所有指令與技能（分頁）"
+    reload-mcp: "從設定重新載入 MCP 伺服器"
+    reload-skills: "重新掃描 {home}/skills/ 以找出新增或移除的技能"
   rewind:
     description: "回溯至先前的提示以編輯並重新傳送,或從該處分支 (Esc Esc)"
   approve:
@@ -2171,6 +2177,8 @@ cli:
     redirected_turn: "↪ 已重新導向目前這一輪：「{preview}」"
     model_selection_failed: "✗ 模型選擇失敗：{error}"
     auto_attached_image: "📎 已自動附加圖片：{name}"
+    auto_attached_audio: "📎 已自動附加音訊：{name}（{duration}）"
+    auto_attached_video: "📎 已自動附加影片：{name}（{duration}）"
     detected_file: "📄 偵測到檔案：{name}"
     images_attached_one: "📎 已附加 {count} 張圖片"
     images_attached_other: "📎 已附加 {count} 張圖片"
@@ -2551,6 +2559,8 @@ cli:
     context_injection_refused: "上下文注入已被拒絕。"
     skipped_unreadable_images: "⚠ 已略過 {count} 個無法讀取的圖片路徑"
     attaching_images_natively: "📎 以原生方式附加 {count} 張圖片（模型支援視覺）：{names}"
+    attaching_media_natively: "📎 正在原生傳送 {count} 個附件（模型支援音訊/影片）：{names}"
+    media_sent_as_path: "⚠ {name} 改以檔案路徑傳送：{reason}"
     new_message_interrupting: "⚡ 偵測到新訊息，正在中斷…"
     unknown_error: "未知錯誤"
     continuous_voice_stopped: "連續語音模式因錯誤而停止。"

@@ -10,10 +10,10 @@ import {
   projectOwnerBySessionId,
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
-import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
+import type { HermesGitBaseBranch, HermesGitBranch, HermesWorktreeAddOptions } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
+import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
@@ -74,8 +74,11 @@ export const $projects = atom<ProjectInfo[]>([])
 
 // The atom itself lives in ./project-tree (a leaf); re-exported here so every
 // existing import path keeps working — projects.ts remains its only writer.
+import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
+export { pickProjectFolder, pickProjectFolders }
 
 let projectTreeConnectionId: null | string = null
 
@@ -1698,10 +1701,11 @@ const gitFor = (owner?: GitOwnerRoute) => (owner ? desktopGitFor(owner) : deskto
 
 // Spin up a fresh worktree the lightest way (`git worktree add -b`) under the
 // repo, returning where Hermes should start working. Git is the source of
-// truth; the caller starts a session in the returned path.
+// truth; the caller starts a session in the returned path. On a nearly full
+// disk both git paths refuse; the user may create it anyway (null on Cancel).
 export async function startWorkInRepo(
   repoPath: string,
-  options?: { name?: string; branch?: string; base?: string; existingBranch?: string },
+  options?: HermesWorktreeAddOptions,
   owner?: GitOwnerRoute
 ): Promise<null | { path: string; branch: string }> {
   const git = gitFor(owner)
@@ -1715,15 +1719,25 @@ export async function startWorkInRepo(
   try {
     result = await git.worktreeAdd(repoPath, options)
   } catch (err) {
-    // Capability gate (#81724): a remote gateway serves worktree ops via the
-    // backend's /api/git mirror, and an older backend may predate it. The raw
-    // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
-    // error — name the real remedy instead of degrading silently.
-    if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
-      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
-    }
+    const lowDisk = worktreeLowDiskOf(err)
 
-    throw err
+    if (lowDisk) {
+      result = await confirmLowDiskRetry(lowDisk, () =>
+        git.worktreeAdd(repoPath, { ...options, ignoreDiskSpace: true })
+      )
+    } else if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
+      // Capability gate (#81724): a remote gateway serves worktree ops via the
+      // backend's /api/git mirror, and an older backend may predate it. The raw
+      // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
+      // error — name the real remedy instead of degrading silently.
+      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
+    } else {
+      throw err
+    }
+  }
+
+  if (!result) {
+    return null
   }
 
   bumpWorktrees()
@@ -1896,30 +1910,6 @@ export async function copyPath(path: null | string): Promise<void> {
   if (path) {
     await window.hermesDesktop?.writeClipboard?.(path)
   }
-}
-
-// Pick one project folder via the remote-aware picker: a remote gateway
-// browses the backend filesystem (seeded at its default cwd) where sessions
-// run; local mode opens the native dialog. Returns the absolute path, or null
-// if cancelled.
-export async function pickProjectFolder(): Promise<null | string> {
-  const [dir] = await selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: false
-  })
-
-  return dir || null
-}
-
-// Multi-select variant for the project dialog: one pick can carry several
-// folders (#68741), matching what the native dialog's multiSelections allows.
-export async function pickProjectFolders(): Promise<string[]> {
-  return selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: true
-  })
 }
 
 // Add every picked folder to an existing project in one action. Folders the

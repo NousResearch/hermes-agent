@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
 from agent.compression_marker import (
     ELISION_MARKER_MAX_LEN,
     _elision_marker,
@@ -1166,8 +1167,7 @@ def _bullets(items: list[str], limit: int = 8) -> str:
 
 
 def _content_length_for_budget(raw_content: Any) -> int:
-    """Effective char-length of message content for budgeting: text by length plus the learned
-    per-image price (``agent.image_token_cost``, same figure the trigger estimator uses) per image."""
+    """Budget char-length: text by length, the learned per-image price per image, audio by duration."""
     if isinstance(raw_content, str):
         return len(raw_content)
     if not isinstance(raw_content, list):
@@ -1177,7 +1177,8 @@ def _content_length_for_budget(raw_content: Any) -> int:
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     # Any text-bearing part counts its text; image_url payload size is irrelevant.
     return sum(
-        (image_chars if _is_image_part(p) else len(p.get("text", "") or "")) if isinstance(p, dict) else len(str(p))
+        (image_chars if _is_image_part(p) else audio_part_context_tokens(p) * _CHARS_PER_TOKEN if p.get("type") in AUDIO_PART_TYPES
+         else len(p.get("text", "") or "")) if isinstance(p, dict) else len(str(p))
         for p in raw_content
     )
 
@@ -1518,9 +1519,8 @@ def _strip_historical_media(messages: list[dict[str, Any]], spared: range = rang
     def _is_stale(index: int, message: dict[str, Any]) -> bool:
         if index in spared:
             return False
-        # Rule 1: everything before the newest image-bearing user message. Rule 1b: the opening
-        # attachment ages out once a newer tool image exists (the text placeholder keeps the user row
-        # non-empty for the zero-user-turn guard). Rule 2: superseded tool-result image, even in the tail.
+        # Rule 1: everything before the newest image-bearing user message. Rule 1b: the opening attachment ages out
+        # once a newer tool image exists (the placeholder keeps the user row non-empty). Rule 2: superseded tool image.
         return (
             (0 < anchor and index < anchor)
             # When the ONLY image-bearing user message is the very first one (``anchor == 0``) and newer
@@ -4905,7 +4905,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
         # payloads forever, which can push every subsequent API request past the provider's body-size limit
         # and wedge the session. Port of Kilo-Org/kilocode#9434.
-        compressed = _strip_historical_media(compressed, spared=spared)
+        compressed = _strip_historical_media(strip_stale_audio_and_video(compressed, spared=spared), spared=spared)
 
         # Like-for-like savings: current_tokens includes system prompt/tool schemas, new_estimate is
         # messages-only; comparing them fakes ~96% savings and kills the anti-thrashing guard.

@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { useVoiceLiveConversation } from '@/app/chat/composer/hooks/use-voice-live-conversation'
 
 import { progressInstruction, type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
 import { voiceFinishedNote, voiceProgressNote } from './voice-progress'
@@ -14,7 +17,7 @@ const handlers: VoiceLiveHandlers = {
   onError: () => undefined
 }
 
-async function connected(own: Partial<VoiceLiveHandlers> = {}) {
+function liveChannel() {
   const sent: Record<string, unknown>[] = []
   const listeners: Record<string, (event: { data: string }) => void> = {}
 
@@ -40,7 +43,7 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
   Object.defineProperty(globalThis, 'RTCPeerConnection', { configurable: true, value: PeerConnection })
   Object.defineProperty(window.navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => ({ getAudioTracks: () => [] }) }
+    value: { getUserMedia: async () => ({ getAudioTracks: () => [], getTracks: () => [] }) }
   })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
@@ -48,9 +51,6 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
       api: vi.fn(async () => ({ ok: true, session: { id: 's1' }, transport: { sdp: 'answer', type: 'answer' } }))
     }
   })
-
-  const session = new VoiceLiveSession({ ...handlers, ...own })
-  await session.start([])
 
   // `start_ms`/`end_ms` are on the call's own clock (GPT-Live's session timeline).
   const userSays = (delta: string, startMs = 0, endMs = 1) =>
@@ -68,10 +68,19 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
       data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
     })
 
-  return { delegates, sent, session, userSays, voiceSays }
+  return { delegates, sent, userSays, voiceSays }
+}
+
+async function connected(own: Partial<VoiceLiveHandlers> = {}) {
+  const channel = liveChannel()
+  const session = new VoiceLiveSession({ ...handlers, ...own })
+  await session.start([])
+
+  return { ...channel, session }
 }
 
 afterEach(() => {
+  cleanup()
   Reflect.deleteProperty(window, 'hermesDesktop')
   Reflect.deleteProperty(globalThis, 'RTCPeerConnection')
   Reflect.deleteProperty(window.navigator, 'mediaDevices')
@@ -405,9 +414,10 @@ describe('GPT-Live results handed over while it is reading', () => {
   // rest of the answer still goes out once the voice is quiet; a replacement drops it (tests below).
   it('text queued behind a reading still goes out after the user asks how it is going', async () => {
     vi.useFakeTimers()
-    const { sent, session, userSays, voiceSays } = await connected()
+    const { delegates, sent, session, userSays, voiceSays } = await connected()
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
 
+    delegates('d1')
     session.speak('d1', 'Paris reaches 11 degrees.')
     await vi.advanceTimersByTimeAsync(300)
     voiceSays('Paris reaches')
@@ -416,6 +426,153 @@ describe('GPT-Live results handed over while it is reading', () => {
     await vi.advanceTimersByTimeAsync(3_000)
 
     expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
+  })
+
+  async function busyReading(onAside: () => Promise<boolean>) {
+    vi.useFakeTimers()
+    const { delegates, sent, userSays, voiceSays } = liveChannel()
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+    const onSubmit = vi.fn()
+    let text = ''
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => { text = '' },
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => text
+          ? { bubbles: [{ correction: 0, id: 'm1', text }], corrections: 0, id: 'm1', pending: true, text }
+          : null,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } })
+
+    await act(async () => { await hook.result.current.start() })
+    await act(async () => {
+      userSays('Compare Paris and Madrid for me.', 1, 400)
+      delegates('d1')
+      await vi.advanceTimersByTimeAsync(2_200)
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      text = 'First up is Paris. Paris'
+      await vi.advanceTimersByTimeAsync(1_200)
+      voiceSays('First up is Paris.', 2_200, 2_400)
+      text = 'First up is Paris. Paris reaches eleven degrees. Madrid'
+      await vi.advanceTimersByTimeAsync(250)
+      userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
+    })
+
+    return { append: (delta: string) => { text += delta }, onSubmit, said, userSays }
+  }
+
+  it('keeps new stream chunks held when the first of two pending corrections expires', async () => {
+    const onAside = vi.fn(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, 6_000))
+
+      return false
+    }).mockImplementationOnce(() => new Promise<boolean>(() => {}))
+    const { append, onSubmit, said, userSays } = await busyReading(onAside)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+      userSays('Actually, swap Madrid for Lisbon.', 6_000, 6_500)
+      // At +9700 the first decision expired (+9500), but the second refuses only at +10500.
+      await vi.advanceTimersByTimeAsync(6_700)
+      append(' reaches twelve degrees. Berlin')
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    expect(onAside).toHaveBeenCalledTimes(2)
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(said()).toEqual(['First up is Paris.'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(said()).toEqual(['First up is Paris.'])
+  })
+
+  it.each([false, true])('holds the busy reply until aside refusal (intervening status: %s)', async status => {
+    const onAside = vi.fn(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, status ? 4_000 : 800))
+
+      return false
+    })
+    const { onSubmit, said, userSays } = await busyReading(onAside)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+      if (status) {
+        userSays('How is it going?', 5_000, 5_500)
+        await vi.advanceTimersByTimeAsync(3_000)
+      }
+    })
+    expect(onAside).toHaveBeenCalledOnce()
+    expect(said()).toEqual(['First up is Paris.'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(said()).toEqual(['First up is Paris.'])
+  })
+
+  it('holds a queued reading through the last correction fragment and the aside decision', async () => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, userSays, voiceSays } = await connected({
+      onDelegation: async (_id, _context, options) => {
+        if (options?.action === 'aside') {
+          await new Promise(resolve => window.setTimeout(resolve, 300))
+          session.dropQueuedSpeech()
+          session.speak('d1', 'Rome reaches 15 degrees.')
+        }
+      }
+    })
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    delegates('d1')
+    session.speak('d1', 'Starting with Paris.')
+    voiceSays('Starting with Paris.')
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    userSays('Actually, swap Paris', 500, 1_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(said()).toEqual(['Starting with Paris.'])
+    userSays(' for Rome.', 1_100, 1_500)
+    await vi.advanceTimersByTimeAsync(1_700)
+    expect(said()).toEqual(['Starting with Paris.'])
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(said()).toEqual(['Starting with Paris.', 'Rome reaches 15 degrees.'])
+  })
+
+  it.each(['timeout', 'delegation', 'utterance', 'replacement'])('bounds a stuck aside: %s', async reason => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, userSays, voiceSays } = await connected({
+      onDelegation: (_id, _context, options) => {
+        if (options?.request === 'Actually, swap Paris for Rome.') {
+          return new Promise<void>(() => {})
+        }
+      }
+    })
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    delegates('d1')
+    session.speak('d1', 'First.')
+    voiceSays('First.')
+    session.speak('d1', 'Old.')
+    userSays('Actually, swap Paris for Rome.')
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(said()).toEqual(['First.'])
+
+    if (reason === 'utterance') {
+      userSays("How's it going?")
+    }
+    if (reason === 'delegation') {
+      delegates('d2')
+    } else if (reason === 'replacement') {
+      // A replacement can reuse d1. Its speech must not be held by the old decision.
+      session.dropQueuedSpeech()
+    } else {
+      await vi.advanceTimersByTimeAsync(8_000)
+    }
+    session.speak(reason === 'delegation' ? 'd2' : 'd1', 'Fresh.')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(said()).toEqual(['First.', 'Fresh.'])
   })
 
   it('a newer request drops text queued for an older one, even with no words over the reading', async () => {

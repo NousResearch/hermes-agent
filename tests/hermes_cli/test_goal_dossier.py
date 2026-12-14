@@ -154,3 +154,26 @@ def test_retiring_stops_only_owned_unshared_work_and_records_failed_writes(goals
     with pytest.raises(portfolio.PortfolioError):  # shared work is never deleted from one goal
         dossier.resolve(garden.id, f"job:{shared}", "delete")
     assert get_job(shared) is not None and dossier.refs(garden.id)[1].last_error is None
+
+
+def test_one_item_actions_refuse_shared_or_merely_linked_work_however_the_path_is_spelled(goals, tmp_path):
+    portfolio, dossier = goals
+    from cron.jobs import get_job
+
+    garden, budget = portfolio.track("Garden"), portfolio.track("Budget")
+    shared, linked = _job("weekly-review"), _job("news")
+    dossier.link(garden.id, f"job:{shared}", owned=True)
+    dossier.link(budget.id, f"job:{shared}")
+    dossier.link(garden.id, f"job:{linked}")
+    (tmp_path / "folder").mkdir()
+    note = tmp_path / "note.md"
+    note.write_text("shared plan", encoding="utf-8")
+    dossier.link(garden.id, f"report:{note}", owned=True)
+    dossier.link(budget.id, f"report:{tmp_path / 'folder' / '..' / 'note.md'}")
+
+    for text, action in ((f"job:{shared}", "pause"), (f"job:{linked}", "pause"), (f"report:{note}", "delete")):
+        with pytest.raises(portfolio.PortfolioError):
+            dossier.resolve(garden.id, text, action)
+    assert [(get_job(j) or {}).get("state") for j in (shared, linked)] == ["scheduled", "scheduled"]
+    assert note.read_text(encoding="utf-8") == "shared plan"
+    assert all(r.last_action is None for r in dossier.refs(garden.id))

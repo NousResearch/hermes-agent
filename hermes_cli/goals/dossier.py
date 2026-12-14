@@ -235,7 +235,7 @@ def parse_ref(text: str) -> tuple[str, str]:
     if not value:
         raise PortfolioError("A reference is required (a chat id, report:<path>, card:<id> or job:<id>).")
     if kind == "report":
-        value = str(Path(value).expanduser().absolute())
+        value = os.path.realpath(Path(value).expanduser())  # one spelling per file: ``a/../b`` and links are ``b``
     return kind, value
 
 
@@ -317,10 +317,12 @@ def shared_with(ref: GoalRef) -> list[str]:
                                 " WHERE l.session_id = ? AND l.goal_id != ? AND g.status != 'retired'",
                                 (ref.ref, ref.goal_id))
         else:
-            rows = conn.execute("SELECT r.goal_id FROM goal_refs r JOIN goals g ON g.id = r.goal_id"
-                                " WHERE r.kind = ? AND r.ref = ? AND r.goal_id != ? AND g.status != 'retired'",
-                                (ref.kind, ref.ref, ref.goal_id))
-        return [r[0] for r in rows]
+            rows = conn.execute("SELECT r.goal_id, r.ref FROM goal_refs r JOIN goals g ON g.id = r.goal_id"
+                                " WHERE r.kind = ? AND r.goal_id != ? AND g.status != 'retired'",
+                                (ref.kind, ref.goal_id)).fetchall()
+            same = os.path.realpath if ref.kind == "report" else str  # a path may reach the file another way now
+            rows = [r for r in rows if same(r[1]) == same(ref.ref)]
+        return sorted({r[0] for r in rows})
 
 
 def recent_updates(goal_id: str, limit: int = 8) -> list[tuple[float, str]]:
@@ -449,9 +451,20 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
 # --- retiring and the work a goal leaves behind -----------------------------------------
 
 
+def _stoppable(ref: GoalRef) -> None:
+    """Work is stopped from a goal only when it was created for it and no other live goal links
+    it, checked at the moment of the write."""
+    if not ref.owned:
+        raise PortfolioError(f"{ref.text} is only linked to {ref.goal_id}, not created for it; detach it instead.")
+    others = shared_with(ref)
+    if others:
+        raise PortfolioError(f"{ref.text} is also linked by {', '.join(others)}; detach it instead.")
+
+
 def _pause(ref: GoalRef) -> str:
     if ref.kind != "job":
         raise PortfolioError(f"Only scheduled jobs can be paused here; manage the {ref.kind} where it lives.")
+    _stoppable(ref)
     from cron.jobs import pause_job
 
     try:
@@ -466,11 +479,7 @@ def _pause(ref: GoalRef) -> str:
 def _delete(ref: GoalRef) -> str:
     if ref.kind not in ("job", "report"):
         raise PortfolioError(f"A {ref.kind} is deleted where it lives, not from a goal; detach it instead.")
-    if not ref.owned:
-        raise PortfolioError("Only work created for this goal can be deleted from it; detach a merely linked item.")
-    others = shared_with(ref)
-    if others:
-        raise PortfolioError(f"{ref.text} is also linked by {', '.join(others)}; detach it instead.")
+    _stoppable(ref)
     if ref.kind == "job":
         from cron.jobs import remove_job
 

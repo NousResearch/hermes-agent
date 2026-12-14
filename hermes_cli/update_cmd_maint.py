@@ -992,7 +992,61 @@ def _run_pre_update_backup(args) -> Optional[str]:
 _BYTECODE_COMPILE_SKIP_DIRS = frozenset({"tests", "evals", "venv", "node_modules"})
 
 
-def _compile_checkout_bytecode(root: Path) -> bool:
+def _has_dirty_python_files(root: Path) -> bool:
+    """True when local edits or an autostash pop left modified or untracked Python files."""
+    from hermes_cli._subprocess_compat import windows_hide_flags
+
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain", "-z", "--", "*.py"],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True,
+            creationflags=windows_hide_flags())
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return bool(result.stdout)
+
+
+def _changed_python_files(root: Path, recorded: str) -> list[Path] | None:
+    """Use both sides of moves. Unknown history or interpreter means a full sweep."""
+    from hermes_cli._early_recovery import is_object_id
+    from hermes_cli._subprocess_compat import windows_hide_flags
+
+    since = recorded.rpartition(":")[2]
+    if not recorded.startswith(f"{sys.implementation.cache_tag}:git:") or not is_object_id(since):
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "diff", "--name-only", "--no-renames", "-z", f"{since}^{{commit}}", "HEAD", "--", "*.py"],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True,
+            creationflags=windows_hide_flags())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [root / path for path in os.fsdecode(result.stdout).split("\0") if path]
+
+
+def _invalidate_changed_bytecode(root: Path, changes: list[Path]) -> list[str]:
+    targets = []
+    real_root = root.resolve()
+    for path in changes:
+        relative = path.relative_to(root)
+        cache = path.parent / "__pycache__"
+        if cache.resolve() != real_root / relative.parent / "__pycache__":
+            continue  # Never remove files through a symlink introduced by the swap.
+        if cache.is_dir():
+            for entry in cache.iterdir():
+                if entry.name.startswith(path.stem + ".") and entry.suffix == ".pyc":
+                    entry.unlink()
+            with suppress(OSError):
+                cache.rmdir()
+        top = relative.parts[0]
+        if (not top.startswith(".") and top not in _BYTECODE_COMPILE_SKIP_DIRS
+                and (len(relative.parts) == 1 or (root / top / "__init__.py").is_file())
+                and not path.is_symlink() and path.is_file()):
+            targets.append(str(path))
+    return targets
+
+
+def _compile_checkout_bytecode(root: Path, changed: list[str] | None = None) -> bool:
     """Precompile runtime Python modules in *root* with the active interpreter.
 
     ``_clear_bytecode_cache`` wipes ``__pycache__`` after a source swap, and
@@ -1005,7 +1059,7 @@ def _compile_checkout_bytecode(root: Path) -> bool:
     if sys.platform == "win32":
         return False
     try:
-        targets = [
+        targets = changed if changed is not None else [
             str(entry)
             for entry in sorted(root.iterdir())
             if not entry.name.startswith(".") and not entry.is_symlink() and (
@@ -1017,7 +1071,7 @@ def _compile_checkout_bytecode(root: Path) -> bool:
         if not targets:
             return False
         result = subprocess.run(
-            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "0", *targets],
+            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "1" if len(targets) < 8 else "0", *targets],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1029,6 +1083,32 @@ def _compile_checkout_bytecode(root: Path) -> bool:
     return result.returncode == 0
 
 
+def _refresh_checkout_bytecode(root: Path) -> None:
+    from hermes_cli.main_web_build import (
+        _bytecode_fingerprint, _prune_dropped_directories, _recorded_bytecode_fingerprint,
+    )
+    from hermes_cli.update_cmd import _m
+
+    recorded = _recorded_bytecode_fingerprint(root)
+    current = _bytecode_fingerprint(root)
+    dirty = _has_dirty_python_files(root) if current else True
+    if current and recorded == current and not dirty:
+        return
+    changes = _changed_python_files(root, recorded) if current and not dirty else None
+    targets = None
+    if changes is None:
+        removed = _m()._clear_bytecode_cache(root)
+        if removed:
+            print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
+    else:
+        targets = _invalidate_changed_bytecode(root, changes)
+    if pruned := _prune_dropped_directories(root, recorded):
+        print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
+    _m()._record_bytecode_fingerprint()
+    if _compile_checkout_bytecode(root, targets):
+        print("  ✓ Precompiled checkout bytecode")
+
+
 def _sweep_bytecode_after_update(branch: str) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
     bytecode), re-stamp the fingerprint, precompile checkout bytecode, refresh bootstrap scripts.
@@ -1036,21 +1116,10 @@ def _sweep_bytecode_after_update(branch: str) -> None:
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
     """
-    from hermes_cli.main_web_build import _prune_dropped_directories, _recorded_bytecode_fingerprint
     from hermes_cli.update_cmd import _m
     from hermes_cli.update_receipt import record_followup
-    # Timestamp-based .pyc validation can accept old bytecode after the source swap.
     try:
-        root = _m().PROJECT_ROOT
-        recorded = _recorded_bytecode_fingerprint(root)
-        removed = _m()._clear_bytecode_cache(root)
-        if removed:
-            print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
-        if pruned := _prune_dropped_directories(root, recorded):
-            print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
-        _m()._record_bytecode_fingerprint()
-        if _compile_checkout_bytecode(root):
-            print("  ✓ Precompiled checkout bytecode")
+        _refresh_checkout_bytecode(_m().PROJECT_ROOT)
     except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
         record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
     try:

@@ -66,3 +66,35 @@ def test_disabled_and_full_views_cached_separately(tmp_path, monkeypatch):
     everything = sorted(s["name"] for s in st.find_all_skills(skip_disabled=True))
     assert filtered == ["skill-one"]
     assert everything == ["skill-one", "skill-two"]
+
+
+def test_skill_lookup_index_reuses_scan_and_invalidates_on_add(tmp_path, monkeypatch):
+    """_root_lookup_index caches the SKILL.md tree across skill_view calls and
+    invalidates immediately when a new skill directory is added."""
+    import json
+    import agent.skill_utils as su
+
+    st.clear_skills_cache()
+    _write_skill(tmp_path, "cat-a", "skill-one")
+    _write_skill(tmp_path, "cat-a", "skill-two")
+
+    scans = 0
+    real_iter = su.iter_skill_index_files
+
+    def counting_iter(*a, **kw):
+        nonlocal scans
+        scans += 1
+        return real_iter(*a, **kw)
+
+    monkeypatch.setattr(su, "iter_skill_index_files", counting_iter)
+
+    r1 = json.loads(st.skill_view("skill-one"))
+    r2 = json.loads(st.skill_view("skill-two"))
+    assert r1["success"] and r2["success"]
+    assert scans == 1, f"expected 1 tree scan for 2 skill_view calls, got {scans}"
+
+    # Adding a new skill bumps the category dir mtime -> immediate cache invalidation.
+    _write_skill(tmp_path, "cat-a", "skill-three")
+    r3 = json.loads(st.skill_view("skill-three"))
+    assert r3["success"]
+    assert scans == 2

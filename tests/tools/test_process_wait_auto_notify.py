@@ -1,9 +1,11 @@
 """Repeated process_manage wait/poll on a silent running process promotes it to notify_on_complete."""
 
 import json
+import sys
 
 import pytest
 
+from agent.delegation_context import delegated_child_context
 from tools import process_manage_tool
 import terminal_backends.process_registry as pr
 
@@ -13,6 +15,9 @@ def sleeper(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    # A login profile can print a banner before sleep, resetting the silence counter.
+    monkeypatch.setattr(pr.process_registry, "_scope_argv",
+                        lambda *a, **kw: [sys.executable, "-c", "import time; time.sleep(30)"])
     session = pr.process_registry.spawn_local("sleep 30", cwd=str(tmp_path), task_id="t-autonotify")
     session.notify_on_complete = False
     yield home, session
@@ -31,6 +36,28 @@ def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
     assert second["status"] == "timeout" and second["process_running"] is True
     assert session.notify_on_complete is True
     assert "Do NOT call process_manage wait or poll" in second["timeout_note"]
+
+
+def test_child_cannot_rely_on_exit_delivery_even_with_notify_set(sleeper, monkeypatch):
+    _home, session = sleeper
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "1")
+    session.notify_on_complete = True
+    with delegated_child_context():
+        for _ in range(2):
+            result = json.loads(process_manage_tool._handle_process(
+                {"action": "wait", "session_id": session.id, "timeout": 30}))
+            note = result["timeout_note"]
+            assert "clamped" in note and "still running" in note
+            assert "you will be notified" not in note.lower() and "wait again" in note
+    assert session.notify_on_complete
+
+
+def test_first_wait_can_promise_an_owned_notification(sleeper):
+    _home, session = sleeper
+    session.notify_on_complete = True
+    note = _wait(session.id)["timeout_note"]
+    assert "you will be notified" in note.lower() and "wait again" not in note
+    assert session.notify_on_complete
 
 
 def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):

@@ -113,17 +113,23 @@ def double_guard(nodes: Nodes, turn: bool) -> Iterator[Site]:
             yield node.lineno, kind
 
 
-_DEFERRED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+def _run_now(node: ast.AST) -> list[ast.AST]:
+    """The children Python evaluates when *node* runs: a def or lambda runs its decorators and defaults
+    then, its body only when called later; a class body runs at once."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        decorators = [] if isinstance(node, ast.Lambda) else node.decorator_list
+        return [*decorators, *node.args.defaults, *filter(None, node.args.kw_defaults)]
+    return list(ast.iter_child_nodes(node))
 
 
 def _calls(stmts: list[ast.stmt]) -> Iterator[ast.Call]:
-    """Calls these statements run; a nested def, lambda or class only defines its calls, so it is skipped."""
-    stack: list[ast.AST] = [s for s in stmts if not isinstance(s, _DEFERRED)]
+    """Calls these statements run when they run (see :func:`_run_now`)."""
+    stack: list[ast.AST] = list(stmts)
     while stack:
         node = stack.pop()
         if isinstance(node, ast.Call):
             yield node
-        stack.extend(c for c in ast.iter_child_nodes(node) if not isinstance(c, _DEFERRED))
+        stack.extend(_run_now(node))
 
 
 def _arity(call: ast.Call) -> int:

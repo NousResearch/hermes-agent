@@ -155,6 +155,15 @@ def defer(box):
     except TypeError:
         box.send(1)
     return on_done
+
+
+def default(box):
+    try:
+        def on_done(value=box.push(1, 2)):  # a default runs when the def does
+            return value
+    except TypeError:
+        box.push(1)
+    return on_done
 """
 _TURN_PHASE = """\
 def phase(agent, name):
@@ -179,7 +188,9 @@ def test_blindfold_rules_find_each_kind_of_contract_guess(tmp_path):
         "signature_probe": ["agent/helpers.py:6 inspect.signature", "agent/helpers.py:7 inspect.signature"],
         "test_double_guard": ["agent/helpers.py:18 unittest.mock import", "agent/helpers.py:19 isinstance Mock",
                               "agent/helpers.py:21 PYTEST_CURRENT_TEST", "agent/helpers.py:21 pytest in sys.modules"],
-        "typeerror_retry": ["agent/helpers.py:11 box.call", "agent/helpers.py:29 box.spawn"],
+        # A lambda body runs later (``defer``); a def's default runs at once (``default``, line 46).
+        "typeerror_retry": ["agent/helpers.py:11 box.call", "agent/helpers.py:29 box.spawn",
+                            "agent/helpers.py:46 box.push"],
     }
 
 

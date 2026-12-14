@@ -946,6 +946,30 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
         return ""
 
 
+# Common cell errors get a pointed recovery hint on top of the raw traceback.
+# Matched against the traceback's final line (exception class + message); the
+# table keeps new entries one line and prefers the specific over the generic
+# sandbox hint.
+_CELL_ERROR_HINTS = (
+    ("FileNotFoundError", "The path does not exist. Check it with a directory listing (read_file on the directory) before reading or writing."),
+    ("ModuleNotFoundError", "The module is not importable in this kernel. Verify the exact name; if it needs installing, that is an environment change, not a code fix."),
+    ("ImportError", "The module exists but the imported name does not - check the spelling and what the module actually exports."),
+    # 3.13+ renamed the regex error to PatternError; keep both spellings.
+    ("PatternError", "Invalid regular expression - check the pattern syntax, group balance, and flags."),
+    ("re.error", "Invalid regular expression - check the pattern syntax, group balance, and flags."),
+    ("JSONDecodeError", "The text is not valid JSON - check for trailing commas, single quotes, or truncated input."),
+)
+
+
+def _cell_error_hint(trace: str) -> str:
+    """Pointed hint for a common cell error, matched on the traceback header line."""
+    header = trace.splitlines()[-1] if trace else ""
+    for marker, hint in _CELL_ERROR_HINTS:
+        if marker in header:
+            return hint
+    return ""
+
+
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
                  state_reset: bool, exec_start: float) -> dict[str, Any]:
@@ -1019,7 +1043,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         trace = clean(str(payload.get("traceback", "")))
         result.update(status="error", exit_code=1, error=trace or "Cell raised an exception.",
                       output=_with_stderr(stdout_text, cell_stderr + trace) if (cell_stderr or trace) else stdout_text)
-        hint = _sandbox_failure_hint(trace, enabled_tools=sandbox_tools)
+        hint = _cell_error_hint(trace) or _sandbox_failure_hint(trace, enabled_tools=sandbox_tools)
         if hint:
             result["hint"] = hint
     elif cell_status == "exit":

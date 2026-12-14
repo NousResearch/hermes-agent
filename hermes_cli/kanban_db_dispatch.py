@@ -191,11 +191,9 @@ def _record_worker_exit(pid: int, raw_status: int) -> None:
 
 
 def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
-    """``(kind, code)`` for a reaped worker PID: ``clean_exit`` (rc 0 while
-    still ``running`` = protocol violation), ``rate_limited``
-    (``KANBAN_RATE_LIMIT_EXIT_CODE``, never counts as a failure),
-    ``nonzero_exit``, ``signaled`` (``code`` is the signal), ``unknown`` (pid
-    not in the reap registry; ``code`` None)."""
+    """Reaped worker exit (see _exit_code_kind), signal number or unknown PID.
+    Clean exit while still running is a protocol violation; rate limits and
+    changed Goal criteria requeue without charging a failure."""
     entry = _recent_worker_exits.get(int(pid))
     if entry is None:
         return ("unknown", None)
@@ -219,6 +217,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("clean_exit", 0)
     if code == _kb.KANBAN_RATE_LIMIT_EXIT_CODE:
         return ("rate_limited", code)
+    if code == _kb.KANBAN_GOAL_CHANGED_EXIT_CODE:
+        return ("goal_changed", code)
     if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
         return ("terminal_provider", code)
     return ("nonzero_exit", code)
@@ -1022,8 +1022,8 @@ class _DeadWorker:
 
     @property
     def run_outcome(self) -> str:
-        # A rate-limited requeue is recorded as ``rate_limited`` so board history
-        # doesn't show a phantom crash for a quota wall.
+        if self.kind == "goal_changed":
+            return "reclaimed"
         return "rate_limited" if self.rate_limited else "crashed"
 
 
@@ -1038,7 +1038,7 @@ def _classify_dead_worker(
     worker see WHY instead of a bare label; a rate-limited requeue does not need it.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
-    if task_id and not dead.rate_limited:
+    if task_id and dead.run_outcome == "crashed":
         worker_output = _worker_final_output(task_id, board=board)
         if worker_output:
             dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
@@ -1070,15 +1070,14 @@ def _classify_dead_worker_exit(
         logged = _worker_log_exit_code(task_id, board=board)
         if logged is not None:
             kind, code = _exit_code_kind(logged)
+    if kind == "goal_changed":
+        return _DeadWorker(kind, code, "Goal changed during worker run", "reclaimed",
+                           {"pid": pid, "claimer": claimer, "exit_code": code, "exit_kind": kind})
     if kind == "clean_exit":
-        # rc=0 while still ``running``: usually the work succeeded and only the
-        # paperwork was skipped; the corrective sentence reaches the retry
-        # worker via ``build_worker_context``.
+        # rc=0 while still running: build_worker_context gives the retry corrective guidance.
         return _DeadWorker(
             kind, code, _PROTOCOL_VIOLATION_ERROR, "protocol_violation",
-            # ``protocol_violation`` is the durable marker for
-            # _protocol_violation_streak: _end_run copies this payload into the
-            # run metadata.
+            # _end_run persists this marker for _protocol_violation_streak.
             {"pid": pid, "claimer": claimer, "exit_code": code, "protocol_violation": True},
             protocol_violation=True,
         )
@@ -1123,6 +1122,7 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
+    reclaimed: int = 0
     # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
     # ``_record_task_failure`` (needs its own write_txn).
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
@@ -1192,17 +1192,16 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "retry_status": retry_status,
             })
             if dead.rate_limited or dead.protocol_violation:
-                # Stamp last_failure_error WITHOUT touching ``consecutive_failures``
-                # for the board UI and the retry worker (``check_respawn_guard``
-                # judges a rate-limited run by its outcome, not this text); a
-                # below-budget protocol violation never reaches
-                # ``_record_task_failure``, which stamps this column otherwise.
+                # Show the error without charging a failure. check_respawn_guard uses
+                # the rate-limited outcome; a below-budget violation skips _record_task_failure.
                 conn.execute(
                     "UPDATE tasks SET last_failure_error = ? WHERE id = ?",
                     (dead.error_text[:500], row["id"]),
                 )
             if dead.rate_limited:
                 sweep.rate_limited.append(row["id"])
+            elif dead.kind == "goal_changed":
+                sweep.reclaimed += 1
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
@@ -1302,9 +1301,8 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     sweep = _reclaim_dead_workers(conn, board=board)
     # Outside the main txn: account each crash and maybe trip the breaker.
     auto_blocked = _account_crashes(conn, sweep.crash_details) if sweep.crash_details else []
-    # Side-channel attributes keep the public ``list[str]`` return stable;
-    # ``dispatch_once`` reads them to populate ``DispatchResult``. Rate-limited
-    # requeues did NOT count a failure and are NOT crashes.
+    # Keep the crashed-only return; dispatch_once also reports non-crash requeues.
+    detect_crashed_workers._last_reclaimed = sweep.reclaimed  # ty: ignore[missing-attribute]
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
     # Fired only now, after the reclaim txn AND breaker accounting have
@@ -2024,6 +2022,7 @@ def _run_reclaim_phase(
         result.reconciled_orphans = reconcile_orphaned_running(conn)
     result.stale = detect_stale_running(conn, stale_timeout_seconds=stale_timeout_seconds)
     result.crashed = detect_crashed_workers(conn, board=board)
+    result.reclaimed += getattr(detect_crashed_workers, "_last_reclaimed", 0)
     # Side-channel attributes (see detect_crashed_workers); rate-limited tasks
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
@@ -2596,8 +2595,8 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
         env["HERMES_KANBAN_RUN_ID"] = str(task.current_run_id)
     if task.claim_lock:
         env["HERMES_KANBAN_CLAIM_LOCK"] = task.claim_lock
-    # Goal-loop mode (Ralph-style /goal judge loop in cli.py quiet-mode path).
-    # Only set when enabled so non-goal tasks keep a clean env.
+    env.pop("HERMES_KANBAN_GOAL_MODE", None)  # Only this assignment can enable Goal mode.
+    env.pop("HERMES_KANBAN_GOAL_MAX_TURNS", None)
     if task.goal_mode:
         env["HERMES_KANBAN_GOAL_MODE"] = "1"
         if task.goal_max_turns is not None:

@@ -33,6 +33,9 @@ def turn_exit_code(
         return 0
     if kanban_worker:
         reason = result.get("failure_reason")
+        if reason == "kanban_goal_changed":
+            from hermes_cli.kanban_db import KANBAN_GOAL_CHANGED_EXIT_CODE
+            return KANBAN_GOAL_CHANGED_EXIT_CODE
         if reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
@@ -57,3 +60,15 @@ def credential_failure_flags(exc) -> dict:
                     "credentials_terminal": bool(exc.relogin_required)}
         exc = exc.__cause__ or exc.__context__
     return {}
+
+
+def kanban_goal_turn_result(result, loop_result):
+    """Don't report an unsettled Goal attempt as the success of its last model turn."""
+    if not loop_result or loop_result["outcome"] not in ("stopped", "goal_changed"):
+        return result
+    if turn_exit_code(result, kanban_worker=True) != 0:
+        return result  # Keep native retry, reauthentication and interruption dispositions.
+    if loop_result["outcome"] == "goal_changed":
+        result = {**result, "failure_reason": "kanban_goal_changed"}
+    return {**result, "failed": True, "completed": False,
+            "error": loop_result["reason"]}

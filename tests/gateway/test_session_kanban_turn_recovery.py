@@ -39,7 +39,7 @@ def _claimed_frame(tmp_path, monkeypatch, *, expired=False, goal_mode=False):
     kb.init_db()
     path = kb.kanban_db_path()
     with connect_closing(path) as conn:
-        task_id = kb.create_task(conn, title="recover", assignee="default")
+        task_id = kb.create_task(conn, title="recover", assignee="default", goal_mode=goal_mode, goal_max_turns=2)
         task = kb.claim_task(conn, task_id, claimer="private-host:owner")
         assert task is not None
         with kb.write_txn(conn):
@@ -49,7 +49,7 @@ def _claimed_frame(tmp_path, monkeypatch, *, expired=False, goal_mode=False):
                 conn.execute("UPDATE tasks SET claim_expires = 1 WHERE id = ?", (task_id,))
                 conn.execute("UPDATE task_runs SET claim_expires = 1 WHERE id = ?", (task.current_run_id,))
     context = {"db": str(path), "task_id": task_id, "run_id": task.current_run_id, "claim_lock": task.claim_lock,
-               "skills": [], "context": "", "goal_mode": goal_mode, "goal_text": "g", "goal_max_turns": 2}
+               "skills": [], "context": "", "goal_mode": goal_mode, "goal_text": task.title, "goal_max_turns": 2}
     return path, context, {"text": "work", "policy": {"kanban_json": json.dumps(context)}}
 
 

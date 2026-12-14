@@ -181,8 +181,8 @@ def bind_worker_context(frame):
     for key, value in (('HERMES_KANBAN_BRANCH', context['branch']), ('HERMES_TENANT', context['tenant'])):
         if value:
             env[key] = value
-    if context['goal_mode']:
-        env['HERMES_KANBAN_GOAL_MODE'] = '1'
+    # The adopted frame, not a possibly inherited value, owns this worker's mode.
+    env['HERMES_KANBAN_GOAL_MODE'] = '1' if context['goal_mode'] else '0'
     from hermes_cli.kanban_db_dispatch import _worker_terminal_timeout_env
     for key in ('TERMINAL_TIMEOUT', 'TERMINAL_MAX_FOREGROUND_TIMEOUT'):
         value = _worker_terminal_timeout_env(context['max_runtime_seconds'], os.environ.get(key))
@@ -457,21 +457,30 @@ def _run_task_turns(agent, frame, history, context):
     if _holds_steer(result) or not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
         return result
     from hermes_cli.goals import DEFAULT_MAX_TURNS, run_kanban_goal_loop
+    from hermes_cli.turn_exit import kanban_goal_turn_result
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
+    with connect_closing(Path(context['db'])) as conn:
+        task = kb.get_task(conn, context['task_id'])
+    expected_goal = (task.title, task.body) if task else None
+    changed = not expected_goal or '\n\n'.join(p for p in expected_goal if p) != context['goal_text']
+
     def status():
         if _holds_steer(result):  # a goal turn's claim closed under its steer: stop before another turn
             return 'claim_closed'
-        with connect_closing() as conn:
-            return kb.goal_run_status(conn, context['task_id'], context['run_id'])
-    def block(reason):
-        with connect_closing() as conn:
-            kb.block_task(conn, context['task_id'], reason=reason, expected_run_id=context['run_id'])
+        with connect_closing(Path(context['db'])) as conn:
+            current = kb.goal_run_status(conn, context['task_id'], context['run_id'], expected_goal=expected_goal)
+        return 'goal_changed' if changed and current in ('running', 'ready') else current
+    def block(reason, *, kind=None):
+        with connect_closing(Path(context['db'])) as conn:
+            return kb.block_task(conn, context['task_id'], reason=reason, kind=kind,
+                                 expected_run_id=context['run_id'], expected_goal=expected_goal)
     def turn(prompt):
         nonlocal result
-        result = _run_card_turn(agent, context, prompt, _stored_conversation(agent), turn_author=KANBAN_TURN_AUTHOR)
-        return result.get('final_response', '')
-    run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
+        prior = result.get('messages') or _stored_conversation(agent)
+        result = _run_card_turn(agent, context, prompt, prior, turn_author=KANBAN_TURN_AUTHOR)
+        return result
+    outcome = run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
-        first_response=result.get('final_response', ''))
-    return result
+        first_response=result.get('final_response', ''), claim_is_live=lambda: _bound_claim_is_live(context))
+    return kanban_goal_turn_result(result, outcome)

@@ -1288,6 +1288,23 @@ def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:
     return None
 
 
+def worker_handoff_guard(expected_run_id: Optional[int], expected_goal=None) -> tuple[str, tuple]:
+    """A Goal handoff may return from its judge after its lease expired but before it is reaped.
+    Require both leases at the same instant, as for continuation. A human can
+    also edit the requirements without changing the run that the judge saw."""
+    guard, params = "", ()
+    if expected_run_id is not None:
+        now = int(time.time())
+        guard = """ AND current_run_id = ? AND (NOT goal_mode OR (claim_expires >= ? AND EXISTS (
+            SELECT 1 FROM task_runs r WHERE r.id = tasks.current_run_id AND r.task_id = tasks.id
+              AND r.ended_at IS NULL AND r.claim_expires >= ?)))"""
+        params = (int(expected_run_id), now, now)
+    if expected_goal is not None:
+        guard += " AND goal_mode AND title IS ? AND body IS ?"
+        params += expected_goal
+    return guard, params
+
+
 @contextlib.contextmanager
 def write_txn(conn: sqlite3.Connection, *, allow_nested: bool = False):
     """IMMEDIATE write transaction; a claim CAS inside is atomic — at most one

@@ -38,6 +38,12 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 class TestParseJudgeResponse:
+    def test_wait_needs_a_target_outside_kanban_dependency(self):
+        from hermes_cli.goals.manager import _parse_judge_response
+
+        verdict, _, _, directive = _parse_judge_response('{"verdict":"wait","reason":"still running"}')
+        assert verdict == "continue" and directive is None
+
     def test_clean_json_done(self):
         from hermes_cli.goals.manager import _parse_judge_response
 
@@ -173,6 +179,20 @@ class TestJudgeParseFailureAutoPause:
         assert parse_failed is False
         assert transport_failed is True
 
+    def test_unimportable_judge_client_keeps_interactive_goal_running(self, hermes_home, monkeypatch):
+        """A Kanban stop must not change the interactive /goal transport breaker."""
+        import sys
+        from hermes_cli.goals.manager import DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES, GoalManager
+
+        monkeypatch.setitem(sys.modules, "agent.auxiliary_client", None)
+        mgr = GoalManager(session_id="judge-import-sid", default_max_turns=20)
+        mgr.set("do a thing")
+        decisions = [mgr.evaluate_after_turn(f"step {n}") for n in range(DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES)]
+
+        assert all(d["should_continue"] for d in decisions)
+        assert mgr.state is not None
+        assert mgr.state.consecutive_transport_failures == 0
+        assert mgr.state.last_reason == "auxiliary client unavailable"
 
     def test_auto_pause_after_three_consecutive_parse_failures(self, hermes_home):
         """N=3 consecutive parse failures → auto-pause with config pointer."""

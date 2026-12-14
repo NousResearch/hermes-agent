@@ -290,7 +290,6 @@ def test_goal_mode_review_handoff_cannot_bypass_judge(
 
     from tools import kanban_tools as tools
 
-    monkeypatch.setattr(tools, "_goal_judge_available", lambda: True)
     monkeypatch.setattr(
         tools,
         "judge_goal",

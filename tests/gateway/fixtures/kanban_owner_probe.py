@@ -12,6 +12,8 @@ import time
 
 from local_recovery_probe import daemon, websocket, rpc
 
+GOAL_RACES = {'goal_edit', 'goal_replaced', 'goal_expired'}
+
 
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -22,7 +24,7 @@ class Model(BaseHTTPRequestHandler):
         messages = body.get('messages', [])
         if messages:
             self.server.requests.append(body)
-        if messages and not self.server.blocked.is_set():
+        if messages and not self.server.blocked.is_set() and (self.server.mode not in GOAL_RACES or not body.get('tools')):
             self.server.blocked.set()
             assert self.server.release.wait(65)
         if messages and self.server.mode in {'rate_limit', 'billing'}:
@@ -38,6 +40,7 @@ class Model(BaseHTTPRequestHandler):
         has_result = any(m['role'] == 'tool' for m in messages)
         message = {'role': 'assistant', 'content': 'OWNED_COMPLETE'}
         finish = 'stop'
+        status = 200
         if messages and not body.get('tools'):
             message['content'] = json.dumps({'verdict': 'done', 'reason': 'Owned acceptance satisfied'})
         elif messages and (not has_result or messages[-1]['role'] == 'user'):
@@ -48,10 +51,14 @@ class Model(BaseHTTPRequestHandler):
         payload = json.dumps({'id': 'owned', 'choices': [{'index': 0, 'message': message, 'finish_reason': finish}],
             'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}).encode()
         kind = 'application/json'
-        if body.get('stream'):
+        if self.server.mode == 'goal_relaunch_auth' and body.get('tools') and has_result and messages[-1]['role'] == 'user':
+            self.server.relaunch_requests += 1
+            status = 401
+            payload = b'{"error":{"message":"Invalid API key","type":"invalid_request_error","code":"invalid_api_key"}}'
+        elif body.get('stream'):
             payload = ('data: ' + json.dumps({'id': 'owned', 'choices': [{'index': 0, 'delta': message, 'finish_reason': finish}]}) + '\n\ndata: [DONE]\n\n').encode()
             kind = 'text/event-stream'
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
@@ -66,6 +73,7 @@ def main():
     os.environ['HERMES_KANBAN_HOME'] = str(home)
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
+    peer.relaunch_requests = 0
     peer.mode = os.environ.get('KANBAN_PROBE_MODE', 'complete')
     peer.blocked, peer.release = threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
@@ -94,7 +102,7 @@ def main():
     with closing(connect(board='owned')) as conn:
         tid = kb.create_task(conn, title='KANBAN_TASK_SENTINEL', body='Acceptance: finish owned card', assignee='default',
             workspace_kind='dir', workspace_path=str(workspace), skills=['owned-skill'],
-            goal_mode=peer.mode == 'complete', goal_max_turns=2,
+            goal_mode=peer.mode in {'complete', 'goal_relaunch_auth'} | GOAL_RACES, goal_max_turns=2,
             max_runtime_seconds=3600 if peer.mode == 'timeout' else None)
     env = dict(os.environ)
     receipt, clients = {}, []
@@ -129,6 +137,20 @@ def main():
                     assert peer.blocked.wait(55), 'model never reached'
                     active = kb.get_task(conn, tid)
                     receipt.update(client_pid=clients[0].pid, stored_pid=active.worker_pid, run_id=task.current_run_id)
+                    if peer.mode in GOAL_RACES:
+                        from hermes_cli.goals.manager import JUDGE_SYSTEM_PROMPT
+                        assert peer.requests[-1]['messages'][0]['content'] == JUDGE_SYSTEM_PROMPT
+                        if peer.mode == 'goal_edit':
+                            assert kb.edit_task(conn, tid, body='Acceptance: revised by operator')
+                        elif peer.mode == 'goal_replaced':
+                            # Leave the old process alive to deliver its stale verdict after takeover.
+                            assert kb.reclaim_task(conn, tid, reason='takeover', signal_fn=lambda *_: None)
+                            replacement = kb.claim_task(conn, tid, claimer='successor')
+                            assert replacement and replacement.current_run_id != active.current_run_id
+                            receipt['replacement'] = replacement.current_run_id
+                        else:
+                            conn.execute('UPDATE tasks SET claim_expires=0 WHERE id=?', (tid,))
+                            conn.commit()
                     if peer.mode == 'timeout':
                         # The spawned worker stays the run's handle; the owner's interpreter dies with it.
                         receipt['pid_preserved'] = active.worker_pid == clients[0].pid != receipt['managed_pid']
@@ -157,6 +179,7 @@ def main():
                     from gateway.session_kanban import worker_exit_code
                     assert worker_exit_code(kb.kanban_db_path(board='owned'), params | {'claim_lock': 'foreign'}) == 1
                     receipt.update(task_status=task.status, failures=task.consecutive_failures, run_outcome=run['outcome'],
+                        current_run=task.current_run_id, auto_blocked=swept.auto_blocked, crashed=swept.crashed, reclaimed=swept.reclaimed,
                         run_metadata=kb._json_dict(run['metadata']), rate_limited=swept.rate_limited,
                         cooldown=dispatch.check_respawn_guard(conn, tid))
                     if peer.mode in {'rate_limit', 'billing'}:
@@ -168,6 +191,12 @@ def main():
                         assert task.status == 'ready' and task.consecutive_failures == 1 and run['outcome'] == 'crashed', receipt
                     elif peer.mode == 'timeout':
                         assert task.status == 'ready' and task.consecutive_failures == 1 and run['outcome'] == 'timed_out', receipt
+                    if peer.mode == 'goal_relaunch_auth':
+                        from hermes_cli.goals.manager import JUDGE_SYSTEM_PROMPT
+                        judgments = sum(m['role'] == 'system' and m['content'] == JUDGE_SYSTEM_PROMPT
+                                        for request in peer.requests for m in request['messages'])
+                        receipt.update(worker_exit=worker_exit_code(kb.kanban_db_path(board='owned'), params),
+                                       relaunch_requests=peer.relaunch_requests, judgments=judgments)
             finally:
                 subprocess.Popen = original_popen
             if peer.mode != 'complete':

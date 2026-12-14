@@ -37,20 +37,30 @@ def test_recovery_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
 
 
 def test_goal_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
-    _path, _context, frame = _claimed_frame(tmp_path, monkeypatch, goal_mode=True)
+    from hermes_cli import kanban_db as kb
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch, goal_mode=True)
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "other.db"))
+    kb.init_db()
+    assert kb.kanban_db_path() != path
     seen = []
 
-    def goal_loop(*, run_turn, first_response, **kw):
-        seen.append(first_response)
-        seen.append(run_turn("continue"))
+    def judge(goal, last_response):
+        seen.append(last_response)
+        return "continue", "keep going", False, None, False
 
-    monkeypatch.setattr("hermes_cli.goals.run_kanban_goal_loop", goal_loop)
+    monkeypatch.setattr("hermes_cli.goals.kanban_loop.judge_goal", judge)
     agent = _Agent([dict(DONE), _with_steer(DONE, "!stop after this"), dict(DONE, final_response="steered")])
 
     result = session_kanban.run_worker_turns(agent, frame, [])
 
-    assert [call[0] for call in agent.calls][1:] == ["continue", "!stop after this"]
+    assert len(agent.calls) == 3 and "keep going" in agent.calls[1][0]
+    assert agent.calls[2][0] == "!stop after this" and agent.authors[2] is None
+    assert agent.calls[1][1] == DONE["messages"]
     assert seen == ["done", "steered"] and result["final_response"] == "steered"
+    from hermes_cli.kanban_db_connect import connect_closing
+    with connect_closing(path) as conn:
+        task = kb.get_task(conn, context["task_id"])
+        assert task is not None and task.status == "blocked"  # budget exhausted on the bound board
 
 
 def _claim_proofs(monkeypatch, *answers):
@@ -102,12 +112,14 @@ def test_unprovable_claim_steer_starts_no_recovery_turn(tmp_path, monkeypatch):
 
 
 def test_goal_turn_holding_a_steer_ends_the_goal_loop(tmp_path, monkeypatch):
-    _path, _context, frame = _claimed_frame(tmp_path, monkeypatch, goal_mode=True)
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch, goal_mode=True)
     frame["policy"]["kanban_json"] = frame["policy"]["kanban_json"].replace('"goal_max_turns": 2', '"goal_max_turns": 5')
     _judge_continues(monkeypatch)
-    _claim_proofs(monkeypatch, False)  # the claim is gone by the time the goal turn hands back a steer
     agent = _Agent([dict(DONE), _with_steer(DONE, "late steer"), dict(DONE, final_response="next goal turn")])
+    # Live until the continuation returns, not lost before the judge authorizes that turn.
+    monkeypatch.setattr(session_kanban, "_bound_claim_is_live", lambda _: len(agent.calls) < 2)
 
     result = session_kanban.run_worker_turns(agent, frame, [])
 
     assert len(agent.calls) == 2 and result["pending_steer"] == "late steer"
+    assert session_kanban.worker_result(path, context)["pending_steer"] == "late steer"

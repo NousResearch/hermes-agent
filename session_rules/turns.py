@@ -11,7 +11,7 @@ import logging
 import re
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -396,6 +396,10 @@ MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
 # ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
 # merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
 MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
+# ``display_metadata`` flag on a user row that is something the user said to a voice chat while a
+# task ran (agent/voice_turn_route.py ``VOICE_ASIDE_NOTE``): the mid-turn steer row, or the turn its
+# leftover became. Clients keep speaking the voice turn it continues instead of starting a new one.
+VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
 # ``content`` is the withheld placeholder, so every reader that hands transcript text to a model only ever sees
 # that; transcript views render this key instead.
@@ -1313,15 +1317,15 @@ def _is_ephemeral_scaffolding(msg: Any) -> bool:
 
 
 def _durable_content(content: Any) -> Any:
-    """Text-only DB projection: multimodal envelopes → summary; part lists keep text, images → ``[screenshot]``."""
+    """Text-only DB projection: multimodal envelopes → summary; part lists keep text, images → ``[screenshot]``,
+    audio → an omission marker (the clip is not stored, and a resumed model must not answer as if it heard it)."""
     if _is_multimodal_tool_result(content):
         return _multimodal_text_summary(content)
     if not isinstance(content, list):
         return content
     txt = [
-        str(p.get("text", "")) if p.get("type") == "text" else _image_marker(p)
-        for p in content
-        if isinstance(p, dict) and (p.get("type") == "text" or p.get("type") in _IMAGE_PART_TYPES)
+        render(p) for p in content
+        if isinstance(p, dict) and (render := _DURABLE_PART_TEXT.get(str(p.get("type")))) is not None
     ]
     return "\n".join(txt) if txt else None
 
@@ -1332,6 +1336,13 @@ def _image_marker(part: dict) -> str:
     url = part.get("image_url")
     detail = part.get("detail") or (url.get("detail") if isinstance(url, dict) else None)
     return f"[screenshot detail={detail}]" if detail in ("low", "high", "auto") else "[screenshot]"
+
+
+_DURABLE_PART_TEXT: dict[str, Callable[[dict], str]] = {
+    "text": lambda part: str(part.get("text", "")),
+    **dict.fromkeys(_IMAGE_PART_TYPES, _image_marker),
+    **dict.fromkeys(("audio", "input_audio"), lambda _part: "[audio omitted: not kept in saved history]"),
+}
 
 
 _CONTENT_JSON_PREFIX = CONTENT_JSON_PREFIX

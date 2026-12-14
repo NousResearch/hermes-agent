@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Optional
 
 
-DEFAULT_MAX_TURNS = 20
+DEFAULT_MAX_TURNS = 250
 
 
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A

@@ -380,6 +380,33 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     clearSessionDraft(key)
   })
 
+  it('keeps a late clipboard reply out of the next draft when pastes finish in reverse order', async () => {
+    let finishFirst!: (path: string) => void
+    const first = new Promise<string>(resolve => {
+      finishFirst = resolve
+    })
+    Object.assign(window, {
+      hermesDesktop: {
+        saveClipboardImage: vi.fn().mockReturnValueOnce(first).mockResolvedValue('B.png'),
+        readFileDataUrl: async () => ''
+      }
+    })
+    let actions!: ReturnType<typeof useComposerActions>
+    function Chat({ id }: { id: string }) {
+      actions = useComposerActions({ activeSessionId: null, currentCwd: '', requestGateway: vi.fn() })
+      return <ProbeHarness activeQueueSessionKey={id} onLayoutSnapshot={() => undefined} sessionId={id} />
+    }
+    const { rerender } = render(<Chat id="session-A" />)
+    const pending = actions.pasteClipboardImage()
+    rerender(<Chat id="session-B" />)
+    await act(async () => {
+      await actions.pasteClipboardImage()
+      finishFirst('A.png')
+      await pending
+    })
+    expect(mainComposerScope.$attachments.get().map(item => item.path)).toEqual(['B.png'])
+  })
+
   it('applies a delayed image preview when it resolves while its attachment draft is inactive', async () => {
     const fullResolution =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+GkZcAAAAASUVORK5CYII='
@@ -641,23 +668,23 @@ describe('useComposerDraft — a closing composer hands the focus-bus key back',
     const { unmount } = renderScoped('tile:abc')
 
     // Mounting claims the bus for this tile — the leak precondition.
-    expect(getActiveComposer()).toBe('tile:abc')
+    expect(getActiveComposer('focus')).toBe('tile:abc')
 
     unmount()
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('leaves the key alone when another composer claimed it before this one unmounted', () => {
     const { unmount } = renderScoped('tile:abc')
-    expect(getActiveComposer()).toBe('tile:abc')
+    expect(getActiveComposer('focus')).toBe('tile:abc')
 
     // The user clicks into a second tile, which claims the bus.
     markActiveComposer('tile:other')
 
     unmount()
 
-    expect(getActiveComposer()).toBe('tile:other')
+    expect(getActiveComposer('focus')).toBe('tile:other')
   })
 })
 
@@ -688,13 +715,13 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
   it('does not claim the focus bus when the composer mounts inside a hidden pane', () => {
     renderScopedHidden('tile:bg', true)
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('still claims the bus when the same composer becomes visible', () => {
     const { rerender } = renderScopedHidden('tile:fg', true)
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     rerender(
       <PaneVisibleContext.Provider value={true}>
@@ -708,7 +735,7 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
       </PaneVisibleContext.Provider>
     )
 
-    expect(getActiveComposer()).toBe('tile:fg')
+    expect(getActiveComposer('focus')).toBe('tile:fg')
   })
 
   it.each(['tab', 'button', 'textbox'] as const)('preserves %s focus through mount and activation while allowing an explicit composer focus request', role => {
@@ -777,7 +804,7 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
   it('claims the bus on mount when visible', () => {
     renderScopedHidden('tile:vis', false)
 
-    expect(getActiveComposer()).toBe('tile:vis')
+    expect(getActiveComposer('focus')).toBe('tile:vis')
   })
 
   function renderHiddenDraftHarness() {
@@ -960,7 +987,7 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
   // so clearing after Send must not put the caret back into a blurred editor.
   it('on touch, clears a sent draft without re-entering an editor whose keyboard was put away', () => {
     render(<TouchDraft sessionId="touch-clear" />)
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
     window.getSelection()?.removeAllRanges()
 
     act(() => draft.clearDraft())

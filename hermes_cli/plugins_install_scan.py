@@ -39,7 +39,7 @@ from tools.skills_guard import (
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v16"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v17"
 
 # Never scanned: VCS internals, caches, vendored envs.
 EXCLUDED_DIRS = {

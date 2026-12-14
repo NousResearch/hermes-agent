@@ -1,16 +1,18 @@
 name: hermes-switchyard
 title: Hermes Switchyard
 repo: https://github.com/bgrablin/hermes-switchyard
-sha: 032bbb570e737ff446c98e9c2194a577bb5e3cd5
+sha: 948b6b276b63c9132f14e50d7f36b3f07a84df43
 subdir: ""
-description: "Jev-powered Hermes plugin for skill/model routing, typed assess, DOM/Cua computer use, adaptive reasoning effort with a per-turn receipt line, and FTS rerank. Disclosure — By default, adaptive effort sends up to 1,200 characters of the current user message (no history or tool output), and hosted skill routing sends up to 4,000 characters plus skill names, to TypeSafe/OpenRouter Jev after Hermes redact_for_egress (greetings and light turns stay local). Without the Hermes redactor, adaptive effort still calls Jev with request metadata only (size buckets, turn number and tool statuses, no text) and hosted skill routing stays local. Opt out with adaptive_reasoning_effort false (no effort calls) and automatic_skill_routing_mode local_only (no hosted skill call). Each reasoning-effort change it makes loses the provider prompt cache for that request. Model routing is advisory and never changes the running model. The jev_session_search_rerank and jev_computer_use DOM tools send query/card and public-page text using the plugin's own masking. Off unless enabled: evidence prefetch sends source files the user names under evidence_finder_root (up to 80 KB), cross-tool stuck advice sends redacted error excerpts, and the switchyard-approvals provider, once selected for auxiliary.approval, sends flagged shell commands and your approval policy to OpenRouter Jev, whose confident verdict can auto-approve them (any failure falls back to a human prompt). /switchyard effort receipt saves the plugin's own setting to config.yaml."
+description: "Jev-powered Hermes plugin for off-critical-path predictive field projection, staged large-catalog skill routing, explicit Jev decision tools, and a selectable cache-locked compaction engine, plus opt-in adaptive reasoning effort, speculative verification, cohort subagent routing, local activity notices, and bounded computer use — with local receipts. Disclosure — Default-on features register zero llm_request or tool_execution middleware. Predictive field projection (predictive_field_projection, default true) asks TypeSafe/OpenRouter Jev in the background which optional field groups to drop from large GitHub, web-search, web-extract, or MCP results; it sends up to 4,000 characters of the current user message after Hermes redact_for_egress plus fixed field-group labels (never tool arguments or tool results), skips hosted calls when the Hermes redactor is unavailable, and archives full originals locally with 0600 permissions. Automatic skill routing and predictive skill staging (automatic_skill_recommendation and predictive_skill_staging, default true on auto-discovered catalogs of 40+ skills or explicit candidate lists, with automatic_skill_hosted_detail descriptions) send up to 4,000 characters of the current user message after Hermes redact_for_egress, skill names, bounded scanned descriptions, and post-turn redacted summaries (up to 500 characters) plus up to 8 generic tool/file-extension signals; light turns and catalogs under 40 skills stay local, and without the Hermes redactor hosted skill routing stays local. Cache-locked compaction (cache_locked_compaction, default true) only registers the switchyard-cache-locked ContextEngine with zero runtime calls until explicitly selected via context.engine: switchyard-cache-locked, after which post-turn background batches send structural message metadata (role, tool name, size, age, error marker) for up to 16 completed middle messages (bounded 800-character redacted excerpts only when cache_locked_compaction_send_excerpts is enabled). Opt out of hosted default features with public_or_sanitized_data_ack false (blocks explicit tools, projection, staging, compaction, and opt-in helpers) and automatic_skill_public_or_sanitized_data_ack false or automatic_skill_routing_mode local_only (no hosted skill calls). Model routing is advisory and never changes the running model. Explicit jev_session_search_rerank and opt-in jev_computer_use DOM tools send query/card and public-page text using the plugin's own masking. Off unless enabled: adaptive_reasoning_effort sends up to 1,200 characters of the current user message after Hermes redact_for_egress (or request metadata only without the redactor; greetings stay local; each reasoning-effort change it makes loses the provider prompt cache for that request; registers llm_request middleware); activity_notice_enabled requests the conversation.cards capability to post local turn-end cards (rendered by desktop/plugin.js, which appends one scoped stylesheet removed on unload, or falling back to ctx.post_message toasts); speculative_verification sends relative paths and screened recipe IDs/descriptions and runs operator-approved commands in private snapshots; cohort_delegation_routing registers tool_execution middleware and sends bounded redacted task goals/contexts (400/240 chars) when dispatching 2-16 subagents; evidence_finder_enabled sends user-named source files under evidence_finder_root (up to 80 KB); cross_tool_stuck_detection sends redacted error excerpts; smart_approval_provider, once selected for auxiliary.approval, sends flagged shell commands and your approval policy to Jev, whose confident verdict can auto-approve them (any failure falls back to a human prompt); and computer_use_enabled exposes jev_computer_use. /switchyard effort receipt and hermes switchyard compaction enable|disable update the plugin's own config.yaml settings."
 maintainer: bgrablin
 tier: community
 category: tools
 requires_hermes: ">=0.21.3"
-docs_url: https://github.com/bgrablin/hermes-switchyard/blob/032bbb570e737ff446c98e9c2194a577bb5e3cd5/docs/SETUP.md
-version: "0.6.2"
-image: https://raw.githubusercontent.com/bgrablin/hermes-switchyard/032bbb570e737ff446c98e9c2194a577bb5e3cd5/docs/assets/hermes-switchyard-overview.png
+docs_url: https://github.com/bgrablin/hermes-switchyard/blob/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/SETUP.md
+version: "0.7.0"
+image: https://raw.githubusercontent.com/bgrablin/hermes-switchyard/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/assets/hermes-switchyard-overview.png
+screenshots:
+- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/948b6b276b63c9132f14e50d7f36b3f07a84df43/docs/assets/hermes-switchyard-performance.png
 readme: true
 platforms:
 - linux
@@ -31,8 +33,12 @@ capabilities:
   - pre_llm_call
   - post_llm_call
   - post_tool_call
-  - transform_llm_output
   - post_api_request
+  - on_tool_start
+  - on_skill_lifecycle
+  - subagent_start
+  - subagent_stop
   provides_middleware:
   - llm_request
+  - tool_execution
   requires_env: []

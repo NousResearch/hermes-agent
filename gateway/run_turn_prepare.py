@@ -49,7 +49,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     config and launch credential, walking its own fallback chain on an AuthError unless
     ``fallback=False`` (a session control asking which route the session itself runs). Module-level
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
-    leaves the runner's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
+    leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
     from gateway.session_policy import route_launch_key
     from gateway.session_worker_construct import route_runtime
@@ -62,14 +62,14 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
                                             fallback=fallback)
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
-        from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_primary_auth_failure
+        from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure
         set_pending_primary_auth_failure(runtime.get(RUNTIME_KEY))
         notice = pre_agent_fallback_notice(
             provider or '', model or '',
             runtime.get('provider') or fallback_entry.get('provider') or 'unknown',
             fallback_entry.get('model') or 'default')
         if record_notice:
-            runner._pre_agent_fallback_notice = notice
+            set_pending_fallback(notice, {"provider": provider, "model": model})
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
     return _default_model_if_unset(model, kwargs), kwargs
@@ -115,42 +115,66 @@ def _recover_or_remember_model(runner, skey, model):
     return model
 
 
-def _managed_oauth_env_host(provider: str) -> str:
+_MANAGED_OAUTH_AUTH_TYPES = frozenset({"oauth_external", "oauth_device_code", "oauth_minimax"})
+
+
+def _oauth_registry_row(provider: str):
+    """Resolve *provider* (or a registered alias) to its canonical ``PROVIDER_REGISTRY`` row."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from providers import get_provider_profile
+
+    key = str(provider or "").strip().lower()
+    if not key:
+        return None
+    row = PROVIDER_REGISTRY.get(key)
+    if row is None and (profile := get_provider_profile(key)) is not None:
+        row = PROVIDER_REGISTRY.get(profile.name)
+    return row
+
+
+def _managed_oauth_env_host(provider: str, base_url_env_var: Optional[str] = None) -> str:
     """The profile's documented host override for a managed OAuth provider, read through the
     secret scope like the resolver reads it: the process env holds the launch profile's value."""
     from agent.secret_scope import get_secret_str
-    from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+    from hermes_cli.auth_constants import OAUTH_BASE_URL_ENV_VARS
 
-    if provider == "openai-codex":
-        return get_secret_str("HERMES_CODEX_BASE_URL", "").strip()
-    raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
-    return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    if provider == "xai-oauth":
+        from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+
+        raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
+        return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    env_var = base_url_env_var or OAUTH_BASE_URL_ENV_VARS.get(provider)
+    return get_secret_str(env_var, "").strip() if env_var else ""
 
 
 def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
-    """Only official Codex/xAI/Anthropic routes borrow the profile's current OAuth credential.
+    """Only official OAuth routes (Anthropic and OAuth providers/plugins on their managed host)
+    borrow the profile's current OAuth credential.
 
     A direct alias can retain the provider label but owns its endpoint/key. Never refresh a
     custom host's credential from the official provider's store (or the reverse).
     """
     from agent.anthropic_credentials import is_native_anthropic_host
-    from hermes_cli.auth import PROVIDER_REGISTRY
 
     if not override or override.get("owns_credentials"):
         return False
-    provider = str(override.get("provider") or "")
+    provider = str(override.get("provider") or "").strip().lower()
+    base_url = (override.get("base_url") or "").rstrip("/")
+    if not provider or not base_url:
+        return False
     if provider == "anthropic":
         # A refresh revokes the previous OAuth access token. Not gated on the recorded key's shape:
         # a turn that ran on the pool's Console-key backup must still return to the subscription.
-        base_url = override.get("base_url") or ""
-        return bool(base_url) and is_native_anthropic_host(base_url)
-    if provider not in ("openai-codex", "xai-oauth"):
+        return is_native_anthropic_host(base_url)
+    pconfig = _oauth_registry_row(provider)
+    if pconfig is None or pconfig.auth_type not in _MANAGED_OAUTH_AUTH_TYPES:
         return False
-    # The managed host is the registry default OR its documented override (HERMES_CODEX_BASE_URL /
-    # HERMES_XAI_BASE_URL): the auth store still owns the bearer for either.
-    managed_hosts = {PROVIDER_REGISTRY[provider].inference_base_url.rstrip("/"),
-                     _managed_oauth_env_host(provider).rstrip("/")} - {""}
-    return (override.get("base_url") or "").rstrip("/") in managed_hosts
+    managed_hosts = {
+        (pconfig.inference_base_url or "").rstrip("/"),
+        str((pconfig.extra or {}).get("cn_inference_base_url") or "").rstrip("/"),
+        _managed_oauth_env_host(pconfig.id, pconfig.base_url_env_var).rstrip("/"),
+    } - {""}
+    return base_url in managed_hosts
 
 
 def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str]) -> dict:
@@ -184,7 +208,11 @@ def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_ur
 def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
     runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
-        if (runtime.get("provider") != override["provider"]
+        expected = {override["provider"], str(override["provider"]).strip().lower()}
+        pconfig = _oauth_registry_row(override["provider"])
+        if pconfig is not None and pconfig.id:
+            expected.add(pconfig.id)
+        if (runtime.get("provider") not in expected
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")
                 or not runtime.get("api_key")):
             raise RuntimeError("Managed OAuth resolution no longer matches the session route")
@@ -214,25 +242,30 @@ def _session_override_snapshot(override: dict) -> dict:
     return runtime
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs) -> tuple[str, dict]:
-    from gateway.run import _get_channel_override, _resolve_runtime_agent_kwargs_for_provider
+def _channel_override(runner, source):
+    from gateway.run import _get_channel_override
 
     cfg = runner._serving_channel_config(source) if source is not None else None
-    if cfg:
-        ch = _get_channel_override(
-            cfg, source.platform, str(source.chat_id) if source.chat_id else "",
-            thread_id=str(source.thread_id) if getattr(source, "thread_id", None) else None,
-            parent_id=str(source.parent_chat_id) if getattr(source, "parent_chat_id", None) else None,
-        )
-        if ch:
-            if ch.model:
-                model = ch.model
-            if ch.provider:
-                runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
-                ch_runtime_model = runtime_kwargs.pop("model", None)
-                # Adopt the provider's bundled model only when the override named none.
-                if ch_runtime_model and not ch.model:
-                    model = ch_runtime_model
+    return _get_channel_override(
+        cfg, source.platform, str(source.chat_id) if source.chat_id else "",
+        thread_id=str(source.thread_id) if getattr(source, "thread_id", None) else None,
+        parent_id=str(source.parent_chat_id) if getattr(source, "parent_chat_id", None) else None,
+    ) if cfg else None
+
+
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
+    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+
+    ch = _channel_override(runner, source)
+    if ch:
+        if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
+            model = ch.model
+        if ch.provider:
+            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            ch_runtime_model = runtime_kwargs.pop("model", None)
+            # Adopt the provider's bundled model only when the override named none.
+            if ch_runtime_model and not ch.model:
+                model = ch_runtime_model
     return model, runtime_kwargs
 
 
@@ -255,19 +288,20 @@ class GatewayTurnPrepareMixin:
         (``_resolve_gateway_model(user_config)`` and default provider resolution). ``fallback=False``
         keeps a launch-policy session on its own route (see ``_resolve_policy_agent_runtime``).
 
-        ``record_notice=False`` is for read-only lookups (``/status``) from any thread: the runner-wide
-        ``_pre_agent_fallback_notice`` is one turn's one-shot slot, so such a lookup must neither clear
-        another chat's pending notice nor leave one of its own for the next turn to consume."""
+        ``record_notice=False`` is for read-only lookups (``/status``): the pending fallback (notice and
+        primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
+        clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
             _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
         )
+        from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
         # turn (#74349). Set again below only when THIS resolution fell back.
+        from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
         if record_notice:
-            self._pre_agent_fallback_notice = None
+            set_pending_fallback(None)
         # This turn's context only (each gateway turn runs in its own context copy), so no record_notice gate.
-        from agent.primary_auth_fallback import set_pending_primary_auth_failure
         set_pending_primary_auth_failure(None)
         policy = policy_for_source(self, source) if source is not None else None
         if policy is not None:
@@ -299,7 +333,7 @@ class GatewayTurnPrepareMixin:
         else:
             _log_missing_session_override(self, skey, model)
 
-        runtime_kwargs, unavailable_override = None, None
+        runtime_kwargs, unavailable_override, primary_route, ch = None, None, None, None
         if override and override.get("provider"):
             try:
                 runtime_kwargs = _resolve_session_override_runtime(override, managed_oauth=managed_oauth)
@@ -326,10 +360,15 @@ class GatewayTurnPrepareMixin:
                         api_key=override["api_key"], credential_pool=override["credential_pool"])
                     return _recover_or_remember_model(self, skey, override_model), override_runtime
         if runtime_kwargs is None:
-            runtime_kwargs = _resolve_runtime_agent_kwargs()
+            # The default provider serves a provider-less /model or channel model: resolve (and fall back) for it.
+            ch = _channel_override(self, source)
+            target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
+            runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
+            primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
+        fell_back = bool(notice)  # the default route fell back: the entry's model runs, not a provider-less override's
         from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
         primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
         runtime_model = runtime_kwargs.pop("model", None)
@@ -340,15 +379,14 @@ class GatewayTurnPrepareMixin:
             from hermes_cli.fallback_config import pre_agent_fallback_notice
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
-        if record_notice:
-            self._pre_agent_fallback_notice = notice
-
-        model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs)
-
-        if override and skey:
+        replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
+        model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs, keep_model=fell_back)
+        if override and skey and not (fell_back and not replaced):
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
+        if record_notice:  # with the route the fallback stands in for, kept on the session (#167360)
+            set_pending_fallback(*(() if replaced else (notice, primary_route)))
 
         model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs
@@ -409,15 +447,20 @@ class GatewayTurnPrepareMixin:
             return
         from hermes_cli.runtime_provider_custom import session_provider_identity
         from persistence.conversation.sessions import ReplaceSessionConfig
+        # A fallback serves this turn only: the column records it, the session's route stays the primary (#167360).
+        pre = getattr(agent, "_pre_agent_fallback", False) is True
+        primary = getattr(agent, "_pre_agent_primary_route" if pre else "_primary_runtime", None)
+        use_primary = (pre or getattr(agent, "_provider_fallback_active", False) is True) and isinstance(primary, dict) \
+            and bool(primary.get("provider") and primary.get("model"))
+        route = primary.get if use_primary else (lambda k: getattr(agent, k, None))
         runtime = {
-            "provider": session_provider_identity(getattr(agent, "provider", None),
-                                                  getattr(agent, "requested_provider", None),
-                                                  getattr(agent, "base_url", None), model),
-            "base_url": getattr(agent, "base_url", None),
-            "api_mode": getattr(agent, "api_mode", None),
-            "model": model,
+            "provider": session_provider_identity(route("provider"), route("requested_provider"),
+                                                  route("base_url"), route("model")),
+            "base_url": route("base_url"),
+            "api_mode": route("api_mode"),
+            "model": route("model"),
         }
-        runtime["fallback_active"] = bool(getattr(agent, "_fallback_activated", False))
+        runtime["fallback_active"] = pre or bool(getattr(agent, "_fallback_activated", False))
         runtime = {k: v for k, v in runtime.items() if v not in (None, "")}
         try:
             row = store.sessions.get(session_id)
@@ -431,6 +474,8 @@ class GatewayTurnPrepareMixin:
             # provider until the user deletes it — the exact live-report shape (#89497 / #94818).
             config = dict(row.model_config)
             gateway_runtime = dict(config.get("gateway_runtime") or {})
+            if pre and gateway_runtime.get("provider"):
+                runtime = {**gateway_runtime, "fallback_active": True}
             if row.model == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
                 return
             config["gateway_runtime"] = runtime
@@ -887,7 +932,13 @@ class GatewayTurnPrepareMixin:
 
         # A turn becomes durable recovery work only after it owns the per-session lease; marking
         # earlier would falsely recover a message that never began processing.
-        await self._mark_durable_active_turn(event, session_entry.session_key)
+        # A private-reply turn never runs while a marker it cannot clear would resume it in the channel.
+        _marked = await self._mark_durable_active_turn(event, session_entry.session_key)
+        if not _marked and self._reply_is_private(event) and not await self._private_turn_may_start(session_entry.session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            logger.warning("Not starting a private-reply turn for %s: its session's restart marker stands", session_key)
+            self._clear_session_env(_session_env_tokens)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            from gateway.session_results import record_unexecuted_failure
+            return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).

@@ -123,7 +123,8 @@ the skill directory. Author JSON specs with `write_file`; read results with
 | Read back | `docx_read.py --text/--structure` | `pptx_read.py --outline` | `xlsx_read.py --sheets/--json` |
 | Edit | `docx_edit.py` | `pptx_edit.py` | `xlsx_edit.py`, `xlsx_restructure.py` |
 | Fill a template | `docx_template.py` | `pptx_from_template.py` | — |
-| Review / check | `docx_revisions.py`, `docx_comments.py`, `docx_validate.py` | `pptx_render.py` (slide PNGs) | `xlsx_recalc.py`, `xlsx_to_csv.py` |
+| Review / check | `docx_revisions.py`, `docx_comments.py`, `docx_validate.py` | `pptx_render.py` (slide PNGs, review, `--contact-sheet`) | `xlsx_recalc.py`, `xlsx_receipt.py`, `xlsx_to_csv.py` |
+| Kept what must not change | `office_invariants.py` | `office_invariants.py` | `office_invariants.py` |
 
 The per-format reference has the full flag table.
 
@@ -132,9 +133,18 @@ The per-format reference has the full flag table.
 1. Identify the format from the file extension or the ask, and load its
    reference (`skill_view` with `file_path=references/<format>.md`).
 2. Set `PY` with the Prerequisites block once per session.
-3. Create, edit, or read with that format's helpers; pass an output path to
+3. Before editing a file the user cares about (a master deck, a model with
+   formulas), capture what must stay unchanged:
+   `"$PY" scripts/office_invariants.py capture original.xlsx --out baseline.json`.
+   Ask the user what must stay fixed when it is unclear, and narrow with
+   `--protect` (e.g. `formulas,sheet_order`).
+4. Create, edit, or read with that format's helpers; pass an output path to
    keep the original whenever the helper supports one.
-4. Verify the result as the reference's Verification section says, then give
+5. Run `"$PY" scripts/office_invariants.py check baseline.json edited.xlsx`
+   (`--allow Sheet!A3` for each location the user asked to change). Report
+   `deviations` (content changed) apart from `parse_errors` (file unreadable);
+   never call a file with either one finished.
+6. Verify the result as the reference's Verification section says, then give
    the user the exact output path.
 
 ## Converting to PDF
@@ -171,9 +181,13 @@ so rather than approximating. For other sheets use
   content is there and the old content is gone.
 - Word: `docx_validate.py out.docx` exits 0 after revision, comment, or field
   surgery.
-- PowerPoint: render with `pptx_render.py` and check each PNG with
-  `vision_analyze` when the render tools exist.
-- Excel: `xlsx_read.py --formulas` lists written formulas; run
-  `xlsx_recalc.py` when cached values matter.
+- PowerPoint: render with `pptx_render.py --contact-sheet sheet.png`, show
+  the sheet, check each PNG with `vision_analyze`, and repair flagged shapes
+  by their `slide_index`. A review status of `unchecked` means nothing was
+  rendered: say so instead of calling the deck checked.
+- Excel: `xlsx_read.py --formulas` lists written formulas; when numbers
+  matter run `xlsx_receipt.py book.xlsx --control "Sheet!D2:D9=Sheet!D10"`
+  and report its `status` (`verified`, `unverified`, `stale`, `mismatch`)
+  with its reasons. A skipped recalculation is `unverified`, never a pass.
 - The bundled tests are the full contract:
   `"$PY" -m pytest tests/ -q` (needs pytest in that interpreter).

@@ -67,6 +67,8 @@ Author the JSON spec with `write_file`, inspect script JSON output with
 | Cell note | `--note "B2=Check this|Reviewer"`; read via `xlsx_read.py f.xlsx --notes` |
 | Protect sheet (see Pitfalls) | `--protect your-password --unlock B2:B9` |
 | Recalculate via LibreOffice | `xlsx_recalc.py f.xlsx` |
+| Receipt: how far numbers were checked | `xlsx_receipt.py f.xlsx --control 'Orders!D2:D9=Orders!D10'` |
+| Formulas/labels kept after an edit | `office_invariants.py check orig.xlsx edited.xlsx` |
 | Copy / rename sheet | `--copy-sheet Src:New --rename-sheet Old:New` |
 | Force recalc on open | `xlsx_edit.py f.xlsx --recalc` |
 | CSV -> styled xlsx | `csv_to_xlsx.py in.csv out.xlsx` |
@@ -160,5 +162,16 @@ Author the JSON spec with `write_file`, inspect script JSON output with
 - After `xlsx_restructure.py`: read its JSON report, then re-run
   `--formulas` and `--sheets` to confirm references and ranges landed
   where expected.
+- When totals matter: `xlsx_receipt.py out.xlsx --control
+  'Sheet!D2:D9=Sheet!D10'` (read-only). It recalculates a temporary copy
+  with LibreOffice and lists `stale_cells` whose cached result was obsolete,
+  `external_links` it did not fetch (their dependent cells stay
+  unverified), and each control total summed in Python, outside the
+  spreadsheet. `status` is `verified` only after a real recalculation with
+  no stale cell, no external link and every control matching; without
+  LibreOffice it is `unverified`. Tell the user which one you got.
+- After editing a workbook someone else built, run
+  `office_invariants.py check original.xlsx edited.xlsx`: a formula pasted
+  over with its own value is flagged even when the numbers agree.
 - For a full visual check, open in LibreOffice:
   `soffice --headless --convert-to pdf out.xlsx` and inspect the PDF.

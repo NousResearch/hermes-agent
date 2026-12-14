@@ -34,6 +34,7 @@ from gateway.slash_commands_session import GatewaySessionCommandsMixin
 from gateway.slash_commands_login import GatewayLoginCommandsMixin
 from gateway.slash_commands_status import GatewayStatusCommandsMixin, history_unreadable
 from hermes_cli.config import atomic_config_write, cfg_get
+from hermes_constants import hermes_home_key
 from utils import atomic_json_write, is_truthy_value
 from hermes_cli._startup_fast import project_root_str
 
@@ -1098,8 +1099,19 @@ class GatewaySlashCommandsMixin(
         gate_off = not wa.write_approval_enabled(wa.SKILLS) and sub not in {"approval", "mode"}
         if gate_off and wa.pending_count(wa.SKILLS) == 0:
             return t("gateway.skills.gate_off")
-        out = handle_pending_subcommand(
-            wa.SKILLS, args, set_mode_fn=self._write_approval_setter("skills", event))
+        if sub in {"approve", "apply", "reject", "deny", "drop"}:
+            # A batch can outlast the loop watchdog. Serialize mutations per profile so
+            # two commands can't consume the same pending write. A cancelled waiter can
+            # leave the queue, but a running worker must finish before the next review.
+            locks = self.__dict__.setdefault("_skill_review_locks", {})
+            lock = locks.setdefault(hermes_home_key(), asyncio.Lock())
+            await lock.acquire()
+            review = asyncio.create_task(asyncio.to_thread(handle_pending_subcommand, wa.SKILLS, args))
+            review.add_done_callback(lambda _: lock.release())
+            out = await asyncio.shield(review)
+        else:
+            out = handle_pending_subcommand(
+                wa.SKILLS, args, set_mode_fn=self._write_approval_setter("skills", event))
         if out is None:
             return t("gateway.skills.unknown_subcommand")
 

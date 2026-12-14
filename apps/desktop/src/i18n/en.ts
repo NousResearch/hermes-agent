@@ -37,7 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
-import { enReportExport } from './en_report_export'
+import { enPromptCache } from './en_prompt_cache'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -4585,36 +4585,7 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
-      promptCacheLive: 'Cache live',
-      promptCacheCold: 'Cache cold',
-      promptCacheLiveTitle: until =>
-        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
-      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
-      togglePromptCache: 'Prompt cache',
-      promptCacheMissHeading: 'Last cache miss',
-      promptCacheMissNone: 'No cache miss in this chat yet.',
-      promptCacheMissUnreported: 'This provider doesn\'t report cache reads, so a miss can\'t be seen.',
-      promptCacheMissCounts: (expected, surprises) => `${expected} expected rebuilds · ${surprises} unexpected misses`,
-      promptCacheMissRecached: tokens => `~${tokens} tokens re-cached by unexpected misses`,
-      promptCacheMissScope: 'This chat only: subagents and keep-alives are not counted.',
-      promptCacheMissCause: {
-        compaction: 'compaction',
-        route_change: 'model or route switch',
-        new_session: 'new chat',
-        tools_changed: 'tool list changed',
-        system_changed: 'system prompt changed',
-        history_changed: 'earlier messages changed',
-        effort_changed: 'reasoning effort changed',
-        thinking_changed: 'thinking mode changed',
-        expired: 'cache had expired',
-        provider: 'provider dropped it',
-      },
-      promptCacheMissConfidence: {
-        expected: 'expected',
-        likely: 'likely',
-        possible: 'possible',
-        unknown: 'cause unknown',
-      },
+      promptCache: enPromptCache,
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',

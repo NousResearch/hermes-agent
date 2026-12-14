@@ -29,7 +29,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
-import { esReportExport } from './es_report_export'
+import { esPromptCache } from './es_prompt_cache'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -5089,36 +5089,7 @@ export const esOverrides = {
       closeCommandCenter: 'Cerrar Centro de comandos',
       openCommandCenter: 'Abrir Centro de comandos',
       showTerminal: 'Mostrar terminal',
-      promptCacheLive: 'Caché activa',
-      promptCacheCold: 'Caché fría',
-      promptCacheLiveTitle: until =>
-        `La caché del prompt sigue activa hasta las ${until}: tu próximo mensaje la reutiliza, cuesta menos y empieza antes`,
-      promptCacheColdTitle: 'La caché del prompt está fría: tu próximo mensaje vuelve a procesar todo el prompt a precio completo',
-      togglePromptCache: 'Caché del prompt',
-      promptCacheMissHeading: 'Último fallo de caché',
-      promptCacheMissNone: 'Aún no hay fallos de caché en este chat.',
-      promptCacheMissUnreported: 'Este proveedor no informa lecturas de caché, así que un fallo no se puede ver.',
-      promptCacheMissCounts: (expected, surprises) => `${expected} reconstrucciones esperadas · ${surprises} fallos inesperados`,
-      promptCacheMissRecached: tokens => `~${tokens} tokens recacheados por fallos inesperados`,
-      promptCacheMissScope: 'Solo este chat: no se cuentan subagentes ni keep-alives.',
-      promptCacheMissCause: {
-        compaction: 'compactación',
-        route_change: 'cambio de modelo o ruta',
-        new_session: 'sesión nueva',
-        tools_changed: 'cambió la lista de herramientas',
-        system_changed: 'cambió el prompt del sistema',
-        history_changed: 'cambiaron mensajes anteriores',
-        effort_changed: 'cambió el esfuerzo de razonamiento',
-        thinking_changed: 'cambió el modo de pensamiento',
-        expired: 'la caché había caducado',
-        provider: 'el proveedor la descartó',
-      },
-      promptCacheMissConfidence: {
-        expected: 'esperado',
-        likely: 'probable',
-        possible: 'posible',
-        unknown: 'causa desconocida',
-      },
+      promptCache: esPromptCache,
       hideTerminal: 'Ocultar terminal',
       gateway: 'Gateway',
       gatewayReady: 'listo',

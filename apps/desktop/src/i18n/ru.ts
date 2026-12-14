@@ -27,7 +27,7 @@ import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
-import { ruReportExport } from './ru_report_export'
+import { ruPromptCache } from './ru_prompt_cache'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -3780,36 +3780,7 @@ export const ruOverrides = {
       closeCommandCenter: 'Закрыть командный центр',
       openCommandCenter: 'Открыть командный центр',
       showTerminal: 'Показать терминал',
-      promptCacheLive: 'Кэш активен',
-      promptCacheCold: 'Кэш остыл',
-      promptCacheLiveTitle: until =>
-        `Кэш промпта активен до ${until} — следующее сообщение использует его, обойдётся дешевле и начнётся быстрее`,
-      promptCacheColdTitle: 'Кэш промпта остыл — следующее сообщение заново обработает весь промпт по полной цене',
-      togglePromptCache: 'Кэш промпта',
-      promptCacheMissHeading: 'Последний промах кэша',
-      promptCacheMissNone: 'В этом чате промахов кэша пока нет.',
-      promptCacheMissUnreported: 'Этот провайдер не сообщает о чтениях кэша, поэтому промах не виден.',
-      promptCacheMissCounts: (expected, surprises) => `ожидаемых пересборок: ${expected} · неожиданных промахов: ${surprises}`,
-      promptCacheMissRecached: tokens => `~${tokens} токенов повторно закэшировано из-за неожиданных промахов`,
-      promptCacheMissScope: 'Только этот чат: субагенты и keep-alive не учитываются.',
-      promptCacheMissCause: {
-        compaction: 'сжатие контекста',
-        route_change: 'смена модели или маршрута',
-        new_session: 'новая сессия',
-        tools_changed: 'изменился список инструментов',
-        system_changed: 'изменился системный промпт',
-        history_changed: 'изменились прежние сообщения',
-        effort_changed: 'изменилась глубина рассуждений',
-        thinking_changed: 'изменился режим размышлений',
-        expired: 'кэш истёк',
-        provider: 'сброшен провайдером',
-      },
-      promptCacheMissConfidence: {
-        expected: 'ожидаемо',
-        likely: 'вероятно',
-        possible: 'возможно',
-        unknown: 'причина неизвестна',
-      },
+      promptCache: ruPromptCache,
       hideTerminal: 'Скрыть терминал',
       gateway: 'Шлюз',
       backend: 'Бэкенд',

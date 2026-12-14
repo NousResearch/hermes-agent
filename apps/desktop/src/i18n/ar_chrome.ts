@@ -1,3 +1,4 @@
+import { arPromptCache } from './ar_prompt_cache'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -530,36 +531,7 @@ export const arChrome = {
       closeCommandCenter: 'إغلاق مركز الأوامر',
       openCommandCenter: 'فتح مركز الأوامر',
       showTerminal: 'إظهار الطرفية',
-      promptCacheLive: 'الذاكرة المؤقتة نشطة',
-      promptCacheCold: 'الذاكرة المؤقتة باردة',
-      promptCacheLiveTitle: until =>
-        `تبقى ذاكرة الموجّه المؤقتة نشطة حتى ${until} — رسالتك التالية تعيد استخدامها فتكلّف أقل وتبدأ أسرع`,
-      promptCacheColdTitle: 'ذاكرة الموجّه المؤقتة باردة — رسالتك التالية ستعيد معالجة الموجّه كاملًا بالسعر الكامل',
-      togglePromptCache: 'ذاكرة الموجّه المؤقتة',
-      promptCacheMissHeading: 'آخر إخفاق في الذاكرة المؤقتة',
-      promptCacheMissNone: 'لا يوجد إخفاق في الذاكرة المؤقتة في هذه المحادثة بعد.',
-      promptCacheMissUnreported: 'هذا المزوّد لا يبلّغ عن قراءات الذاكرة المؤقتة، لذا لا يمكن رؤية الإخفاق.',
-      promptCacheMissCounts: (expected, surprises) => `${expected} إعادة بناء متوقعة · ${surprises} إخفاقات غير متوقعة`,
-      promptCacheMissRecached: tokens => `أُعيد تخزين ~${tokens} رمزًا بسبب إخفاقات غير متوقعة`,
-      promptCacheMissScope: 'هذه المحادثة فقط: لا تُحتسب الوكلاء الفرعيون وطلبات الإبقاء.',
-      promptCacheMissCause: {
-        compaction: 'ضغط السياق',
-        route_change: 'تبديل النموذج أو المسار',
-        new_session: 'جلسة جديدة',
-        tools_changed: 'تغيّرت قائمة الأدوات',
-        system_changed: 'تغيّر موجّه النظام',
-        history_changed: 'تغيّرت رسائل سابقة',
-        effort_changed: 'تغيّر مستوى الاستدلال',
-        thinking_changed: 'تغيّر وضع التفكير',
-        expired: 'انتهت صلاحية الذاكرة المؤقتة',
-        provider: 'أسقطها المزوّد',
-      },
-      promptCacheMissConfidence: {
-        expected: 'متوقع',
-        likely: 'مرجّح',
-        possible: 'محتمل',
-        unknown: 'السبب غير معروف',
-      },
+      promptCache: arPromptCache,
       hideTerminal: 'إخفاء الطرفية',
       gateway: 'البوابة',
       backend: 'الخلفية',

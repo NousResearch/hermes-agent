@@ -261,12 +261,12 @@ function asReceiptBubble(row: ChatMessage, live: ChatMessage, receipt: Persisted
  *
  * When the window holds the receipt turn from its prompt and the page starts
  * after the turn's first row, the window's unbound live bubbles are the whole
- * run. A page assistant row inside the receipt that the window binds none of,
- * and whose every tool call the window's copy of the turn carries, is that
+ * run. A page assistant row inside the receipt with unbound steps, no bound
+ * rows except the final reply and every tool call present in the window is that
  * run's partial copy: it goes, and the live bubbles take its place in the page,
  * so the page's own rows after it (the notice, the reply) keep their stored
- * order. The page's copy of the receipt bubble stands in for the live one
- * (see `asReceiptBubble`).
+ * order. A standalone reply keeps the page's copy (see `asReceiptBubble`);
+ * a folded reply moves with the live steps instead.
  */
 export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], page: ChatMessage[]): BoundaryCutSwap {
   const pageRows = page.flatMap(transcriptRowIds)
@@ -290,13 +290,16 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     const bound = new Set(turn.flatMap(transcriptRowIds))
     const turnTools = toolCallIds(turn)
 
+    // Without a notice the page folds the final answer into the last tool
+    // run. Only that answer may already be bound, never a standalone reply.
+    const final = message.rowId === bounds.receipt.final_assistant_row_id ? message.rowId : undefined
     const partial = (row: ChatMessage) => {
       const rows = transcriptRowIds(row)
 
       return (
         row.role === 'assistant' &&
-        rows.length > 0 &&
-        rows.every(id => id >= bounds.first && id <= bounds.last && !bound.has(id)) &&
+        rows.some(id => !bound.has(id)) &&
+        rows.every(id => id >= bounds.first && id <= bounds.last && (id === final || !bound.has(id))) &&
         [...toolCallIds([row])].every(id => turnTools.has(id))
       )
     }
@@ -310,12 +313,15 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     const moved = new Set(live)
 
     const rest = swapped.page.flatMap((row, index) => {
-      if (index === at) {
-        return live
-      }
-
       if (partial(row)) {
-        return []
+        const replacement = index === at ? live : []
+
+        if (final !== undefined && transcriptRowIds(row).includes(final)) {
+          moved.add(message)
+          return [...replacement, message]
+        }
+
+        return replacement
       }
 
       return [

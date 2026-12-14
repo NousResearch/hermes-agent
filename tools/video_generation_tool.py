@@ -166,17 +166,19 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         image_url, reference_image_urls, task_id)
     if confine_error is not None:
         return confine_error
-    # No video API reads our disk, so local paths become data: URLs (guarded read) for every
-    # backend; only a provider declaring an inline body budget gets its sources downscaled.
+    # No video API reads our disk, so local paths become data: URLs (guarded read), unless the
+    # provider resolves local files itself (FAL uploads them on the managed route); only a
+    # provider declaring an inline body budget gets its sources downscaled.
     sources = ([image_url] if image_url else []) + (reference_image_urls or [])
     provider = _resolve_active_provider()
-    if sources:
+    caps = _provider_call(provider, "capabilities", {}) if sources else {}
+    if sources and not caps.get("accepts_local_image_paths"):
         from tools.image_generation_tool import _fit_inline_budget, _inline_local_sources
         try:
             inlined = _inline_local_sources(sources)
         except ValueError as exc:
             return tool_error(str(exc))
-        budget = _provider_call(provider, "capabilities", {}).get("max_inline_image_chars")
+        budget = caps.get("max_inline_image_chars")
         if budget:
             inlined = _fit_inline_budget(inlined, int(budget))
         if image_url:

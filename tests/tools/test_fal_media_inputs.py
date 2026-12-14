@@ -1,0 +1,174 @@
+"""Behaviour contract for FAL image inputs: the managed gateway's fal CDN upload, and direct inlining.
+
+HTTP is faked at the httpx transport, so the real clients (including the SSRF-guarded one used
+for the upload URLs the gateway returns) build and send every request.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+
+import httpx
+import pytest
+
+from tools.fal_media_inputs import prepare_fal_image_inputs
+
+ROUTE = "https://tool-gateway.nousresearch.com/api/uploads/fal"
+UPLOAD_URL = "https://v3b.fal.media/files/b/up/still.png?signature=s"
+FILE_URL = "https://v3b.fal.media/files/b/up/still.png"
+
+
+class _FakeNet:
+    """Answers httpx requests from a ``{(method, url): response}`` table and records each one."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, _transport, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.requests.append(request)
+        answer = self.routes.get((request.method, str(request.url)))
+        if answer is None:
+            raise AssertionError(f"unexpected request {request.method} {request.url}")
+        return answer(request) if callable(answer) else answer
+
+
+@pytest.fixture
+def net(monkeypatch):
+    for proxy in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        monkeypatch.delenv(proxy, raising=False)
+    monkeypatch.delenv("TOOL_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAY_DOMAIN", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAY_SCHEME", raising=False)
+
+    def install(routes):
+        fake = _FakeNet(routes)
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda transport, request: fake(transport, request))
+        return fake
+    return install
+
+
+@pytest.fixture
+def png(tmp_path):
+    from PIL import Image
+    path = tmp_path / "still.png"
+    Image.new("RGB", (8, 8), "red").save(path)
+    return path
+
+
+def test_local_file_is_uploaded_and_its_file_url_replaces_it(net, png):
+    fake = net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "2026-12-15T00:00:00Z"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+
+    out = prepare_fal_image_inputs([str(png), "https://example.com/end.png"], managed_token="nous-token")
+
+    assert out == [FILE_URL, "https://example.com/end.png"]  # remote URL untouched, order kept
+    route, put = fake.requests
+    assert route.headers["authorization"] == "Bearer nous-token"
+    assert json.loads(route.content) == {"file_name": "still.png", "content_type": "image/png", "size_bytes": png.stat().st_size}
+    assert put.content == png.read_bytes()
+    assert put.headers["content-type"] == "image/png"
+    assert "authorization" not in put.headers  # the Nous bearer never goes to fal storage
+
+
+def test_data_url_is_uploaded_too_on_the_managed_route(net, png):
+    fake = net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+    data_url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode("ascii")
+
+    assert prepare_fal_image_inputs([data_url], managed_token="t") == [FILE_URL]
+    assert json.loads(fake.requests[0].content)["file_name"] == "image.png"
+    assert fake.requests[1].content == png.read_bytes()
+
+
+def test_multipart_answer_puts_each_part_then_completes_with_their_etags(net, png):
+    data = png.read_bytes()
+    part = 40
+    count = -(-len(data) // part)
+    parts = [f"https://v3b.fal.media/files/b/up/still.png/multipart/{n}?signature=s" for n in range(1, count + 1)]
+    complete = "https://v3b.fal.media/files/b/up/still.png/multipart/complete?signature=s"
+    routes = {("POST", ROUTE): httpx.Response(200, json={
+        "upload_url": "https://v3b.fal.media/files/b/up/still.png/multipart?signature=s", "file_url": FILE_URL, "expires_at": "x",
+        "multipart": {"part_size_bytes": part, "part_urls": parts, "complete_url": complete}})}
+    routes.update({("PUT", url): httpx.Response(200, headers={"ETag": f'"etag-{n}"'}) for n, url in enumerate(parts, start=1)})
+    routes[("POST", complete)] = httpx.Response(200)
+    fake = net(routes)
+
+    assert prepare_fal_image_inputs([str(png)], managed_token="t") == [FILE_URL]
+
+    puts = [r for r in fake.requests if r.method == "PUT"]
+    assert [str(r.url) for r in puts] == parts
+    assert b"".join(r.content for r in puts) == data
+    assert all(len(r.content) == part for r in puts[:-1])
+    done = fake.requests[-1]
+    assert str(done.url) == complete
+    assert json.loads(done.content) == {"parts": [{"partNumber": n, "etag": f'"etag-{n}"'} for n in range(1, count + 1)]}
+
+
+def test_gateway_refusal_surfaces_its_message_and_nothing_is_put(net, png):
+    fake = net({("POST", ROUTE): httpx.Response(403, json={"error": {
+        "code": "FREE_CREDITS_TOOL_NOT_COVERED",
+        "message": "Media uploads are not included in free tool credits and require a paid plan."}})})
+
+    with pytest.raises(ValueError) as caught:
+        prepare_fal_image_inputs([str(png)], managed_token="t")
+
+    message = str(caught.value)
+    assert "require a paid plan" in message and "FREE_CREDITS_TOOL_NOT_COVERED" in message and "HTTP 403" in message
+    assert "still.png" in message
+    assert [r.method for r in fake.requests] == ["POST"]
+
+
+def test_storage_refusing_the_put_is_an_error_not_a_dangling_file_url(net, png):
+    net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(403),
+    })
+    with pytest.raises(ValueError, match="HTTP 403"):
+        prepare_fal_image_inputs([str(png)], managed_token="t")
+
+
+@pytest.mark.parametrize("failing", ["route", "put", "complete"])
+def test_unreachable_gateway_or_storage_is_an_error_naming_the_step(net, png, failing):
+    """A timeout or dropped connection at any step fails the input with a ValueError (which generate() turns into an
+    error response), naming the step and never echoing a presigned URL."""
+    complete = "https://v3b.fal.media/files/b/up/still.png/multipart/complete?signature=secret"
+    part = "https://v3b.fal.media/files/b/up/still.png/multipart/1?signature=secret"
+    answer = {"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}
+    if failing == "complete":
+        answer["multipart"] = {"part_size_bytes": 10 ** 6, "part_urls": [part], "complete_url": complete}
+
+    def boom(request):
+        raise httpx.ReadTimeout("timed out", request=request)
+    routes = {("POST", ROUTE): boom if failing == "route" else httpx.Response(200, json=answer),
+              ("PUT", UPLOAD_URL): boom if failing == "put" else httpx.Response(200),
+              ("PUT", part): httpx.Response(200, headers={"ETag": "e1"}),
+              ("POST", complete): boom}
+    net(routes)
+
+    with pytest.raises(ValueError) as caught:
+        prepare_fal_image_inputs([str(png)], managed_token="t")
+    message = str(caught.value)
+    assert "ReadTimeout" in message and ("gateway" in message if failing == "route" else "fal storage" in message)
+    assert "signature" not in message
+
+
+def test_unreadable_local_file_is_refused_before_any_request(net, tmp_path):
+    fake = net({})
+    with pytest.raises(ValueError, match="Could not read source image"):
+        prepare_fal_image_inputs([str(tmp_path / "missing.png")], managed_token="t")
+    assert fake.requests == []
+
+
+def test_direct_route_inlines_local_files_without_any_request(net, png):
+    fake = net({})
+    out = prepare_fal_image_inputs([str(png), "https://example.com/a.png"], managed_token=None)
+    assert out[0].startswith("data:image/png;base64,")
+    assert out[1] == "https://example.com/a.png"
+    assert fake.requests == []

@@ -516,6 +516,7 @@
     "plugins/video_gen/fal/__init__.py tools.fal_common.import_fal_client": 1,
     "plugins/video_gen/fal/__init__.py tools.fal_common.submit_managed_fal_with_rate_limit_retry": 1,
     "plugins/video_gen/fal/__init__.py tools.fal_common.wait_fal_queue_result": 2,
+    "plugins/video_gen/fal/__init__.py tools.fal_media_inputs.prepare_fal_image_inputs": 1,
     "plugins/video_gen/fal/__init__.py tools.managed_tool_gateway.resolve_managed_tool_gateway": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.NOUS_MANAGED_PROVIDER": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.fal_key_is_configured": 2,

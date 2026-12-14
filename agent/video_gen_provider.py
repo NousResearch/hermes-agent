@@ -49,7 +49,12 @@ class VideoGenProvider(CatalogProviderBase):
         capability-gated params in the dynamic ``video_generate`` schema, and the
         picker. Default fails closed: text-only, no optional features. Optional
         ``description_notes`` (list of str) are appended to the ``video_generate``
-        description as ``- <note>`` lines, for backend-specific usage the model needs."""
+        description as ``- <note>`` lines, for backend-specific usage the model needs.
+        Optional ``supports_end_image`` (bool) and ``camera_motions`` (list of str, the
+        accepted values) advertise the ``end_image_url`` / ``camera_motion`` kwargs; a
+        provider may repeat them per model in ``list_models`` entries. Optional
+        ``accepts_local_image_paths`` (bool): ``generate`` takes local file paths for its
+        image inputs itself, so ``video_generate`` hands them over un-inlined."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,
@@ -67,8 +72,11 @@ class VideoGenProvider(CatalogProviderBase):
     ) -> dict[str, Any]:
         """Generate a video from a prompt, or animate ``image_url`` when given; return
         :func:`success_response` / :func:`error_response`. Unknown ``kwargs`` MUST be
-        ignored. Known optional kwarg ``upscale`` (bool): a post-generation high-res
-        pass; providers that honor it report ``upscaled: True`` in ``extra``."""
+        ignored. Known optional kwargs: ``upscale`` (bool), a post-generation high-res
+        pass (providers that honor it report ``upscaled: True`` in ``extra``);
+        ``end_image_url`` (str), the last frame of an image-to-video job; ``camera_motion``
+        (str), one of the model's ``camera_motions``. A provider that cannot honour an
+        end frame or camera move it was given returns an error rather than dropping it."""
 
 
 _GENERATED_VIDEO_KIND = f"{provider_media.GENERATED_SUBDIR}/videos"

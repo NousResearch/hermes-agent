@@ -325,4 +325,55 @@ describe('F5: idle session.worktrees 10s polling', () => {
     expect($sessionWorktreesBySession.get()[sid]).toBeUndefined()
     viewB.unmount()
   })
+
+  it('still performs the final refresh when work finishes after a gateway reconnect while active', async () => {
+    let branch = 'main'
+    request.mockImplementation(async (_c: string, _p: string, method: string) => {
+      if (method === 'session.worktrees') {
+        return { worktrees: [{ branch, path: '/repo' }] }
+      }
+
+      return {}
+    })
+
+    render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(worktreeCalls()).toBe(1)
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'main', path: '/repo' }])
+
+    // Work stays active across a gateway closed -> open reconnect.
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: true } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    await act(async () => {
+      $gatewayState.set('closed')
+    })
+    await act(async () => {
+      $gatewayState.set('open')
+    })
+    const callsBeforeSettle = worktreeCalls()
+
+    // Checkout changes and work settles before the next 10s interval.
+    branch = 'feat/after-reconnect'
+    act(() => {
+      const current = $sessionStates.get()
+      $sessionStates.set({ ...current, [SID]: { ...current[SID]!, busy: false } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(worktreeCalls()).toBe(callsBeforeSettle + 1)
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/after-reconnect', path: '/repo' }])
+  })
 })

@@ -81,9 +81,12 @@ def _put_bytes(client: Any, url: str, body: bytes, mime: str) -> Any:
 def _complete_multipart(client: Any, data: bytes, mime: str, multipart: dict[str, Any]) -> None:
     """PUT each part (``part_size_bytes`` each, the last shorter), then POST the etags to complete."""
     part_size, part_urls, complete_url = (multipart.get(k) for k in ("part_size_bytes", "part_urls", "complete_url"))
-    if not (isinstance(part_size, int) and part_size > 0 and isinstance(part_urls, list) and part_urls
-            and isinstance(complete_url, str) and complete_url):
+    if not (isinstance(part_size, int) and part_size > 0 and isinstance(part_urls, list)
+            and all(isinstance(u, str) and u for u in part_urls) and isinstance(complete_url, str) and complete_url):
         raise ValueError("the gateway's multipart upload answer was malformed")
+    if len(part_urls) != -(-len(data) // part_size):  # every byte needs exactly one part URL
+        raise ValueError(f"the gateway's multipart upload answer has {len(part_urls)} part URLs for "
+                         f"{-(-len(data) // part_size)} parts")
     parts = []
     for number, part_url in enumerate(part_urls, start=1):
         response = _put_bytes(client, part_url, data[(number - 1) * part_size: number * part_size], mime)
@@ -136,9 +139,10 @@ def _parse_upload_answer(answer: Any) -> tuple[str, str, Optional[dict[str, Any]
     if not isinstance(payload, dict):
         raise ValueError("the gateway's upload answer was malformed")
     upload_url, file_url, multipart = payload.get("upload_url"), payload.get("file_url"), payload.get("multipart")
-    if not (isinstance(upload_url, str) and upload_url and isinstance(file_url, str) and file_url.startswith("https://")):
+    if not (isinstance(upload_url, str) and upload_url and isinstance(file_url, str) and file_url.startswith("https://")
+            and (multipart is None or isinstance(multipart, dict))):
         raise ValueError("the gateway's upload answer was malformed")
-    return upload_url, file_url, multipart if isinstance(multipart, dict) else None
+    return upload_url, file_url, multipart
 
 
 def _upload_source(source: str, token: str) -> str:

@@ -1,0 +1,53 @@
+"""Native audio/video user-turn parts (agent/media_input.py): wire shape and context pricing."""
+
+import shutil
+import subprocess
+
+import pytest
+
+from agent import media_input as mi
+from agent.model_metadata import estimate_messages_tokens_rough
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+
+
+def _ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True, stdin=subprocess.DEVNULL)
+
+
+@pytest.fixture
+def clips(tmp_path, monkeypatch):
+    monkeypatch.setattr(mi, "_resolve_ffmpeg_tool", shutil.which)
+    audio, video = tmp_path / "note.ogg", tmp_path / "clip.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "sine=f=440:d=3", "-c:a", "libvorbis", str(audio))
+    _ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=160x90:d=4:r=10", "-f", "lavfi", "-i", "sine=f=660:d=4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(video))
+    return audio, video
+
+
+def test_turn_carries_audio_and_a_labelled_video_group(clips):
+    audio, video = clips
+    parts, skipped = mi.build_native_media_parts("what is this?", audio_paths=[str(audio)], video_paths=[str(video)])
+
+    assert skipped == []
+    head, clip, label, *rest = parts
+    # The typed text keeps one hint line per clip, so the saved row and tools still see the paths.
+    assert head["text"].startswith("what is this?\n\n")
+    assert f"[Audio attached at: {audio} | 3.0s]" in head["text"]
+    assert f"[Video attached at: {video} | 4.0s]" in head["text"]
+    # Audio rides as a Chat Completions input_audio part; OGG is converted to a format every route takes.
+    assert clip["type"] == "input_audio" and clip["input_audio"]["format"] in {"mp3", "wav"}
+    # The video is a labelled group: label, frames in order, then its soundtrack.
+    assert label["text"].startswith(f"{mi.VIDEO_GROUP_LABEL_PREFIX}{video} | 8 frames")
+    assert [p["type"] for p in rest] == ["image_url"] * 8 + ["input_audio"]
+
+
+def test_audio_is_priced_by_duration_not_base64(clips):
+    audio, _ = clips
+    parts, _ = mi.build_native_media_parts("", audio_paths=[str(audio)])
+    payload = len(parts[1]["input_audio"]["data"])
+
+    estimate = estimate_messages_tokens_rough([{"role": "user", "content": parts}])
+
+    # A 3 s clip is ~30 context tokens; counting its base64 as text would be payload/4.
+    assert estimate < 200 < payload // 4

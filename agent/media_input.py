@@ -53,6 +53,9 @@ _MAX_FPS = 2.0
 _SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
 _FFMPEG_TIMEOUT = 120.0
 _AUDIO_CONTEXT_TOKENS_PER_SECOND = 10  # "about 600 tokens of context per minute" (OpenAI audio guide)
+AUDIO_PART_TYPES = frozenset({"input_audio", "audio"})
+# Text part opening one video's part group: ``[Video frames from <path> | <sampling>; <soundtrack>]``.
+VIDEO_GROUP_LABEL_PREFIX = "[Video frames from "
 
 
 class MediaUnavailable(Exception):
@@ -311,8 +314,11 @@ def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
     step = 1.0 / fps
     last = (len(frames) - 1) * step
     sampling = f"{len(frames)} frame{'s' if len(frames) != 1 else ''} in order, one every {step:.2g}s from t=0s to t={last:.1f}s"
-    hint = f"[Video attached at: {path} | {_fmt_duration(probe.duration)}, {sampling}, {sound}]"
-    return PreparedMedia("video", str(path), [*frames, *audio], hint)
+    # The label opens the video's part group (frames, then its soundtrack) and the group ends at the next
+    # text part or the end of the message: a converter can find exactly this video's parts by that rule.
+    label = {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}{path} | {sampling}; {sound}]"}
+    hint = f"[Video attached at: {path} | {_fmt_duration(probe.duration)}]"
+    return PreparedMedia("video", str(path), [label, *frames, *audio], hint)
 
 
 # ── Turn assembly ──────────────────────────────────────────────────────────
@@ -358,6 +364,14 @@ def build_native_media_parts(
     return [head, *rest, *(part for m in prepared for part in m.parts)], skipped
 
 
+def audio_context_tokens(msg: Any) -> int:
+    """Context cost of the audio parts in one message's ``content`` (see :func:`audio_part_context_tokens`)."""
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list):
+        return 0
+    return sum(audio_part_context_tokens(p) for p in content if isinstance(p, dict) and p.get("type") in AUDIO_PART_TYPES)
+
+
 def audio_part_context_tokens(part: Any) -> int:
     """Rough context cost of one audio part from its payload size (OpenAI: ~600 tokens per minute).
     WAV is priced as 16 kHz mono and everything else as 64 kbps, so higher-rate files overcount,
@@ -379,10 +393,13 @@ def audio_part_context_tokens(part: Any) -> int:
 
 __all__ = [
     "AUDIO_EXTENSIONS",
+    "AUDIO_PART_TYPES",
     "MAX_AUDIO_SECONDS",
     "VIDEO_EXTENSIONS",
+    "VIDEO_GROUP_LABEL_PREFIX",
     "MediaUnavailable",
     "PreparedMedia",
+    "audio_context_tokens",
     "audio_part_context_tokens",
     "build_native_media_parts",
     "decide_media_input_mode",

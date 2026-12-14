@@ -35,11 +35,11 @@ from approval.detection.patterns import (
 )
 from approval.detection.remote_vcs import detect_remote_writes
 from approval.floors import (
-    _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
-    _user_deny_block_result,
+    _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
+    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval.provenance import allowlisted_result, preapproved_result
+from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
 
@@ -886,6 +886,17 @@ def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str,
     return preapproved_result(findings, scopes.__getitem__)
 
 
+def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
+    """What the asking chat's and profile's saved choices already say about *command*, for the
+    prompt's explanation line: the findings a saved approval covers, and the nearest saved command
+    rule that did not match. *scopes* are the reads the approval check accepted."""
+    with _lock:
+        entries = tuple(_permanent_set())
+    return {"covered": [text for key, text in findings if scopes[key] is not None],
+            "near_rule": nearest_saved_rule(command, entries),
+            "chained": _has_allowlist_shell_operator(command)}
+
+
 def _allowlisted(command: str) -> dict:
     """Approved result for a ``command_allowlist`` match; names the entry when the command was flagged."""
     findings = _command_findings(command)
@@ -1099,7 +1110,7 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None, why: dict | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1109,6 +1120,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
+
+    ``why`` is what the asking chat's and profile's saved choices already say about the command
+    (:func:`_saved_choice_context`); every surface shows it as one line saying which policy asked.
     """
     from agent.redact import redact_approval_display
 
@@ -1125,6 +1139,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
     allow_permanent = not one_shot
+    layer = ("smart_denied" if smart_denied else "one_run" if one_shot
+             else "smart_escalated" if smart else "manual")
+    why_text = prompt_reason(layer, pending=description, **(why or {}))
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1186,6 +1203,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "pattern_keys": pattern_keys, "description": display_description,
                 "allow_permanent": not one_shot,
                 "allow_session": not one_shot,
+                "why": redact_approval_display(why_text),
             }
             if smart_denied:
                 data["smart_denied"] = True
@@ -1237,7 +1255,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied,
-                                       approval_callback=approval_callback)
+                                       approval_callback=approval_callback, why=why_text)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1552,6 +1570,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         _COMMAND_GATE, command=command, description=description,
         pattern_key=keys[0], pattern_keys=keys,
         session_key=session_key, approval_callback=approval_callback,
+        why=_saved_choice_context(command, findings, scopes),
         # The guardian LLM never approves a command the scanners could not read to the end: a person must.
         # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
         # hardline scan finished still reaches a human.

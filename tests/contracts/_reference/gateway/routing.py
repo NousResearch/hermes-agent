@@ -128,12 +128,13 @@ def _fence_expired(value: str, cutoff: float) -> bool:
 
 
 def _stamp_peer(table: dict[str, dict[str, Any]], targets: Iterable[str], identity: Mapping[str, Any], display_name: Optional[str], origin_json: Optional[str], transport_profile: Optional[str]) -> None:
-    """Write the routing identity on every target row; the display name, origin and transport profile only when given."""
-    facets = {"display_name": display_name, "transport_profile": transport_profile}
+    """Write the routing identity on every target row; the user id (the ownership stamp), display name, origin and transport profile only when given."""
+    replaced = {name: value for name, value in identity.items() if name != "user_id"}
+    facets = {"user_id": identity["user_id"], "display_name": display_name, "transport_profile": transport_profile}
     if origin_json is not None:
         facets["origin"] = json.loads(origin_json)
     for target in targets:
-        table[target].update(identity)
+        table[target].update(replaced)
         table[target].update({name: value for name, value in facets.items() if value is not None})
 
 

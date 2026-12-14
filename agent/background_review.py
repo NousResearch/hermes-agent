@@ -1290,6 +1290,7 @@ class _ReviewForkState:
     review_messages: list[dict] = field(default_factory=list)
     review_usage: dict[str, Any] = field(default_factory=dict)
     store: Any = None  # the fork's own reference on the parent's store, for its usage write
+    error: Any = None  # the fork's own run ended failed (provider error, budget): /refine reports it
 
 
 def _release_fork_clients(review_agent: Any) -> None:
@@ -1352,7 +1353,7 @@ def _run_review_fork(
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
+            result = st.review_agent.run_conversation(
                 user_message=(
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
@@ -1360,6 +1361,8 @@ def _run_review_fork(
                 ),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
+            if isinstance(result, dict) and result.get("failed"):
+                st.error = result.get("error") or t("display.review.refine.unknown_error")
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters
@@ -1495,7 +1498,7 @@ def _run_review_in_thread(
             staged, proposals = _staged_review_writes(st.review_messages, messages_snapshot)
             _publish_refine_report(agent, _refine_report(
                 len(messages_snapshot), [a for a in actions if a not in proposals], staged,
-                "stopped" if stopped else None))
+                "stopped" if stopped else "failed" if st.error else None, st.error))
         elif actions:
             _publish_review_summary(agent, actions)
     except Exception as e:

@@ -3574,6 +3574,7 @@ display:
       failed: "Refine не удался: {error}"
       stopped: "Остановлено до завершения, потому что начался новый ход."
       no_tool_calls: "текущая модель не может вызывать инструменты памяти или навыков (задайте auxiliary.background_review.provider и model)"
+      unknown_error: "модель проверки вернула ошибку"
   notice:
     uncompressed_context_overflow: "⚠️ Контекст сеанса (~{tokens} токенов) превышает контекстное окно модели (~{context_length} токенов), а сжатие отключено (compression.enabled: false). Используйте /compact, чтобы сжать историю, или включите сжатие в config.yaml."
 explainer:

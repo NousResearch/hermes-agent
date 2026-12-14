@@ -3574,6 +3574,7 @@ display:
       failed: "Refine başarısız oldu: {error}"
       stopped: "Yeni bir tur başladığı için bitmeden durdu."
       no_tool_calls: "geçerli model bellek veya beceri araçlarını çağıramıyor (auxiliary.background_review.provider ve model ayarlayın)"
+      unknown_error: "inceleme modeli bir hata döndürdü"
   notice:
     uncompressed_context_overflow: "⚠️ Oturum bağlamı (~{tokens} token) sıkıştırma devre dışıyken (compression.enabled: false) modelin bağlam penceresini (~{context_length} token) aşıyor. Geçmişi sıkıştırmak için /compact kullanın veya config.yaml içinde sıkıştırmayı etkinleştirin."
 explainer:

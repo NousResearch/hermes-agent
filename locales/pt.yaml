@@ -3574,6 +3574,7 @@ display:
       failed: "Refine falhou: {error}"
       stopped: "Parou antes de terminar porque um novo turno começou."
       no_tool_calls: "o modelo atual não consegue chamar ferramentas de memória ou habilidades (defina auxiliary.background_review.provider e model)"
+      unknown_error: "o modelo de revisão retornou um erro"
   notice:
     uncompressed_context_overflow: "⚠️ O contexto da sessão (~{tokens} tokens) excede a janela de contexto do modelo (~{context_length} tokens) com a compressão desativada (compression.enabled: false). Use /compact para comprimir o histórico ou ative a compressão em config.yaml."
 explainer:

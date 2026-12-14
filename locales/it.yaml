@@ -3574,6 +3574,7 @@ display:
       failed: "Refine non riuscito: {error}"
       stopped: "Interrotto prima della fine perché è iniziato un nuovo turno."
       no_tool_calls: "il modello attuale non può chiamare gli strumenti di memoria o competenze (imposta auxiliary.background_review.provider e model)"
+      unknown_error: "il modello di revisione ha restituito un errore"
   notice:
     uncompressed_context_overflow: "⚠️ Il contesto della sessione (~{tokens} token) supera la finestra di contesto del modello (~{context_length} token) con la compressione disattivata (compression.enabled: false). Usa /compact per comprimere la cronologia o attiva la compressione in config.yaml."
 explainer:

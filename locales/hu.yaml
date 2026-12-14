@@ -3591,6 +3591,7 @@ display:
       failed: "A Refine sikertelen: {error}"
       stopped: "Befejezés előtt leállt, mert új kör indult."
       no_tool_calls: "a jelenlegi modell nem tud memória- vagy képességeszközöket hívni (állítsd be: auxiliary.background_review.provider és model)"
+      unknown_error: "az áttekintő modell hibát adott vissza"
   notice:
     uncompressed_context_overflow: "⚠️ A munkamenet kontextusa (~{tokens} token) meghaladja a modell kontextusablakát (~{context_length} token), miközben a tömörítés ki van kapcsolva (compression.enabled: false). Használd a /compact parancsot az előzmények tömörítéséhez, vagy kapcsold be a tömörítést a config.yaml fájlban."
 explainer:

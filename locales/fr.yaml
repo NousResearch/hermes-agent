@@ -3879,6 +3879,7 @@ display:
       failed: "Échec de Refine : {error}"
       stopped: "Arrêté avant la fin car un nouveau tour a commencé."
       no_tool_calls: "le modèle actuel ne peut pas appeler les outils de mémoire ou de compétences (définissez auxiliary.background_review.provider et model)"
+      unknown_error: "le modèle de revue a renvoyé une erreur"
   notice:
     uncompressed_context_overflow: "⚠️ Le contexte de session (~{tokens} tokens) dépasse la fenêtre de contexte du modèle (~{context_length} tokens) alors que la compression est désactivée (compression.enabled: false). Utilisez /compact pour compresser l'historique ou activez la compression dans config.yaml."
 explainer:

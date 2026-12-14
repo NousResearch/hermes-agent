@@ -3574,6 +3574,7 @@ display:
       failed: "Refine не вдався: {error}"
       stopped: "Зупинено до завершення, бо почався новий хід."
       no_tool_calls: "поточна модель не може викликати інструменти пам'яті чи навичок (задайте auxiliary.background_review.provider і model)"
+      unknown_error: "модель перевірки повернула помилку"
   notice:
     uncompressed_context_overflow: "⚠️ Контекст сеансу (~{tokens} токенів) перевищує контекстне вікно моделі (~{context_length} токенів), а стискання вимкнено (compression.enabled: false). Скористайтеся /compact, щоб стиснути історію, або увімкніть стискання в config.yaml."
 explainer:

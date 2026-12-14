@@ -38,13 +38,14 @@ _STAGED = _tool("c2", "memory", {"success": True, "staged": True, "pending_id": 
                                  "message": "Staged for approval."})
 
 
-def _fork(review_messages=None, error=None, cancel=False):
+def _fork(review_messages=None, error=None, cancel=False, failed_run=None):
     def run(_agent, snapshot, _prompt, _cfg, review_run, st, *_a, **_k):
         if cancel:
             review_run.cancel_requested.set()
         if error is not None:
             raise error
         st.review_messages = list(snapshot) + list(review_messages or [])
+        st.error = failed_run  # what the fork's run_conversation() reported as ``error``
     return run
 
 
@@ -69,6 +70,7 @@ def _run(monkeypatch, fork, *, explicit=True, notifications="on"):
     (_fork(_SAVED + _STAGED), "on", "1 change waiting for your approval", ("no changes", "failed")),
     (_fork(_SAVED), "off", "memory updated", ("no changes", "approval", "failed")),
     (_fork(error=RuntimeError("provider down")), "on", "failed: provider down", ("no changes", "saved")),
+    (_fork([], failed_run="HTTP 400: bad request"), "on", "failed: http 400", ("no changes", "saved")),
     (_fork([], cancel=True), "on", "stopped", ("no changes", "failed")),
 ])
 def test_refine_ends_with_one_scoped_outcome_report(monkeypatch, fork, notifications, says, never):

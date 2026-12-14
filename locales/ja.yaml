@@ -3574,6 +3574,7 @@ display:
       failed: "Refine に失敗しました: {error}"
       stopped: "新しいターンが始まったため、完了前に停止しました。"
       no_tool_calls: "現在のモデルはメモリやスキルのツールを呼び出せません（auxiliary.background_review.provider と model を設定してください）"
+      unknown_error: "レビュー用モデルがエラーを返しました"
   notice:
     uncompressed_context_overflow: "⚠️ セッションのコンテキスト（約{tokens}トークン）が、圧縮が無効（compression.enabled: false）の状態でモデルのコンテキストウィンドウ（約{context_length}トークン）を超えています。/compact で履歴を圧縮するか、config.yaml で圧縮を有効にしてください。"
 explainer:

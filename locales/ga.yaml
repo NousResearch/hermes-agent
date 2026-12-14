@@ -3574,6 +3574,7 @@ display:
       failed: "Theip ar Refine: {error}"
       stopped: "Stopadh sular críochnaíodh é mar gur thosaigh seal nua."
       no_tool_calls: "ní féidir leis an tsamhail reatha uirlisí cuimhne nó scileanna a ghlaoch (socraigh auxiliary.background_review.provider agus model)"
+      unknown_error: "thug an tsamhail athbhreithnithe earráid ar ais"
   notice:
     uncompressed_context_overflow: "⚠️ Sáraíonn comhthéacs an tseisiúin (~{tokens} comhartha) fuinneog chomhthéacs an mhúnla (~{context_length} comhartha) agus an comhbhrú díchumasaithe (compression.enabled: false). Úsáid /compact chun an stair a chomhbhrú nó cumasaigh an comhbhrú i config.yaml."
 explainer:

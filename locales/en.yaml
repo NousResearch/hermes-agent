@@ -3678,6 +3678,7 @@ display:
       failed: "Refine failed: {error}"
       stopped: "Stopped before finishing because a new turn started."
       no_tool_calls: "the current model cannot call memory or skill tools (set auxiliary.background_review.provider and model)"
+      unknown_error: "the review model returned an error"
   notice:
     uncompressed_context_overflow: "⚠️ Session context (~{tokens} tokens) exceeds the model context window (~{context_length} tokens) with compression disabled (compression.enabled: false). Use /compact to compress history or enable compression in config.yaml."
 

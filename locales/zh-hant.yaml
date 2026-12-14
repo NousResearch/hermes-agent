@@ -3574,6 +3574,7 @@ display:
       failed: "Refine 失敗：{error}"
       stopped: "因為新的回合開始，已在完成前停止。"
       no_tool_calls: "目前的模型無法呼叫記憶或技能工具（請設定 auxiliary.background_review.provider 和 model）"
+      unknown_error: "審查模型傳回了錯誤"
   notice:
     uncompressed_context_overflow: "⚠️ 工作階段上下文（約 {tokens} 個 token）在壓縮已停用（compression.enabled: false）的情況下超出了模型上下文視窗（約 {context_length} 個 token）。請使用 /compact 壓縮歷史記錄，或在 config.yaml 中啟用壓縮。"
 explainer:

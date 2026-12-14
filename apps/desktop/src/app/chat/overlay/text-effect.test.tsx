@@ -70,6 +70,34 @@ describe('playTextEffect', () => {
     expect(painted()).toEqual(['near1'])
   })
 
+  it('finds prose at an older scroll position with more than 64 newer messages', () => {
+    const others = '<div class="aui-md">other</div>'.repeat(100)
+    const surface = mount(`${others}<div class="aui-md">nearOld</div>${others}`)
+    surface.querySelectorAll('.aui-md').forEach((root, i) => {
+      root.getBoundingClientRect = () => rect(0, 100 + (i - 100) * 80, 400, 60)
+    })
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['nearOld'])
+  })
+
+  it('seeks into a tall text block without measuring every offscreen word', () => {
+    const prefix = 'earlier '.repeat(4000)
+    const above = '<p>older paragraph</p>'.repeat(1000)
+    const surface = mount(`<div class="aui-md">${above}${prefix}nearMiddle ${'later '.repeat(4000)}</div>`)
+    surface.querySelector('.aui-md')!.getBoundingClientRect = () => rect(0, -23900, 400, 32016)
+    const measure = vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      if (this.startContainer.parentElement?.tagName === 'P') {
+        return rect(0, -8000, 100, 16)
+      }
+      const top = 100 + Math.floor((this.startOffset - prefix.length) / 64) * 16
+      const bottom = 116 + Math.floor((this.endOffset - prefix.length) / 64) * 16
+      return this.toString() === 'nearMiddle' ? rect(100, 100, 30, 16) : rect(0, top, 40, bottom - top)
+    })
+    playTextEffect(surface, { x: 115, y: 108 })
+    expect(painted()).toEqual(['nearMiddle'])
+    expect(measure.mock.calls.length).toBeLessThan(700)
+  })
+
   it('ripples only visible prose words near the point, then cleans up', () => {
     const surface = mount(PROSE)
     const before = globalThis.document.body.innerHTML

@@ -238,10 +238,12 @@ class _MovingClock:
 
 
 def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkeypatch):
-    """Real store handle + a real second-connection write lock. The local deadline never runs past the
-    row's committed expiry (a renewal that waited for the lock), and a renewal blocked near expiry
-    gives up and stops the turn BEFORE the row becomes reclaimable, never after a successor could
-    take it. Control: the lock clearing lets the delayed renewal succeed with no interrupt."""
+    """A real write lock cannot stop a turn while the row still belongs to it, even after expiry.
+
+    The local deadline never runs past the row's committed expiry (a renewal that waited for the
+    lock). Once the lock clears, the next scheduled renewal can recover the same holder's expired
+    row; holder-fenced writes still prevent revival after a real takeover.
+    """
     from agent import turn_facade_lease
     from persistence.sqlite.authority import coordination as sqlite_coordination
     from persistence_assembly import open_persistence, profile_scope
@@ -300,20 +302,150 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
     assert row_expiry() > admitted_expiry, "the delayed renewal must have renewed the row"
     assert lease._authority_deadline <= row_expiry()
 
-    # Near expiry with the lock held throughout: the renewal must give up and interrupt while the
-    # row is still unexpired, so no successor can reclaim it under a running turn.
+    # Near expiry with the lock held: the bounded renewal gives up, then the ownership read sees
+    # that the lease row still belongs to this turn. That is a missed write, not lease loss.
+    current_expiry = row_expiry()
     clock.set(lease._authority_deadline - 3.0)
     blocker = write_lock()
     try:
-        assert lease.refresh_tick() is False
+        assert lease.refresh_tick() is None
+        assert row_expiry() == current_expiry
+        assert events == []
     finally:
         blocker.rollback()
         blocker.close()
-    assert [msg for _, msg in events] == [
-        "Session turn lease could not be refreshed; stopping to protect the transcript."
-    ]
-    assert events[0][0] < row_expiry()
+
+    # The scheduled retry is allowed to renew after the cached deadline when no successor has
+    # reclaimed the row. This is a real SQLite UPDATE, not a synthetic success result.
+    clock.set(current_expiry + 5.0)
+    assert lease.refresh_tick() is None
+    assert events == []
+    assert row_expiry() > current_expiry
+    assert lease._authority_deadline <= row_expiry()
     handle.close()
+
+
+def _owner_handle(expires_at, refresh):
+    """An owner's interface handle: the bounded ownership read answers ``expires_at`` (or raises it)."""
+
+    def read(*, session_id, holder, timeout_s=None):
+        if isinstance(expires_at, BaseException):
+            raise expires_at
+        return expires_at
+
+    return SimpleNamespace(coordination=SimpleNamespace(
+        turn_lease_expires_at=read,
+        refresh_turn_lease=lambda *, session_id, holder, **kw: refresh(),
+    ))
+
+
+def test_unreadable_exhausted_lease_recheck_is_unknown_not_loss():
+    """A bounded ownership read the store could not answer is unknown, not evidence of a takeover:
+    the tick returns for a later retry without queueing a renewal behind the same busy store."""
+    from persistence.core.errors import StoreContention
+
+    renewals = []
+    handle = _owner_handle(StoreContention("database is locked"), lambda: renewals.append(1) or True)
+    interrupts = []
+    agent = SimpleNamespace(session_id="s1", interrupt=lambda msg, **kw: interrupts.append(msg))
+    lease = DurableTurnLease(agent, _Unused(), "s1", "h", expires_at=0.0, persistence=handle)
+    lease.turn_active = True
+
+    assert lease.refresh_tick() is None
+    assert interrupts == [] and renewals == []
+    assert lease.stop.is_set() is False
+    assert lease._authority_deadline == 0.0
+
+
+def test_exhausted_recheck_bounds_writer_mutex_and_later_renews(tmp_path):
+    """A writer-mutex timeout on the ownership read returns the tick within its bound; a later tick
+    renews the same expired holder through the real store."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    handle = open_persistence(profile_scope(home=tmp_path))
+    seed_session(handle, "s1", "test")
+    assert handle.coordination.try_acquire_turn_lease(session_id="s1", holder="h")
+    holder = raw_holder(handle)
+    holder._wal_active = False  # no pooled reader: the read has to take the writer connection
+    interrupts = []
+    agent = SimpleNamespace(session_id="s1", interrupt=lambda msg, **kw: interrupts.append(msg))
+    lease = DurableTurnLease(agent, _Unused(), "s1", "h", expires_at=0.0, persistence=handle)
+    lease.turn_active = True
+    assert holder._lock.acquire(blocking=False)
+    finished = threading.Event()
+    tick_results = []
+
+    def run_tick():
+        tick_results.append(lease.refresh_tick())
+        finished.set()
+
+    worker = threading.Thread(target=run_tick)
+    started = time.monotonic()
+    worker.start()
+    try:
+        # The 0.5s production bound plus scheduling margin is well below the unbounded mutex wait.
+        assert finished.wait(2.5), "refresh callback blocked behind the writer mutex"
+        assert tick_results == [None]
+        assert interrupts == [] and lease.stop.is_set() is False
+        assert time.monotonic() - started < 2.5
+    finally:
+        holder._lock.release()
+        worker.join(10)
+    assert not worker.is_alive()
+
+    previous_expiry = handle.coordination.turn_lease_expires_at(session_id="s1", holder="h")
+    assert previous_expiry is not None
+    assert lease.refresh_tick() is None
+    renewed_expiry = handle.coordination.turn_lease_expires_at(session_id="s1", holder="h")
+    assert renewed_expiry is not None and renewed_expiry > previous_expiry
+    assert lease._authority_deadline <= renewed_expiry
+    assert interrupts == [] and lease.stop.is_set() is False
+    handle.close()
+
+
+def test_client_store_without_ownership_read_retries_holder_fenced_renewal():
+    """A client store has no ownership read; it stays on its holder-fenced renewal."""
+    db = _Db()
+    attempts = []
+    db.refresh_session_turn_lease = lambda session_id, holder, **kwargs: attempts.append(1) or True
+    interrupts = []
+    agent = SimpleNamespace(session_id="s1", interrupt=lambda msg, **kw: interrupts.append(msg))
+    lease = DurableTurnLease(agent, db, "s1", "h", expires_at=0.0)
+    lease.turn_active = True
+
+    assert lease.refresh_tick() is None
+    assert attempts == [1]
+    assert lease._authority_deadline > 0.0
+    assert interrupts == [] and lease.stop.is_set() is False
+
+
+def test_expired_owned_row_retries_after_non_lock_renewal_error():
+    """A failed retry does not stop an expired row that still names this holder."""
+    attempts = []
+
+    def refresh():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("temporary store error")
+        return True
+
+    handle = _owner_handle(0.0, refresh)  # expired, but still held by this turn
+    interrupts = []
+    agent = SimpleNamespace(session_id="s1", interrupt=lambda msg, **kw: interrupts.append(msg))
+    lease = DurableTurnLease(agent, _Unused(), "s1", "h", expires_at=0.0, persistence=handle)
+    lease.turn_active = True
+
+    assert lease.refresh_tick() is None
+    assert len(attempts) == 1
+    assert lease._authority_deadline == 0.0, "a failed update must not extend cached authority"
+    assert interrupts == []
+    assert lease.stop.is_set() is False
+
+    assert lease.refresh_tick() is None
+    assert len(attempts) == 2
+    assert lease._authority_deadline > 0.0
+    assert interrupts == []
 
 
 def test_interrupt_turn_only_while_active():

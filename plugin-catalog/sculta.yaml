@@ -1,0 +1,26 @@
+name: sculta
+title: Sculta 3D Viewer
+repo: https://github.com/valerkaaa/hermes-sculta-plugin
+sha: eea48a744736514efc4c8bc356b2dc40094acbab
+version: "0.2.6"
+description: >-
+  Browse and inspect the 3D parts you build with Sculta, inside Hermes Desktop: a Sculta page in
+  the sidebar lists the model files in your models folder and renders the selected one with
+  three.js (orbit, zoom, pan, auto-rotate, wireframe, grid, reset view), plus an engineering panel
+  (bounding-box measurements, estimated mass from a density, ruler, section plane, exploded view)
+  and one-click export of the loaded geometry to STL, GLB, OBJ, PLY and PNG. It is a portable
+  package with a Desktop surface (desktop/plugin.js inside the plugin SDK) and a small read-only
+  FastAPI router; no agent tools, hooks, middleware or env vars. Disclosure — the backend exposes
+  three GET routes under /api/plugins/sculta/ that list the models folder (~/sculta-models or
+  SCULTA_MODELS_DIR, falling back to this plugin's data folder), return one model file's bytes to
+  the renderer as a data URL, and report folder size; it refuses paths outside those folders,
+  secrets by name and extension, and `..` escapes, and it never runs the Sculta CLI, never writes
+  and never deletes. The page bundles three.js; no network access beyond loopback, and no
+  self-updater — updates arrive only through the catalog pin.
+docs_url: https://github.com/valerkaaa/hermes-sculta-plugin
+platforms: [windows, macos, linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

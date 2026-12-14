@@ -134,6 +134,13 @@ class CLITuiRuntimeMixin:
                 submit_images.append(_drop_path)
                 user_input = _remainder or f"[User attached image: {_drop_path.name}]"
                 _cprint("  " + t("cli.tui.auto_attached_image", name=_drop_path.name))
+            elif _media_kind := _file_drop.get("media_kind"):
+                # Rides with the images; _chat_route_images splits audio/video out by kind.
+                from agent.media_input import media_duration_label
+                submit_images.append(_drop_path)
+                user_input = _remainder or f"[User attached {_media_kind}: {_drop_path.name}]"
+                _cprint("  " + t(f"cli.tui.auto_attached_{_media_kind}", name=_drop_path.name,
+                                 duration=media_duration_label(_drop_path)))
             else:
                 _cprint("  " + t("cli.tui.detected_file", name=_drop_path.name))
                 user_input = f"[User attached file: {_drop_path}]" + (f"\n{_remainder}" if _remainder else "")
@@ -156,12 +163,14 @@ class CLITuiRuntimeMixin:
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 
-        if submit_images:
-            n = len(submit_images)
+        from pathlib import Path
+        from agent.media_input import split_media_paths
+        if _shown_images := [Path(p) for p in split_media_paths(map(str, submit_images))[0]]:
+            n = len(_shown_images)
             _attached = t("cli.tui.images_attached_one" if n == 1 else "cli.tui.images_attached_other", count=n)
             _cprint(f"  {_DIM}{_attached}{_RST}")
             from hermes_cli.cli_inline_images import print_inline_images
-            print_inline_images(self, submit_images)
+            print_inline_images(self, _shown_images)
 
         self._program_turn_outcome = None
         self._agent_running = self._interactive_turn = True

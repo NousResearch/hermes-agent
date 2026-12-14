@@ -901,17 +901,24 @@
   row-gap: 2px;
 }
 
-/* While dictating the strip IS the card: a flex column, so the waveform always spans the full
-   width. `+` and the tool lane stand down (Yuna's prototype hides `.add` and `.tools` in both
-   dictating modes), and a draft keeps its field on top above the strip. */
+/* Dictation on: the card keeps every control; the live words get their own row under the draft,
+   so the speech reads as the draft's next paragraph. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-dictating] {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'q q q'
+    'chips chips chips'
+    'field field field'
+    'words words words'
+    'add . tools';
+  row-gap: 2px;
 }
 
-/* Nothing typed: the field folds away and the card stays one crisp 54px strip. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-dictating] .portal-dictation-transcript {
+  grid-area: words;
+}
+
+/* Nothing typed yet: the empty field folds away, so the words lead the card. */
 :root[data-shell='portal']
   [data-portal-composer]
   .portal-composer-body[data-dictating][data-empty]
@@ -1369,6 +1376,11 @@
   line-height: 1.35;
 }
 
+/* Why the wake word could not turn on — the switch has already flipped back. */
+:root[data-shell='portal'] .portal-composer-voice-hint[data-tone='error'] {
+  color: var(--portal-status-error-ink);
+}
+
 /* ── Live transcript (HADESK-621) ─────────────────────────────────────────── */
 /* The streamed words sit directly above the strip in the editor's own type, so the draft the
    editor keeps above them reads as one paragraph of crisp ink followed by muted speech. The pane
@@ -1482,6 +1494,13 @@
   font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
+}
+
+/* Dictation on: the mic grows into a pill holding its live waveform. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-mic[data-dictation='on'] {
+  width: auto;
+  gap: 4px;
+  padding-inline: 10px 6px;
 }
 
 /* ── Call mic waveform: 2px bars on a 4px pitch, 16px tall, a 2px dot at rest ─ */

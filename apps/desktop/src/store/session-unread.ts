@@ -19,6 +19,9 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+// Cycle (session-states imports this module): $sessionTiles is read only inside functions.
+import { $sessionTiles } from './session-states'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -31,7 +34,7 @@ import { isBrowserWindow, isSecondaryWindow } from './windows'
  * session-id rotation — same durable-id rule as `$sessionColorOverrides`:
  *
  *  1. SEEN WATERMARKS — the message_count last acknowledged for a session
- *     (set when the user opens it, kept current while it stays selected, and
+ *     (set when the user opens it, kept current while it stays on screen, and
  *     seeded on FIRST SIGHT of an unknown session so a fresh install doesn't
  *     paint every row green). A row whose live `message_count` exceeds its
  *     watermark is unread — this is what reconstructs the green dot for a
@@ -158,6 +161,29 @@ const rowsFor = (lists: readonly SessionInfo[][]): SessionInfo[] => lists.flat()
 
 const isSelected = (row: SessionInfo, selected: null | string): boolean =>
   Boolean(selected && sessionMatchesStoredId(row, selected))
+
+/** The sessions on screen: the primary selection plus the focused tab. A tab is never the
+ *  selection, so keying on the selection alone let a focused tab's own new messages paint
+ *  it unread on every list refresh (the live busy-to-idle edge already keys on focus). */
+const onScreenIds = (): string[] =>
+  [...new Set([$selectedStoredSessionId.get(), $focusedStoredSessionId.get()])].filter((id): id is string =>
+    Boolean(id)
+  )
+
+const isOnScreen = (row: SessionInfo, ids: readonly string[]): boolean => ids.some(id => isSelected(row, id))
+
+/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
+ *  session in another profile must not be acked in its place. */
+function focusedTileOwner(id: string): null | string {
+  if (!$focusedSessionIsTile.get() || $focusedStoredSessionId.get() !== id) {
+    return null
+  }
+
+  const tile = $sessionTiles.get().find(t => t.storedSessionId === id)
+  const owner = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
+
+  return owner ? normalizeProfileKey(owner) : null
+}
 
 /** The persistence bucket a row belongs to — its OWN profile, never the live
  *  gateway's (the lists are routinely cross-profile). */
@@ -646,10 +672,9 @@ export function forgetSessionUnread(
  *  up green on first sight. Known, unselected rows are left alone — the gap
  *  between their watermark and live count IS the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
-  const selected = $selectedStoredSessionId.get()
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
-  const selectedProfile = selected ? resolveSelectedOwnerProfile(selected) : null
+  const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
   const seen = $sessionSeenCounts.get()
   let next: null | SeenCounts = null
 
@@ -667,7 +692,7 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     const durableId = sessionPinId(row)
     const bucket = next?.[profile] ?? seen[profile]
 
-    if (profile === selectedProfile && isSelected(row, selected)) {
+    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
       }
@@ -738,7 +763,7 @@ function pruneSeenCounts(seen: SeenCounts, rows: readonly SessionInfo[]): SeenCo
  *  brand-new session's first turn isn't flushed to the list until persisted —
  *  are preserved, not dropped. */
 function recomputeUnread(): void {
-  const selected = $selectedStoredSessionId.get()
+  const onScreen = onScreenIds()
   const markers = $unreadFinishedMarkers.get()
   const seen = $sessionSeenCounts.get()
   const unread: string[] = []
@@ -754,7 +779,7 @@ function recomputeUnread(): void {
   // by row id, so dotting a same-id row from another profile would just put a
   // dot on the session you have open.
   for (const row of rowsFor([$sessions.get(), $cronSessions.get()])) {
-    if (isSelected(row, selected)) {
+    if (isOnScreen(row, onScreen)) {
       continue
     }
 
@@ -771,7 +796,7 @@ function recomputeUnread(): void {
 
   // Messaging rows: explicit (live-edge) markers only — see header comment.
   for (const row of $messagingSessions.get()) {
-    if (!isSelected(row, selected) && isMarked(row, sessionPinId(row))) {
+    if (!isOnScreen(row, onScreen) && isMarked(row, sessionPinId(row))) {
       unread.push(row.id)
     }
   }
@@ -780,7 +805,7 @@ function recomputeUnread(): void {
   const loadedRows = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
 
   for (const id of $unreadFinishedSessionIds.get()) {
-    if (id !== selected && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
+    if (!onScreen.includes(id) && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
       unread.push(id)
     }
   }

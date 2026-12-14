@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useStatusSnapshot } from '@/app/shell/hooks/use-status-snapshot'
 import { getStatus } from '@/hermes'
+import { modelOptionsQueryKey } from '@/lib/model-options'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -394,5 +396,39 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
       )
     )
     expect($pendingSkinApply.get()).toBe('mono')
+  })
+})
+
+describe('handleLifecycleEvent model_catalog.changed', () => {
+  function catalogChangedContext(queryClient: QueryClient, fromActiveSource: boolean): GatewayEventContext {
+    return {
+      ...setupReadyContext(fromActiveSource),
+      deps: { queryClient } as unknown as GatewayEventContext['deps'],
+      event: { payload: {}, type: 'model_catalog.changed' },
+      payload: {} as GatewayEventContext['payload']
+    }
+  }
+
+  it('re-reads a mounted model-options query when the active source reports a new catalog', async () => {
+    const queryClient = new QueryClient()
+    const queryKey = modelOptionsQueryKey('default', 'sid')
+    const opening = Promise.withResolvers<string>()
+    const queryFn = vi.fn(async () => 'updated').mockReturnValueOnce(opening.promise)
+    const observer = new QueryObserver(queryClient, { queryFn, queryKey })
+    const unsubscribe = observer.subscribe(() => undefined)
+
+    await act(async () => {
+      handleLifecycleEvent(catalogChangedContext(queryClient, false))
+    })
+    expect(queryFn).toHaveBeenCalledTimes(1)
+
+    handleLifecycleEvent(catalogChangedContext(queryClient, true))
+    opening.resolve('old')
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('updated'))
+
+    queryFn.mockResolvedValueOnce('latest')
+    handleLifecycleEvent(catalogChangedContext(queryClient, true))
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('latest'))
+    unsubscribe()
   })
 })

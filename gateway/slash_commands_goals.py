@@ -91,8 +91,8 @@ class GatewayGoalCommandsMixin:
         from gateway.session_command_sink import active_sink
         if (sink := active_sink()) is not None:
             sink.prompt = text
-            if not kickoff:
-                sink.display = "/goal resume"
+            if not kickoff:  # the resume as the user typed it (``/goal continue 30``)
+                sink.display = f"/goal {(event.get_command_args() or '').strip() or 'resume'}"
             return
         try:
             adapter, quick_key = self._adapter_and_key_for(event)

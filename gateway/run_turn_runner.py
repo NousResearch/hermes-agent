@@ -1147,6 +1147,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if api is not None and isinstance(api.get('content'), list):
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
+        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
+        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
+            return native_media_run_content(self, ctx.message, native_imgs, media)
         if not native_imgs:
             return ctx.message
         try:
@@ -1174,6 +1177,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         register_gateway_notify(session_key, approval_transport(self))
         try:
             run_message = self._native_image_run_message()
+            if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
+                    and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
+                # A clip that could not be attached natively left a path note: keep it in the saved row.
+                persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
@@ -1680,6 +1687,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "local_viewer": True,
                 **({"billing_block": result["billing_block"]} if isinstance(result.get("billing_block"), dict) else {}),
                 **({"warning": result["warning"]} if isinstance(result.get("warning"), str) and result["warning"] else {}),
+                **({"unsaved": result["unsaved"]} if isinstance(result.get("unsaved"), str) else {}),
             }
         from gateway.response_filters import is_intentional_silence_agent_result
         # A machinery turn the model chose to leave unanswered (``notification_no_reply``) stays

@@ -262,7 +262,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   if (sessionId && controlEntry && hasControlContent) {
     sections.push({
       key: 'session-control',
-      node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionId={sessionId} />
+      node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionBusy={busy} sessionId={sessionId} />
     })
   }
 
@@ -441,7 +441,13 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
  * visible top border (which sits at a higher z) is the single shared seam, so
  * the two read as one fused capsule.
  */
-function StatusTrayCard({ scrolledUp, sections }: { scrolledUp: boolean; sections: { key: string; node: ReactNode }[] }) {
+function StatusTrayCard({
+  scrolledUp,
+  sections
+}: {
+  scrolledUp: boolean
+  sections: { key: string; node: ReactNode }[]
+}) {
   return (
     <div
       className={cn(

@@ -880,6 +880,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             sync_base = bool(load_config().get("worktree_sync", True))
         except Exception:
             sync_base = True
+        from hermes_cli.worktree_space import anyway_flag, shortfall_message, worktree_space_shortfall
+        anyway, rest = anyway_flag(rest)
+        shortfall = None if anyway else worktree_space_shortfall(repo_root)
+        if shortfall is not None:  # no input() here: prompt_toolkit owns the terminal
+            return _pr(*(f"  {line}" for line in shortfall_message(
+                shortfall, anyway=f"create it anyway: /worktree new --anyway {rest}".rstrip()).splitlines()))
         wt_info = _cli._setup_worktree(repo_root=repo_root, sync_base=sync_base, name=rest or None)
         if not wt_info:
             return  # _setup_worktree already printed the failure

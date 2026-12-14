@@ -46,6 +46,16 @@ def _client_direct_enabled() -> bool:
     return True
 
 
+# The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
+# bearer is the profile's rotating Nous token: the host speaks and transcribes through it instead.
+MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
+
+
+def _is_managed_audio_gateway(base_url: Any) -> bool:
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
 def _relay(reason: str) -> dict[str, Any]:
     """A relay verdict that tells the client WHY, without secrets."""
     return {"mode": "relay", "reason": reason}
@@ -138,6 +148,8 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             api_key, base_url = tt._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if _is_managed_audio_gateway(base_url):
+            return _relay(MANAGED_GATEWAY_RELAY)
         return direct(STT_WIRE_OPENAI, base_url, api_key, section.get("model") or tc.DEFAULT_STT_MODEL)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and
@@ -187,6 +199,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             api_key, base_url, is_managed = tts_tool_openai._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if is_managed:
+            return _relay(MANAGED_GATEWAY_RELAY)
         oai = _section(tts_config, "openai")
         model = oai.get("model") or tts_tool_openai.DEFAULT_OPENAI_MODEL
         config_base = oai.get("base_url")
@@ -265,6 +279,13 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
+    # Whether this host can speak at all (the text_to_speech check_fn, passive): a Voice Chat call
+    # tells the user at call start instead of answering in text only, whatever the TTS wire.
+    from tools.tts_tool import check_tts_requirements
+    try:
+        out["tts"]["available"] = bool(check_tts_requirements())
+    except Exception:
+        logger.debug("TTS availability probe failed", exc_info=True)
     try:
         out["stt"]["streaming"] = streaming_available()
         out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")

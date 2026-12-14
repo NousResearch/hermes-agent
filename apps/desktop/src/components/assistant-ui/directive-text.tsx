@@ -333,7 +333,7 @@ export function openSessionRef(value: string) {
   }
 
   triggerHaptic('selection')
-  // navigate is unused for the `tab` intent (focus-or-tile only).
+  // The `tab` intent routes nothing; the visit entry uses the registered live router.
   void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, () => undefined, 'tab'))
 }
 

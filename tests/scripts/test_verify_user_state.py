@@ -746,7 +746,73 @@ def test_pruning_good_backups_below_retention_cap_fails(tmp_path):
     assert len(report["deleted"]) == 4
 
 
-def test_deleting_good_backup_without_new_backup_fails(tmp_path):
+def test_snapshot_between_backup_publish_and_prune_tolerates_the_owed_rotation(tmp_path, monkeypatch):
+    """rc.2-v1.0.4 macOS hermes-desktop-app-update (HEAD -> NEXT): the snapshot walked the profile
+    while a live process's backup_config had published its new copy but not yet pruned the oldest,
+    so the snapshot held keep+1 copies and the verify saw 1 deleted, 0 added. Nothing the product
+    keeps (the newest DEFAULT_KEEP) was lost."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    home = _home(tmp_path)
+    cfg = home / "profiles" / "work" / "config.yaml"
+    stamps = iter(f"20261213-1447{i:02d}" for i in range(40, 40 + DEFAULT_KEEP + 1))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    written = []
+    for step in range(DEFAULT_KEEP):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        written.append(backup_config(cfg, "good"))
+    first = written[0]
+    assert first is not None and None not in written and first.exists()
+
+    taken: dict = {}
+    real_secure = hcfg._secure_file
+
+    def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+        real_secure(path)
+        taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+    monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("step: final\n", encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert not first.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    rel = f"profiles/work/backups/config/{first.name}"
+    assert report["ok"] is True, vus._render(report)
+    assert report["added"] == []
+    assert report["rotated_config_backups"] == [rel]
+
+
+def test_deleting_good_backup_at_the_cap_without_new_backup_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 6)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_over_cap_snapshot_still_fails_deleting_a_kept_backup(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+    os.remove(paths[1])  # second-oldest is one of the newest DEFAULT_KEEP at snapshot time
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201",
+                                 "profiles/work/backups/config/config.yaml.good.20261207-211202"]
+
+
+def test_over_cap_snapshot_deleting_oldest_without_new_backup_is_owed_rotation(tmp_path):
     home = _home(tmp_path)
     profile = home / "profiles" / "work"
     paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
@@ -755,8 +821,9 @@ def test_deleting_good_backup_without_new_backup_fails(tmp_path):
     os.remove(paths[0])
 
     report = vus.verify_home(str(home), snap)
-    assert report["ok"] is False
-    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201"]
 
 
 def test_deleting_newer_good_backup_out_of_order_fails(tmp_path):

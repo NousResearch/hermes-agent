@@ -40,9 +40,14 @@ Two things are deliberately NOT failed on:
   ``DEFAULT_KEEP`` copies per reason, so legitimate config saves and migrations
   during an upgrade prune older ``.good.*`` copies. Such a deletion is tolerated
   only when the same directory retains at least ``DEFAULT_KEEP`` strictly newer
-  non-empty regular ``.good.*`` copies including a newly added one; losing all
-  backups, pruning below the cap, modifying a backup, or deleting any other file
-  under ``backups/`` still fails.
+  non-empty regular ``.good.*`` copies (and no older one) AND either one of them
+  was newly added or the snapshot itself already held ``DEFAULT_KEEP`` newer
+  copies. The second case is a snapshot that walked a live process's
+  ``backup_config`` between publishing its copy and pruning the oldest: the
+  snapshot holds keep+1 copies and the owed prune lands after it, so nothing is
+  added. Losing all backups, pruning below the cap, deleting a copy that was
+  among the newest ``DEFAULT_KEEP`` at snapshot time with nothing new written,
+  modifying a backup, or deleting any other file under ``backups/`` still fails.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
@@ -280,11 +285,9 @@ def _clears_loop_var(node: ast.AST, loop_var: str) -> bool:
 def retired_env_vars(source: Path | None = None) -> frozenset[str]:
     """Provider vars the tree's own migrations clear to empty.
 
-    Matches the loop form the 12 -> 13 migration uses
-    (``for dead in ("X", "Y"): save_env_value(dead, "")``) -- the only shape
-    that both names the keys and acts on them. A migration written another way
-    is simply not derived, which fails a leg loudly instead of silently
-    tolerating a real loss.
+    Matches both ``ClearEnv(names=(...))`` (#151791 Step 8) and the legacy loop form
+    (``for dead in ("X", "Y"): save_env_value(dead, "")``). Any other shape is not derived,
+    failing a leg loudly instead of silently tolerating a real loss.
     """
     path = MIGRATION_SOURCE if source is None else source
     try:
@@ -293,6 +296,13 @@ def retired_env_vars(source: Path | None = None) -> frozenset[str]:
         return frozenset()
     retired: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ClearEnv":
+            names_arg = next((kw.value for kw in node.keywords if kw.arg == "names"),
+                             node.args[0] if node.args else None)
+            if names_arg is not None:
+                retired.update(
+                    el.value for el in ast.walk(names_arg)
+                    if isinstance(el, ast.Constant) and isinstance(el.value, str))
         if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
             continue
         if not any(_clears_loop_var(call, node.target.id) for call in ast.walk(node)):
@@ -388,13 +398,8 @@ def _rotated_config_backups(
     if cap is None or cap < 1:
         return set()
     added_set = set(added)
-    after_by_dir: dict[str, list[tuple[str, str]]] = {}
-    for rel, record in after.items():
-        if record.get("kind") != "file" or record.get("size", 0) <= 0:
-            continue
-        parsed = _good_config_backup(rel)
-        if parsed is not None:
-            after_by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
+    before_by_dir = _good_backups_by_dir(before)
+    after_by_dir = _good_backups_by_dir(after)
     rotated: set[str] = set()
     for rel in deleted:
         if before.get(rel, {}).get("kind") != "file":
@@ -408,9 +413,25 @@ def _rotated_config_backups(
             continue
         if not all(after_stamp > stamp for _, after_stamp in surviving):
             continue
-        if any(after_rel in added_set for after_rel, _ in surviving):
+        # Proof the prune was the product's: a newer copy was written in the window, OR the
+        # snapshot already held ``cap`` newer copies, so this one was past the cap and owed.
+        # The latter is the snapshot walking between backup_config's publish and its prune.
+        newer_at_snapshot = sum(1 for _, s in before_by_dir.get(backup_dir, ()) if s > stamp)
+        if newer_at_snapshot >= cap or any(after_rel in added_set for after_rel, _ in surviving):
             rotated.add(rel)
     return rotated
+
+
+def _good_backups_by_dir(entries: dict[str, dict]) -> dict[str, list[tuple[str, str]]]:
+    """Non-empty regular ``.good.<stamp>`` copies per backups dir: ``[(rel, stamp)]``."""
+    by_dir: dict[str, list[tuple[str, str]]] = {}
+    for rel, record in entries.items():
+        if record.get("kind") != "file" or record.get("size", 0) <= 0:
+            continue
+        parsed = _good_config_backup(rel)
+        if parsed is not None:
+            by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
+    return by_dir
 
 
 def _env_line_summary(path: str) -> dict:

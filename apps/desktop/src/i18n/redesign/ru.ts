@@ -59,8 +59,6 @@ export const ruRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'Другая установка Hermes использует этого агента. Обе установки используют общие настройки и данные, поэтому изменения могут конфликтовать. Можно продолжить работу или закрыть другую установку перед внесением изменений.',
     errors: {
       gatewayAuthFailed: 'Аутентификация на компьютере не удалась — проверьте API_SERVER_KEY.'
     },
@@ -560,6 +558,8 @@ export const ruRedesign: RedesignOverlay = {
       grouping: 'Компьютер и агент',
       aliasHint: 'Меняется только отображаемое имя; имена компьютера и агента остаются прежними.'
     },
+    hidePinnedDetails: 'Скрыть агента и компьютер',
+    showPinnedDetails: 'Показать агента и компьютер',
     profileRail: 'Панель агентов',
     nav: {
       cron: 'Регулярные задачи',

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,7 @@ class _DesktopDevice:
         self.env = env  # the environment the "app" runs commands with (None: this process's)
         self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
+        self.before_exec: Callable[[str], None] | None = None  # sees each exec's command first (a user's edit)
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
@@ -90,6 +92,8 @@ class _DesktopDevice:
             self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
+        if self.before_exec is not None:
+            self.before_exec(params["command"])
         argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
@@ -320,6 +324,63 @@ async def test_device_patch_preserves_bytes_beyond_exec_cap(device_chat):
         result = await asyncio.to_thread(_call, chat, "patch", args)
         assert not result.get("error"), result
         assert target.read_bytes() == body.replace(b"before", b"after")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+def _large_device_file(chat):
+    target = chat.work / "large.txt"
+    body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+    target.write_bytes(body)
+    return target, body, {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_edited_between_chunks(device_chat):
+    """A same-size edit between the chunks of a read passes every length check; the digest refuses
+    the splice and the user's edit survives."""
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        edited = body.replace(b"start\n", b"START\n")
+
+        def edit_once(command):
+            if "tail -c +" in command and target.read_bytes() == body:
+                target.write_bytes(edited)
+
+        client.before_exec = edit_once
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == edited
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat, tmp_path):
+    from gateway import user_device_bridge
+
+    shims = tmp_path / "nohash"
+    shims.mkdir()
+    for name in ("sha256sum", "shasum"):
+        (shims / name).write_text("#!/bin/sh\nexit 1\n")
+        (shims / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{shims}{os.pathsep}{os.environ.get('PATH', '')}"}
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), env=env))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)

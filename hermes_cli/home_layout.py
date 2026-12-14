@@ -362,7 +362,7 @@ class HomeLayout:
 
     def profile_state(self) -> ProfileState:
         """Read-only classification of this home's on-disk lifecycle state (never creates dirs)."""
-        if hermes_constants.named_profile_home(self.home) is None:
+        if not self.is_named_profile:
             return ProfileState.LIVE if self.home.is_dir() else ProfileState.ABSENT
         deleted = hermes_constants.named_profile_is_deleted(self.home)
         if not self.home.is_dir():

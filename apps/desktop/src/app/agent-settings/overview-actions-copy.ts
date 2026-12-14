@@ -2,20 +2,16 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_OVERVIEW_ACTIONS_COPY = {
-  disconnectedTitle: '{name} is disconnected',
-  disconnectedHelp: 'Messages sent there won’t reach this agent until you reconnect.',
-  duplicate: 'Duplicate agent',
-  setDefault: 'Set as default agent',
-  openInNewWindow: 'Open agent in new window',
-  copyPath: 'Copy agent folder path',
-  defaultUnavailable: 'Setting a default agent is unavailable for this machine in this app.'
-}
-
-const copy = {
-  en: EN_OVERVIEW_ACTIONS_COPY,
-  it: EN_OVERVIEW_ACTIONS_COPY,
+const copyBase = {
+  en: {
+    disconnectedTitle: '{name} is disconnected',
+    disconnectedHelp: 'Messages sent there won’t reach this agent until you reconnect.',
+    duplicate: 'Duplicate agent',
+    setDefault: 'Set as default agent',
+    openInNewWindow: 'Open agent in new window',
+    copyPath: 'Copy agent folder path',
+    defaultUnavailable: 'Setting a default agent is unavailable for this machine in this app.'
+  },
   fr: {
     disconnectedTitle: '{name} est déconnecté',
     disconnectedHelp:
@@ -90,7 +86,10 @@ const copy = {
     copyPath: 'نسخ مسار مجلد الوكيل',
     defaultUnavailable: 'تعيين وكيل افتراضي غير متاح لهذا الجهاز في هذا التطبيق.'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies Record<Exclude<BundledLocale, 'it'>, Record<string, string>>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, Record<string, string>>
 
 export const overviewActionsCopy = redesignCopy('overviewActions', copy)
 

@@ -17,26 +17,22 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_APPEARANCE_OVERVIEW_COPY: AppearanceOverviewCopy = {
-  intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
-  reading: 'Reading & display',
-  size: 'Text size',
-  sizeDescription: 'Scales chat text and the composer.',
-  defaultBadge: 'Default',
-  languageDescription: 'Interface language. Chats stay in whatever language you write.',
-  tips: 'Tips & guided tours',
-  tipsDescription: 'Occasional hints while you learn the app. Turns off after 30 days.',
-  artwork: 'Background artwork',
-  artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
-  artworkDisabledNote: 'Background artwork is only available on the default Portal theme.',
-  switchToPortal: 'Switch to Portal',
-  advancedDescription: 'Themes, scale, fonts, chat details and window layout'
-}
-
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
-  en: EN_APPEARANCE_OVERVIEW_COPY,
-  it: EN_APPEARANCE_OVERVIEW_COPY,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceOverviewCopy> = {
+  en: {
+    intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
+    reading: 'Reading & display',
+    size: 'Text size',
+    sizeDescription: 'Scales chat text and the composer.',
+    defaultBadge: 'Default',
+    languageDescription: 'Interface language. Chats stay in whatever language you write.',
+    tips: 'Tips & guided tours',
+    tipsDescription: 'Occasional hints while you learn the app. Turns off after 30 days.',
+    artwork: 'Background artwork',
+    artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
+    artworkDisabledNote: 'Background artwork is only available on the default Portal theme.',
+    switchToPortal: 'Switch to Portal',
+    advancedDescription: 'Themes, scale, fonts, chat details and window layout'
+  },
   zh: {
     intro: '选择 Hermes 的外观。下方是基本选项，其他设置都在「高级」中。',
     reading: '阅读与显示', size: '文字大小',
@@ -142,5 +138,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceOverviewCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const appearanceOverviewCopy = redesignCopy('appearanceOverview', COPY)

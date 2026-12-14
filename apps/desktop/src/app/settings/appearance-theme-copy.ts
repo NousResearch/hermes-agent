@@ -13,21 +13,17 @@ export interface AppearanceThemeCopy {
   sidebarViews: Record<PortalSidebarStyle, Row>
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_APPEARANCE_THEME_COPY: AppearanceThemeCopy = {
-  colorMode: ['Color mode', 'Use light or dark colors, or follow your system setting.'],
-  accent: ['Accent', 'Set the color for highlights and selected controls.'],
-  sidebarView: 'Sidebar view',
-  sidebarViews: {
-    cards: ['Default', 'Spacious cards, best if you run a few agents on one device.'],
-    slim: ['Compact', 'Slimmer rows that still leave comfortable breathing room.'],
-    rows: ['Extra compact', 'Maximum density to fit as many chats on screen as possible.']
-  }
-}
-
-const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
-  en: EN_APPEARANCE_THEME_COPY,
-  it: EN_APPEARANCE_THEME_COPY,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceThemeCopy> = {
+  en: {
+    colorMode: ['Color mode', 'Use light or dark colors, or follow your system setting.'],
+    accent: ['Accent', 'Set the color for highlights and selected controls.'],
+    sidebarView: 'Sidebar view',
+    sidebarViews: {
+      cards: ['Default', 'Spacious cards, best if you run a few agents on one device.'],
+      slim: ['Compact', 'Slimmer rows that still leave comfortable breathing room.'],
+      rows: ['Extra compact', 'Maximum density to fit as many chats on screen as possible.']
+    }
+  },
   zh: {
     colorMode: ['颜色模式', '使用浅色或深色，或跟随系统设置。'],
     accent: ['强调色', '设置高亮和已选控件的颜色。'],
@@ -109,5 +105,8 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceThemeCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const appearanceThemeCopy = redesignCopy('appearanceTheme', COPY)

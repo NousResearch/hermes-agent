@@ -12,20 +12,16 @@ export interface RedesignNavigationCopy {
   agentSettingsDescription: string
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_REDESIGN_NAVIGATION_COPY: RedesignNavigationCopy = {
-  accountPlan: 'Account & Plan',
-  models: 'Models',
-  gateways: 'Machines',
-  sessions: 'Chats & History',
-  about: 'About & Updates',
-  agentSettings: 'Agent settings',
-  agentSettingsDescription: 'Model, safety, memory and more, per agent'
-}
-
-const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
-  en: EN_REDESIGN_NAVIGATION_COPY,
-  it: EN_REDESIGN_NAVIGATION_COPY,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, RedesignNavigationCopy> = {
+  en: {
+    accountPlan: 'Account & Plan',
+    models: 'Models',
+    gateways: 'Machines',
+    sessions: 'Chats & History',
+    about: 'About & Updates',
+    agentSettings: 'Agent settings',
+    agentSettingsDescription: 'Model, safety, memory and more, per agent'
+  },
   fr: {
     accountPlan: 'Compte et forfait',
     models: 'Modèles',
@@ -99,5 +95,8 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
     agentSettingsDescription: 'النموذج والأمان والذاكرة والمزيد، لكل وكيل'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, RedesignNavigationCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const redesignNavigationCopy = redesignCopy('settingsNavigation', COPY)

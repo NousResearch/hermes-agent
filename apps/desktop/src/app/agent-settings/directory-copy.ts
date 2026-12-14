@@ -14,23 +14,19 @@ interface AgentDirectoryCopy {
   }
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_DIRECTORY_COPY: AgentDirectoryCopy = {
-  addSection: 'Add section',
-  importAgent: 'Import agent from file…',
-  createAgent: 'Create agent',
-  sectionDialog: {
-    title: 'Add section',
-    name: 'Section name',
-    create: 'Create section',
-    helper:
-      "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
-  }
-}
-
-const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
-  en: EN_DIRECTORY_COPY,
-  it: EN_DIRECTORY_COPY,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AgentDirectoryCopy> = {
+  en: {
+    addSection: 'Add section',
+    importAgent: 'Import agent from file…',
+    createAgent: 'Create agent',
+    sectionDialog: {
+      title: 'Add section',
+      name: 'Section name',
+      create: 'Create section',
+      helper:
+        "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+    }
+  },
   fr: {
     addSection: 'Ajouter une section',
     importAgent: 'Importer un agent depuis un fichier…',
@@ -125,6 +121,9 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AgentDirectoryCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const agentDirectoryCopy = redesignCopy('agentDirectory', COPY)
 

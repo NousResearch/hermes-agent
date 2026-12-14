@@ -12,19 +12,15 @@ export interface PageFrameCopy {
   webhooksTitle: string
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_PAGE_FRAME: PageFrameCopy = {
-  agentsDescription:
-    'Every agent on this device and the machines you connect. Open one to see and change its settings.',
-  libraryDescription: 'Images, files and links your agents made or saved, all in one place.',
-  messagingDescription: 'Reach your agents from the chat apps you already use, and choose who may talk to them.',
-  schedulesDescription: 'Tasks your agents run on a schedule. Change what a routine does in its agent’s settings.',
-  webhooksTitle: 'Webhooks'
-}
-
-const COPY: Record<BundledLocale, PageFrameCopy> = {
-  en: EN_PAGE_FRAME,
-  it: EN_PAGE_FRAME,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, PageFrameCopy> = {
+  en: {
+    agentsDescription:
+      'Every agent on this device and the machines you connect. Open one to see and change its settings.',
+    libraryDescription: 'Images, files and links your agents made or saved, all in one place.',
+    messagingDescription: 'Reach your agents from the chat apps you already use, and choose who may talk to them.',
+    schedulesDescription: 'Tasks your agents run on a schedule. Change what a routine does in its agent’s settings.',
+    webhooksTitle: 'Webhooks'
+  },
   fr: {
     agentsDescription:
       'Tous les agents de cet appareil et des machines connectées. Ouvrez-en un pour voir et modifier ses réglages.',
@@ -87,6 +83,9 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     webhooksTitle: 'خطافات الويب'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, PageFrameCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const pageFrameCopy = redesignCopy('pageFrame', COPY)
 

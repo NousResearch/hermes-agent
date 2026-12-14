@@ -2,42 +2,38 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_COPY = {
-  back: 'Back to chat',
-  overview: 'Overview',
-  history: 'History',
-  openChat: 'Chat with agent',
-  behavior: 'Behavior',
-  instructions: 'Instructions',
-  channels: 'Channels',
-  viewHistory: 'See all in History',
-  capabilities: 'Capabilities',
-  tools: 'Tools',
-  skills: 'Skills',
-  connectors: 'Connectors & MCP',
-  memory: 'Memory',
-  provider: 'Provider',
-  connections: 'Connections',
-  voice: 'Voice',
-  model: 'Model',
-  primary: 'Primary',
-  fallbacks: 'Fallbacks',
-  approvals: 'Access',
-  approvalMode: 'Approval mode',
-  recent: 'Recent activity',
-  openAgent: 'Open agent',
-  openAgentDescription: 'Open this agent to see its overview and change its settings.',
-  unavailable: 'Unavailable',
-  retry: 'Retry',
-  configured: 'Configured',
-  connected: 'Connected',
-  disconnected: 'Disconnected'
-}
-
-const copy = {
-  en: EN_COPY,
-  it: EN_COPY,
+const copyBase = {
+  en: {
+    back: 'Back to chat',
+    overview: 'Overview',
+    history: 'History',
+    openChat: 'Chat with agent',
+    behavior: 'Behavior',
+    instructions: 'Instructions',
+    channels: 'Channels',
+    viewHistory: 'See all in History',
+    capabilities: 'Capabilities',
+    tools: 'Tools',
+    skills: 'Skills',
+    connectors: 'Connectors & MCP',
+    memory: 'Memory',
+    provider: 'Provider',
+    connections: 'Connections',
+    voice: 'Voice',
+    model: 'Model',
+    primary: 'Primary',
+    fallbacks: 'Fallbacks',
+    approvals: 'Access',
+    approvalMode: 'Approval mode',
+    recent: 'Recent activity',
+    openAgent: 'Open agent',
+    openAgentDescription: 'Open this agent to see its overview and change its settings.',
+    unavailable: 'Unavailable',
+    retry: 'Retry',
+    configured: 'Configured',
+    connected: 'Connected',
+    disconnected: 'Disconnected'
+  },
   fr: {
     back: 'Retour à la discussion',
     overview: 'Vue d’ensemble',
@@ -286,7 +282,10 @@ const copy = {
     connected: 'متصل',
     disconnected: 'غير متصل'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies Record<Exclude<BundledLocale, 'it'>, Record<string, string>>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, Record<string, string>>
 
 export const agentSettingsCopy = redesignCopy('agentSettings', copy)
 

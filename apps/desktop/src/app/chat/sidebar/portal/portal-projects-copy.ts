@@ -41,49 +41,45 @@ export interface PortalProjectsCopy {
   importNothing: string
 }
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_PORTAL_PROJECTS: PortalProjectsCopy = {
-  newChat: 'New chat',
-  newChatIn: project => `New chat in ${project}`,
-  projectActions: project => `Project actions: ${project}`,
-  renameLabel: project => `Rename ${project}`,
-  addFolder: 'Add folder…',
-  attachFolder: 'Attach folder…',
-  choosingFolder: 'Choosing folder…',
-  removeFolder: 'Remove folder',
-  deleteProject: 'Delete project',
-  deleteConfirmTitle: project => `Delete “${project}”?`,
-  attachedFolderToast: project => `Attached folder to ${project}.`,
-  deletedToast: project => `${project} deleted.`,
-  createdToast: project => `${project} created.`,
-  createTitle: 'Create a new project',
-  createForAgent: agent => `Create a project for ${agent}.`,
-  createForAgentAndMove: (agent, session) => `Create a project for ${agent} and move ${session}.`,
-  nameLabel: 'Name',
-  namePlaceholder: 'Launch prep',
-  nameTooLong: max => `Use ${max} characters or fewer so the name fits in the sidebar.`,
-  nameDuplicate: name => `A project named “${name}” already exists for this agent.`,
-  undo: 'Undo',
-  folderLabel: 'Folder',
-  optionalLabel: 'Optional',
-  folderHint: 'New chats in this project start in this folder with Git and file tools attached.',
-  creating: 'Creating…',
-  createAndMove: 'Create and move',
-  createProject: 'Create project',
-  importPrompt: count => `Sync ${count} local project filing${count === 1 ? '' : 's'} to this Hermes?`,
-  importSync: 'Sync',
-  importSyncing: 'Syncing…',
-  importDismiss: 'Dismiss',
-  importRetry: count => `Sync ${count} local project filing${count === 1 ? '' : 's'}…`,
-  importPartial: (imported, failed) =>
-    `Synced ${imported} chat${imported === 1 ? '' : 's'}; ${failed} failed and can be retried.`,
-  importDone: count => `Synced ${count} local project filing${count === 1 ? '' : 's'} to this Hermes.`,
-  importNothing: 'All local project filings were already synced or no longer apply.'
-}
-
-const COPY: Record<BundledLocale, PortalProjectsCopy> = {
-  en: EN_PORTAL_PROJECTS,
-  it: EN_PORTAL_PROJECTS,
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, PortalProjectsCopy> = {
+  en: {
+    newChat: 'New chat',
+    newChatIn: project => `New chat in ${project}`,
+    projectActions: project => `Project actions: ${project}`,
+    renameLabel: project => `Rename ${project}`,
+    addFolder: 'Add folder…',
+    attachFolder: 'Attach folder…',
+    choosingFolder: 'Choosing folder…',
+    removeFolder: 'Remove folder',
+    deleteProject: 'Delete project',
+    deleteConfirmTitle: project => `Delete “${project}”?`,
+    attachedFolderToast: project => `Attached folder to ${project}.`,
+    deletedToast: project => `${project} deleted.`,
+    createdToast: project => `${project} created.`,
+    createTitle: 'Create a new project',
+    createForAgent: agent => `Create a project for ${agent}.`,
+    createForAgentAndMove: (agent, session) => `Create a project for ${agent} and move ${session}.`,
+    nameLabel: 'Name',
+    namePlaceholder: 'Launch prep',
+    nameTooLong: max => `Use ${max} characters or fewer so the name fits in the sidebar.`,
+    nameDuplicate: name => `A project named “${name}” already exists for this agent.`,
+    undo: 'Undo',
+    folderLabel: 'Folder',
+    optionalLabel: 'Optional',
+    folderHint: 'New chats in this project start in this folder with Git and file tools attached.',
+    creating: 'Creating…',
+    createAndMove: 'Create and move',
+    createProject: 'Create project',
+    importPrompt: count => `Sync ${count} local project filing${count === 1 ? '' : 's'} to this Hermes?`,
+    importSync: 'Sync',
+    importSyncing: 'Syncing…',
+    importDismiss: 'Dismiss',
+    importRetry: count => `Sync ${count} local project filing${count === 1 ? '' : 's'}…`,
+    importPartial: (imported, failed) =>
+      `Synced ${imported} chat${imported === 1 ? '' : 's'}; ${failed} failed and can be retried.`,
+    importDone: count => `Synced ${count} local project filing${count === 1 ? '' : 's'} to this Hermes.`,
+    importNothing: 'All local project filings were already synced or no longer apply.'
+  },
   fr: {
     newChat: 'Nouvelle discussion',
     newChatIn: project => `Nouvelle discussion dans ${project}`,
@@ -388,6 +384,9 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, PortalProjectsCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const portalProjectsCopy = redesignCopy('portalProjects', COPY)
 

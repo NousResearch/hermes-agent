@@ -3,12 +3,8 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-// `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_PINNED_EMPTY: [string, string] = ['Pin your go-to chats.', 'Drop a chat here to pin it.']
-
-const copy = {
-  en: EN_PINNED_EMPTY,
-  it: EN_PINNED_EMPTY,
+const copyBase = {
+  en: ['Pin your go-to chats.', 'Drop a chat here to pin it.'],
   de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
   es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],
   fr: ['Épinglez vos conversations favorites.', 'Glissez une conversation ici pour l’épingler.'],
@@ -17,7 +13,10 @@ const copy = {
   'zh-hant': ['釘選常用聊天。', '將聊天拖到此處即可釘選。'],
   ru: ['Закрепите нужные чаты.', 'Перетащите чат сюда, чтобы закрепить.'],
   ar: ['ثبّت محادثاتك المفضلة.', 'أسقط محادثة هنا لتثبيتها.']
-} satisfies Record<BundledLocale, [string, string]>
+} satisfies Record<Exclude<BundledLocale, 'it'>, [string, string]>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, [string, string]>
 
 export const pinnedEmptyCopy = redesignCopy('pinnedEmpty', copy)
 

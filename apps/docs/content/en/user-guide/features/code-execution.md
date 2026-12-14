@@ -158,8 +158,13 @@ Switching mode changes where scripts run and which interpreter runs them, not wh
 ## Persistent session kernel
 
 Calls reuse a Python child for the same session, execution mode, interpreter,
-working directory, and tool set. Imports, variables, and loaded data can persist
-between cells. The child environment is fixed when the kernel starts.
+and tool set. Imports, variables, and loaded data can persist between cells.
+The child environment is fixed when the kernel starts.
+
+Changing directory with `terminal` (`cd some/dir`) keeps the same kernel: the
+next cell runs in the new directory with its variables intact. A cell's own
+`os.chdir()` also carries over to later cells until the terminal directory
+changes again.
 
 Pass `reset: true` to discard that kernel state. A timeout or interrupted kernel
 can also lose it. Do not assume that a later terminal environment change is

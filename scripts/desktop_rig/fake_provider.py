@@ -4,7 +4,7 @@
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, message count and last role so a scenario can assert a turn reached the model.
 
-A scenario can make the model call a tool: each line ``rig-tool-call: {"name": "terminal",
+A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
 request, which carries the tool results, gets "done" as usual.
 """
@@ -31,12 +31,12 @@ def scripted_tool_calls(msgs: list) -> list[dict]:
     last = msgs[-1] if msgs else {}
     if last.get("role") != "user":
         return []
-    calls = []
-    for line in (raw.strip() for raw in _text(last.get("content")).splitlines()):
-        if line.startswith(TOOL_CALL_MARK):
-            spec = json.loads(line[len(TOOL_CALL_MARK):])
-            calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
-                          "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})
+    calls, text = [], _text(last.get("content"))
+    # Anywhere in the text: a composer may send the message's lines joined.
+    for chunk in text.split(TOOL_CALL_MARK)[1:]:
+        spec, _ = json.JSONDecoder().raw_decode(chunk.lstrip())
+        calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
+                      "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})
     return calls
 
 

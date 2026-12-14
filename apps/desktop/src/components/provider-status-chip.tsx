@@ -1,11 +1,13 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import { type ReactElement, type ReactNode, useEffect, useState } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 
+import { useWakingClock } from '@/hooks/use-waking-clock'
 import { type Translations, useI18n } from '@/i18n'
 import type { ModelMenuTranslations } from '@/i18n/types_model_menu'
 import {
   accountResetMs,
   formatReset,
+  lastKnownChangeMs,
   lastKnownUsage,
   type LastKnownUsageView,
   type PoolAccountView,
@@ -14,6 +16,7 @@ import {
   USAGE_WARN_PERCENT,
   usageWindows
 } from '@/lib/provider-limit'
+import { STALE_NOTE_TICK_MS, staleAllowanceNote } from '@/lib/route-allowance'
 import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
@@ -129,12 +132,11 @@ function lastKnownChipState(
   }
 
   const ago = relativeTime(last.asOfMs, now, locale)
-  const retry = relativeTime(Math.max(last.retryAtMs ?? now, now), now, locale)
 
   const lines = [
     copy.usageTip(provider.name),
     ...last.windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs))),
-    `${allowanceCopy.lastRead(ago)}. ${(last.reason === 'throttled' ? allowanceCopy.throttled : allowanceCopy.failed)(retry)}`
+    staleAllowanceNote(allowanceCopy, last, now, locale)
   ]
 
   return {
@@ -145,24 +147,17 @@ function lastKnownChipState(
   }
 }
 
-/** The provider's last reading as of now, re-read when it expires so an open picker drops it
- *  without waiting for a new catalog. */
+/** The provider's last reading as of now. An open picker re-reads it the moment one of its
+ *  windows resets or it expires, whenever the provider's reading changes, and every
+ *  STALE_NOTE_TICK_MS while one is shown so its age and next try stay current. */
 function useLastKnownUsage(provider: ModelOptionProvider): { last: LastKnownUsageView | null; now: number } {
-  const [now, setNow] = useState(() => Date.now())
-  const last = lastKnownUsage(provider, now)
-  const expiresAtMs = last?.expiresAtMs ?? null
+  const now = useWakingClock(nowMs => {
+    const change = lastKnownChangeMs(lastKnownUsage(provider, nowMs))
 
-  useEffect(() => {
-    if (expiresAtMs === null) {
-      return
-    }
+    return change === null ? null : Math.min(change, nowMs + STALE_NOTE_TICK_MS)
+  }, provider.usage)
 
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, expiresAtMs - Date.now()) + 50, 2_147_483_000))
-
-    return () => clearTimeout(timer)
-  }, [expiresAtMs])
-
-  return { last, now }
+  return { last: lastKnownUsage(provider, now), now }
 }
 
 function useChipState(provider: ModelOptionProvider): ChipState | null {

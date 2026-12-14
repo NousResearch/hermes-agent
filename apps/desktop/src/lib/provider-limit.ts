@@ -87,6 +87,16 @@ export function lastKnownUsage(provider: ModelOptionProvider, nowMs = Date.now()
     : null
 }
 
+/** When a last reading changes on its own: its earliest window reset (that window drops out) or
+ *  its expiry, whichever comes first. */
+export function lastKnownChangeMs(last: LastKnownUsageView | null): null | number {
+  if (!last) {
+    return null
+  }
+
+  return Math.min(last.expiresAtMs, ...last.windows.flatMap(w => (w.resetMs === null ? [] : [w.resetMs])))
+}
+
 function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
   return windows
     .filter(w => Number.isFinite(w.used_percent))

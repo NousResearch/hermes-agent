@@ -469,11 +469,11 @@ export const zhHantChrome = {
       },
       contextUsagePanel: {
         allowance: {
-          failed: when => `無法重新整理用量。下次嘗試${when}。`,
+          failed: when => `無法重新整理用量（下次嘗試${when}）`,
           freshChat: '此方案下的所有對話共用此額度。新對話只會騰出上下文，不會恢復額度。',
-          lastRead: ago => `上次讀取於${ago}，非即時`,
+          lastRead: ago => `上次讀取於${ago}，非即時。`,
           resetsIn: when => `${when}後重設`,
-          throttled: when => `用量讀取受到限流。下次嘗試${when}。`,
+          throttled: when => `用量讀取受到限流（下次嘗試${when}）`,
           title: '方案額度',
           unavailable: '暫時無法取得用量',
           used: percent => `已用 ${percent}`

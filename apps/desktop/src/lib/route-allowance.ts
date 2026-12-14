@@ -1,5 +1,9 @@
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 
+import type { Translations } from '@/i18n'
+
+import { relativeTime } from './time'
+
 /** One allowance window of the focused route's plan: a share of a subscription, never tokens. */
 export interface RouteAllowanceWindow {
   /** The server's window id (`day`, `week`, … on a Nous plan; the provider's own label otherwise). */
@@ -84,6 +88,26 @@ export function nextAllowanceResetMs(allowance: RouteAllowance | undefined): nul
 
   return resets.length ? Math.min(...resets) : null
 }
+
+type AllowanceCopy = Translations['shell']['statusbar']['contextUsagePanel']['allowance']
+
+/** Why a shown reading is a past one: when it was read and whether the usage endpoint throttled
+ *  the refresh or it failed, with the next allowed try. One sentence each, punctuated by the
+ *  locale's copy (a relative time may itself end in an abbreviation point), never an exhausted plan. */
+export function staleAllowanceNote(
+  copy: AllowanceCopy,
+  reading: { asOfMs: number; reason: 'failed' | 'throttled'; retryAtMs: null | number },
+  nowMs: number,
+  locale: string
+): string {
+  const retry = relativeTime(Math.max(reading.retryAtMs ?? nowMs, nowMs), nowMs, locale)
+  const why = reading.reason === 'throttled' ? copy.throttled : copy.failed
+
+  return `${copy.lastRead(relativeTime(reading.asOfMs, nowMs, locale))} ${why(retry)}`
+}
+
+/** How often a shown past reading re-reads the clock so its age and next-try text stay current. */
+export const STALE_NOTE_TICK_MS = 30_000
 
 /**
  * The focused route's subscription allowance, read from the model catalog the session already

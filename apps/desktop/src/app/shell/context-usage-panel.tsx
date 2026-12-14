@@ -1,12 +1,18 @@
 import { compactNumber, gaugeTitle, type ModelOptionsResult } from '@hermes/shared'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { useWakingClock } from '@/hooks/use-waking-clock'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
-import { nextAllowanceResetMs, type RouteAllowance, routeAllowance } from '@/lib/route-allowance'
-import { relativeTime } from '@/lib/time'
+import {
+  nextAllowanceResetMs,
+  type RouteAllowance,
+  routeAllowance,
+  STALE_NOTE_TICK_MS,
+  staleAllowanceNote
+} from '@/lib/route-allowance'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import type { ContextBreakdown, ContextUsageCategory, UsageStats } from '@/types/hermes'
@@ -30,7 +36,7 @@ interface ContextUsagePanelProps {
  *  merged figure — measured occupancy when the backend has it, the estimate
  *  otherwise — so the header and the bar can never disagree. */
 export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, usage }: ContextUsagePanelProps) {
-  const allowance = useLiveRouteAllowance(routeCatalog)
+  const { allowance, nowMs } = useLiveRouteAllowance(routeCatalog)
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel
   const contextMax = usage.context_max ?? 0
@@ -100,38 +106,32 @@ export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, u
 
       {compact && <CompactConversationRow compact={compact} />}
 
-      {allowance && <PlanAllowanceSection allowance={allowance} />}
+      {allowance && <PlanAllowanceSection allowance={allowance} nowMs={nowMs} />}
     </div>
   )
 }
 
-/** The route's allowance as of NOW: read on every render (the panel mounts when the popover opens)
- *  and again the moment the earliest shown window resets while it stays open, so a window whose
- *  reset passed never lingers just because the catalog did not change. */
-function useLiveRouteAllowance(catalog: ModelOptionsResult | null | undefined): RouteAllowance | undefined {
-  // The clock is state, not a bare Date.now(): the compiler memoizes this read on its inputs.
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  const allowance = routeAllowance(catalog, nowMs)
-  const nextReset = nextAllowanceResetMs(allowance)
+/** The route's allowance as of NOW: read on every render (the panel mounts when the popover opens),
+ *  again the moment the earliest shown window resets or a past reading expires while it stays open
+ *  (so neither lingers just because the catalog did not change), and every STALE_NOTE_TICK_MS while
+ *  a past reading is shown so its age and next try stay current. */
+function useLiveRouteAllowance(
+  catalog: ModelOptionsResult | null | undefined
+): { allowance: RouteAllowance | undefined; nowMs: number } {
+  const nowMs = useWakingClock(now => {
+    const allowance = routeAllowance(catalog, now)
+    const change = nextAllowanceResetMs(allowance)
 
-  useEffect(() => {
-    if (nextReset === null) {
-      return
-    }
+    return allowance?.state === 'stale' ? Math.min(change ?? Infinity, now + STALE_NOTE_TICK_MS) : change
+  }, catalog)
 
-    // setTimeout caps its delay at ~24.8 days; a later reset simply re-arms on that render.
-    const timer = setTimeout(() => setNowMs(Date.now()), Math.min(Math.max(0, nextReset - Date.now()) + 50, 2_147_483_000))
-
-    return () => clearTimeout(timer)
-  }, [nextReset])
-
-  return allowance
+  return { allowance: routeAllowance(catalog, nowMs), nowMs }
 }
 
 /** The focused route's plan allowance beside its context: two different meters (this chat's
  *  tokens vs. a share of the subscription every chat draws on), so each keeps its own unit and
  *  the hint says which one a fresh chat resets. */
-function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
+function PlanAllowanceSection({ allowance, nowMs }: { allowance: RouteAllowance; nowMs: number }) {
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel.allowance
 
@@ -177,7 +177,7 @@ function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
         </ul>
       )}
 
-      {allowance.state === 'stale' && <StaleAllowanceNote allowance={allowance} />}
+      {allowance.state === 'stale' && <StaleAllowanceNote allowance={allowance} nowMs={nowMs} />}
 
       <p className="text-[0.6875rem] text-muted-foreground">{copy.freshChat}</p>
     </div>
@@ -186,15 +186,18 @@ function PlanAllowanceSection({ allowance }: { allowance: RouteAllowance }) {
 
 /** Why the numbers above are a past reading: when they were read, and whether the usage endpoint
  *  throttled the refresh or it failed, with the next allowed try. Not an exhausted plan. */
-function StaleAllowanceNote({ allowance }: { allowance: Extract<RouteAllowance, { state: 'stale' }> }) {
+function StaleAllowanceNote({
+  allowance,
+  nowMs
+}: {
+  allowance: Extract<RouteAllowance, { state: 'stale' }>
+  nowMs: number
+}) {
   const { locale, t } = useI18n()
-  const copy = t.shell.statusbar.contextUsagePanel.allowance
-  const now = Date.now()
-  const retry = relativeTime(Math.max(allowance.retryAtMs ?? now, now), now, locale)
 
   return (
     <p className="text-[0.6875rem] text-muted-foreground" data-slot="context-allowance-stale">
-      {copy.lastRead(relativeTime(allowance.asOfMs, now, locale))}. {(allowance.reason === 'throttled' ? copy.throttled : copy.failed)(retry)}
+      {staleAllowanceNote(t.shell.statusbar.contextUsagePanel.allowance, allowance, nowMs, locale)}
     </p>
   )
 }

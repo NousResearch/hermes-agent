@@ -546,11 +546,11 @@ export const arChrome = {
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
         allowance: {
-          failed: when => `تعذر تحديث الاستخدام. المحاولة التالية ${when}.`,
+          failed: when => `تعذر تحديث الاستخدام (المحاولة التالية ${when})`,
           freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
-          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة`,
+          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة.`,
           resetsIn: when => `تُعاد بعد ${when}`,
-          throttled: when => `قراءات الاستخدام محدودة المعدل. المحاولة التالية ${when}.`,
+          throttled: when => `قراءات الاستخدام محدودة المعدل (المحاولة التالية ${when})`,
           title: 'حصة الخطة',
           unavailable: 'الاستخدام غير متاح حاليًا',
           used: percent => `${percent} مستخدم`

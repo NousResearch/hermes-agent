@@ -186,8 +186,11 @@ describe('ContextUsagePanel', () => {
 
     const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
     expect(section).toContain('20% used')
-    expect(section).toContain('Last read 5 min. ago, not live')
-    expect(section).toContain('Usage reads are rate limited. Next try in 9 min.')
+    // One sentence per fact, never a doubled point after the abbreviated relative time.
+    expect(container.querySelector('[data-slot="context-allowance-stale"]')?.textContent).toBe(
+      'Last read 5 min. ago, not live. Usage reads are rate limited (next try in 9 min.)'
+    )
+    expect(section).not.toContain('..')
   })
 
   it('draws no allowance section for a route without one', () => {

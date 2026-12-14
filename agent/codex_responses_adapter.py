@@ -832,9 +832,11 @@ def _chat_messages_to_responses_input(
     item_sources: list[Optional[dict[str, Any]]] = []
     seen_item_ids: set = set()
     wire_ids = _WireCallIds()
-    video_calls: Optional[dict[str, str]] = {} if client_video_read else None
     if client_video_read:
-        from agent.transports.video_read import replace_video_groups
+        from agent.transports.video_read import references_allowed, replace_video_groups
+        # A tool-free request (``video_read.frames_only``) declares no video_read: keep the frames groups.
+        client_video_read = references_allowed()
+    video_calls: Optional[dict[str, str]] = {} if client_video_read else None
     # The ChatGPT Codex backend rejects a role message whose ``content`` is a plain string with
     # ``{"detail": "Unsupported content type"}`` (400) — even a single user turn with no replay state
     # (#51512). It accepts only typed parts, so string text goes out as ``input_text``/``output_text``

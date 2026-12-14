@@ -142,6 +142,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const [error, setError] = useState<DraftError | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  // Set by Save paused for the one submit it starts; Enter and Create routine leave it false.
+  const stagePaused = useRef(false)
+  const form = useRef<HTMLFormElement>(null)
   const templates = useTemplates(source, draft.profile, !job && start === 'template')
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
@@ -163,6 +166,8 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
+    const paused = !job && stagePaused.current
+    stagePaused.current = false
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
 
@@ -181,14 +186,14 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     const recordFirstRoutine = firstRoutine ? captureIaRecorder('click') : null
 
     try {
-      const saved = await save(job, draft, source)
+      const saved = await save(job, draft, source, paused)
 
       if (saved) {
         recordFirstRoutine?.('ia.sticking.first_routine')
 
-        // A new routine's toast says when it first runs (rev 1406:24302).
-        const first = job ? null : nextFirstRun(draft.pick, Date.now())
-        const when = first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
+        // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits.
+        const first = job || paused ? null : nextFirstRun(draft.pick, Date.now())
+        const when = paused ? copy.savedPaused : first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
 
         notify({
           kind: 'success',
@@ -212,7 +217,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           <SheetTitle>{job ? copy.editTitle(routineTitle(job)) : copy.createTitle}</SheetTitle>
           <SheetDescription className="sr-only">{job ? routineTitle(job) : copy.emptyDescription}</SheetDescription>
         </SheetHeader>
-        <form className="routines-form" id={ROUTINE_FORM_ID} noValidate onSubmit={submit}>
+        <form className="routines-form" id={ROUTINE_FORM_ID} noValidate onSubmit={submit} ref={form}>
           {agentChoice && (
             <AgentField locked={Boolean(job)} onChange={profile => set({ profile })} profile={draft.profile} />
           )}
@@ -259,6 +264,10 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
             closeRoutineSheet()
             onDelete(job)
           }
+        }}
+        onSavePaused={() => {
+          stagePaused.current = true
+          form.current?.requestSubmit()
         }}
         ready={showFields}
         saving={saving}
@@ -323,10 +332,10 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
 
 /** Create through the ordinary job path, or update only what changed; null when a switch made the
  *  answer stale. */
-function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource): Promise<CronJob | null> {
+function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource, paused: boolean): Promise<CronJob | null> {
   return source.mutate(() =>
     job
       ? updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
-      : createCronJob(createPayload(draft), source.createScope(draft.profile))
+      : createCronJob(createPayload(draft, { paused }), source.createScope(draft.profile))
   )
 }

@@ -63,6 +63,8 @@ export interface CronJobCreatePayload {
   deliver?: string
   model?: string
   name?: string
+  /** Created paused (disabled, nothing scheduled) in the same write: it runs only once resumed. */
+  paused?: boolean
   prompt: string
   provider?: string
   repeat?: number

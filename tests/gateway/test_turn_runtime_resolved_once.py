@@ -83,6 +83,19 @@ def test_hygiene_resolves_off_the_loop_and_exactly_one_worker_reuses_it_until_th
     worker(ctx)
     assert calls == [False, False], "the parked resolution was handed to a second worker"
 
+    # A hosted-room member: the check runs outside the room's policy scope (frozen route), the worker
+    # inside it (the member profile's live route), so the worker always resolves for itself.
+    import gateway.session_authorities as authorities
+    from gateway import session_policy
+    room = SimpleNamespace(source="bot_room", effective=lambda *_a, **_k: (config, "m"))
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda *_a: room)
+    monkeypatch.setattr(authorities, "active_authority", lambda *_a: None)
+    calls.clear()
+    worker(asyncio.run(turn()))
+    assert calls == [False, False], f"a room turn reused the check's out-of-scope resolution: {calls}"
+    monkeypatch.undo()
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: config)
+
     # The session switches provider after the check: the worker must not run on the old credentials.
     calls.clear()
     ctx = asyncio.run(turn(lambda: setattr(

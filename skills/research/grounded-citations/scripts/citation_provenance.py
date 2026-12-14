@@ -51,29 +51,52 @@ _TRUNCATION_MARKERS = ("[TRUNCATED]", "[... middle omitted", "stored copy trunca
 _SECRET_QUERY_KEYS = re.compile(
     r"(token|key|sig|signature|auth|session|secret|password|passwd|code|credential)", re.IGNORECASE
 )
-_PATH_CHARS = r"[^\s'\"<>()\[\]]"
+_PATH_CHARS = r"[^\s'\"`<>()\[\]|*]"
 # A path never takes a citation marker or the sentence's closing punctuation.
-_PATH_TAIL = r"(?:" + _PATH_CHARS + r"*[^\s'\"<>()\[\].,;:!?])?"
+_PATH_TAIL = r"(?:" + _PATH_CHARS + r"*[^\s'\"`<>()\[\]|*.,;:!?])?"
 # Any absolute local path, whatever its root: ``~/x``, ``/any/root/x`` (two or
-# more segments, so ``and/or`` and URL paths, which follow a word character,
-# never match), ``C:\x`` or ``C:/x``, and ``\\server\share``.
+# more segments, so ``and/or``, which follows a word character, never
+# matches), ``C:\x`` or ``C:/x``, ``\\server\share`` and ``//server/share``
+# (a dotted ``//host.tld`` is a public URL and is read before this).  Prose delimiters
+# such as ``Path:/x``, ``(/x)`` or a backtick may sit right before it.
 _ABS_PATH_RE = re.compile(
-    r"(?<![\w.:/\\~])(?:"
+    r"(?<![\w./\\~])(?:"
     r"~[/\\]" + _PATH_TAIL
-    + r"|/[^\s/'\"<>()\][]+/" + _PATH_TAIL
+    + r"|/[^\s/'\"`<>()\][]+/" + _PATH_TAIL
     + r"|[A-Za-z]:[\\/]" + _PATH_TAIL
-    + r"|\\\\[^\s\\'\"<>()\[\]]+\\" + _PATH_TAIL
+    + r"|\\\\[^\s\\'\"`<>()\[\]]+\\" + _PATH_TAIL
+    + r"|(?<!:)//[^\s/'\"`<>()\][]+/" + _PATH_TAIL
     + r")"
 )
-_FILE_URI_RE = re.compile(r"(?<![\w.])file:" + _PATH_TAIL, re.IGNORECASE)
-# A markdown link or image whose target is local keeps only its label: the
-# target means nothing to a reader of the shared copy and names the author's disk.
-_LOCAL_LINK_RE = re.compile(
-    r"!?\[([^\[\]\n]*)\]\(\s*<?(?:[~/\\]|[A-Za-z]:[\\/]|file:)[^()\s>]*>?(?:\s+\"[^\"\n]*\")?\s*\)",
-    re.IGNORECASE,
-)
-# Any scheme case; a citation marker right after a URL is never part of it.
-_URL_RE = re.compile(r"https?://(?:(?!\[\d{1,4}\])[^\s\"'<>)\]}])+", re.IGNORECASE)
+_LOCAL_RE = re.compile(r"(?<![\w.])file:" + _PATH_TAIL + r"|" + _ABS_PATH_RE.pattern, re.IGNORECASE)
+# A public URL: any-case http(s) scheme, or protocol-relative ``//host.tld``.
+_HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?=[/?#\s)\]]|$)"
+_URL_START_RE = re.compile(r"(?<![\w.+-])https?://|(?<![\w:/\\])//(?=" + _HOST + r")", re.IGNORECASE)
+_PUBLIC_TARGET_RE = re.compile(r"(?:https?:)?//(?=" + _HOST + r")", re.IGNORECASE)
+_LINK_OPEN_RE = re.compile(r"!?\[([^\[\]\n]*)\]\(")
+_LINK_CLOSE_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?[ \t]*\)")
+_CITATION_AT_RE = re.compile(r"\[\d{1,4}\]")
+_URL_STOP = frozenset("\"'`<>{}]|")
+
+
+def _span_end(text: str, start: int) -> int:
+    """End of the URL or link target at ``start``: parentheses must balance,
+    and a citation marker, an unmatched ``)`` or trailing punctuation ends it."""
+    i, depth = start, 0
+    while i < len(text):
+        ch = text[i]
+        if ch.isspace() or ch in _URL_STOP or (ch == "[" and _CITATION_AT_RE.match(text, i)):
+            break
+        if ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "(":
+            depth += 1
+        i += 1
+    while i > start and text[i - 1] in ".,;:!?*" and depth == 0:
+        i -= 1
+    return i
 
 
 def _today() -> str:
@@ -231,32 +254,97 @@ def resolve_claim(data: dict[str, Any], claim_id: str, by: int, reason: str | No
 # ---------------------------------------------------------------------------
 
 
+def _redact_plain(text: str, start: int, end: int) -> str:
+    """``file:`` URIs and absolute paths in ``text[start:end]`` (lookbehind sees
+    the whole text, so a path's left context is judged where it really sits)."""
+    out, pos = [], start
+    for m in _LOCAL_RE.finditer(text, start, end):
+        out += [text[pos:m.start()], "[local path]"]
+        pos = m.end()
+    return "".join(out) + text[pos:end]
+
+
+def _link_at(text: str, m: re.Match[str]) -> tuple[int, str] | None:
+    """The markdown link or image opened at ``m`` as (end, reader-safe form):
+    a public target is kept (secrets masked), a local one drops to the label,
+    and anything else (a relative link, an anchor) is left as written."""
+    i = m.end()
+    while text[i:i + 1] in (" ", "\t") and i < len(text):
+        i += 1
+    if text.startswith("<", i):
+        i += 1
+        j = text.find(">", i)
+        if j < 0:
+            return None
+        target = text[i:j]
+    else:
+        j = _span_end(text, i)
+        target = text[i:j]
+    close = _LINK_CLOSE_RE.match(text, j)
+    if not target or close is None:
+        return None
+    label = redact_text(m.group(1))
+    if _PUBLIC_TARGET_RE.match(target):
+        target = redact_url(target)
+    elif _LOCAL_RE.match(target) or target[:1] in "~/\\":
+        return close.end(), label
+    bang = m.group(0)[:-len(m.group(1)) - 3]
+    return close.end(), f"{bang}[{label}]({text[m.end():i]}{target}{text[j:close.end()]}"
+
+
 def redact_text(text: str) -> str:
-    """Reader-safe text: local link targets drop to their label, URLs lose
-    credentials and secret query values, and every ``file:`` URI or absolute
-    local path becomes ``[local path]``."""
-    masked = _LOCAL_LINK_RE.sub(lambda m: m.group(1), text or "")
-    masked = _URL_RE.sub(lambda m: redact_url(m.group(0)), masked)
-    masked = _FILE_URI_RE.sub("[local path]", masked)
-    return _ABS_PATH_RE.sub("[local path]", masked)
+    """Reader-safe text in one left-to-right pass.  A public URL (any-case
+    http(s) or ``//host``, parentheses balanced) is kept whole with credentials
+    and secret query or fragment values masked; nothing inside it is read as a
+    path.  A markdown link keeps a public target and drops a local one to its
+    label.  Everything else loses ``file:`` URIs and absolute local paths to
+    ``[local path]``."""
+    text = text or ""
+    out, pos, i = [], 0, 0
+    while i < len(text):
+        link = _LINK_OPEN_RE.search(text, i)
+        url = _URL_START_RE.search(text, i)
+        if link is not None and (url is None or link.start() < url.start()):
+            parsed = _link_at(text, link)
+            if parsed is None:
+                i = link.start() + 1
+                continue
+            start, (end, safe) = link.start(), parsed
+        elif url is not None:
+            start = url.start()
+            end = _span_end(text, start)
+            safe = redact_url(text[start:end])
+        else:
+            break
+        out += [_redact_plain(text, pos, start), safe]
+        pos = i = end
+    return "".join(out) + _redact_plain(text, pos, len(text))
+
+
+def _mask_pairs(raw: str) -> str | None:
+    """``raw`` with secret-looking values masked, or None when it holds none."""
+    pairs = parse_qsl(raw, keep_blank_values=True)
+    if not any(_SECRET_QUERY_KEYS.search(k) for k, _ in pairs):
+        return None
+    return urlencode([(k, "REDACTED" if _SECRET_QUERY_KEYS.search(k) else v) for k, v in pairs], safe="/:")
 
 
 def redact_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme == "file":
         return "[local path]"
-    if not parts.scheme.startswith("http"):
+    if not (parts.scheme.startswith("http") or (not parts.scheme and parts.netloc)):
         return _ABS_PATH_RE.sub("[local path]", url)
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    if "@" not in parts.netloc and not any(_SECRET_QUERY_KEYS.search(k) for k, _ in pairs):
+    query, fragment = _mask_pairs(parts.query), _mask_pairs(parts.fragment)
+    if "@" not in parts.netloc and query is None and fragment is None:
         return url
     host = parts.hostname or ""
     netloc = host + (f":{parts.port}" if parts.port else "")
-    query = urlencode(
-        [(k, "REDACTED" if _SECRET_QUERY_KEYS.search(k) else v) for k, v in pairs],
-        safe="/:",
-    )
-    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+    return urlunsplit((
+        parts.scheme, netloc, parts.path,
+        parts.query if query is None else query,
+        parts.fragment if fragment is None else fragment,
+    ))
 
 
 def display_name(entry: dict[str, Any]) -> str:

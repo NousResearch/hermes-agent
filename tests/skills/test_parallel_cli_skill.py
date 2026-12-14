@@ -145,6 +145,15 @@ def test_blank_values_and_padded_or_hostless_urls_never_complete_a_row(tmp_path)
     assert refused.returncode == 2 and "'https://not a host' for 'Zero' is not an http(s) URL" in refused.stderr
 
 
+def test_malformed_second_source_cannot_meet_evidence_floor(tmp_path):
+    row = {"entity": "Globex", "maturity": "GA", "fields": {"pricing": "$5"}}
+    for invalid in ("a.\texample/x", "b.example:bad/x", ".", "b.example:99999/x", "b..example", "b.example/x\x00"):
+        out = _run(tmp_path, [{**row, "sources": ["https://a.example/x", f"https://{invalid}"]}], cohort=COHORT)
+        assert out.returncode == 2 and "is not an http(s) URL" in out.stderr, (invalid, out.stdout, out.stderr)
+    valid = _run(tmp_path, [{**row, "sources": ["https://[::1]:443/x", "https://bücher.example./"]}], cohort=COHORT)
+    assert valid.returncode == 0, valid.stderr
+
+
 def test_a_label_naming_two_entities_is_refused(tmp_path):
     clash = {**COHORT, "entities": [*COHORT["entities"], {"id": "acme-eu", "name": "ACME Inc"}]}
     cohort = tmp_path / "cohort.json"

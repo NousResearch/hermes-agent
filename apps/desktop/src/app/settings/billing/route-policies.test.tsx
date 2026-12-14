@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -86,18 +86,37 @@ const ROUTES = {
   ]
 }
 
-function renderPolicies(billing?: Partial<BillingStateResponse>) {
-  requestGateway.mockResolvedValue(ROUTES)
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+// The gateway answers per method: routes, and this profile's own `billing.state` (or a refusal).
+function answer(routes: unknown, billing?: Partial<BillingStateResponse>) {
+  requestGateway.mockImplementation((method: string) =>
+    Promise.resolve(
+      method === 'billing.route_policies' ? routes : (billing ?? { ok: false, error: 'not_logged_in', message: 'x' })
+    )
+  )
+}
+
+function renderPolicies(billing?: Partial<BillingStateResponse>, client?: QueryClient) {
+  answer(ROUTES, billing)
 
   return render(
     createElement(
       QueryClientProvider,
-      { client },
-      createElement(RoutePolicies, { billing: billing as BillingStateResponse | undefined, variant: 'classic' })
+      { client: client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+      createElement(RoutePolicies, { variant: 'classic' })
     )
   )
 }
+
+const cap = (limit: string) => ({
+  keep_going_on_credits: true,
+  monthly_cap: {
+    is_default_ceiling: false,
+    limit_display: limit,
+    limit_usd: limit.slice(1),
+    spent_display: '$1.00',
+    spent_this_month_usd: '1'
+  }
+})
 
 describe('RoutePolicies', () => {
   it("shows the Nous account's actual Keep going value and cap, the vendor's control, and a local route", async () => {
@@ -130,5 +149,38 @@ describe('RoutePolicies', () => {
     expect((await screen.findAllByText('Keep going on credits decides; its setting is not visible here')).length).toBe(2)
     expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)').length).toBe(2)
     expect(screen.getAllByText('Unknown: any cap is set on that account').length).toBe(1)
+  })
+
+  it("never shows another profile's routes or cap after a profile switch (A -> B -> A)", async () => {
+    const { queryClient, invalidateProfileScopedQueries } = await import('@/lib/query-client')
+    const { $activeProfile } = await import('@/store/profile')
+    const { bumpPrimaryGatewayGeneration } = await import('@/store/gateway-primary-route')
+    queryClient.setDefaultOptions({ queries: { retry: false } })
+    $activeProfile.set('A')
+    renderPolicies(cap('$50.00'), queryClient)
+    expect(await screen.findByText('Monthly cap $50.00 ($1.00 spent)')).toBeTruthy()
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'A'] }).length).toBe(2)
+
+    // Profile B: one Nous route paid by its own login with a $9 cap.
+    answer({ ...ROUTES, routes: [ROUTES.routes[0]] }, cap('$9.00'))
+    act(() => {
+      $activeProfile.set('B')
+      bumpPrimaryGatewayGeneration()
+      invalidateProfileScopedQueries()
+    })
+    expect(await screen.findByText('Monthly cap $9.00 ($1.00 spent)')).toBeTruthy()
+    expect(screen.queryByText('Monthly cap $50.00 ($1.00 spent)')).toBeNull()
+    expect(screen.queryByText('Not billed')).toBeNull() // A's local route is gone too
+    // B reads under its own profile + gateway-generation keys; nothing of A's is served for it.
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'B'] }).length).toBe(2)
+
+    answer(ROUTES, cap('$50.00'))
+    act(() => {
+      $activeProfile.set('A')
+      bumpPrimaryGatewayGeneration()
+      invalidateProfileScopedQueries()
+    })
+    expect(await screen.findByText('Monthly cap $50.00 ($1.00 spent)')).toBeTruthy()
+    expect(screen.queryByText('Monthly cap $9.00 ($1.00 spent)')).toBeNull()
   })
 })

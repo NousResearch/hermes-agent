@@ -1,4 +1,5 @@
 import type { BillingRoutePoliciesResult, RoutePolicy } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -6,10 +7,13 @@ import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { ExternalLink, Wrench } from '@/lib/icons'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { $activeProfile } from '@/store/profile'
 
 import { ListRow, SettingsSection } from '../primitives'
 import { SettingsCard, SettingsGroup } from '../settings-card'
 
+import { useBillingApi } from './api'
 import { openExternal } from './open-external'
 import type { BillingStateResponse } from './types'
 
@@ -20,12 +24,36 @@ const CAPTION = 'text-[length:var(--conversation-caption-font-size)] text-(--ui-
 /** `billing.route_policies`: the `hermes usage --routes` preview, read from stored settings (nothing sent). */
 export function useRoutePolicies() {
   const { requestGateway } = useGatewayRequest()
+  const profile = useStore($activeProfile)
+  const gateway = useStore($primaryGatewayGeneration)
 
+  // Profile-scoped (not under the account-level `billing` root): a profile or gateway switch invalidates
+  // it, and each profile/gateway pair has its own entry, so A→B→A never paints another profile's payers.
   return useQuery({
     queryFn: () => requestGateway<BillingRoutePoliciesResult>('billing.route_policies', {}),
-    queryKey: ['billing', 'route-policies'],
+    queryKey: routePoliciesKey(profile, gateway),
     staleTime: 30_000
   })
+}
+
+export const routePoliciesKey = (profile: string, gateway: number) => ['route-policies', profile, gateway] as const
+
+/** `billing.state` for THIS profile and gateway, read beside its routes: the account-level `billing` cache
+ *  survives profile switches, so it could describe the previous profile's Nous login. Only fetched when a
+ *  route is paid by the profile's own Nous login. */
+function useOwnNousBilling(enabled: boolean): BillingStateResponse | undefined {
+  const api = useBillingApi()
+  const profile = useStore($activeProfile)
+  const gateway = useStore($primaryGatewayGeneration)
+
+  const query = useQuery({
+    enabled,
+    queryFn: () => api.fetchBillingState(),
+    queryKey: [...routePoliciesKey(profile, gateway), 'own-nous-billing'],
+    staleTime: 30_000
+  })
+
+  return query.data?.ok ? query.data.data : undefined
 }
 
 function roleLabel(copy: Copy, role: string): string {
@@ -170,17 +198,12 @@ function RoutePolicyRow({
 /** Per configured route: who enforces its limit, whether usage past it is billed, the cap Hermes can see, what a
  *  reset does, and where only the vendor can change it. Hermes' own check never changes what a provider bills.
  *  Renders nothing until the routes are read (or when they cannot be). */
-export function RoutePolicies({
-  billing,
-  variant
-}: {
-  billing?: BillingStateResponse
-  variant: 'classic' | 'redesign'
-}) {
+export function RoutePolicies({ variant }: { variant: 'classic' | 'redesign' }) {
   const { t } = useI18n()
   const copy = t.settings.billing.routePolicies
   const query = useRoutePolicies()
   const result = query.data
+  const billing = useOwnNousBilling(Boolean(result?.ok && result.routes?.some(route => route.profile_nous_account)))
 
   if (!result?.ok || !result.routes?.length) {
     return null

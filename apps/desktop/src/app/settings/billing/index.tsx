@@ -438,7 +438,7 @@ function BillingSettingsContent({
         </SettingsSection>
       )}
 
-      <RoutePolicies billing={billing} variant="classic" />
+      <RoutePolicies variant="classic" />
 
       {
         // no endpoint yet — NAS capability-board gap
@@ -498,7 +498,7 @@ function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: Re
           </SettingsCard>
         </SettingsGroup>
       )}
-      <RoutePolicies billing={billing} variant="redesign" />
+      <RoutePolicies variant="redesign" />
     </SettingsOverview>
   )
 }

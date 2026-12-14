@@ -2923,6 +2923,42 @@
       }
     },
     {
+      "name": "projects.dismiss_filing_suggestion",
+      "summary": "Never suggest this project for this chat again.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsDismissFilingParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/OkResult"
+        }
+      }
+    },
+    {
+      "name": "projects.filing_suggestions",
+      "summary": "Suggested projects for chats no project owns, matched locally on titles; moves nothing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsFilingSuggestionsResult"
+        }
+      }
+    },
+    {
       "name": "projects.for_cwd",
       "summary": "Which project (if any) owns a directory, plus the resolved cwd and its git branch.",
       "params": [
@@ -20278,6 +20314,66 @@
         "title": "FileAttachResult",
         "type": "object"
       },
+      "FilingCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "matched": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project_id",
+          "name",
+          "matched"
+        ],
+        "title": "FilingCandidate",
+        "type": "object"
+      },
+      "FilingSuggestion": {
+        "additionalProperties": false,
+        "description": "One unfiled chat with up to three candidate projects; ``ambiguous`` = a tie at the top.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/FilingCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "ambiguous": {
+            "title": "Ambiguous",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "candidates",
+          "ambiguous"
+        ],
+        "title": "FilingSuggestion",
+        "type": "object"
+      },
       "ForeignSessionRow": {
         "additionalProperties": false,
         "description": "``hermes_cli/foreign_sessions_browser.py::list_foreign_sessions`` \u2014 ``id`` is an opaque\nhandle, never a path.",
@@ -36056,6 +36152,54 @@
           "repos"
         ],
         "title": "ProjectsDiscoverReposResult",
+        "type": "object"
+      },
+      "ProjectsDismissFilingParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "project_id"
+        ],
+        "title": "ProjectsDismissFilingParams",
+        "type": "object"
+      },
+      "ProjectsFilingSuggestionsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/FilingSuggestion"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "suggestions"
+        ],
+        "title": "ProjectsFilingSuggestionsResult",
         "type": "object"
       },
       "ProjectsForCwdParams": {

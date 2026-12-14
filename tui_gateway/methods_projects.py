@@ -148,6 +148,23 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
 
 
+@_projects_method("projects.filing_suggestions")
+def _(rid, params, pdb, conn) -> dict:
+    from persistence_assembly import open_long_read
+    suggestions: list[dict] = []
+    with _profile_db(params) as db:  # ty: ignore[unresolved-reference]
+        if db is not None:
+            with open_long_read(db) as reader:
+                suggestions = filing_review(pdb, conn, reader, git_probe.resolve)  # ty: ignore[unresolved-reference]
+    return _ok(rid, {"suggestions": suggestions})  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.dismiss_filing_suggestion")
+def _(rid, params, pdb, conn) -> dict:
+    pdb.dismiss_filing_suggestion(conn, str(params.get("session_id") or ""), str(params.get("project_id") or ""))
+    return _ok(rid, {"ok": True})  # ty: ignore[unresolved-reference]
+
+
 @_projects_method("projects.set_active")
 def _(rid, params, pdb, conn) -> dict:
     pdb.set_active(conn, _require_project(pdb, conn, params).id if params.get("id") else None)
@@ -451,6 +468,15 @@ def merge_preview(pdb, conn, persistence, source: str, target: str, resolve=None
         before, project_tree.projects_after_merge(before, plan), sessions, resolve,
         watch=(plan["source"]["id"], plan["target"]["id"]))
     return {"plan": plan, "memberships": memberships}
+
+
+def filing_review(pdb, conn, persistence, resolve=None) -> list[dict]:
+    """Suggested projects for unfiled chats, matched locally on titles and project names;
+    nothing is moved and no transcript is read."""
+    from tui_gateway import project_tree
+    sessions = _tree_session_rows(persistence, None, include_pinned=True, include_preview=False)
+    return project_tree.filing_suggestions(
+        _tree_projects(pdb, conn), sessions, pdb.filing_dismissals(conn), resolve)
 
 
 def _project_tree_inputs(

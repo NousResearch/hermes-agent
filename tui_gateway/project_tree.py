@@ -593,6 +593,59 @@ def build_tree(
     return {"projects": result, "scoped_session_ids": scoped_ids}
 
 
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+# Words too common in chat titles and project names to say anything about where a chat belongs.
+_FILING_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "into", "about", "this", "that", "new", "chat", "notes",
+    "project", "projects", "work", "help", "draft", "fix", "update", "untitled", "session",
+})
+
+
+def _filing_words(text: str) -> set[str]:
+    words = (unicodedata.normalize("NFKC", w).casefold() for w in _WORD_RE.findall(text or ""))
+    return {w[:-1] if len(w) > 4 and w.endswith("s") else w
+            for w in words if len(w) >= 3 and w not in _FILING_STOPWORDS}
+
+
+def filing_suggestions(
+    projects: list[dict], sessions: list[dict], dismissed: set[tuple[str, str]],
+    resolve: Optional[Resolve] = None, *, limit: int = 3, **tree_kwargs: Any,
+) -> list[dict]:
+    """Suggested projects for chats no project owns, from the chat TITLE and each project's name,
+    slug and folder names only (no transcript, no model). A chat the user detached from every
+    project is left alone; a dismissed (chat, project) pair is never offered again. Each row:
+    ``{id, title, candidates: [{project_id, name, matched}], ambiguous}``; ``ambiguous`` marks a
+    tie at the top, where no single project should be preselected."""
+    live = [p for p in projects if not p.get("archived")]
+    collected: dict[str, list[dict]] = {}
+    build_tree(projects, sessions, [], resolve, preview_limit=0, collect_sessions=collected, **tree_kwargs)
+    explicit = {p["id"] for p in live}
+    filed = {str(s.get("id")) for group, rows in collected.items() if group in explicit for s in rows}
+    vocab = {
+        p["id"]: _filing_words(" ".join([
+            p.get("name") or "", (p.get("slug") or "").replace("-", " "),
+            *(base_name(str(f.get("path") or "")) for f in p.get("folders") or ())]))
+        for p in live
+    }
+    rows = []
+    for session in sorted(sessions, key=session_order_key, reverse=True):
+        sid = str(session.get("id") or "")
+        if not sid or sid in filed or session.get("project_id") == "":
+            continue
+        words = _filing_words(session.get("title") or "")
+        scored = sorted(
+            ((len(words & vocab[p["id"]]), p) for p in live
+             if (sid, p["id"]) not in dismissed and words & vocab[p["id"]]),
+            key=lambda item: -item[0])[:limit]
+        if scored:
+            rows.append({
+                "id": sid, "title": session.get("title") or "",
+                "candidates": [{"project_id": p["id"], "name": p.get("name") or p["id"],
+                                "matched": sorted(words & vocab[p["id"]])} for _n, p in scored],
+                "ambiguous": len(scored) > 1 and scored[0][0] == scored[1][0]})
+    return rows
+
+
 def projects_after_merge(projects: list[dict], plan: dict) -> list[dict]:
     """``projects`` (live, with ``merged_ids``) as they read once ``plan`` (a
     ``projects_db.MergePlan.to_dict()``) applies: the source gone, its folders and its own merged

@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS project_merges (
     merged_at   INTEGER NOT NULL,
     snapshot    TEXT NOT NULL
 );
+
+-- "Don't suggest this project for this chat again" from the unfiled-chats review.
+CREATE TABLE IF NOT EXISTS filing_dismissals (
+    session_id    TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    dismissed_at  INTEGER NOT NULL,
+    PRIMARY KEY (session_id, project_id)
+);
 """
 
 # Lowercase alphanumerics, hyphens, underscores; 1-64 chars; no leading separator. Strict enough to
@@ -651,6 +659,22 @@ def merge_aliases(conn: sqlite3.Connection) -> dict[str, str]:
         if cur in live:
             aliases[source] = cur
     return aliases
+
+
+def dismiss_filing_suggestion(conn: sqlite3.Connection, session_id: str, project_id: str) -> None:
+    """Never suggest ``project_id`` for chat ``session_id`` again."""
+    project = get_project(conn, str(project_id or ""))
+    if not str(session_id or "").strip() or project is None:
+        raise ValueError("dismissing a suggestion needs a chat id and an existing project")
+    with write_txn(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO filing_dismissals (session_id, project_id, dismissed_at) VALUES (?, ?, ?)",
+            (session_id, project.id, _now()))
+
+
+def filing_dismissals(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    return {(r["session_id"], r["project_id"])
+            for r in conn.execute("SELECT session_id, project_id FROM filing_dismissals").fetchall()}
 
 
 # --- Active-project pointer + discovery policy (project_meta KV) --------------

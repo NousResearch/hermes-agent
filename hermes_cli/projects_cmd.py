@@ -64,6 +64,13 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
                          help="Resolve a conflicting field (description, icon, color, board_slug)")
     p_merge.add_argument("--apply", action="store_true", help="Apply the merge instead of previewing it")
     project_sub("unmerge", "Undo a merge: restore the source and the target's own folders and fields")
+    p_suggest = sub.add_parser(
+        "suggest", help="Review suggested projects for chats no project owns (moves nothing)",
+        description="Matches each unfiled chat's title against project names, slugs and folder "
+                    "names on this machine; no transcript is read and no model is called. File a "
+                    "chat from the Desktop sidebar's Move to project.")
+    p_suggest.add_argument("--dismiss", nargs=2, metavar=("CHAT_ID", "PROJECT"),
+                           help="Stop suggesting PROJECT for CHAT_ID")
     parser.set_defaults(_project_parser=parser)
     return parser
 
@@ -245,17 +252,25 @@ def _parse_keep(pairs: list[str]) -> dict[str, str]:
     return keep
 
 
-def _merge_memberships(conn, source: str, target: str) -> list[dict] | None:
-    """The chat-level dry run, or None when this profile has no chat store yet."""
+def _with_chat_store(read):
+    """``read(store, resolve)`` against this profile's chat store (read-only), or None when the
+    profile has no chat history yet."""
     from persistence_assembly import open_persistence_reader, profile_scope
     from tui_gateway import git_probe
-    from tui_gateway.methods_projects import merge_preview
 
     scope = profile_scope()
     if not (scope.profile_dir / "state.db").is_file():
         return None
     with open_persistence_reader(scope.profile_dir) as store:
-        return merge_preview(pdb, conn, store, source, target, git_probe.resolve)["memberships"]
+        return read(store, git_probe.resolve)
+
+
+def _merge_memberships(conn, source: str, target: str) -> list[dict] | None:
+    """The chat-level dry run, or None when this profile has no chat store yet."""
+    from tui_gateway.methods_projects import merge_preview
+
+    return _with_chat_store(
+        lambda store, resolve: merge_preview(pdb, conn, store, source, target, resolve)["memberships"])
 
 
 def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str]) -> None:
@@ -304,6 +319,29 @@ def _cmd_unmerge(args, conn) -> str:
     return f"Restored {restored.slug}; its merge target has its own folders and fields back."
 
 
+@_db_command
+def _cmd_suggest(args, conn) -> int:
+    from tui_gateway.methods_projects import filing_review
+
+    if args.dismiss:
+        chat, project = args.dismiss
+        pdb.dismiss_filing_suggestion(conn, chat, project)
+        print(f"Won't suggest {project} for {chat} again.")
+        return 0
+    rows = _with_chat_store(lambda store, resolve: filing_review(pdb, conn, store, resolve)) or []
+    if not rows:
+        print("No suggestions: every chat is in a project, or no title matches a project name.")
+        return 0
+    print(f"{len(rows)} unfiled chat(s) with a likely project (title match only, nothing moved):")
+    for row in rows:
+        picks = ", ".join(f"{c['name']} (matched: {', '.join(c['matched'])})" for c in row["candidates"])
+        print(f"  {row['title'] or row['id']}  [{row['id']}]")
+        print(f"      {'unclear, pick one of' if row['ambiguous'] else 'suggest'}: {picks}")
+    print("\nFile a chat from the Desktop sidebar (Move to project). Dismiss a suggestion:\n"
+          "  hermes project suggest --dismiss <chat-id> <project>")
+    return 0
+
+
 _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
@@ -319,4 +357,5 @@ _HANDLERS = {
     "bind-board": _cmd_bind_board,
     "merge": _cmd_merge,
     "unmerge": _cmd_unmerge,
+    "suggest": _cmd_suggest,
 }

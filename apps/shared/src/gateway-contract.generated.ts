@@ -2824,6 +2824,26 @@ export interface ProjectsMergeResult {
   active_id?: string | null
   plan: ProjectMergePlan
 }
+export interface ProjectsFilingSuggestionsResult {
+  suggestions: FilingSuggestion[]
+}
+/** One unfiled chat with up to three candidate projects; ``ambiguous`` = a tie at the top. */
+export interface FilingSuggestion {
+  id: string
+  title: string
+  candidates: FilingCandidate[]
+  ambiguous: boolean
+}
+export interface FilingCandidate {
+  project_id: string
+  name: string
+  matched: string[]
+}
+export interface ProjectsDismissFilingParams {
+  profile?: string | null
+  session_id: string
+  project_id: string
+}
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
   profile?: string | null
@@ -7241,6 +7261,10 @@ export interface RpcMethods {
   'projects.delete': { params: ProjectIdParams; result: ProjectsPayload }
   /** Repos for the desktop overview: scanned-from-disk (cached) ∪ session-derived. */
   'projects.discover_repos': { params: ProjectsDiscoverReposParams; result: ProjectsDiscoverReposResult }
+  /** Never suggest this project for this chat again. */
+  'projects.dismiss_filing_suggestion': { params: ProjectsDismissFilingParams; result: OkResult }
+  /** Suggested projects for chats no project owns, matched locally on titles; moves nothing. */
+  'projects.filing_suggestions': { params: ProfileParams; result: ProjectsFilingSuggestionsResult }
   /** Which project (if any) owns a directory, plus the resolved cwd and its git branch. */
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
@@ -7630,6 +7654,8 @@ export const RPC_METHODS = [
   'projects.create',
   'projects.delete',
   'projects.discover_repos',
+  'projects.dismiss_filing_suggestion',
+  'projects.filing_suggestions',
   'projects.for_cwd',
   'projects.get',
   'projects.list',

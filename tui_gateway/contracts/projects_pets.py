@@ -193,6 +193,37 @@ method("projects.unmerge", params=ProjectIdParams, result=ProjectsPayload,
        doc="Undo a merge for an archived source: target folders and fields restored, source unarchived.")
 
 
+class FilingCandidate(Result):
+    project_id: str
+    name: str
+    #: Title words that matched the project's name, slug or folder names.
+    matched: list[str]
+
+
+class FilingSuggestion(Result):
+    """One unfiled chat with up to three candidate projects; ``ambiguous`` = a tie at the top."""
+
+    id: str
+    title: str
+    candidates: list[FilingCandidate]
+    ambiguous: bool
+
+
+class ProjectsFilingSuggestionsResult(Result):
+    suggestions: list[FilingSuggestion]
+
+
+class ProjectsDismissFilingParams(ProfileParams):
+    session_id: str
+    project_id: str
+
+
+method("projects.filing_suggestions", params=ProfileParams, result=ProjectsFilingSuggestionsResult,
+       doc="Suggested projects for chats no project owns, matched locally on titles; moves nothing.")
+method("projects.dismiss_filing_suggestion", params=ProjectsDismissFilingParams, result=OkResult,
+       doc="Never suggest this project for this chat again.")
+
+
 class ProjectsSetActiveParams(ProfileParams):
     """No ``id`` (or null) clears the active project."""
 

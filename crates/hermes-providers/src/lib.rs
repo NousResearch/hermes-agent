@@ -9,6 +9,7 @@ use reqwest::Client;
 
 pub mod anthropic;
 pub mod catalog;
+pub mod credential_reload;
 pub mod openai;
 pub mod pool;
 pub mod router;
@@ -16,6 +17,7 @@ pub mod types;
 
 pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelCatalog, ModelInfo};
+pub use credential_reload::{CredentialReload, FileCredentialReload, SecretStoreCredentialReload};
 pub use openai::OpenAiCompatibleProvider;
 pub use pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 pub use router::{AuxiliaryTask, ProviderRouter};
@@ -90,6 +92,7 @@ mod tests {
 
     #[derive(Debug)]
     struct CapturedRequest {
+        uri: String,
         authorization: Option<String>,
         api_key: Option<String>,
         anthropic_version: Option<String>,
@@ -127,6 +130,7 @@ mod tests {
     impl CapturedRequest {
         fn clone_without_body(&self) -> Self {
             Self {
+                uri: self.uri.clone(),
                 authorization: self.authorization.clone(),
                 api_key: self.api_key.clone(),
                 anthropic_version: self.anthropic_version.clone(),
@@ -137,6 +141,7 @@ mod tests {
 
     async fn mock_handler(
         State(state): State<MockState>,
+        uri: axum::http::Uri,
         headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> Response {
@@ -147,6 +152,7 @@ mod tests {
                 .map(str::to_owned)
         };
         state.requests.lock().unwrap().push(CapturedRequest {
+            uri: uri.to_string(),
             authorization: header("authorization"),
             api_key: header("x-api-key"),
             anthropic_version: header("anthropic-version"),
@@ -465,6 +471,378 @@ mod tests {
         let error = provider.complete(&request(false), None).await.unwrap_err();
         assert!(!error.to_string().contains(secret));
         assert!(error.to_string().contains("[REDACTED]"));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn openai_401_rotated_file_key_succeeds_on_one_immediate_retry() {
+        let stale = "sk-stale-file-abcdefghijklmnop";
+        let rotated = "sk-rotated-file-abcdefghijklmnop";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nous-key");
+        std::fs::write(&path, format!("{rotated}\n")).unwrap();
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(openai_json("rotated successfully")),
+            ],
+        )
+        .await;
+        let provider = openai(&server, &[stale]).with_credential_reload(Arc::new(
+            FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
+        ));
+
+        let response = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(response.message.content, "rotated successfully");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].authorization.as_deref(),
+            Some(format!("Bearer {stale}").as_str())
+        );
+        assert_eq!(
+            requests[1].authorization.as_deref(),
+            Some(format!("Bearer {rotated}").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_401_unchanged_file_key_fails_without_retrying() {
+        let stale = "sk-unchanged-file-abcdefghijklmnop";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nous-key");
+        std::fs::write(&path, stale).unwrap();
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(openai_json("must not be reached")),
+            ],
+        )
+        .await;
+        let provider = openai(&server, &[stale]).with_credential_reload(Arc::new(
+            FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
+        ));
+
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(error.to_string().contains("401"));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn openai_401_empty_file_key_fails_without_retrying() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nous-key");
+        std::fs::write(&path, "\n").unwrap();
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(openai_json("must not be reached")),
+            ],
+        )
+        .await;
+        let provider = openai(&server, &["sk-nonempty-stale-abcdefghijklmnop"])
+            .with_credential_reload(Arc::new(
+                FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
+            ));
+
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(error.to_string().contains("401"));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    struct CancelOnReload {
+        cancel: tokio::sync::watch::Sender<bool>,
+        replacement: Zeroizing<String>,
+    }
+
+    impl std::fmt::Debug for CancelOnReload {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("CancelOnReload([REDACTED])")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CredentialReload for CancelOnReload {
+        async fn reload(&self) -> HermesResult<Option<Zeroizing<String>>> {
+            self.cancel.send_replace(true);
+            Ok(Some(self.replacement.clone()))
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_401_cancelled_turn_does_not_retry() {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let reload = CancelOnReload {
+            cancel: cancel_tx,
+            replacement: Zeroizing::new("sk-cancel-reload-abcdefghijklmnop".to_owned()),
+        };
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(openai_json("must not be reached")),
+            ],
+        )
+        .await;
+        let provider = openai(&server, &["sk-cancel-stale-abcdefghijklmnop"])
+            .with_credential_reload(Arc::new(reload));
+
+        let error = provider
+            .complete_with_cancellation(&request(false), None, cancel_rx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn openai_401_retry_stays_on_the_approved_endpoint() {
+        let approved = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(openai_json("approved route")),
+            ],
+        )
+        .await;
+        let decoy = spawn_server(
+            "/v1/chat/completions",
+            vec![json_reply(openai_json("wrong route"))],
+        )
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nous-key");
+        std::fs::write(&path, "sk-route-rotated-abcdefghijklmnop").unwrap();
+        let provider = openai(&approved, &["sk-route-stale-abcdefghijklmnop"])
+            .with_credential_reload(Arc::new(
+                FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
+            ));
+        let approved_endpoint = provider.endpoint().to_owned();
+
+        let response = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(response.message.content, "approved route");
+        assert_eq!(provider.endpoint(), approved_endpoint);
+        let requests = approved.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.uri == "/v1/chat/completions")
+        );
+        assert!(decoy.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn openai_401_rotated_retry_is_strictly_bounded_to_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nous-key");
+        std::fs::write(&path, "sk-second-rejected-abcdefghijklmnop").unwrap();
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "first rejected"),
+                status_reply(StatusCode::UNAUTHORIZED, "second rejected"),
+                json_reply(openai_json("must not be reached")),
+            ],
+        )
+        .await;
+        let provider = openai(&server, &["sk-first-rejected-abcdefghijklmnop"])
+            .with_credential_reload(Arc::new(
+                FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
+            ));
+
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(error.to_string().contains("401"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].authorization.as_deref(),
+            Some("Bearer sk-second-rejected-abcdefghijklmnop")
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_401_rotated_file_key_retries_once_on_same_route() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("anthropic-key");
+        std::fs::write(&path, "anthropic-rotated-file-key\n").unwrap();
+        let server = spawn_server(
+            "/v1/messages",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                json_reply(json!({"content": [{"type": "text", "text": "rotated"}]})),
+            ],
+        )
+        .await;
+        let provider = anthropic(&server, &["anthropic-stale-file-key"]).with_credential_reload(
+            Arc::new(FileCredentialReload::new(&path, "ANTHROPIC_API_KEY").unwrap()),
+        );
+
+        let response = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(response.message.content, "rotated");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].api_key.as_deref(),
+            Some("anthropic-stale-file-key")
+        );
+        assert_eq!(
+            requests[1].api_key.as_deref(),
+            Some("anthropic-rotated-file-key")
+        );
+        assert!(requests.iter().all(|request| request.uri == "/v1/messages"));
+    }
+
+    #[tokio::test]
+    async fn streaming_401_rotates_once_without_duplicate_chunks_on_openai_and_anthropic() {
+        let directory = tempfile::tempdir().unwrap();
+        let openai_path = directory.path().join("openai-stream-key");
+        std::fs::write(&openai_path, "openai-stream-rotated\n").unwrap();
+        let openai_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"stream\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let openai_server = spawn_server(
+            "/v1/chat/completions",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                sse_reply(openai_sse),
+            ],
+        )
+        .await;
+        let openai_provider = openai(&openai_server, &["openai-stream-stale"])
+            .with_credential_reload(Arc::new(
+                FileCredentialReload::new(&openai_path, "OPENAI_API_KEY").unwrap(),
+            ));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let response = openai_provider
+            .complete(&request(true), Some(tx))
+            .await
+            .unwrap();
+        assert_eq!(response.message.content, "hello stream");
+        let mut openai_deltas = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            if let StreamChunk::TextDelta(text) = chunk {
+                openai_deltas.push(text);
+            }
+        }
+        assert_eq!(openai_deltas, vec!["hello ", "stream"]);
+        assert_eq!(openai_server.requests().len(), 2);
+
+        let anthropic_path = directory.path().join("anthropic-stream-key");
+        std::fs::write(&anthropic_path, "anthropic-stream-rotated\n").unwrap();
+        let anthropic_sse = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"alpha \"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"beta\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        let anthropic_server = spawn_server(
+            "/v1/messages",
+            vec![
+                status_reply(StatusCode::UNAUTHORIZED, "stale"),
+                sse_reply(anthropic_sse),
+            ],
+        )
+        .await;
+        let anthropic_provider = anthropic(&anthropic_server, &["anthropic-stream-stale"])
+            .with_credential_reload(Arc::new(
+                FileCredentialReload::new(&anthropic_path, "ANTHROPIC_API_KEY").unwrap(),
+            ));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let response = anthropic_provider
+            .complete(&request(true), Some(tx))
+            .await
+            .unwrap();
+        assert_eq!(response.message.content, "alpha beta");
+        let mut anthropic_deltas = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            if let StreamChunk::TextDelta(text) = chunk {
+                anthropic_deltas.push(text);
+            }
+        }
+        assert_eq!(anthropic_deltas, vec!["alpha ", "beta"]);
+        assert_eq!(anthropic_server.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn isolated_profile_never_attaches_ambient_file_reload_and_local_falls_back_to_mad_router()
+     {
+        use crate::router::resolve_file_credential_reload;
+
+        let directory = tempfile::tempdir().unwrap();
+        let openai_file = directory.path().join("openai-key");
+        let mad_router_file = directory.path().join("mad-router-key");
+        std::fs::write(&openai_file, "ambient-openai-key\n").unwrap();
+        std::fs::write(&mad_router_file, "rotated-mad-router-key\n").unwrap();
+
+        let isolated = SecretScope::load(&directory.path().join("isolated.env"), false).unwrap();
+        let attached = resolve_file_credential_reload("openai", "OPENAI_API_KEY", &isolated, |k| {
+            (k == "OPENAI_API_KEY_FILE").then(|| openai_file.as_os_str().to_os_string())
+        })
+        .unwrap();
+        assert!(attached.is_none());
+
+        let default_scope = SecretScope::load(&directory.path().join("default.env"), true).unwrap();
+        let local_reload =
+            resolve_file_credential_reload("local", "LOCAL_API_KEY", &default_scope, |k| {
+                (k == "MAD_ROUTER_API_KEY_FILE").then(|| mad_router_file.as_os_str().to_os_string())
+            })
+            .unwrap()
+            .expect("local provider should fall back to MAD_ROUTER_API_KEY_FILE");
+        let loaded = local_reload.reload().await.unwrap().unwrap();
+        assert_eq!(loaded.as_str(), "rotated-mad-router-key");
+    }
+
+    #[tokio::test]
+    async fn in_flight_credential_reload_cancels_immediately_when_stop_fires() {
+        #[derive(Debug)]
+        struct BlockingReload {
+            started: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl CredentialReload for BlockingReload {
+            async fn reload(&self) -> HermesResult<Option<Zeroizing<String>>> {
+                self.started.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let reload: Arc<dyn CredentialReload> = Arc::new(BlockingReload {
+            started: Arc::clone(&started),
+        });
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![status_reply(StatusCode::UNAUTHORIZED, "stale")],
+        )
+        .await;
+        let provider = openai(&server, &["stale-key"]).with_credential_reload(reload);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let cancel_task = tokio::spawn(async move {
+            started.notified().await;
+            let _ = cancel_tx.send(true);
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            provider.complete_with_cancellation(&request(false), None, cancel_rx),
+        )
+        .await
+        .expect("reload cancellation must not hang");
+        cancel_task.await.unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("cancelled"),
+            "expected cancellation error, got: {error}"
+        );
         assert_eq!(server.requests().len(), 1);
     }
 

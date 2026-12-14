@@ -582,9 +582,15 @@ impl AIAgent {
             iterations = iterations.saturating_add(1);
             self.maybe_compress(session_id, &mut messages, &mut compressed)?;
 
+            let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
                 &mut cancel,
-                self.complete(session_id, messages.clone(), self.tool_definitions()),
+                self.complete(
+                    session_id,
+                    messages.clone(),
+                    self.tool_definitions(),
+                    completion_cancel,
+                ),
             )
             .await??;
             usage.add_assign(response.usage);
@@ -664,9 +670,10 @@ impl AIAgent {
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
             self.maybe_compress(session_id, &mut messages, &mut compressed)?;
+            let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
                 &mut cancel,
-                self.complete(session_id, messages.clone(), Vec::new()),
+                self.complete(session_id, messages.clone(), Vec::new(), completion_cancel),
             )
             .await??;
             iterations = iterations.saturating_add(1);
@@ -1046,6 +1053,7 @@ impl AIAgent {
         session_id: &SessionId,
         messages: Vec<Message>,
         tools: Vec<ToolDefinition>,
+        cancel: watch::Receiver<bool>,
     ) -> HermesResult<ChatResponse> {
         let request = ChatRequest {
             model: self.current_model(),
@@ -1077,7 +1085,10 @@ impl AIAgent {
             }
         });
 
-        let result = self.provider.complete(&request, Some(sender)).await;
+        let result = self
+            .provider
+            .complete_with_cancellation(&request, Some(sender), cancel)
+            .await;
         if let Err(error) = forwarder.await {
             tracing::warn!(%error, "stream forwarding task failed");
         }

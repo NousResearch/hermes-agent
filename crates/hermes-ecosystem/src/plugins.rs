@@ -51,6 +51,8 @@ pub enum PluginCapability {
     Providers,
     /// Supply an external messaging channel bridge.
     Channels,
+    /// Supply a named, scope-isolating secret-store provider.
+    SecretStore,
     /// Read files inside the active workspace.
     ReadWorkspace,
     /// Perform outbound network requests.
@@ -59,11 +61,12 @@ pub enum PluginCapability {
 
 impl PluginCapability {
     /// Every defined [`PluginCapability`] variant.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Tools,
         Self::Hooks,
         Self::Providers,
         Self::Channels,
+        Self::SecretStore,
         Self::ReadWorkspace,
         Self::Network,
     ];

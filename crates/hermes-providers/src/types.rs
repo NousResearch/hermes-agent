@@ -25,6 +25,9 @@ pub enum ProviderError {
     /// The provider stream violated framing or resource bounds.
     #[error("provider protocol error: {0}")]
     Protocol(String),
+    /// The caller cancelled before another request could be attempted.
+    #[error("provider request cancelled: {0}")]
+    Cancelled(String),
     /// The request target was refused by SSRF validation.
     #[error("provider SSRF refusal: {0}")]
     Ssrf(String),
@@ -38,6 +41,7 @@ impl From<ProviderError> for HermesError {
             | ProviderError::RateLimited(message)
             | ProviderError::InvalidResponse(message) => Self::Provider(message),
             ProviderError::Protocol(message) => Self::Protocol(message),
+            ProviderError::Cancelled(message) => Self::Cancelled(message),
             ProviderError::Ssrf(message) => Self::Security(message),
         }
     }
@@ -126,6 +130,19 @@ pub trait LlmProvider: Send + Sync {
         req: &ChatRequest,
         stream_tx: Option<ChunkSender>,
     ) -> hermes_core::HermesResult<ChatResponse>;
+
+    /// Execute a completion while checking `cancel` before any credential retry.
+    ///
+    /// Providers without internal retry hooks retain their normal behavior;
+    /// the agent also wraps this future in its outer cancellation boundary.
+    async fn complete_with_cancellation(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> hermes_core::HermesResult<ChatResponse> {
+        self.complete(req, stream_tx).await
+    }
 }
 
 /// Deterministic in-memory provider useful for tests and local smoke checks.

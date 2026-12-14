@@ -9,9 +9,12 @@ use hermes_core::{HermesResult, Message, Role, TokenUsage, ToolCall};
 use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
-use tokio::time::sleep;
+use tokio::sync::watch;
 
 use crate::build_hardened_client;
+use crate::credential_reload::{
+    CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
+};
 use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
@@ -27,6 +30,7 @@ pub struct AnthropicProvider {
     client: Client,
     pool: Arc<CredentialPool>,
     retry: RetryConfig,
+    credential_reload: Option<Arc<dyn CredentialReload>>,
 }
 
 impl AnthropicProvider {
@@ -49,12 +53,19 @@ impl AnthropicProvider {
             client: build_hardened_client()?,
             pool: Arc::new(pool),
             retry,
+            credential_reload: None,
         })
     }
 
     /// Fully resolved Messages endpoint.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// Enable live credential lookup without permitting route changes.
+    pub fn with_credential_reload(mut self, reload: Arc<dyn CredentialReload>) -> Self {
+        self.credential_reload = Some(reload);
+        self
     }
 
     async fn send_once(
@@ -100,11 +111,15 @@ impl AnthropicProvider {
         &self,
         request: &ChatRequest,
         stream_tx: Option<ChunkSender>,
+        cancel: Option<watch::Receiver<bool>>,
     ) -> Result<ChatResponse, ProviderError> {
         let body = request_body(request);
         let mut attempt = 0_usize;
+        let mut immediate_401_retry_used = false;
+        let mut rotated_credential = None;
         loop {
-            let credential = self.pool.next_key();
+            ensure_not_cancelled(cancel.as_ref())?;
+            let credential = rotated_credential.take().or_else(|| self.pool.next_key());
             let result = self
                 .send_once(
                     &request.model,
@@ -119,6 +134,23 @@ impl AnthropicProvider {
             let Some(status) = provider_status(&error) else {
                 return Err(error);
             };
+            if status == StatusCode::UNAUTHORIZED && !immediate_401_retry_used {
+                immediate_401_retry_used = true;
+                if let Some(fresh) = reload_rotated_credential(
+                    self.credential_reload.as_ref(),
+                    credential.as_ref(),
+                    cancel.as_ref(),
+                )
+                .await?
+                {
+                    tracing::info!(
+                        provider = "anthropic",
+                        "retrying HTTP 401 immediately with a rotated credential"
+                    );
+                    rotated_credential = Some(fresh);
+                    continue;
+                }
+            }
             if !is_retryable_status(status.as_u16()) || attempt >= self.retry.max_retries {
                 return Err(error);
             }
@@ -135,7 +167,7 @@ impl AnthropicProvider {
                 delay_ms = delay.as_millis(),
                 "retrying provider request"
             );
-            sleep(delay).await;
+            sleep_or_cancel(delay, cancel.as_ref()).await?;
             attempt = attempt.saturating_add(1);
         }
     }
@@ -153,7 +185,20 @@ impl LlmProvider for AnthropicProvider {
         req: &ChatRequest,
         stream_tx: Option<ChunkSender>,
     ) -> HermesResult<ChatResponse> {
-        self.chat_inner(req, stream_tx).await.map_err(Into::into)
+        self.chat_inner(req, stream_tx, None)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn complete_with_cancellation(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+        cancel: watch::Receiver<bool>,
+    ) -> HermesResult<ChatResponse> {
+        self.chat_inner(req, stream_tx, Some(cancel))
+            .await
+            .map_err(Into::into)
     }
 }
 

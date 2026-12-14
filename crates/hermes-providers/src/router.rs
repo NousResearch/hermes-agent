@@ -66,12 +66,21 @@ impl ProviderRouter {
         let primary: Arc<dyn LlmProvider> = match provider.as_str() {
             "anthropic" => {
                 let base_url = configured_base_url(cfg, "https://api.anthropic.com/v1");
-                Arc::new(AnthropicProvider::new(
+                let mut provider = AnthropicProvider::new(
                     &base_url,
                     allow_private,
                     credential_pool(secrets, "ANTHROPIC_API_KEY"),
                     retry,
-                )?)
+                )?;
+                if let Some(reload) = resolve_file_credential_reload(
+                    "anthropic",
+                    "ANTHROPIC_API_KEY",
+                    secrets,
+                    |env_key| std::env::var_os(env_key),
+                )? {
+                    provider = provider.with_credential_reload(Arc::new(reload));
+                }
+                Arc::new(provider)
             }
             "openai" | "openrouter" | "nous" | "compatible" | "local" => {
                 if cfg.api_mode != "chat_completions" {
@@ -96,17 +105,28 @@ impl ProviderRouter {
                     }
                     value => value,
                 };
+                let mut credential_name = secret_name;
                 let mut pool = credential_pool(secrets, secret_name);
                 if (provider == "compatible" || provider == "local") && pool.is_empty() {
                     pool = credential_pool(secrets, "OPENAI_API_KEY");
+                    credential_name = "OPENAI_API_KEY";
                 }
-                Arc::new(OpenAiCompatibleProvider::new(
+                let mut transport = OpenAiCompatibleProvider::new(
                     provider.clone(),
                     &base_url,
                     effective_allow_private,
                     pool,
                     retry,
-                )?)
+                )?;
+                if let Some(reload) = resolve_file_credential_reload(
+                    &provider,
+                    credential_name,
+                    secrets,
+                    |env_key| std::env::var_os(env_key),
+                )? {
+                    transport = transport.with_credential_reload(Arc::new(reload));
+                }
+                Arc::new(transport)
             }
             other => {
                 return Err(HermesError::Config(format!(
@@ -155,6 +175,32 @@ impl ProviderRouter {
             .unwrap_or_else(|| self.model.clone());
         (provider, model)
     }
+}
+
+pub(crate) fn resolve_file_credential_reload<F>(
+    provider: &str,
+    credential_name: &str,
+    secrets: &SecretScope,
+    lookup: F,
+) -> HermesResult<Option<crate::credential_reload::FileCredentialReload>>
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    if !secrets.allows_process_env_fallback() {
+        return Ok(None);
+    }
+    if let Some(reload) =
+        crate::credential_reload::FileCredentialReload::from_env_lookup(credential_name, &lookup)?
+    {
+        return Ok(Some(reload));
+    }
+    if provider == "local" {
+        return crate::credential_reload::FileCredentialReload::from_env_lookup(
+            "MAD_ROUTER_API_KEY",
+            &lookup,
+        );
+    }
+    Ok(None)
 }
 
 fn configured_base_url(cfg: &HermesConfig, default: &str) -> String {

@@ -11,6 +11,7 @@ pub mod evals;
 pub mod kanban;
 pub mod oauth;
 pub mod plugins;
+pub mod secret_store;
 pub mod skills_hub;
 mod support;
 pub mod updater;
@@ -28,6 +29,7 @@ pub use plugins::{
     DiscoveredPlugin, PluginCapability, PluginGuard, PluginLockEntry, PluginLockFile,
     PluginManager, PluginManifest,
 };
+pub use secret_store::ExclusiveSecretStoreLoader;
 pub use skills_hub::{
     InstalledSkill, SkillAuditFinding, SkillAuditReport, SkillAuditSeverity, SkillAuditVerdict,
     SkillHubEntry, SkillHubFile, SkillHubSource, SkillLockEntry, SkillLockFile,
@@ -892,6 +894,36 @@ mod tests {
         assert!(matches!(
             guard.validate_manifest(&bad_sha).unwrap_err(),
             HermesError::Validation(_)
+        ));
+    }
+
+    #[test]
+    fn plugin_guard_accepts_valid_secret_store_provider_manifests() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "name": "scoped-store",
+            "version": "1.0.0",
+            "description": "Exclusive scope-bound secret storage",
+            "entry": "dist/store.wasm",
+            "sha256": "b".repeat(64),
+            "capabilities": ["secret_store"]
+        }))
+        .unwrap();
+        assert_eq!(manifest.capabilities, vec![PluginCapability::SecretStore]);
+        assert!(
+            PluginGuard::new([PluginCapability::SecretStore])
+                .validate_manifest(&manifest)
+                .is_ok()
+        );
+        assert!(
+            PluginGuard::allow_all()
+                .validate_manifest(&manifest)
+                .is_ok()
+        );
+        assert!(matches!(
+            PluginGuard::strict_default()
+                .validate_manifest(&manifest)
+                .unwrap_err(),
+            HermesError::Security(_)
         ));
     }
 

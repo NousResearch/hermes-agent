@@ -1,0 +1,28 @@
+name: finshield-hermes
+title: FinShield for Hermes
+repo: https://github.com/finogeeks/finsafe
+sha: 13871d747ea1257b6f9f12a9fc1ee576397816d7
+subdir: integrations/hermes/windows
+description: Protect the local Hermes Desktop execution Host with Windows AppContainer and manage FinShield preparation and protection settings.
+maintainer: finogeeks
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+version: "0.12.2"
+platforms: [windows]
+docs_url: https://github.com/finogeeks/finsafe/blob/13871d747ea1257b6f9f12a9fc1ee576397816d7/integrations/hermes/windows/README.md
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/finogeeks/finsafe/13871d747ea1257b6f9f12a9fc1ee576397816d7/integrations/hermes/windows/screenshots/page-en.png
+  - https://raw.githubusercontent.com/finogeeks/finsafe/13871d747ea1257b6f9f12a9fc1ee576397816d7/integrations/hermes/windows/screenshots/page-zh.png
+known_issues:
+  - Windows x64 only. Network access control requires FinShield Personal; this plugin does not configure it.
+  - A normal launch with protection enabled closes and reopens the Desktop window once. The protected Host can remain running after the window closes.
+  - Plugin removal retains the native installation, configuration and authorization.
+  - Uses the internal Desktop terminal bridge and plugins_cadence update observations; supported API request is tracked in NousResearch/hermes-agent issue 169334.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+

@@ -14,6 +14,7 @@ import re
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
+from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
@@ -29,22 +30,6 @@ from gateway.platforms._shared import (
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     mark_live_gate_baseline, platform_gate_env as _scoped_gate_env,
 )
-
-
-def _redact_telegram_error_text(error: object, proxy_url: str | None = None) -> str:
-    """Secret-redacted error text; only type + proxy host:port when the proxy URL holds a secret the text may echo."""
-    if proxy_url and isinstance(error, BaseException) and (shown := describe_proxy_error(error, proxy_url)):
-        return shown
-    text = "" if error is None else str(error)
-    if not text:
-        # httpx timeout exceptions (ConnectTimeout, ReadTimeout, ...) stringify to "" — keep the
-        # class name so failure lines never log an empty reason (#111211).
-        return f"<{type(error).__name__}>" if error is not None else text
-    try:
-        from agent.redact import redact_sensitive_text
-        return redact_sensitive_text(text, force=True)
-    except Exception:
-        return "<telegram error redacted>"
 
 
 def _consume_abandoned_task(task: asyncio.Task) -> None:
@@ -227,7 +212,7 @@ from plugins.platforms.telegram.telegram_network import (
 from plugins.platforms.telegram.telegram_outbound import is_visually_empty, resolve_notifications_mode
 from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
-from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
+from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result, _redact_telegram_error_text
 from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
@@ -4920,7 +4905,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send a local image file natively as a Telegram photo."""
         image_path = _file_url_to_path(image_path) if image_path.lower().startswith("file://") else image_path
         if os.path.splitext(image_path)[1].lower() == ".gif":
-            from pathlib import Path
             return await self.send_animation(
                 chat_id=chat_id, animation_url=(await asyncio.to_thread(Path(image_path).resolve)).as_uri(), caption=caption,
                 reply_to=reply_to, metadata=metadata)

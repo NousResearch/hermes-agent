@@ -25,6 +25,24 @@ MAY_HAVE_DELIVERED = frozenset({LOST, SERVER_ERROR})
 SAME_REQUEST_ATTEMPTS = 3
 
 
+def _redact_telegram_error_text(error: object, proxy_url: str | None = None) -> str:
+    """Secret-redacted error text; only type + proxy host:port when the proxy URL holds a secret the text may echo."""
+    if proxy_url and isinstance(error, BaseException):
+        from gateway.platforms.base import describe_proxy_error
+        if shown := describe_proxy_error(error, proxy_url):
+            return shown
+    text = "" if error is None else str(error)
+    if not text:
+        # httpx timeout exceptions (ConnectTimeout, ReadTimeout, ...) stringify to "" — keep the
+        # class name so failure lines never log an empty reason (#111211).
+        return f"<{type(error).__name__}>" if error is not None else text
+    try:
+        from agent.redact import redact_sensitive_text
+        return redact_sensitive_text(text, force=True)
+    except Exception:  # health: allow BLE001 -- redaction must not raise over the original send error
+        return "<telegram error redacted>"
+
+
 def same_request_backoff(attempt: int) -> float:
     """Seconds before resending the same request after failed try ``attempt`` (0-based)."""
     return float(2 ** attempt)
@@ -107,7 +125,7 @@ def classify_send_exception(adapter, e: Exception):
     as "non-delivery is certain": a plain ``TimedOut`` may have reached Telegram, so it is neither re-sent
     by ``_send_with_retry`` nor resumed from; a wrapped ConnectTimeout / httpx pool timeout never left."""
     from gateway.platforms.base import SendResult, classify_send_error
-    from plugins.platforms.telegram.adapter import _redact_telegram_error_text, logger
+    from plugins.platforms.telegram.adapter import logger
 
     safe_error = _redact_telegram_error_text(e)
     logger.error("[%s] Failed to send Telegram message: %s", adapter.name, safe_error)

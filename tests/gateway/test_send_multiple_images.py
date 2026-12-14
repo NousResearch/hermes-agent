@@ -16,6 +16,7 @@ import asyncio
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 
@@ -292,6 +293,59 @@ class TestTelegramMultiImage:
             "thread_id": "77"
         }
         adapter.send_image.assert_not_awaited()
+
+    def test_quoted_file_urls_upload_gif_batch(self, adapter, tmp_path):
+        """A batch of ``file://`` + ``quote(path)`` GIFs is uploaded, not reported missing."""
+        payloads = []
+        images = []
+        for index in range(2):
+            path = (tmp_path / f"g{index}.gif").resolve()
+            payload = b"GIF89a" + bytes([index])
+            path.write_bytes(payload)
+            payloads.append(payload)
+            images.append(("file://" + quote(str(path)), f"g{index}"))
+        seen = []
+
+        async def send_animation(**kwargs):
+            seen.append(kwargs["animation"].read())
+            return MagicMock(message_id=80 + len(seen))
+
+        adapter._bot.send_animation = AsyncMock(side_effect=send_animation)
+        adapter._bot.send_photo = AsyncMock()
+        result = _run(adapter.send_multiple_images("12345", images))
+
+        assert result.success is True
+        assert seen == payloads
+        adapter._bot.send_photo.assert_not_awaited()
+        adapter._bot.send_media_group.assert_not_awaited()
+
+    def test_quoted_file_urls_upload_photo_album(self, adapter, tmp_path):
+        """Ordinary photos use the same quoted file URL and still join one album."""
+        import telegram
+
+        payloads = []
+        images = []
+        for name in ("p0.png", "my photo.png"):
+            path = (tmp_path / name).resolve()
+            payload = b"\x89PNG" + name.encode("ascii")
+            path.write_bytes(payload)
+            payloads.append(payload)
+            images.append(("file://" + quote(str(path)), ""))
+        telegram.InputMediaPhoto = MagicMock(
+            side_effect=lambda media, caption=None: {"media": media, "caption": caption})
+        seen = []
+
+        async def send_media_group(**kwargs):
+            for item in kwargs["media"]:
+                seen.append(item["media"].read())
+            return [MagicMock(message_id=1)]
+
+        adapter._bot.send_media_group = AsyncMock(side_effect=send_media_group)
+        result = _run(adapter.send_multiple_images("12345", images))
+
+        assert result.success is True
+        assert seen == payloads
+        assert result.error is None
 
 
 # ---------------------------------------------------------------------------

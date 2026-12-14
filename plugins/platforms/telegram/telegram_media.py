@@ -14,22 +14,29 @@ from urllib.request import url2pathname
 
 from gateway.platforms.base import SendResult
 
+from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result
+from plugins.platforms.telegram.telegram_send_errors import _redact_telegram_error_text
+
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
 
 def _file_url_to_path(file_url: str) -> str:
     """Decode a file URI once, including drive-letter and UNC forms on the host OS.
 
-    Callers also prefix a native path (``file://C:\\dir\\a.png``). That form is not a
-    URI; one percent-decode of the remainder is the path album sends already used.
+    ``"file://" + quote(path)`` encodes ``:`` and ``\\``, so ``urlsplit`` would treat a
+    Windows drive or UNC path as the host and prefix ``//``. A literal
+    ``file://C:\\dir\\a.png`` is not a URI either. One percent-decode of that remainder
+    is the caller's path. ``Path.as_uri()`` and ``file://host/share`` still use ``urlsplit``.
     """
     rest = file_url[7:] if file_url.lower().startswith("file://") else file_url
     if "\\" in rest:
         return unquote(rest)
+    decoded = unquote(rest)
+    drive = len(decoded) >= 2 and decoded[0].isalpha() and decoded[1] == ":"
+    if drive or decoded.startswith("\\\\"):
+        return decoded
     parsed = urlsplit(file_url if "://" in file_url else f"file://{file_url}")
     netloc = parsed.netloc
-    if netloc and len(netloc) == 2 and netloc[1] == ":":
-        return url2pathname(f"/{netloc}{parsed.path}")
     if netloc and netloc.lower() != "localhost":
         return url2pathname(f"//{netloc}{parsed.path}")
     return url2pathname(parsed.path)
@@ -63,8 +70,6 @@ async def _send_local_animation(
     adapter: Any, chat_id: str, local_path: str, animation_url: str, caption: Optional[str],
     reply_to: Optional[str], metadata: Optional[dict[str, Any]],
 ) -> SendResult:
-    from plugins.platforms.telegram.adapter import _redact_telegram_error_text
-
     async def _animation_failed(exc: Exception) -> SendResult:
         logger.warning(
             "[%s] Failed to send Telegram local animation, trying document fallback: %s",
@@ -87,9 +92,6 @@ async def _send_remote_animation(
     adapter: Any, chat_id: str, animation_url: str, caption: Optional[str],
     reply_to: Optional[str], metadata: Optional[dict[str, Any]],
 ) -> SendResult:
-    from plugins.platforms.telegram.adapter import _redact_telegram_error_text
-    from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result
-
     if not adapter._bot:
         return SendResult(success=False, error="Not connected")
     try:

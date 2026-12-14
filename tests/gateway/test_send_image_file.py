@@ -8,7 +8,9 @@ Covers: local image file sending, file-not-found handling, fallback on error,
 
 import asyncio
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 
@@ -42,6 +44,7 @@ class TestExtractMediaImages:
 # Telegram send_image_file tests
 # ---------------------------------------------------------------------------
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.telegram_media import _file_url_to_path
 
 
 class TestTelegramSendImageFile:
@@ -157,6 +160,94 @@ class TestTelegramSendImageFile:
         adapter.send_document.assert_awaited_once()
         assert adapter.send_document.await_args.kwargs["file_path"] == str(image_path)
         assert adapter.send_document.await_args.kwargs["caption"] == "fallback caption"
+
+    def test_quoted_file_url_gif_uploads(self, adapter, tmp_path):
+        """Production ``file://`` + ``quote(path)`` must open the GIF, not a UNC prefix."""
+        gif_path = (tmp_path / "clip.gif").resolve()
+        payload = b"GIF89a" + b"\x00" * 16
+        gif_path.write_bytes(payload)
+        uploaded = {}
+
+        async def send_animation(**kwargs):
+            uploaded["payload"] = kwargs["animation"].read()
+            uploaded["name"] = kwargs["animation"].name
+            return MagicMock(message_id=70)
+
+        adapter._bot.send_animation = AsyncMock(side_effect=send_animation)
+        result = _run(adapter.send_animation(
+            "12345", "file://" + quote(str(gif_path)), caption="gif"))
+
+        assert result.success is True
+        assert uploaded["payload"] == payload
+        assert Path(uploaded["name"]) == gif_path
+        adapter._bot.send_photo.assert_not_called()
+
+    def test_quoted_file_url_gif_through_send_image_file(self, adapter, tmp_path):
+        gif_path = (tmp_path / "direct.gif").resolve()
+        payload = b"GIF89a-direct"
+        gif_path.write_bytes(payload)
+        uploaded = {}
+
+        async def send_animation(**kwargs):
+            uploaded["payload"] = kwargs["animation"].read()
+            return MagicMock(message_id=71)
+
+        adapter._bot.send_animation = AsyncMock(side_effect=send_animation)
+        result = _run(adapter.send_image_file(
+            chat_id="12345", image_path="file://" + quote(str(gif_path)), caption="still"))
+
+        assert result.success is True
+        assert uploaded["payload"] == payload
+
+    @pytest.mark.parametrize("make_url", [
+        lambda path: "file://" + quote(str(path)),
+        lambda path: path.as_uri(),
+    ])
+    def test_literal_percent20_gif_decodes_once(self, adapter, tmp_path, make_url):
+        """``%2520`` is one decode: the file name keeps a literal ``%20``."""
+        gif_path = (tmp_path / "a%20.gif").resolve()
+        payload = b"GIF89a-pct"
+        gif_path.write_bytes(payload)
+        url = make_url(gif_path)
+        assert "%2520" in url
+        uploaded = {}
+
+        async def send_animation(**kwargs):
+            uploaded["payload"] = kwargs["animation"].read()
+            uploaded["name"] = kwargs["animation"].name
+            return MagicMock(message_id=72)
+
+        adapter._bot.send_animation = AsyncMock(side_effect=send_animation)
+        result = _run(adapter.send_animation("12345", url))
+
+        assert result.success is True
+        assert uploaded["payload"] == payload
+        assert Path(uploaded["name"]) == gif_path
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("file://C%3A%5Ctmp%5Cp0.png", r"C:\tmp\p0.png"),
+    ("file://C%3A/tmp/p0.png", "C:/tmp/p0.png"),
+    ("file://%5C%5Cserver%5Cshare%5Cp0.png", "\\\\server\\share\\p0.png"),
+    ("file://C:\\dir\\a%2520.gif", r"C:\dir\a%20.gif"),
+])
+def test_quoted_native_file_url_decodes_once(url, expected):
+    assert _file_url_to_path(url) == expected
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize(("url", "expected"), [
+    ("file:///D:/dir/a%2520.gif", r"D:\dir\a%20.gif"),
+    ("file://server/share/a%2520.gif", "\\\\server\\share\\a%20.gif"),
+    ("file:////server/share/p0.png", "\\\\server\\share\\p0.png"),
+])
+def test_windows_standard_file_urls_decode_once(url, expected):
+    assert _file_url_to_path(url) == expected
+
+
+@pytest.mark.platforms("posix")
+def test_posix_file_url_decodes_percent_once():
+    assert _file_url_to_path("file:///tmp/a%2520.gif") == "/tmp/a%20.gif"
 
 
 # ---------------------------------------------------------------------------

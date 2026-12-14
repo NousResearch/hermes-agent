@@ -733,7 +733,7 @@ method("image.render", params=ImageRenderParams, result=ImageRenderResult,
 
 
 class GoalContractSnapshot(Result):
-    """``hermes_cli/goals.py::GoalContract.to_dict``."""
+    """``hermes_cli/goals/manager.py::GoalContract.to_dict``."""
 
     outcome: str = ""
     verification: str = ""

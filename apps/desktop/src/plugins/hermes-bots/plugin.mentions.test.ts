@@ -33,6 +33,7 @@ interface MentionCompletionItem {
 
 interface ComposerDraft {
   text: string
+  userText?: string
 }
 
 interface Contribution {
@@ -460,6 +461,26 @@ describe('the mention middleware', () => {
     expect(result.text).toMatch(/@ops = agent profile "ops"/)
     expect(result.text).toMatch(/message_agent/)
     expect(result.text).not.toMatch(/ — on /)
+  })
+
+  it("keeps the roster note out of the user's own message", async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const result = await handler({ text: 'please @ops review the diff' })
+
+    // The agent's copy carries the note; the bubble and the stored message keep what was typed.
+    expect(result.text).toMatch(/^please @ops review the diff\n\n\[@mentions resolved from the Bot Mode roster/)
+    expect(result.userText).toBe('please @ops review the diff')
+  })
+
+  it('resends a message that already carries a roster note without a second note', async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const note = '[@mentions resolved from the Bot Mode roster — the user is referring to: @ops = agent profile "ops".]'
+    const stored = `please @ops review the diff\n\n${note}`
+
+    // A message stored with its note (before the note stayed agent-only, or by a backend without api_text).
+    const result = await handler({ text: stored })
+
+    expect(result).toEqual({ text: stored })
   })
 
   it('keeps a poisoned bot title inert prose', async () => {

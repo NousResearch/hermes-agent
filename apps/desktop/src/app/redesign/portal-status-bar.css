@@ -6,7 +6,7 @@
   position: fixed;
   z-index: var(--portal-layer-status-bar);
   inset-block-end: calc(var(--portal-workspace-inset-bottom) + var(--portal-status-bar-corner));
-  inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-page-scrollbar-size) + var(--portal-status-bar-corner));
+  inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-page-scrollbar-gutter) + var(--portal-status-bar-corner));
   display: flex;
   max-width: calc(100vw - var(--global-nav-width) - 2 * var(--portal-workspace-inset-end));
   height: var(--portal-status-bar-height);

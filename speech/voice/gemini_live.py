@@ -31,6 +31,7 @@ from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
+from speech.voice.live_auth import KeyRejected, rejects_key
 from speech.voice.live_policy import (
     LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
     voice_section)
@@ -60,7 +61,11 @@ WS_URL = (
     "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 )
 
-KEY_ENV_NAMES = ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+# The Gemini keys the Desktop Keys page and ``hermes setup`` manage (OPTIONAL_ENV_VARS).
+KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+# Read last and never advertised: it was never settable from the Desktop, and a voice-only copy of
+# the Gemini key only diverges from the one Gemini chat/TTS use. Kept so a hand-written .env works.
+_LEGACY_KEY_ENV = "GEMINI_LIVE_API_KEY"
 
 TOKEN_TTL_MINUTES = 30
 NEW_SESSION_WINDOW_MINUTES = 2
@@ -124,7 +129,7 @@ def resolve_gemini_live_api_key(section: Optional[dict[str, Any]] = None) -> tup
 
     from tools.tool_backend_helpers import resolve_provider_secret  # lazy: pulls the auth stack
 
-    for name in KEY_ENV_NAMES:
+    for name in (*KEY_ENV_NAMES, _LEGACY_KEY_ENV):
         if value := resolve_provider_secret(name, "gemini"):
             return value, name
     return "", ""
@@ -140,16 +145,22 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
             None
             if api_key
             else (
-                "no Gemini API key (set GEMINI_LIVE_API_KEY, GEMINI_API_KEY, "
-                "GOOGLE_API_KEY, or voice.gemini_live.api_key)"
+                "no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or "
+                "voice.gemini_live.api_key)"
             )
         ),
+        "source": "Gemini API key" if api_key else None,
+        # No Google plan covers Live (the AI-plan pilot is text models only), so the key is the
+        # one credential: no voice.gemini_live.auth choice.
+        "auth": "api_key",
+        "credentials": {"subscription": False, "api_key": bool(api_key)},
         "model": str(section.get("model") or DEFAULT_GEMINI_LIVE_MODEL),
         "voice": str(section.get("voice") or DEFAULT_GEMINI_LIVE_VOICE),
     }
 
 
-def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = None,
+                    key_source: str = "GEMINI_API_KEY") -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url,
@@ -173,6 +184,8 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         detail = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else raw
         scrubbed = _scrub(detail or raw) or f"Gemini API returned HTTP {exc.code}"
         logger.warning("Gemini Live API request failed (%s): %s", exc.code, scrubbed)
+        if rejects_key(exc.code, raw):
+            raise KeyRejected("Gemini Live", "Gemini", exc.code, scrubbed, key_source) from None
         raise RuntimeError(f"Gemini Live API request failed ({exc.code}): {scrubbed}") from None
     except urllib.error.URLError as exc:
         scrubbed = _scrub(exc.reason)
@@ -334,11 +347,11 @@ def create_gemini_session(
     invalid model id) and ``RuntimeError`` for upstream HTTP/network errors.
     """
     section = _gemini_section()
-    api_key, _source = resolve_gemini_live_api_key(section)
+    api_key, key_source = resolve_gemini_live_api_key(section)
     if not api_key:
         raise MissingGeminiApiKeyError(
-            "Gemini Live needs a Gemini API key (GEMINI_LIVE_API_KEY, GEMINI_API_KEY, "
-            "GOOGLE_API_KEY, or voice.gemini_live.api_key)"
+            "Gemini Live needs a Gemini API key (GEMINI_API_KEY, GOOGLE_API_KEY, or "
+            "voice.gemini_live.api_key)"
         )
 
     handle = str(resume_handle or "").strip()
@@ -363,7 +376,8 @@ def create_gemini_session(
     token_payload = _google_request(
         TOKEN_URL,
         api_key,
-        {
+        key_source=key_source,
+        body={
             "uses": 1,
             "expireTime": _iso(expires),
             "newSessionExpireTime": _iso(now + _dt.timedelta(minutes=NEW_SESSION_WINDOW_MINUTES)),

@@ -1022,7 +1022,7 @@ export interface GoalSnapshot {
   last_reason?: string | null
   wait_barrier?: WaitBarrierUntil | WaitBarrierTarget | null
 }
-/** ``hermes_cli/goals.py::GoalContract.to_dict``. */
+/** ``hermes_cli/goals/manager.py::GoalContract.to_dict``. */
 export interface GoalContractSnapshot {
   outcome?: string
   verification?: string
@@ -3062,6 +3062,7 @@ export interface PromptSubmitParams {
   surface?: string | null
   voice_context?: string | null
   voice_turn?: boolean | null
+  voice_aside?: VoiceAside | null
   title_preview?: string | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
@@ -3070,6 +3071,11 @@ export interface PromptSubmitParams {
   confirm_empty_truncate?: boolean | null
   confirm_deep_truncate?: boolean | null
   rebind_survivor_row_ids?: number[] | null
+}
+/** Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` / ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live voice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice Chat, where Hermes still owes the spoken answer. */
+export interface VoiceAside {
+  spoken: boolean
+  mode?: 'live' | 'chained' | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -3295,8 +3301,10 @@ export interface VoiceRecordResult {
   reason?: string | null
 }
 export type VoiceRecordStatus = 'recording' | 'stopped' | 'busy'
+/** ``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off). */
 export interface VoiceTtsParams {
-  text: string
+  text?: string
+  stop?: boolean
   profile?: string | null
 }
 export interface VoiceTtsResult {
@@ -3654,6 +3662,7 @@ export interface SessionTitleParams {
   session_id: string
   profile?: string | null
   title?: string | null
+  voice_chat?: boolean | null
 }
 export interface SessionTitleResult {
   title: string
@@ -3940,6 +3949,7 @@ export interface SessionCorrectionParams {
   session_id: string
   profile?: string | null
   text: string
+  voice_aside?: VoiceAside | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4796,6 +4806,7 @@ export interface PluginsManageResult {
   unchanged?: boolean | null
   restart_required?: boolean | null
   gateway_reloaded?: boolean | null
+  platforms_restarted?: string[] | null
   activation?: PluginActivation | null
   cleared_memory_provider?: boolean | null
   name?: string | null
@@ -4877,7 +4888,7 @@ export interface PluginSettingField {
   has_value?: boolean | null
 }
 export type PluginSettingFieldType = 'string' | 'number' | 'boolean' | 'enum' | 'secret' | 'json'
-/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). */
+/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving). */
 export interface PluginActivation {
   name: string
   key: string
@@ -4887,10 +4898,12 @@ export interface PluginActivation {
   missing_dependencies?: string[]
   missing_in?: PluginRestartTarget[]
   load_error?: string | null
+  dashboard_api_failed?: string[]
 }
 export interface PluginLiveNow {
   mcp_servers?: PluginLiveServer[]
   skills?: PluginLiveSkill[]
+  dashboard_apis?: string[]
 }
 /** One plugin MCP server connected at activation: its callable tool names, or the reason it did not connect. */
 export interface PluginLiveServer {
@@ -5075,7 +5088,7 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
-/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
+/** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
 export interface SessionMutateParams {
   session_id: string
   request_id: string
@@ -5103,6 +5116,17 @@ export interface SessionPruneResult {
   routing_deleted?: number | null
   skipped?: number | null
   skipped_ids?: string[] | null
+}
+/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+export interface PromptHistoryListResult {
+  entries: string[]
+}
+export interface PromptHistoryAddParams {
+  profile?: string | null
+  text: string
+}
+export interface PromptHistoryAddResult {
+  ok: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -5661,6 +5685,7 @@ export interface CanonicalCorrectionParams {
   session_id: string
   execution_generation: number
   text: string
+  voice_aside?: VoiceAside | null
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5718,6 +5743,7 @@ export interface CanonicalSubmitParams {
   voice_context?: string | null
   interrupted?: boolean
   voice_turn?: boolean
+  voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
   turn_author?: CanonicalTurnAuthor | null
@@ -7659,6 +7685,10 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
@@ -7742,6 +7772,8 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'prompt.cancel',
+  'prompt.history.add',
+  'prompt.history.list',
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
@@ -7908,6 +7940,8 @@ export interface BackendGatewayEventMap {
   'moa.progress': MoaProgressPayload
   /** One MoA reference model's output. */
   'moa.reference': MoaReferencePayload
+  /** A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options. */
+  'model_catalog.changed': ChangeSignalPayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
   /** Withdraw the notice with this key. */
@@ -8043,6 +8077,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.phase',
   'moa.progress',
   'moa.reference',
+  'model_catalog.changed',
   'notice',
   'notification.clear',
   'notification.show',

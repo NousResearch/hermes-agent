@@ -4,7 +4,6 @@ import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
-import { journalHomes } from '../app/queueSlash.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import {
   directory,
@@ -14,7 +13,8 @@ import {
   markPendingInputUnsaved,
   migratePendingInputs,
   removePendingInput,
-  savePendingInput
+  savePendingInput,
+  withPendingInputLocks
 } from '../lib/pendingInputs.js'
 
 import {
@@ -410,25 +410,36 @@ it('two overlapping moves that both fail leave the saved order as it was', async
   expect(onDisk()).toEqual(['A', 'B', 'C', 'D'])
 }, 60_000)
 
-// Covers journalHomes: one lock per journal directory, taken in directory order.
-it('a move takes one journal lock per journal directory, in directory order', () => {
+// Covers withPendingInputLocks, the move-wide hold: one lock per journal directory, taken in
+// directory order, all held while it runs.
+it('a move-wide hold takes one journal lock per journal directory, in directory order', () => {
   const home = destination.profileHome
-  const row = (profileHome?: string): QueueItem => ({
-    createdAt: 1,
-    destination: { ...destination, profileHome: profileHome as string },
-    display: 'A',
-    submissionId: crypto.randomUUID(),
-    text: 'A'
-  })
+  const other = join(home, 'z') // its journal directory sorts after this home's
+  const lock = (profileHome: string) => join(directory(profileHome), '.lock')
+  const taken: string[] = []
 
+  vi.mocked(linkSync).mockImplementation(((from: string, to: string) => {
+    if (to.endsWith('.lock')) {
+      taken.push(to)
+    }
+
+    real.linkSync(from, to)
+  }) as never)
   vi.stubEnv('HERMES_HOME', home)
 
   try {
-    // The default home (no profileHome) and the same home spelled out are one lock.
-    expect(journalHomes([row(), row(home), row(`${home}/`)]).map(directory)).toEqual([directory(home)])
-    // `${home}z` sorts before undefined as a raw string, but its directory sorts after this home's.
-    expect(journalHomes([row(`${home}z`), row()]).map(directory)).toEqual([directory(home), directory(`${home}z`)])
+    // `other` comes first and sorts before undefined as a raw home, but its directory sorts after
+    // the default home's. Only undefined supplies the default home; `other` is spelled twice, and
+    // its two spellings are one lock.
+    const held = withPendingInputLocks([other, undefined, `${other}/`], () =>
+      [lock(home), lock(other)].map(path => real.existsSync(path))
+    )
+
+    expect(held).toEqual([true, true])
   } finally {
     vi.unstubAllEnvs()
   }
+
+  expect(taken).toEqual([lock(home), lock(other)])
+  expect([lock(home), lock(other)].map(path => real.existsSync(path))).toEqual([false, false])
 })

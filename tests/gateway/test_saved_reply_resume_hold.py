@@ -10,6 +10,7 @@ import pytest
 
 from gateway import delivery_ledger as ledger
 from gateway.config import GatewayConfig, Platform
+from gateway.relay.obligation_replay import resolve_obligation_adapter
 from gateway.session import SessionEntry, SessionStore
 from persistence_assembly import store_exists
 from tests.fixtures.storage_holder import raw_holder
@@ -205,7 +206,7 @@ async def test_a_boot_claimed_flood_row_keeps_its_wait_when_no_adapter_can_send_
 
     # The adapter went away between the claim and the dispatch.
     runner.adapters = {}
-    assert await runner._obligation_adapter(row) is None
+    assert await resolve_obligation_adapter(runner, row) is None
 
     released = read()
     assert (released["state"], released["attempts"], released["last_error"]) == ("failed", 0, "flood_control:60")

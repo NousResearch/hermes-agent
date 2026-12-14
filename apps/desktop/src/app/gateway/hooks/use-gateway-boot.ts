@@ -358,18 +358,17 @@ export function useGatewayBoot({
     const bootAbort = new AbortController()
     const desktop = window.hermesDesktop
 
-    // Window-state IPC (fullscreen / traffic-light position) that lands while
-    // no connection is published — mid-boot, or between a dropped primary and
-    // its fallback resolving — has nowhere to merge into. Main snapshots the
-    // chrome state into each descriptor at mint time, so a toggle that happens
-    // AFTER the mint but BEFORE the renderer publishes it is newer than the
-    // snapshot and would otherwise be lost until the next toggle (#108641).
-    let pendingWindowState: HermesWindowState | null = null
+    // The newest window-state IPC (fullscreen / traffic-light position). Main
+    // snapshots the chrome state into each descriptor at mint time, so a
+    // toggle after the mint — one that landed while no connection was
+    // published (#108641), or before an older descriptor is re-published (the
+    // primary's, on returning to it) — is newer than the snapshot. Every
+    // publish overlays it; a descriptor minted later already carries it.
+    let latestWindowState: HermesWindowState | null = null
 
     const publish = (next: HermesConnection | null) => {
-      if (next && pendingWindowState) {
-        next = { ...next, ...pendingWindowState }
-        pendingWindowState = null
+      if (next && latestWindowState) {
+        next = { ...next, ...latestWindowState }
       }
 
       callbacksRef.current.onConnectionReady(next)
@@ -1231,6 +1230,7 @@ export function useGatewayBoot({
       liveScopes: () => liveWorkScopes(),
       onLocalProfileRetired: forgetProfileOnlyRuntimeOwners,
       onActiveConnectionChanged: publish,
+      primaryConnection: () => primaryConnection,
       // Keep $activeGatewayProfile in lockstep with the registry's OWN record
       // of which profile the active socket serves. The registry is the only
       // party that sees eviction fallbacks (connection removal,
@@ -1615,12 +1615,11 @@ export function useGatewayBoot({
     const offSessionOwnerHolds = $sessionOwnerHoldRevision.subscribe(() => recomputeKeptGateways())
 
     const offWindowState = desktop.onWindowStateChanged?.(payload => {
+      latestWindowState = payload
       const current = $connection.get()
 
       if (current) {
-        publish({ ...current, ...payload })
-      } else {
-        pendingWindowState = payload
+        publish(current)
       }
     })
 

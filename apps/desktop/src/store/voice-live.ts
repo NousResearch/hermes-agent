@@ -1,10 +1,13 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import type { OwnerScope } from '@/api/client'
+import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
+  LIVE_ENGINE_MODES,
+  LIVE_ENGINE_SIGN_IN,
+  type LiveAuthMode,
   type LiveEngineMode,
   type LiveEngineStatus,
   type LiveHistoryMessage,
@@ -15,6 +18,7 @@ import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
+import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
@@ -68,6 +72,22 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   return flight.promise
 }
 
+/**
+ * Start an engine's subscription sign-in for `scope` (the agent whose settings are open; the
+ * talked-to profile otherwise). Once the flow closes, drop prewarmed grants (one minted on the
+ * API key before the sign-in would otherwise start the next call) and re-read readiness.
+ */
+export function signInForLiveEngine(provider: string, scope?: ProfileScope): void {
+  startManualProviderOAuth(provider, scope)
+  const stop = $desktopOnboarding.listen(state => {
+    if (!state.requested) {
+      stop()
+      clearLiveGrants()
+      void refreshVoiceLiveStatus().catch(() => undefined)
+    }
+  })
+}
+
 /** One engine's readiness, or null until the backend answers / when it predates the engine. */
 export function engineStatusFor(status: null | VoiceLiveStatus, mode: LiveEngineMode): LiveEngineStatus | null {
   return status?.engines[mode] ?? null
@@ -79,6 +99,15 @@ export function selectedVoiceChatMode(
   status: null | VoiceLiveStatus = $voiceLiveStatus.get()
 ): Exclude<VoiceChatMode, 'auto'> {
   return status?.mode ?? 'chained'
+}
+
+/** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
+ *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+export function autoFallbackMode(
+  status: null | VoiceLiveStatus,
+  refused: readonly LiveEngineMode[]
+): Exclude<VoiceChatMode, 'auto'> {
+  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
 /** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */
@@ -114,10 +143,21 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
  * profile served only by a remote gateway.
  */
 export async function setVoiceChatMode(mode: VoiceChatMode): Promise<null | VoiceLiveStatus> {
+  return writeVoiceConfig('voice.voice_chat_mode', mode)
+}
+
+/** Persist `voice.<engine>.auth` (subscription / API key) the same way; the next call uses it. */
+export async function setLiveEngineAuth(mode: LiveEngineMode, auth: LiveAuthMode): Promise<null | VoiceLiveStatus> {
+  const key = LIVE_ENGINE_SIGN_IN[mode]?.authKey
+
+  return key ? writeVoiceConfig(key, auth) : $voiceLiveStatus.get()
+}
+
+async function writeVoiceConfig(key: string, value: string): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', { key: 'voice.voice_chat_mode', profile, value: mode })
+  await requestGatewayForActiveRoute(profile, 'config.set', { key, profile, value })
 
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.

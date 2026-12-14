@@ -654,8 +654,9 @@ jobs:
     # Starts at admit time from the published OLD; the leg waits for transitions-win32 itself
     # (by its check run) before it reads the NEW manifest that job stages at matrix.manifest.
     needs: [admit, windows-baseline]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && needs.windows-baseline.outputs.baseline != 'none'
+    # Without a published stable baseline there is no OLD package to upgrade from, and an OLD
+    # without the package-update drain (#168133) cannot update in-app (not-applicable).
+    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
     permissions:
       contents: read
       actions: read
@@ -689,7 +690,7 @@ jobs:
     needs: [admit, windows-baseline, windows-packaged]
     if: >-
       always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
-      && needs.windows-baseline.result == 'success' && needs.windows-baseline.outputs.baseline != 'none'
+      && needs.windows-baseline.result == 'success' && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:

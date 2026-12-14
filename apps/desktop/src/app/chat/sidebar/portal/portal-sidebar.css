@@ -636,6 +636,20 @@ button.portal-section-title:hover {
   display: none;
 }
 
+/* A branch of a branch indents one half-step further per level under its own parent, as classic's
+   depth-first list nests it; level 4 and deeper share the last step so titles stay readable. */
+.portal-branch-list .portal-session-item[data-branch-depth='2'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) / 2);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='3'] {
+  padding-inline-start: var(--portal-sidebar-branch-indent);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='4'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) * 1.5);
+}
+
 /* A nested branch's 16px marker slot: the corner arrow is decorative and never shrinks, so a long
    title ellipsizes before the timestamp while the marker stays whole. */
 .portal-branch-arrow,
@@ -1644,7 +1658,10 @@ button.portal-section-title:hover {
 .portal-sidebar
   [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
   :is(.portal-agent-new, .portal-agent-menu-trigger),
-.portal-sidebar .portal-agent-collapse {
+.portal-sidebar .portal-agent-collapse,
+/* A new chat still being created stays shown, so the pointer leaving the card cannot hide the
+   only sign the click landed. */
+.portal-sidebar .portal-agent-new[data-creating] {
   opacity: 1;
 }
 
@@ -1667,6 +1684,29 @@ button.portal-section-title:hover {
 :is(.portal-agent-collapse, .portal-agent-new, .portal-agent-menu-trigger) svg {
   width: 0.875rem;
   height: 0.875rem;
+}
+
+/* The arrow's slot. While a search holds the card open the arrow is disabled and this wrapper takes
+   the hover and focus its tip needs (a disabled button gets neither). */
+.portal-sidebar .portal-agent-collapse-hold {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-inline-start: var(--portal-sidebar-agent-action-gap);
+  border-radius: var(--portal-radius-control);
+}
+
+/* The slot owns the gap so its focus ring hugs the arrow on both sides. */
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse {
+  margin-inline-start: 0;
+}
+
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse:disabled {
+  pointer-events: none;
+}
+
+.portal-sidebar .portal-agent-collapse-hold:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* No hover on touch: the menu shows and carries the new chat, so the plus steps aside. */
@@ -1898,6 +1938,25 @@ button.portal-section-title:hover {
 .portal-session-more.portal-session-less {
   flex: none;
   padding-inline: 0.5rem;
+}
+
+/* HADESK-837: in a paged expansion Show more, Load more and Show less share one row. Show more
+   tightens its lead inset and takes the room the secondary actions leave; the row wraps a whole
+   action to a second line when the narrowest sidebar cannot hold all three, never clipping one. */
+.portal-session-more-row[data-paged='true'] {
+  flex-wrap: wrap;
+  gap: 0.125rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-more:first-child {
+  flex: 1 0 auto;
+  padding-inline: 0.5rem 0.25rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-load,
+.portal-session-more-row[data-paged='true'] > .portal-session-less {
+  flex: none;
+  padding-inline: 0.125rem;
 }
 
 .portal-session-more-row > .portal-session-less:only-child {
@@ -2708,6 +2767,7 @@ button.portal-section-title:hover {
 }
 
 .portal-device-detail-label {
+  flex: none;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-compact-size);
   font-weight: var(--portal-sidebar-row-weight);
@@ -2732,7 +2792,14 @@ button.portal-section-title:hover {
   color: var(--portal-status-pending);
 }
 
+/* Long hostnames have no spaces, so the value never shrank: it pushed past the
+   card edge and wrapped right-aligned at the hyphen. Let it shrink inside the
+   row and wrap anywhere, left-aligned, so the whole address stays readable. */
 .portal-device-address {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-control);

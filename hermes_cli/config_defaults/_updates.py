@@ -30,10 +30,14 @@ UPDATES_DEFAULTS = {
     # <HERMES_HOME>/state-snapshots/ so ``/snapshot restore`` keeps working.
     "backup_staging_dir": "",
     # Uncommitted source-tree changes during NON-interactive updates (desktop, gateway — no TTY;
-    # interactive updates always stash and ask). stash = stash, pull, restore on top (conflicts
-    # stay in a git stash). discard = stash and drop after the pull (stash-and-drop, not reset
-    # --hard + clean -fd, so ignored paths like node_modules/venv are never touched).
-    "non_interactive_local_changes": "stash",
+    # interactive updates always stash and ask). refuse (default) = abort before anything moves
+    # and name the edits: a dirty install checkout is a hot-patch that belongs in the clone that
+    # is the source of truth for the repo, and the old autostash hid it by ferrying it onto the
+    # new build. stash = stash, pull, restore on top (conflicts stay in a git stash); a
+    # --keep-stash run selects this path for one update. discard = stash and drop after the
+    # pull (stash-and-drop, not reset --hard + clean -fd, so ignored paths like node_modules/venv
+    # are never touched).
+    "non_interactive_local_changes": "refuse",
     # If the checkout is parked on a feature branch and the tree is clean, switch to the update
     # target (commits stay on the branch; a loud notice names it) so non-interactive updates
     # keep working. A DIRTY tree blocks the switch and the code update is SKIPPED with a loud

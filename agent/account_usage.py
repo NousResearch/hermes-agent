@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import email.utils
 import logging
 import math
 from collections.abc import Mapping
@@ -11,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import httpx
 
 from agent.anthropic_credentials import _is_oauth_token, resolve_anthropic_token
+from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
 from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -50,46 +50,14 @@ def _as_rate_limited(exc: BaseException) -> Optional[AccountUsageRateLimited]:
     if isinstance(exc, AccountUsageRateLimited):
         return exc
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
-        return AccountUsageRateLimited(_retry_after_seconds(exc.response) or DEFAULT_RATE_LIMIT_S)
+        retry_after = parse_retry_after_seconds(exc.response.headers)
+        return AccountUsageRateLimited(DEFAULT_RATE_LIMIT_S if retry_after is None else retry_after)
     return None
 
 
 # No ``retry-after`` header (or an unparseable one): fall back to the picker's normal
 # refresh interval instead of hammering the endpoint on every picker open.
 DEFAULT_RATE_LIMIT_S = 120.0
-
-
-def _retry_after_seconds(response: Any) -> Optional[float]:
-    """Parse a 429 response's ``retry-after`` header: delta-seconds, or an HTTP-date.
-
-    Returns ``None`` when the header is absent or unparseable (caller falls back to
-    :data:`DEFAULT_RATE_LIMIT_S`). A date in the past yields 0 — retry immediately.
-    """
-    raw = None
-    headers = getattr(response, "headers", None)
-    if headers is not None:
-        try:
-            raw = headers.get("retry-after")
-        except (AttributeError, TypeError):
-            return None
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return max(0.0, float(text))
-    except ValueError:
-        pass
-    try:
-        parsed = email.utils.parsedate_to_datetime(text)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return max(0.0, (parsed - _utc_now()).total_seconds())
 
 
 @dataclass(frozen=True)
@@ -902,7 +870,7 @@ def fetch_account_usage(
             # good snapshot stays cached — a windowless snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
-            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id, base_url=base_url)
+            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the

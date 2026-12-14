@@ -127,9 +127,12 @@ def test_anthropic_non_429_errors_still_return_none(monkeypatch):
 
 
 def test_per_credential_429_blocks_both_the_account_and_the_legacy_slot(monkeypatch):
-    _fake_429(monkeypatch, "288")
+    """A pooled read carries the resolved URL; the deadline still lands on the keys the
+    background claims use (provider + identity, no URL), for the whole retry-after."""
+    _fake_429(monkeypatch, "600")
     snapshot = fetch_account_usage(
-        "anthropic", api_key=_FAKE_OAUTH, identity_id="acct-1"
+        "anthropic", base_url="https://api.anthropic.com", api_key=_FAKE_OAUTH,
+        identity_id="acct-1",
     )
     assert snapshot is not None and "Rate limited" in (
         snapshot.unavailable_reason or ""
@@ -137,3 +140,4 @@ def test_per_credential_429_blocks_both_the_account_and_the_legacy_slot(monkeypa
     now = time.monotonic()
     assert cache._claim_refresh(cache._key("anthropic", "acct-1"), now + 130) is False
     assert cache._claim_refresh(cache._key("anthropic"), now + 130) is False
+    assert cache._claim_refresh(cache._key("anthropic", "acct-1"), now + 610) is True

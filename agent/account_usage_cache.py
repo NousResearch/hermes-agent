@@ -257,20 +257,18 @@ def _claim_refresh(key: tuple[str, str, str, str], now: float) -> bool:
         return True
 
 
-def note_rate_limited(
-    provider: str, retry_after_s: float, *, identity_id: Optional[str] = None,
-    base_url: Optional[str] = None,
-) -> None:
+def note_rate_limited(provider: str, retry_after_s: float, *, identity_id: Optional[str] = None) -> None:
     """Record that *provider* answered 429: do not re-poll the slot before ``retry_after_s``.
 
-    With an ``identity_id`` (per-credential refresh) the deadline lands on that account's
-    slot and on the provider-wide legacy slot, since both paths poll the same endpoint.
+    The deadline is keyed exactly like ``_claim_refresh``'s keys (no base URL), so the next
+    background claim sees it. With an ``identity_id`` (per-credential refresh) it lands on that
+    account's slot and on the provider-wide legacy slot, since both paths poll the same endpoint.
     """
     deadline = time.monotonic() + max(0.0, float(retry_after_s))
     with _lock:
-        _rate_limited_until[_key(provider, identity_id, base_url)] = deadline
+        _rate_limited_until[_key(provider, identity_id)] = deadline
         if identity_id is not None:
-            _rate_limited_until[_key(provider, None, base_url)] = deadline
+            _rate_limited_until[_key(provider)] = deadline
 
 
 def _release_refresh(key: tuple[str, str, str, str]) -> None:

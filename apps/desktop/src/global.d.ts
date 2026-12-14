@@ -89,7 +89,7 @@ declare global {
       // Credential-free routes across the union connection registry. The
       // optional profile list is used only by the single-local v1 fallback;
       // endpoint and auth material never crosses the IPC boundary.
-      getProfileRoutes: (profiles: string[]) => Promise<DesktopPluginProfileRoute[]>
+      getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
@@ -98,7 +98,7 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -455,6 +455,8 @@ declare global {
       getStagedFileForAttach?: (path: string) => HermesStagedUpload | undefined
       /** Browser-picked display name; never replaces the host path or source identity. */
       getStagedFileDisplayName?: (path: string) => string | undefined
+      /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
+      getStagedMediaMime?: (path: string) => string | undefined
       normalizePreviewTarget: (target: string, baseDir?: string) => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
@@ -598,7 +600,12 @@ declare global {
       /** The same refresh, also naming each package whose desktop half it refused and why. */
       reconcileDesktopPluginsReport?: () => Promise<{
         published: string[]
-        refused: { name: string; reason: string }[]
+        refused: { name: string; profile?: string; reason: string }[]
+      }>
+      /** Make the app's copy of package `name` the desktop half from `profile`'s installed package. */
+      adoptDesktopHalf?: (payload: { name: string; profile: string }) => Promise<{
+        published: string[]
+        refused: { name: string; profile?: string; reason: string }[]
       }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */
@@ -632,7 +639,7 @@ declare global {
         worktreeList: (repoPath: string) => Promise<HermesGitWorktree[]>
         worktreeAdd: (
           repoPath: string,
-          options?: { name?: string; branch?: string; base?: string; existingBranch?: string }
+          options?: HermesWorktreeAddOptions
         ) => Promise<{ path: string; branch: string; repoRoot: string }>
         worktreeRemove: (
           repoPath: string,
@@ -736,7 +743,7 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => void) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (
@@ -767,6 +774,9 @@ declare global {
         insecure?: boolean
         /** The commit that was inspected; an install of this source is held to it. */
         sha?: string
+        /** The agent manifest's `capabilities:` ids as written, `[]` when it declares none (Electron's probe);
+         *  which of them the host supports is the host's disclosure (`capabilities`). Absent when unknown. */
+        declaredCapabilities?: string[]
         /** The backend read the catalog entry at its pin (`inspectAgentPlugin`); never set by Electron's probe. */
         catalogPin?: boolean
         /** Inspection itself is missing here (not a failed read): Retry cannot help. */
@@ -846,7 +856,7 @@ declare global {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
-        setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        setChannel?: (name: 'stable' | 'canary' | 'main') => Promise<DesktopUpdateStatus>
         getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
         setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
         onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void
@@ -935,9 +945,10 @@ export interface HermesTerminalSession {
   cwd: string
   id: string
   shell: string
-  /** No shell was started: the tab's gateway was removed (`missing`) or has
-   *  no shell transport (`no-shell`). */
-  unavailable?: 'missing' | 'no-shell'
+  /** No shell was started: the tab's gateway was removed (`missing`), has no
+   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
+   *  terminals (`too-old`). */
+  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }
@@ -1889,6 +1900,16 @@ export interface HermesPreviewWatchOptions {
 export interface HermesPreviewWatch {
   id: string
   path: string
+}
+
+// What the "Start work" flow asks `git worktree add` for.
+export interface HermesWorktreeAddOptions {
+  name?: string
+  branch?: string
+  base?: string
+  existingBranch?: string
+  /** Skip the free-disk-space check: the user chose "Create anyway". */
+  ignoreDiskSpace?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

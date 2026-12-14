@@ -1,6 +1,6 @@
 name: openshell
 repo: https://github.com/NousResearch/hermes-nvidia
-sha: ffce66711098645350274d277f333adc47346fea
+sha: 6048b28ec3a824eccb4a9110ce2fd109a31d45e4
 subdir: openshell
 description: "Run a Hermes profile in an NVIDIA OpenShell sandbox. You get OS-enforced control over the files and
   websites the agent can reach, and your API keys and sign-ins stay masked: the sandbox only holds placeholders.
@@ -11,7 +11,7 @@ tier: verified
 category: tools
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/NousResearch/hermes-nvidia/tree/main/openshell
-version: "0.1.0"
+version: "0.1.1"
 platforms: [windows, linux]
 known_issues:
   - "Beta: limits and open problems are listed in docs/known-issues.md of the plugin."

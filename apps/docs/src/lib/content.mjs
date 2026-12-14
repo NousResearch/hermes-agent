@@ -70,6 +70,7 @@ function findDocument(contentDir, locale, target) {
 
 /** Resolve at build time; the MDX Link applies the active viewing locale. */
 export function resolveDocumentLink(sourceFile, href, contentDir) {
+  if (/^pathname:/i.test(href)) throw new Error(`Replace Docusaurus link ${href} in ${sourceFile} with a web URL`);
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) return href;
   const [, pathPart = '', suffix = ''] = /^([^?#]*)([?#].*)?$/.exec(href);
   if (!pathPart) return href;

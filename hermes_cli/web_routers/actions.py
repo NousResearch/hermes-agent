@@ -23,7 +23,7 @@ from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_bu
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
-from hermes_cli.web_routers._common import http_failure
+from hermes_cli.web_routers._common import config_scoped_to_thread, http_failure
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -459,28 +459,50 @@ _NON_APPLYABLE_MESSAGES = {
 }
 
 
+_ALLOWED_UPDATE_CHANNELS = ("stable", "canary", "main")
+
+
 def _source_release_label(status: dict[str, Any]) -> str:
     version = status.get("sourceVersion")
     return f"{status.get('channel') or 'stable'} release" + (f" v{version}" if version else "")
 
 
-@router.get("/api/hermes/update/check")
-async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
-    """Report whether a Hermes update is available, without applying it.
+def _update_channel_config_locked(root: Path) -> bool:
+    """True when managed config locks ``update.installs.<sha16>`` against user writes."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import is_managed
+    from hermes_cli.update_channel import install_id
 
-    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
-    current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
-    null = check could not run), update_available, can_apply (git only — the
-    dashboard button can apply in place), update_command, message (guidance for
-    non-applyable methods), channel/branch/source_version/ahead_of_release when
-    the check completed, and for git installs that are behind, commits
-    [{sha, summary, author, at}] (additive; existing consumers ignore them).
-    """
-    if is_commit_build(_server_path("PROJECT_ROOT")):
+    if is_managed():
+        return True
+    key = f"update.installs.{install_id(root)}"
+    pins = managed_scope.managed_config_keys()
+    return any(f"{key}.".startswith(f"{pin}.") or f"{pin}.".startswith(f"{key}.") for pin in pins)
+
+
+def _backend_channel_selectable(root: Path, install_method: str) -> bool:
+    """True when this host can persist a source update channel via ``POST /api/hermes/update/channel``."""
+    if install_method != "git":
+        return False
+    from hermes_cli.update_channel import _package_channel, _read_stamp
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    if evaluate_update_admission(root) is not None:
+        return False
+    stamp = _read_stamp(root)
+    if _package_channel(stamp) or stamp.get("updateMechanism") == "external":
+        return False
+    return not _update_channel_config_locked(root)
+
+
+async def _build_update_check_payload(*, force: bool, profile: Optional[str]) -> dict[str, Any]:
+    root = _server_path("PROJECT_ROOT")
+    if is_commit_build(root):
         return {
             "install_method": "desktop-app",
             "current_version": get_version_info().derived_version,
             "behind": None, "update_available": False, "can_apply": False,
+            "channel_selectable": False,
             "update_command": "", "message": COMMIT_BUILD_UPDATE_MESSAGE,
         }
 
@@ -490,21 +512,25 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
             "current_version": get_version_info().derived_version,
             "behind": None,
             "update_available": False, "can_apply": False,
+            "channel_selectable": False,
             "update_command": "", "message": _MANAGED_EXTERNALLY_MESSAGE,
         }
 
-    install_method = detect_install_method(_server_path("PROJECT_ROOT"))
+    install_method = detect_install_method(root)
     payload: dict[str, Any] = {
         "install_method": install_method,
         "current_version": get_version_info().derived_version,
         "behind": None,
         "update_available": False, "can_apply": install_method == "git",
+        "channel_selectable": False,
         "update_command": recommended_update_command_for_method(install_method), "message": None,
     }
     non_applyable = _NON_APPLYABLE_MESSAGES.get(install_method)
     if non_applyable is not None:
         payload["message"] = non_applyable()
         return payload
+
+    payload["channel_selectable"] = _backend_channel_selectable(root, install_method)
 
     # source_check.check_for_updates() handles git / nix-revision paths through the GitHub API and
     # caches the result for 24h. ``force`` busts the cache so "Check now" reflects reality.
@@ -521,6 +547,9 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
 
     payload["behind"] = behind
     if behind is None:
+        if status.get("channel") is not None or status.get("branch") is not None:
+            payload["channel"] = status.get("channel")
+            payload["branch"] = status.get("branch")
         payload["message"] = "Couldn't reach the update source — try again later."
     else:
         payload.update(
@@ -547,6 +576,89 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
             payload["commits"] = [{**row, "sha": row["sha"][:7], "at": row["at"] // 1000}
                                   for row in status.get("commits", [])[:20]]
     return payload
+
+
+@router.get("/api/hermes/update/check")
+async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
+    """Report whether a Hermes update is available, without applying it.
+
+    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
+    current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
+    null = check could not run), update_available, can_apply (git only — the
+    dashboard button can apply in place), channel_selectable (git source installs
+    that can persist a channel via POST /api/hermes/update/channel), update_command,
+    message (guidance for non-applyable methods), channel/branch/source_version/
+    ahead_of_release when resolved, and for git installs that are behind, commits
+    [{sha, summary, author, at}] (additive; existing consumers ignore them).
+    """
+    return await _build_update_check_payload(force=force, profile=profile)
+
+
+@router.post("/api/hermes/update/channel")
+async def set_hermes_update_channel(request: Request, profile: Optional[str] = None):
+    """Persist this source install's update channel (``stable`` | ``canary`` | ``main``)
+    in root ``config.yaml`` and return a fresh forced update check."""
+    body = await _read_json_dict(request)
+    raw_channel = body.get("channel")
+    channel = raw_channel.strip().lower() if isinstance(raw_channel, str) else ""
+    if channel not in _ALLOWED_UPDATE_CHANNELS:
+        raise HTTPException(status_code=400, detail="Update channel must be stable, canary, or main.")
+
+    root = _server_path("PROJECT_ROOT")
+    if is_commit_build(root):
+        raise HTTPException(status_code=409, detail=COMMIT_BUILD_UPDATE_MESSAGE)
+    if _dashboard_local_update_managed_externally():
+        raise HTTPException(status_code=409, detail=_MANAGED_EXTERNALLY_MESSAGE)
+
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    refusal = evaluate_update_admission(root)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal.message)
+
+    install_method = detect_install_method(root)
+    if install_method != "git":
+        non_applyable = _NON_APPLYABLE_MESSAGES.get(install_method)
+        detail = non_applyable() if non_applyable is not None else "Update channels only apply to git source installs."
+        raise HTTPException(status_code=409, detail=detail)
+
+    if _update_channel_config_locked(root):
+        raise HTTPException(status_code=403, detail="Update channel is managed and cannot be changed.")
+
+    from hermes_cli.update_channel import set_install_channel
+    from hermes_cli.update_lock import UpdateLock
+
+    def _save_channel() -> bool:
+        lock = UpdateLock(install_root=root)
+        if not lock.acquire():
+            return False
+        try:
+            set_install_channel(channel, root)
+            return True
+        finally:
+            lock.release()
+
+    async with _update_start_lock():
+        existing = _ACTION_PROCS.get("hermes-update")
+        if existing is not None and existing.poll() is None:
+            raise HTTPException(status_code=409, detail="Cannot change the update channel while an update is running.")
+        try:
+            with http_failure("Failed to save update channel", 500, "Failed to save update channel"):
+                try:
+                    saved = await config_scoped_to_thread(profile, _save_channel)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if not saved:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot change the update channel while an update is running.",
+                )
+        except HTTPException:
+            raise
+        except ConfigBackendUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Configuration storage is currently unavailable.") from exc
+
+    return await _build_update_check_payload(force=True, profile=profile)
 
 
 def _completed_exit_code(

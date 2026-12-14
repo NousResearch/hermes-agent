@@ -320,3 +320,15 @@ test('warm session.activate forwards omit_messages onto canonical session.resume
   expect(snapshot.messages_omitted).toBe(true)
   expect(snapshot.message_count).toBe(140)
 })
+
+test("a voice-only chat's title rides the rename with its voice_chat flag", () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 2 })
+  expect(protocol.prepare('session.title', { session_id: 's', title: 'Owls', voice_chat: true })).toMatchObject({
+    operation: 'rename',
+    payload: { title: 'Owls', voice_chat: true }
+  })
+  expect(protocol.prepare('session.archive', { session_id: 's', archived: true, voice_chat: true })).toMatchObject({
+    payload: { archived: true }
+  })
+})

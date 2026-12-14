@@ -26,12 +26,16 @@ import uuid
 from typing import Any, Callable, Optional
 
 from hermes_cli.config import DEFAULT_CONFIG
+from browser.session_real_profile import real_profile_key
 from hermes_constants import hermes_home_key
 from utils import env_int
 
 logger = logging.getLogger(__name__)
 
 LOCAL_SUFFIX = "::local"
+# browser_exec's ``local=true`` real-profile route under a cloud backend: its own key, so the cloud route's key
+# never resolves to the user's profile (and vice versa).
+REAL_PROFILE_SUFFIX = "::rp"
 
 # Inactivity timeout: config.yaml is authoritative; BROWSER_INACTIVITY_TIMEOUT stays a legacy env fallback.
 DEFAULT_SESSION_INACTIVITY_TIMEOUT = int(DEFAULT_CONFIG.get("browser", {}).get("inactivity_timeout", 120))
@@ -146,6 +150,7 @@ def owner_task_id(session_key: str) -> str:
     """The task a session key belongs to: strips the ``::local`` sidecar suffix and the ``@<home>`` served
     profile tag browser_exec adds (per-turn cleanup is called with the bare task id)."""
     key = session_key[: -len(LOCAL_SUFFIX)] if is_local_sidecar_key(session_key) else session_key
+    key = key.removesuffix(REAL_PROFILE_SUFFIX)
     return key.rsplit("@", 1)[0] if "@" in key else key
 
 
@@ -337,6 +342,20 @@ def _publish(cache_key: str, session_info: dict[str, Any], home_key: str) -> dic
     session_info.setdefault("home_key", home_key)  # the profile reaped on /browser connect
     _active_sessions[cache_key] = session_info
     return session_info
+
+
+def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any]:
+    """Publish the real-profile browser browser_exec reached directly under ``cache_key`` (the record
+    ``_create_local_session`` builds), so teardown and the janitor's tab sweep cover its tabs. Teardown of a
+    real-profile record only closes this session's tabs; the shared browser itself is never stopped here."""
+    with _cleanup_lock:
+        existing = _active_sessions.get(cache_key)
+        if existing is not None and (existing.get("cdp_url") == cdp_url
+                                     or not (existing.get("features") or {}).get("real_profile")):
+            return existing
+        info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
+        info.update(launcher_key=real_profile_key(), shared_profile=True)
+        return _publish(cache_key, info, hermes_home_key())
 
 
 def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:

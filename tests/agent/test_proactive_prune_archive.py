@@ -152,7 +152,7 @@ def test_pruned_archive_follows_its_session(home):
 def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
     """A JSON result is archived byte-exact (one long line); read_file must still reach every line of it,
     not cut it at the per-line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
 
     body = "\n".join(f"{i}|line {i} " + "z" * 60 for i in range(1, 200)) + "\n198|IMPORTANT: the fact."
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
@@ -167,7 +167,7 @@ def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
 
 def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
     """A compact JSON array is one line; read_file must not lose entries past its line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     from tools.results import write_pruned_original
 
     rows = [{"rank": i, "detail": "x" * 120} for i in range(70)]

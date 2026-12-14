@@ -1,0 +1,22 @@
+name: gnani-evon
+title: Gnani AI Evon
+image: https://raw.githubusercontent.com/ANAMASGARD/hermes-gnani/b862955d08be0932bedcb2c08800f06d262fb539/assets/gnani-banner.png
+repo: https://github.com/ANAMASGARD/hermes-gnani
+subdir: gnani-evon
+sha: 52eea49cda0e055aa98bbdde532c81ec9369ae99
+version: "0.2.0"
+description: >-
+  Gnani Evon v3.5 text generation, reasoning and function calling through Hermes.
+  Community integration. Conversation text, offered tool schemas and tool results go
+  to api.vachana.ai using the active profile's LLM-enabled Gnani credential.
+maintainer: ANAMASGARD
+tier: community
+category: models
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/ANAMASGARD/hermes-gnani#install-and-select-evon
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [GNANI_API_KEY]

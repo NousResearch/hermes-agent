@@ -26,6 +26,7 @@ from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
 from hermes_cli.auth_error_copy import DeviceCodeExpired
+from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
 from utils import is_truthy_value
 
 # Log-record parity with the origin module (caplog tests pin "hermes_cli.auth").
@@ -140,14 +141,12 @@ def _make_loopback_callback_handler(
             params = parse_qs(parsed.query)
             with result_lock:
                 result.update({key: params.get(key, [None])[0] for key in result})
+                err_val = result["error"]
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            outcome = "failed" if result["error"] else "received"
-            self.wfile.write(
-                f"<html><body><h1>{display_name} authorization {outcome}.</h1>"
-                "You can close this tab.</body></html>".encode())
+            send_callback_html(
+                self,
+                render_provider_callback_page(display_name, error=err_val),
+            )
 
         def log_message(self, format: str, *args: Any) -> None:
             return

@@ -1630,8 +1630,8 @@ class TestForceReloadSymmetry:
         mock_registry = MagicMock()
         mock_registry.dispatch.side_effect = _dispatch
 
-        with patch("model_tools.registry", mock_registry):
-            from model_tools import handle_function_call
+        with patch("tools.calls.registry", mock_registry):
+            from tools.calls import handle_function_call
 
             result = handle_function_call(
                 "web_search",
@@ -2252,7 +2252,7 @@ class TestPluginToolVisibility:
         mgr.discover_and_load()
         monkeypatch.setattr(plugins_mod, "_plugin_manager", mgr)
 
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
 
         def _reachable(tools):
             names = [t["function"]["name"] for t in tools]

@@ -11,7 +11,7 @@ from tests.agent.test_turn_user_intervened import _PROBE, _loop_agent, _run
 def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
     agent = _loop_agent()
     dispatch = MagicMock(return_value="probe ok")
-    monkeypatch.setattr("model_tools.handle_function_call", dispatch)
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
     if policy == "plugin":
         monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
                             lambda *_a, **_k: ("HTTP 401 invalid API key", None))
@@ -40,7 +40,7 @@ def test_a_malformed_call_is_an_attempt_not_a_refusal(monkeypatch, segment):
     from cron import scheduler
 
     agent = _loop_agent()
-    monkeypatch.setattr("model_tools.handle_function_call", MagicMock(return_value="probe ok"))
+    monkeypatch.setattr("tools.calls.handle_function_call", MagicMock(return_value="probe ok"))
     monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
                         lambda *_a, **_k: ("policy says no", None))
     monkeypatch.setattr("agent.tool_executor._plan_tool_batch_segments",

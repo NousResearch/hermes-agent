@@ -112,7 +112,7 @@ def _invoke(host, mode: str) -> int:
 
 
 @pytest.mark.parametrize("supervisor", ["systemd", "launchd", "manual"])
-def test_manual_rollback_steps_close_guidance_names_restore_address_and_manifest(home, tmp_path, supervisor):
+def test_manual_rollback_steps_close_guidance_names_address_and_manifest(home, tmp_path, supervisor):
     if supervisor == "launchd":
         host = LaunchdHost(home, _make_plist(tmp_path))
     else:
@@ -126,8 +126,10 @@ def test_manual_rollback_steps_close_guidance_names_restore_address_and_manifest
     closing = steps[-1]
     assert closing.startswith("# ")
     assert "0.0.0.0:9119" in closing
-    assert "hermes -p default gateway migrate --backends --restore" in closing
-    assert str(engine.manifest_path(home)) in closing
+    # The steps above start the old backend again, which a --restore would refuse to run beside: the
+    # record is closed by moving it aside.
+    assert "--restore" not in closing
+    assert closing.endswith(f"move {engine.manifest_path(home)} aside to close the failed migration record")
 
 
 def test_manual_rollback_steps_close_guidance_pins_non_standard_root(home, monkeypatch):
@@ -138,10 +140,11 @@ def test_manual_rollback_steps_close_guidance_pins_non_standard_root(home, monke
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
 
-    closing = engine.status_payload(host)["manual_steps"][-1]
+    steps = engine.status_payload(host)["manual_steps"]
+    assert steps[0].startswith("HERMES_HOME=") and "gateway stop" in steps[0]
+    closing = steps[-1]
     assert closing.startswith("# ")
-    assert "HERMES_HOME=" in closing
-    assert "gateway migrate --backends --restore" in closing
+    assert "--restore" not in closing
     assert str(engine.manifest_path(home)) in closing
 
 

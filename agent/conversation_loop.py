@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
+from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -261,7 +262,7 @@ def _is_interpreter_shutdown_error(exc: Exception) -> bool:
         # futures..."), and the buffered ⚠️/❌ retry trace spams the shell after the TUI already exited. End
         # the turn with a single log line: no print, no traceback, no debug dump, no retry. Same class as
         # cron delivery (#55924/#58720) and concurrent tool submission — shared predicate.
-        from tools.interpreter_shutdown import interpreter_shutting_down
+        from agent.interpreter_shutdown import interpreter_shutting_down
         return interpreter_shutting_down(exc)
     return False
 
@@ -363,7 +364,9 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
         # as assistant text the model echoes it (#81841).
         append_message(messages, {"role": "assistant", "content": visible} if visible else hidden_interrupt_placeholder_row())
     # Transcript shows the user's own words; the provider replays the scaffolded form.
-    append_message(messages, {"role": "user", "content": text, "api_content": correction})
+    row = {"role": "user", "content": text, "api_content": correction}
+    from agent.voice_turn_route import flag_spoken_redirect
+    append_message(messages, flag_spoken_redirect(agent, row))
 
     # Stateful scrubber for <memory-context> spans split across stream deltas (#5719).  sanitize_context()
     # alone can't survive chunk boundaries because the block regex needs both tags in one string.
@@ -570,19 +573,8 @@ def _billing_or_entitlement_message(
         ])
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
-    try:
-        from agent.billing_links import build_billing_block
-        _link = build_billing_block(provider=provider, base_url=base_url, model=model)
-        provider_label = _link.provider_label or provider_label
-        billing_url = _link.billing_url
-    except Exception:
-        billing_url = None
-    return "\n".join([
-        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
-        "Add credits or update billing with that provider, then retry.",
-        *([f"{provider_label} billing: {billing_url}"] if billing_url else []),
-        "You can switch providers temporarily with /model <model> --provider <provider>.",
-    ])
+    from agent.billing_links import format_provider_billing_guidance
+    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
 
 
 def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
@@ -622,10 +614,10 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
         return "", None, None
     try:
         from agent.credits_tracker import _window_hard_stop, window_stop_resets_at_ms
-        from agent.plan_limits import current_model_is_top_tier
         state = getattr(agent, "_credits_state", None)
-        top_tier = current_model_is_top_tier(agent)
-        stop = _window_hard_stop(state, model_is_free=False, model_is_top_tier=top_tier) if state is not None else None
+        # A full all-scope allowance explains the refusal, and a full top-tier allowance only when none is
+        # (``_stop_gauge``).
+        stop = _window_hard_stop(state, model_is_free=False) if state is not None else None
         # The server may word the refusal itself (``display_message`` on the 402): shown verbatim, so a
         # reword ships with the API. Without it, the stop line Hermes builds from the gauges.
         display = context.get("display_message")
@@ -642,7 +634,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
             message = server_message
         else:
             return "", None, None
-        resets_ms = window_stop_resets_at_ms(state, model_is_top_tier=top_tier) if state is not None else None
+        resets_ms = window_stop_resets_at_ms(state) if state is not None else None
         limit = None
         try:
             from agent.model_metadata import estimate_messages_tokens_rough
@@ -760,7 +752,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:
-            from tools.mcp_tool_agent import persist_agent_tool_names
+            from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
@@ -769,7 +761,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from tools.mcp_tool_agent import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -803,7 +795,7 @@ def _refresh_bot_chat_tools(agent) -> None:
     if policy is None and platform not in ("desktop", "tui"):
         return
     try:
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
         if policy is not None:
             # Gateway-owned session (managed worker / owner turn): toolsets are frozen in its
             # launch policy, so live config edits never widen or narrow a running session.
@@ -1007,6 +999,9 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     # prompt — so TERMINAL_CWD sessions are not falsely rejected.
     stored_cwd = runtime_host_value(prompt, "Current working directory")
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
+        return False
+    from agent.user_device_prompt import stored_prompt_matches_device
+    if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by
@@ -1434,21 +1429,6 @@ def _notify_context_engine_turn_complete(
         )
 
 
-def _decode_inline_moa_turn(user_message, persist_user_message):
-    """Decode a MoA preset encoded into ``user_message``; returns ``(user_message,
-    moa_config, persist_user_message)``, unchanged with ``moa_config=None`` otherwise."""
-    try:
-        from hermes_cli.moa_config import decode_moa_turn
-        _decoded_message, _decoded_moa_config = decode_moa_turn(user_message)
-        if _decoded_moa_config is not None:
-            if persist_user_message is None:
-                persist_user_message = _decoded_message
-            return _decoded_message, _decoded_moa_config, persist_user_message
-    except Exception:
-        pass
-    return user_message, None, persist_user_message
-
-
 def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any]:
     """Typed recovery result when turn-start preflight compression timed out (#98424): no
     provider call was sent, and surfaces would otherwise hide the actionable guidance."""
@@ -1481,7 +1461,6 @@ class _LoopState:
     # Fixed for the turn.
     user_message: Any
     system_message: Any
-    moa_config: Any
     original_user_message: Any
     conversation_history: Any
     effective_task_id: Any
@@ -1489,6 +1468,7 @@ class _LoopState:
     _should_review_memory: Any
     _plugin_user_context: Any
     _ext_prefetch_cache: Any
+    _spoken_reply_note: Any
     # Turn-scoped state (rebound by the phases).
     messages: Any
     active_system_prompt: Any
@@ -1555,7 +1535,7 @@ class _LoopState:
 _CTX_FIELDS = frozenset({
     "user_message", "original_user_message", "conversation_history", "effective_task_id", "turn_id",
     "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "messages",
-    "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked",
+    "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked", "_spoken_reply_note",
 })
 # Keyword names each phase helper takes (minus ``agent``), cached per function object.
 _PHASE_PARAMS: dict[Any, tuple] = {}
@@ -1639,8 +1619,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     """The codex app-server's result for this turn, or None when its failure activated a fallback and the
     generic loop retries the same user turn."""
+    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
+    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    user_input = s.user_message
+    if isinstance(user_input, str) and s._spoken_reply_note:
+        user_input = f"{user_input}\n\n{s._spoken_reply_note}"
     codex_result = agent._run_codex_app_server_turn(
-        user_message=s.user_message, original_user_message=s.original_user_message,
+        user_message=user_input, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,
         should_review_memory=s._should_review_memory, turn_id=s.turn_id,
     )
@@ -1667,7 +1652,6 @@ def _run_conversation_turn(
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
-    moa_config: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
 ) -> dict[str, Any]:
@@ -1681,11 +1665,6 @@ def _run_conversation_turn(
     ``persist_user_display_*``:
     display-only event rendering; the model still receives the message unchanged.
     ``prelude``: scripted tool calls played before the first model call (``agent/turn_scripted_prelude.py``)."""
-    if moa_config is None:
-        user_message, moa_config, persist_user_message = _decode_inline_moa_turn(
-            user_message, persist_user_message
-        )
-
     # The gateway caches agents across turns; compression state is per-turn, or a stale
     # in-place boundary would make a later uncompressed result look compacted.
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
@@ -1721,9 +1700,6 @@ def _run_conversation_turn(
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
             ra=_ra,
-            # MoA turns append per-call aggregated context to the API copy of the
-            # user message, so no byte-stable api_content sidecar can be stamped.
-            moa_active=bool(moa_config),
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
@@ -1749,7 +1725,7 @@ def _run_conversation_turn(
     agent._last_turn_usage = None
 
     s = _LoopState(
-        system_message=system_message, moa_config=moa_config,
+        system_message=system_message,
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
@@ -1759,9 +1735,7 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and (
-        (s.api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0) or agent._budget_grace_call
-    ):
+    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)
@@ -1829,7 +1803,6 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
-    moa_config: Optional[dict[str, Any]] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1851,6 +1824,7 @@ def run_conversation(
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
+    agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
@@ -1867,7 +1841,6 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
-                moa_config=moa_config,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,

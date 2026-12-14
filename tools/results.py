@@ -42,16 +42,19 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
-from tools.registry import registry
+from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
 
 # --- Budget ---
 
-# Never overridden; read_file=inf prevents infinite persist->read->persist loops.
-PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
+# Never overridden; read_file=inf prevents infinite persist->read->persist loops. skill_view=inf:
+# a skill is the rulebook the model is about to act on, so it loads whole, the same as a skill
+# preloaded with ``hermes -s``; a preview of it reads as "I have the skill" with the rules missing.
+PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf"), "skill_view": float("inf")}
 
 # Single source of truth for the defaults.
 DEFAULT_RESULT_SIZE_CHARS: int = 100_000
@@ -231,6 +234,10 @@ def head_tail_split(budget: int) -> tuple[int, int]:
 def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> str:
     """``text`` unchanged when it fits ``max_chars``; otherwise head + notice + tail (the kept
     text is exactly ``max_chars`` long, the notice rides on top)."""
+    if len(text) <= max_chars:
+        return text
+    # A cut through a registered secret leaves a fragment no later exact-value scrub matches.
+    text = redact_exact_values(text)
     if len(text) <= max_chars:
         return text
     head, tail = head_tail_split(max_chars)
@@ -1080,11 +1087,15 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
-    sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
+    # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
+    # would spill every other result in the batch, however small, to make room it can never free.
+    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+             for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if isinstance(tool_messages[i].get("content"), list)
-                  or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", "")]
+                  if tool_messages[i].get("name") != "skill_view"
+                  and (isinstance(tool_messages[i].get("content"), list)
+                       or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):
@@ -1133,7 +1144,7 @@ def tool_may_have_side_effect(tool_name: str) -> bool:
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical
 # read/search). The body still carries ``"error"`` so the model reads it as a stop
 # signal, but nothing failed: failure classifiers must not count it, or the cheap
-# refusal feeds the streak that fires ``repeated_exact_failure_block``.
+# refusal feeds the streak that fires ``repeated_exact_failure_steer``.
 GUARDRAIL_REFUSAL_KEY = "guardrail_refusal"
 
 
@@ -1222,3 +1233,29 @@ def file_mutation_result_landed(tool_name: str, result: Any) -> bool:
     if tool_name == "patch":
         return data.get("success") is True
     return False
+
+
+# --- Tool error text ----------------------------------------------------------------------------
+
+# --- Tool error sanitization --------------------------------------------------
+# Defense-in-depth: strip role tags / CDATA / code fences from exception text the
+# model will read, and cap length (cap shared with tools/registry.py so text never
+# passes two different caps with two different markers).
+_TOOL_ERROR_STRIP_RES = (
+    re.compile(r'</?(?:tool_call|function_call|result|response|output|input|system|assistant|user)>', re.IGNORECASE),
+    re.compile(r'^\s*```(?:json|xml|html|markdown)?\s*', re.MULTILINE),
+    re.compile(r'\s*```\s*$', re.MULTILINE),
+    re.compile(r'<!\[CDATA\[.*?\]\]>', re.DOTALL),
+)
+
+
+def _sanitize_tool_error(error_msg: str) -> str:
+    """Strip structural framing tokens from a tool error before the model sees it."""
+    if not error_msg:
+        return "[TOOL_ERROR] "
+    sanitized = error_msg
+    for pattern in _TOOL_ERROR_STRIP_RES:
+        sanitized = pattern.sub("", sanitized)
+    if len(sanitized) > _TOOL_ERROR_MAX_LEN:
+        sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
+    return f"[TOOL_ERROR] {sanitized}"

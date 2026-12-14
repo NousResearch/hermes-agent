@@ -1,16 +1,13 @@
 name: hermes-tag
 repo: https://github.com/DanielLi202/hermes-tag
-sha: 75e1931da6b89e857020f1539a2bffa669dfc6d1
-description: "Feishu platform override with per-chat Tier-0/Tier-1 context, standing work, and privacy lifecycle controls. Disclosure — replaces Hermes' bundled Feishu, Slack and DingTalk platform registrations with wrapped adapters; in chats listed in enabled_chats it stores every received group message (text and attachments, including from members who never talk to the bot) plus each @-mention question and reply in a plaintext SQLite file under the plugin's data directory (Tier-0 kept up to 24 h / 500 rows, Tier-1 memories with no time limit), answers /tag commands itself before Hermes' gateway admission (state-changing ones limited to the configured admins), and lets admins create Hermes cron jobs that post to the chat."
+sha: f0efbf3c10767a7a54a02f0cff337dcb20a67a93
+description: "Feishu platform override with per-chat Tier-0/Tier-1 context, standing work, and privacy lifecycle controls. Disclosure — replaces the Feishu, Slack and DingTalk platform registrations (Hermes' bundled ones, or those of the feishu and dingtalk plugins when installed) with wrapped adapters; in chats listed in enabled_chats it stores every received group message (text and attachments, including from members who never talk to the bot) plus each @-mention question and reply in a plaintext SQLite file under the plugin's data directory (Tier-0 kept up to 24 h / 500 rows, Tier-1 memories with no time limit), answers /tag commands itself before Hermes' gateway admission (state-changing ones limited to the configured admins), and lets admins create Hermes cron jobs that post to the chat."
 maintainer: DanielLi202
 tier: community
 category: platform
-# This pin imports core's plugins.platforms.feishu / plugins.platforms.dingtalk, which v0.23.5 still ships
-# and the next release (0.23.6) no longer does: from there Feishu and DingTalk are plugins. A later Hermes
-# refuses to install this pin until one that loads them from the plugins is listed.
-requires_hermes: ">=0.22.5,<0.23.6"
+requires_hermes: ">=0.22.5"
 docs_url: https://github.com/DanielLi202/hermes-tag#readme
-version: "0.5.0"
+version: "0.5.1"
 capabilities:
   provides_tools: []
   provides_hooks: []
@@ -18,5 +15,3 @@ capabilities:
   requires_env:
   - FEISHU_APP_ID
   - FEISHU_APP_SECRET
-known_issues:
-  - "Stops loading on Hermes releases without built-in Feishu or DingTalk (they moved to plugins) until hermes-tag ships the compatibility fix from DanielLi202/hermes-tag#30 (expected 0.5.1)"

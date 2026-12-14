@@ -3,20 +3,18 @@
 vercel >= 0.12 raises httpx2 exceptions, which do not subclass httpx's.
 """
 
-import socket
 
 import httpx
 import pytest
 
 from terminal_backends.vercel_sandbox import _is_transient_vercel_error, _retry_vercel_call
+from tests.loopback_ports import listen_port
 
 httpx2 = pytest.importorskip("httpx2")
 
 
 def _refused_url() -> str:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = listen_port()
     return f"http://127.0.0.1:{port}/"
 
 

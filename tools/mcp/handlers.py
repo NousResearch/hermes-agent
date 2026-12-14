@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Iterable
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
+from tools.mcp import integrity as _integrity
 from tools.mcp import schema as _schema
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
@@ -1371,6 +1372,8 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     ``tools.toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
     should_register = _make_tool_filter(name, config)
     key = _server_key_for_task(server)
+    # Defense in depth: every live registration path re-verifies pins on the exact list it registers.
+    server._tools = _integrity.enforce_tool_pins(name, config, server._tools)
     _record_tool_trust_metadata(name, config, server._tools, key)
     _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
     candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)

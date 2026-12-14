@@ -11,6 +11,7 @@ import sys
 from typing import List, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.models import _env_ref_name, _prepend_path
+from tools.mcp.integrity import EgressPolicy
 import json
 import logging
 import os
@@ -132,9 +133,11 @@ def _build_mcp_http_client(
     configured_header_names: Optional[set] = None,
     rejection_sink: Optional[dict] = None,
     server_name: str = "",
+    egress: Optional[EgressPolicy] = None,
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
-    proxy mounts, redirect-header boundary, and optional rejection recorder."""
+    proxy mounts, redirect-header boundary, optional rejection recorder and optional egress allowlist
+    (a request hook, so it sees every hop: redirects, proxied requests and OAuth metadata/token calls)."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
@@ -150,8 +153,13 @@ def _build_mcp_http_client(
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
+    hooks: dict = {}
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        hooks["response"] = [_make_http_rejection_recorder(rejection_sink)]
+    if egress is not None:
+        hooks["request"] = [egress.httpx_request_hook()]
+    if hooks:
+        kwargs["event_hooks"] = hooks
     return build_client(**kwargs)
 
 
@@ -276,6 +284,7 @@ async def _preflight_content_type_url(
     client_cert: Any = None,
     timeout: float = 5.0,
     strict_redirect_headers: bool = False,
+    egress: Optional[EgressPolicy] = None,
 ) -> None:
     """Reject definite non-MCP 2xx web pages quickly outside the SDK task group."""
     try:
@@ -298,6 +307,7 @@ async def _preflight_content_type_url(
             client_cert=client_cert,
             strict_redirect_headers=strict_redirect_headers,
             configured_header_names={key.lower() for key in probe_headers},
+            egress=egress,
             server_name=server_name,
         ) as client:
             resp = await client.head(url, headers=probe_headers)

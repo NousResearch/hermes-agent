@@ -53,7 +53,7 @@ def test_hygiene_resolves_off_the_loop_and_exactly_one_worker_reuses_it_until_th
 
         def run():
             try:
-                from gateway.run_turn_prepare import resolve_turn_runtime
+                from gateway.turn_runtime_memo import resolve_turn_runtime
             except ImportError:  # base: run_sync resolved afresh; let the call count be what fails
                 def resolve_turn_runtime(r, *, source, session_key, user_config):
                     return r._resolve_session_agent_runtime(source=source, session_key=session_key,

@@ -1450,12 +1450,12 @@ class GatewayBusySessionMixin:
         from hermes_cli.model_switch import parse_model_switch_args
         args = event.get_command_args() or ""
         if runtime_flag_args(args) is not None:
-            return t(self._BUSY_REJECT_TEXT["codex-runtime"])
+            return t(self._BUSY_REJECT_TEXT["codex-runtime"])  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if parse_model_switch_args(args.strip()).is_once:
-            return t(self._BUSY_REJECT_TEXT["model"])
+            return t(self._BUSY_REJECT_TEXT["model"])  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await _busy_accepted()
-        async with self._async_profile_scope_for_source(source):
-            return await self._handle_model_command(event)
+        async with self._async_profile_scope_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return await self._handle_model_command(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _busy_moa_command(self, event: MessageEvent, quick_key: str, source):
         from gateway.session_moa_turn import queue_busy_moa

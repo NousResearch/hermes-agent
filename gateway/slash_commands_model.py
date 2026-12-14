@@ -443,7 +443,7 @@ class GatewayModelCommandsMixin:
         else:
             # A reply in flight keeps its route: the override and the eviction below are what the
             # next turn builds from (picker / cost-confirm callbacks land here mid-run too).
-            queued = self._is_session_running(ctx.session_key)
+            queued = self._is_session_running(ctx.session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             error = None if queued else self._switch_cached_agent_model(result, ctx, picker)
             if error is not None:
                 return error

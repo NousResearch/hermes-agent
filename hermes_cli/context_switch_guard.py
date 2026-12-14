@@ -3,6 +3,7 @@ its cache, and preflight compression when the new window is too small for the se
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
@@ -10,6 +11,8 @@ from agent.prompt_cache_lifecycle.economics import MIN_CACHEABLE_PREFIX_TOKENS, 
 from agent.usage_pricing import format_cost_label, get_pricing_entry
 from hermes_cli.model_switch import ModelSwitchResult, resolve_display_context_length
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
+
+logger = logging.getLogger(__name__)
 
 
 def _append_warning(result: ModelSwitchResult, text: str) -> None:
@@ -70,7 +73,8 @@ def switch_prefix_at_risk(result: ModelSwitchResult, agent: Any) -> Optional[Pre
             base_url=result.base_url or getattr(agent, "base_url", "") or "",
             api_key=switch_probe_key(result, getattr(agent, "api_key", ""), getattr(agent, "base_url", "")))
     except Exception:
-        pricing = None  # an unpriced route shows tokens only
+        logger.debug("switch estimate: no price for %s; showing tokens only", result.new_model, exc_info=True)
+        pricing = None
     return prefix_at_risk(last, pricing)
 
 

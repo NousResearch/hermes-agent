@@ -492,7 +492,7 @@ def test_a_keep_host_import_that_restarted_its_gateway_does_not_say_the_gateway_
     also when the import installed a memory provider plugin and asks for a second run. Its closing
     lines must not claim the gateway was left stopped; the second run pauses it again and finishes."""
     from gateway import control_socket
-    from hermes_cli import backup_keep_host as keep_host
+    from hermes_cli.backup_keep_host import policy as keep_host
     from hermes_cli import profiles_remove, service_manager
     src, dst, tmp = homes
     started = []
@@ -637,7 +637,7 @@ def test_plain_import_is_unchanged(homes, monkeypatch):
 
 def test_a_repeated_host_key_in_the_backup_never_replaces_the_cloud_key():
     """.env loading takes the last assignment: a backup whose first one matches still gets merged."""
-    from hermes_cli.backup_keep_host import merge_env
+    from hermes_cli.backup_keep_host.messaging import merge_env
     merged = merge_env("API_SERVER_KEY=cloud\nOPENAI_API_KEY=mine\nAPI_SERVER_KEY=laptop\n", "API_SERVER_KEY=cloud\n")
     assert [line for line in merged.splitlines() if line.startswith("API_SERVER_KEY=")][-1] == "API_SERVER_KEY=cloud"
     assert "OPENAI_API_KEY=mine" in merged
@@ -760,7 +760,7 @@ def _fired(witness: Path) -> int:
 def test_a_tick_at_any_point_of_a_transfer_never_runs_a_copied_routine(homes, monkeypatch, transfer):
     """A tick from outside the gateway between any two restored files, and at the end, finds no
     runnable copy (control: without the transfer's options the same ticks run it)."""
-    from hermes_cli.backup_keep_host import KeepHostImport
+    from hermes_cli.backup_keep_host.policy import KeepHostImport
     src, dst, tmp = homes
     (src / "cron/jobs.json").unlink()
     witness = tmp / "fired.txt"
@@ -856,7 +856,7 @@ def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monk
 def test_a_gateway_that_does_not_start_again_after_the_restore_reaches_the_action_status(tmp_path, monkeypatch, capsys):
     """The files arrived but the agent's bots and jobs are down: the status says so, not plain success."""
     from gateway import control_socket
-    from hermes_cli import backup_keep_host as keep_host
+    from hermes_cli.backup_keep_host import policy as keep_host
     from hermes_cli import profiles_remove
     from hermes_cli import service_manager
     from hermes_cli.web_routers.actions import _import_report
@@ -1148,7 +1148,7 @@ def test_legacy_null_extra_keeps_transferred_bots_off(homes, monkeypatch, discor
     ('X=1\nNOUS_API_KEY=source\n', 'NOUS_API_KEY="first\nsecond"\n', 'X=1\nNOUS_API_KEY="first\n'),
 ])
 def test_multiline_host_merge_keeps_original_line_policy(archive, host, expected):
-    from hermes_cli.backup_keep_host import merge_env
+    from hermes_cli.backup_keep_host.messaging import merge_env
 
     assert merge_env(archive, host) == expected
 
@@ -1328,7 +1328,7 @@ def test_messaging_reads_sanitized_profile_without_rewriting(homes, monkeypatch,
 
 
 def _interrupt_publication(monkeypatch, path, error=KeyboardInterrupt):
-    from hermes_cli.backup_keep_host import KeepHostImport
+    from hermes_cli.backup_keep_host.policy import KeepHostImport
 
     publish = KeepHostImport.publish
 
@@ -1366,7 +1366,8 @@ def test_interrupted_profile_transfer_undo(homes, monkeypatch, retry, stop):
 @pytest.mark.parametrize("error", [KeyboardInterrupt, OSError, None])
 def test_gateway_restart_never_sees_unprotected_transfer(homes, monkeypatch, error):
     from gateway import control_socket
-    from hermes_cli import backup_keep_host, profiles_remove, service_manager
+    from hermes_cli import profiles_remove, service_manager
+    from hermes_cli.backup_keep_host import policy
 
     src, dst, tmp = homes
     archive = _ordered_config_backup(monkeypatch, src, tmp, ".env", b"TELEGRAM_BOT_TOKEN=dummy-token\n", "{}", False)
@@ -1380,7 +1381,7 @@ def test_gateway_restart_never_sees_unprotected_transfer(homes, monkeypatch, err
             bot = _fresh_telegram(dst, tmp) if b"dummy-token" in (dst / ".env").read_bytes() else None
             states.append((slot, bot))
 
-    monkeypatch.setattr(backup_keep_host, "_s6_slot", lambda home: "gateway-default")
+    monkeypatch.setattr(policy, "_s6_slot", lambda home: "gateway-default")
     monkeypatch.setattr(service_manager, "S6ServiceManager", Manager)
     monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda home, timeout: {"pausing": True})
     monkeypatch.setattr(profiles_remove, "wait_profile_unowned", lambda home, timeout: True)
@@ -1495,7 +1496,7 @@ def test_a_transfer_refuses_a_profile_whose_delete_did_not_finish(homes, monkeyp
 def test_a_retry_after_a_restore_that_did_not_finish_brings_the_profile_back(homes, monkeypatch):
     """A transfer that fails after reviving a retired profile leaves no record that a retry would
     read as an interrupted delete: Retry finishes it, and the profile is served."""
-    import hermes_cli.backup_keep_host as keep_host
+    from hermes_cli.backup_keep_host import policy as keep_host
     from hermes_cli.profiles import profiles_to_serve
     from hermes_constants import mark_named_profile_deleted
 
@@ -1528,7 +1529,7 @@ def test_a_retry_after_a_restore_that_did_not_finish_brings_the_profile_back(hom
 def test_a_delete_that_starts_while_the_undo_point_is_taken_refuses_the_transfer(homes, monkeypatch):
     """The finished-delete record is checked again right before it is cleared: a delete that began
     after the first check is never cleared over, so its rmtree cannot remove the restored profile."""
-    import hermes_cli.backup_keep_host as keep_host
+    from hermes_cli.backup_keep_host import policy as keep_host
     from hermes_constants import mark_named_profile_deleted, named_profile_delete_incomplete
 
     src, dst, tmp = homes
@@ -1593,7 +1594,7 @@ def test_a_bot_spelled_in_capitals_arrives_off_with_its_settings(homes, monkeypa
 def test_a_delete_that_starts_after_the_last_check_keeps_its_record(homes, monkeypatch):
     """A live profile has no record to clear, so the transfer never unlinks one: a delete that
     marks it right after the transfer's last check keeps its record, and the profile stays retired."""
-    import hermes_cli.backup_keep_host as keep_host
+    from hermes_cli.backup_keep_host import policy as keep_host
     from hermes_constants import mark_named_profile_deleted, named_profile_delete_incomplete
 
     src, dst, tmp = homes

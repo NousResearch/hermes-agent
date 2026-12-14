@@ -2672,7 +2672,7 @@
     },
     {
       "name": "preview.servers.restart",
-      "summary": "Stop and relaunch one server this checkout started.",
+      "summary": "Stop and relaunch one server this profile started in the checkout, after re-checking that its command is still approved.",
       "params": [
         {
           "name": "params",
@@ -2708,7 +2708,7 @@
     },
     {
       "name": "preview.servers.stop",
-      "summary": "Stop one server, or every server started for this checkout; never another lane's or chat's process.",
+      "summary": "Stop one server, or every server this profile started for the checkout; never another lane's, profile's or chat's process.",
       "params": [
         {
           "name": "params",
@@ -32866,14 +32866,36 @@
       },
       "PreviewServersRestartResult": {
         "additionalProperties": false,
+        "description": "``approval_required`` = the server's command is no longer approved in this profile: show\n``recipe``; the server keeps running until the user approves and restarts it again.",
         "properties": {
+          "approval_required": {
+            "default": false,
+            "title": "Approval Required",
+            "type": "boolean"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewRecipe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "server": {
-            "$ref": "#/components/schemas/PreviewServer"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewServer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
-        "required": [
-          "server"
-        ],
         "title": "PreviewServersRestartResult",
         "type": "object"
       },

@@ -41,6 +41,11 @@ interface PreviewServersButtonProps {
   triggerClassName?: string
 }
 
+interface PendingApproval {
+  recipe: PreviewRecipeRow
+  serverId?: string
+}
+
 export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewServersButtonProps) {
   const { t } = useI18n()
   const copy = t.preview.web.servers
@@ -48,7 +53,8 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
   const [open, setOpen] = useState(false)
   const [snapshot, setSnapshot] = useState<null | PreviewServersSnapshot>(null)
   const [error, setError] = useState('')
-  const [asking, setAsking] = useState<null | PreviewRecipeRow>(null)
+  // The recipe awaiting approval, and the server to restart once approved (a withdrawn approval).
+  const [asking, setAsking] = useState<null | PendingApproval>(null)
   const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(async () => {
@@ -97,7 +103,26 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
     act(async () => {
       const result = await startPreviewServer(cwd, recipe.id, approve)
 
-      setAsking(result.approval_required && result.recipe ? result.recipe : null)
+      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe } : null)
+    })
+
+  const restart = (serverId: string) =>
+    act(async () => {
+      const result = await restartPreviewServer(cwd, serverId)
+
+      setAsking(result.approval_required && result.recipe ? { recipe: result.recipe, serverId } : null)
+    })
+
+  const approve = ({ recipe, serverId }: PendingApproval) =>
+    act(async () => {
+      // Approving records the command; a running server it belongs to is then relaunched.
+      await startPreviewServer(cwd, recipe.id, true)
+
+      if (serverId) {
+        await restartPreviewServer(cwd, serverId)
+      }
+
+      setAsking(null)
     })
 
   return (
@@ -136,9 +161,9 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
           {asking ? (
             <ApprovalCard
               busy={busy}
-              onApprove={() => void run(asking, true)}
+              onApprove={() => void approve(asking)}
               onCancel={() => setAsking(null)}
-              recipe={asking}
+              recipe={asking.recipe}
             />
           ) : null}
           {snapshot?.servers.map(server => (
@@ -149,7 +174,7 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
                 onNavigate(server.url)
                 setOpen(false)
               }}
-              onRestart={() => void act(() => restartPreviewServer(cwd, server.id))}
+              onRestart={() => void restart(server.id)}
               onStop={() => void act(() => stopPreviewServers(cwd, server.id))}
               server={server}
             />

@@ -1,7 +1,7 @@
 """``preview.servers.*``: the Preview's dev-server controls (``tools/preview_servers``).
 
-Profile-scoped: approvals live in the profile's Hermes home and the servers get that profile's
-terminal environment. Bodies are rebound onto server.py's globals (method_ctx.bind_module).
+Profile-scoped: approvals live in the profile's Hermes home, each profile lists, restarts and stops
+only the servers it started, and the servers get that profile's terminal environment. Bodies are rebound onto server.py's globals (method_ctx.bind_module).
 """
 
 from __future__ import annotations
@@ -13,6 +13,12 @@ method = _registry.method
 
 # Generic failure / bad folder or id.
 _E_PREVIEW_SERVERS, _E_PREVIEW_SERVERS_ARG = 5130, 5131
+
+
+def _approval_shape(needed) -> dict:
+    recipe = needed.recipe
+    return {"approval_required": True, "recipe": {"id": recipe.id, "command": recipe.command, "cwd": recipe.cwd,
+                                                  "source": recipe.source, "approved": False}}
 
 
 def _preview_servers_call(rid, work):
@@ -42,10 +48,7 @@ def _(rid, params: dict) -> dict:
             return {"server": start_server(str(params.get("cwd") or ""), str(params.get("recipe_id") or ""),
                                            approve=params.get("approve") is True)}
         except ApprovalRequired as needed:
-            recipe = needed.recipe
-            return {"approval_required": True, "recipe": {"id": recipe.id, "command": recipe.command,
-                                                          "cwd": recipe.cwd, "source": recipe.source,
-                                                          "approved": False}}
+            return _approval_shape(needed)
     return _preview_servers_call(rid, start)
 
 
@@ -53,8 +56,14 @@ def _(rid, params: dict) -> dict:
 @_registry.profile_scoped
 def _(rid, params: dict) -> dict:
     from tools.preview_servers import restart_server
-    return _preview_servers_call(
-        rid, lambda: {"server": restart_server(str(params.get("cwd") or ""), str(params.get("server_id") or ""))})
+    from tools.preview_servers.servers import ApprovalRequired
+
+    def restart() -> dict:
+        try:
+            return {"server": restart_server(str(params.get("cwd") or ""), str(params.get("server_id") or ""))}
+        except ApprovalRequired as needed:
+            return _approval_shape(needed)
+    return _preview_servers_call(rid, restart)
 
 
 @method("preview.servers.stop")

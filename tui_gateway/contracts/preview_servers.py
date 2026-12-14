@@ -88,11 +88,17 @@ class PreviewServersRestartParams(Params):
 
 
 class PreviewServersRestartResult(Result):
-    server: PreviewServer
+    """``approval_required`` = the server's command is no longer approved in this profile: show
+    ``recipe``; the server keeps running until the user approves and restarts it again."""
+
+    approval_required: bool = False
+    recipe: PreviewRecipe | None = None
+    server: PreviewServer | None = None
 
 
 method("preview.servers.restart", params=PreviewServersRestartParams, result=PreviewServersRestartResult,
-       doc="Stop and relaunch one server this checkout started.")
+       doc="Stop and relaunch one server this profile started in the checkout, after re-checking that its "
+           "command is still approved.")
 
 
 class PreviewServersStopParams(Params):
@@ -106,4 +112,5 @@ class PreviewServersStopResult(Result):
 
 
 method("preview.servers.stop", params=PreviewServersStopParams, result=PreviewServersStopResult,
-       doc="Stop one server, or every server started for this checkout; never another lane's or chat's process.")
+       doc="Stop one server, or every server this profile started for the checkout; never another lane's, "
+           "profile's or chat's process.")

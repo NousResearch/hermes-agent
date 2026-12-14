@@ -17,7 +17,7 @@ from utils.git import run_git
 PORT_BLOCK_START = 41000
 PORT_BLOCK_SIZE = 2000
 PORT_ATTEMPTS = 40
-_HOST = "127.0.0.1"
+LOOPBACK_HOST = "127.0.0.1"
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ class LaneNamespace:
 
     @property
     def url(self) -> str:
-        return f"http://{_HOST}:{self.port}"
+        return f"http://{LOOPBACK_HOST}:{self.port}"
 
     @property
     def db_suffix(self) -> str:
@@ -72,7 +72,7 @@ def port_free(port: int) -> bool:
     """True when nothing listens on loopback *port* (a bind probe; the server binds it next)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
-            probe.bind((_HOST, port))
+            probe.bind((LOOPBACK_HOST, port))
         except OSError:
             return False
     return True

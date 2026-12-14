@@ -2241,8 +2241,11 @@ export interface PreviewServersRestartParams {
   server_id: string
   profile?: string | null
 }
+/** ``approval_required`` = the server's command is no longer approved in this profile: show ``recipe``; the server keeps running until the user approves and restarts it again. */
 export interface PreviewServersRestartResult {
-  server: PreviewServer
+  approval_required?: boolean
+  recipe?: PreviewRecipe | null
+  server?: PreviewServer | null
 }
 export interface PreviewServersStopParams {
   cwd: string
@@ -7236,11 +7239,11 @@ export interface RpcMethods {
   'preview.restart': { params: PreviewRestartParams; result: TaskIdResult }
   /** The folder's checkout, its lane name, the launch commands its project files name and the servers started there. Reads only; nothing runs. */
   'preview.servers.list': { params: PreviewServersParams; result: PreviewServersResult }
-  /** Stop and relaunch one server this checkout started. */
+  /** Stop and relaunch one server this profile started in the checkout, after re-checking that its command is still approved. */
   'preview.servers.restart': { params: PreviewServersRestartParams; result: PreviewServersRestartResult }
   /** Start an approved launch command in the folder's checkout on that lane's own port. */
   'preview.servers.start': { params: PreviewServersStartParams; result: PreviewServersStartResult }
-  /** Stop one server, or every server started for this checkout; never another lane's or chat's process. */
+  /** Stop one server, or every server this profile started for the checkout; never another lane's, profile's or chat's process. */
   'preview.servers.stop': { params: PreviewServersStopParams; result: PreviewServersStopResult }
   /** Kill one background process the caller's session owns and return its output snapshot. */
   'process.kill': { params: ProcessKillParams; result: ProcessKillResult }

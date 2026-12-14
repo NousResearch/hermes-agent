@@ -19,6 +19,7 @@ export type ReferenceKind =
   | 'folder'
   | 'url'
   | 'image'
+  | 'ref'
   | 'tool'
   | 'line'
   | 'terminal'
@@ -84,6 +85,17 @@ export const REFERENCE_STYLES: Record<ReferenceKind, ReferenceStyle> = {
     ],
     label: 'Images'
   },
+  // A photo the user saved by name (`hermes images save`), attached as `@ref:<name>`.
+  ref: {
+    codicon: 'bookmark',
+    paths: [
+      'M15 8h.01',
+      'M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12',
+      'M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5',
+      'M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3'
+    ],
+    label: 'Saved images'
+  },
   tool: {
     codicon: 'tools',
     paths: ['M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5'],
@@ -135,7 +147,7 @@ export function referenceStyle(type: string | undefined): ReferenceStyle {
  * above: `command`/`skill`/`theme` arrive via `/`, and `diff`/`staged`/`emoji`
  * have no value to carry.
  */
-export const WIRE_REFERENCE_KINDS = ['file', 'folder', 'url', 'image', 'tool', 'line', 'terminal', 'session'] as const
+export const WIRE_REFERENCE_KINDS = ['file', 'folder', 'url', 'image', 'ref', 'tool', 'line', 'terminal', 'session'] as const
 
 /**
  * The one pattern that recognises a reference in text.
@@ -144,7 +156,7 @@ export const WIRE_REFERENCE_KINDS = ['file', 'folder', 'url', 'image', 'tool', '
  * a space — so the quoted forms are tried BEFORE bare `\S+`, or a quoted value
  * would end at the first space and strand the rest as prose.
  */
-const REFERENCE_PATTERN = /@(file|folder|url|image|tool|line|terminal|session):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
+const REFERENCE_PATTERN = /@(file|folder|url|image|ref|tool|line|terminal|session):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
 
 /**
  * A fresh matcher for every surface that has to find references in text: the

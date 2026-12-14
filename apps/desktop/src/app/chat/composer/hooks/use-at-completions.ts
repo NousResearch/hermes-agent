@@ -14,8 +14,8 @@ import { completionOwner, completionOwnerKey, requestCompletion } from './comple
 import type { CompletionEntry, CompletionPayload } from './use-live-completion-adapter'
 import { useLiveCompletionAdapter } from './use-live-completion-adapter'
 
-const KIND_RE = /^@(file|folder|url|image|tool|git):(.*)$/
-const REF_STARTERS = new Set(['file', 'folder', 'url', 'image', 'tool', 'git'])
+const KIND_RE = /^@(file|folder|url|image|ref|tool|git):(.*)$/
+const REF_STARTERS = new Set(['file', 'folder', 'url', 'image', 'ref', 'tool', 'git'])
 // These bare tokens are context actions, not profile handles.
 const SIMPLE_CONTEXT_REFS = new Set(['@diff', '@staged'])
 
@@ -24,6 +24,7 @@ const STARTER_META: Record<string, string> = {
   folder: 'Attach a folder reference',
   url: 'Attach a URL reference',
   image: 'Attach an image reference',
+  ref: 'Attach a saved image by name',
   tool: 'Attach a tool reference',
   git: 'Attach git context'
 }

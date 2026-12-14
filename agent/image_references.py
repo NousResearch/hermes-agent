@@ -86,6 +86,11 @@ def list_references() -> list[SavedReference]:
     return [SavedReference(**entry) for _, entry in sorted(_read_index().items())]
 
 
+def matching_references(query: str) -> list[SavedReference]:
+    """Saved references whose name starts with ``query`` (the ``@ref:`` completion list)."""
+    return [ref for ref in list_references() if ref.name.startswith(query.lower())]
+
+
 def get_reference(name: str) -> SavedReference | None:
     entry = _read_index().get(name)
     if entry is None:

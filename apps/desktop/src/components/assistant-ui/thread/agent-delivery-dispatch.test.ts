@@ -39,8 +39,15 @@ describe('dispatchedTo reads the message_agent result', () => {
       ]
     })
 
-    expect(answeredDispatch(fanOut({ error: 'recipient paused' }))).toBe(false)
-    expect(answeredDispatch(fanOut({ status: 'queued', delivery_id: 'd2' }))).toBe(true)
+    // A real fan-out names its targets comma-separated in one call.
+    const fannedOut = (own: object) =>
+      dispatchedTo([{ role: 'user', content: 'ask both' }, call('bot_b, @bot_a', fanOut(own))], ['bot_a'])
+
+    expect(fannedOut({ error: 'recipient paused' })).toBe(false)
+    expect(fannedOut({ status: 'queued', delivery_id: 'd2' })).toBe(true)
+    // A fan-out that names this teammate but has no entry for it falls back to the overall status.
+    expect(dispatchedTo([call('bot_b, bot_a', { status: 'queued', fan_out: [] })], ['bot_a'])).toBe(true)
+    expect(dispatchedTo([call('bot_b, bot_a', { status: 'failed', fan_out: [] })], ['bot_a'])).toBe(false)
   })
 
   it('still finds an earlier delivered dispatch past a refused one in the same exchange', () => {

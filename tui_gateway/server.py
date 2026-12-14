@@ -1894,11 +1894,10 @@ def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
     """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
     confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
     instead of raising, so the summary is the only place a reload that reached no server says so."""
-    from tools.mcp.manager import mcp_reload_outcome, mcp_reload_unconnected_note  # health: allow PLC0415 -- keep mcp lazy on startup
+    from tools.mcp.manager import mcp_reload_notes, mcp_reload_outcome  # health: allow PLC0415 -- keep mcp lazy on startup
     ready, failed = mcp_reload_outcome()
-    opted_out, unsaved = mcp_reload_opt_out(consent)
-    notes = [mcp_reload_unconnected_note(bool(ready), failed)] if failed else []
-    message = "\n".join([*notes, *([unsaved] if unsaved else [])])
+    opted_out, line = mcp_reload_opt_out(consent)  # a saved opt-out is the client's own opted_out line
+    message = "\n".join(mcp_reload_notes(bool(ready), failed, "" if opted_out else line))
     return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
                      **({"message": message} if message else {}), **({"unavailable": failed} if failed else {}),
                      **({"opted_out": True} if opted_out else {})})

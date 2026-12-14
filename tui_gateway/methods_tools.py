@@ -371,8 +371,8 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
         result = host.get("result") or {}
         with _session_profile_runtime_scope({"profile_home": target_home}):  # ty: ignore[unresolved-reference]  # rebound from server.py
-            opted_out, unsaved = slash_confirm.mcp_reload_opt_out(consent)
-        message = "\n".join(line for line in (result.get("message"), unsaved) if line)
+            opted_out, line = slash_confirm.mcp_reload_opt_out(consent)  # saved: the client's opted_out line
+        message = "\n".join(filter(None, (result.get("message"), "" if opted_out else line)))
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,
                          **({"message": message} if message else {}),
                          **({"unavailable": result["unavailable"]} if result.get("unavailable") else {}),

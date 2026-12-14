@@ -215,13 +215,13 @@ def mcp_reload_refusal(choice: Optional[Choice]) -> Optional[dict]:
     return {"status": "confirm_required", "message": MCP_RELOAD_CONFIRM_MESSAGE}
 
 
-def mcp_reload_opt_out(choice: Optional[Choice]) -> tuple[bool, str]:
+def mcp_reload_opt_out(choice: Optional[str]) -> tuple[bool, str]:
     """Once a reload consented to with ``always`` has run (whether or not a server then connected):
     persist ``approvals.mcp_reload_confirm: false`` in the active profile (caller-bound scope).
-    ``(saved, note)``: *note* is the reply line for an ``always`` that did not save (the prompt stays on),
-    else ``""``."""
+    ``(saved, line)``: *line* is the reply line for an ``always`` (the prompt is now off, or the opt-out did
+    not save and it stays on), else ``""``. A client that renders ``opted_out`` itself drops it when saved."""
     if choice != "always":
         return False, ""
     if persist_opt_out(MCP_RELOAD_GATE):
-        return True, ""
+        return True, t("gateway.reload_mcp.always_followup")
     return False, t("gateway.reload_mcp.always_save_failed")

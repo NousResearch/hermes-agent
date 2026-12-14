@@ -1299,12 +1299,10 @@ class GatewaySlashCommandsMixin(
                 return t("gateway.reload_mcp.cancelled")
             # once / always → run the reload; ``always`` then saves the opt-out, as on the RPC transports.
             result = await self._execute_mcp_reload(event)
-            if choice != "always":
-                return result
-            saved, unsaved = mcp_reload_opt_out(choice)
+            saved, line = mcp_reload_opt_out(choice)
             if saved:
                 logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
-            return f"{result}\n\n" + (t("gateway.reload_mcp.always_followup") if saved else unsaved)
+            return f"{result}\n\n{line}" if line else result
         return await self._request_slash_confirm(
             event=event, command="reload", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)

@@ -360,13 +360,15 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
     params = {"session_id": sid, **({"answer": words[1]} if len(words) > 1 else {})}
     response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
     from agent.i18n import t
-    if error := response.get("error"):
-        return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
-    result = response.get("result") or {}
-    if result.get("status") in ("confirm_required", "cancelled"):
-        return str(result.get("message") or "")
-    lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
-    return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+    # The reply is worded in the session profile's language.
+    with _session_profile_runtime_scope(session or {}):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        if error := response.get("error"):
+            return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+        result = response.get("result") or {}
+        if result.get("status") in ("confirm_required", "cancelled"):
+            return str(result.get("message") or "")
+        lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
+        return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
 
 
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:

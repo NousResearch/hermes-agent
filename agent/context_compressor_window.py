@@ -5,37 +5,12 @@ summary into that window."""
 from __future__ import annotations
 
 import logging
-import re
-from collections.abc import Iterator
 from typing import Any, Optional
 
 from agent.context_compressor_tail import tail_cut_progress_floor
 from agent.prepared_compaction import PreparedCompaction, PreparedSummary
 
 logger = logging.getLogger(__name__)
-
-
-_PATH_RUN = re.compile(r"[\w./-]+")
-_WORD_BOUNDARY = re.compile(r"\b")
-
-
-def file_anchor_matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
-    """Skip runs without a slash and avoid retrying every boundary on a miss."""
-    pos = 0
-    while (slash := text.find("/", pos)) >= 0:
-        left = slash
-        while left > pos and (text[left - 1].isalnum() or text[left - 1] in "_.-"):
-            left -= 1
-        run = _PATH_RUN.match(text, slash)
-        assert run is not None  # starts with a slash
-        pos = run.end()
-        if text.find(".", slash, pos) < 0:
-            continue
-        # Any later valid path in this run can extend back to the first
-        # boundary: the greedy directory prefix accepts every run character.
-        boundary = _WORD_BOUNDARY.search(text, left, pos)
-        if boundary and (match := pattern.match(text, boundary.start())):
-            yield match
 
 
 def _restart_probe_extra() -> int:

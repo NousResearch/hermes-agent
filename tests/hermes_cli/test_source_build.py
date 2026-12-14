@@ -496,6 +496,13 @@ def test_update_rebuilds_the_webapp_bundle_a_home_serves(tmp_path, monkeypatch, 
     assert builds == ([(root, {"explicit": True})] if enabled else [])
 
 
+def test_profile_discovery_failure_is_not_a_webapp_rebuild_failure():
+    from hermes_cli.source_build import ProductBuildError
+
+    error = ProductBuildError([("Webapp build", ValueError("could not enumerate profiles"))])
+    assert not error.webapp_failed
+
+
 @pytest.mark.parametrize("built", [True, False])
 def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(tmp_path, monkeypatch, capsys, built):
     """When ``hermes update`` cannot rebuild the Webapp bundle a home serves, the previous bundle
@@ -520,7 +527,6 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
     home = tmp_path / "default"
     home.mkdir()
     (home / "config.yaml").write_text("webapp:\n  enabled: true\n", encoding="utf-8")
-    monkeypatch.setattr(install_repair, "_install_configured_features_missing_deps", lambda _root: None)
     monkeypatch.setattr(memory_migration, "migrate_all_homes", list)
     monkeypatch.setattr(left_core, "migrate_all_homes", list)
     monkeypatch.setattr(update_stage, "publish_stage", lambda _stage: None)
@@ -529,16 +535,22 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
     def fail(_project_root, **_options):
         raise webapp.WebappBuildError("Browser-hosted Desktop build failed: npm ci exited 1")
 
+    def fail_feature(_root):
+        raise RuntimeError("feature dependencies missing")
+
     monkeypatch.setattr(webapp, "prepare_webapp_renderer", fail)
+    monkeypatch.setattr(install_repair, "_install_configured_features_missing_deps", fail_feature)
     before = sorted(root.rglob("*"))
 
-    with pytest.raises(ProductBuildError, match="Webapp build"):
+    with pytest.raises(ProductBuildError, match="Webapp build") as failure:
         build_update_products(root, desktop=False)
+    assert failure.value.webapp_failed
+    assert "⚠ Webapp build failed" not in capsys.readouterr().out
+    assert any("hermes webapp" in note for note in failure.value.__notes__)
 
     reason = bundle_missing_reason(dist)
     assert reason is not None and reason.startswith(NOT_BUILT) and "hermes webapp" in reason
     if built:
         assert (dist / "index.html").read_text(encoding="utf-8") == "<!doctype html>"
-        assert "hermes webapp" in capsys.readouterr().out
     else:
         assert sorted(root.rglob("*")) == before

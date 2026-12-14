@@ -138,7 +138,7 @@ def _complete_locked(
         print(f"⚠ Could not provide git for the source completion: {exc}", file=sys.stderr)
     owed: list[tuple[str, str]] = []
 
-    def step(name: str, run) -> None:
+    def step(name: str, run) -> BaseException | None:
         # Each step is independent: a failed launcher publish or web build must not skip the
         # config migration, the maintenance, or (in an update) the gateway restart after it.
         try:
@@ -149,9 +149,12 @@ def _complete_locked(
             reason = str(exc) or type(exc).__name__
             record_followup(name, reason)
             owed.append((name, reason))
+            return exc
+        return None
 
     step("launchers", lambda: publish_launchers(root))
-    step("build", lambda: build_update_products(root, desktop=desktop, after_dependencies=after_dependencies))
+    build_error = step("build", lambda: build_update_products(
+        root, desktop=desktop, after_dependencies=after_dependencies))
     if announce:
         print(announce)
     verdict: list[bool] = []
@@ -162,6 +165,7 @@ def _complete_locked(
         had_desktop_app_before_update=desktop,
         pre_update_version=pre_update_version,
         completion_message=completion_message,
+        webapp_failed=getattr(build_error, "webapp_failed", False),
         followups=owed,
     )))
     tail_done = not owed

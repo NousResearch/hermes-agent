@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 
+from hermes_cli.webapp import WebappBuildError
+
 
 def source_product_current(project_root: Path, product: str, out: Path) -> bool:
     """Read the compiler's receipt without acquiring tools or dependencies."""
@@ -194,7 +196,11 @@ class ProductBuildError(RuntimeError):
 
     def __init__(self, failures: list[tuple[str, BaseException]]):
         self.failures = failures
+        self.webapp_failed = any(isinstance(exc, WebappBuildError) for _, exc in failures)
         super().__init__("; ".join(f"{name}: {_failure_text(exc)}" for name, exc in failures))
+        if self.webapp_failed:
+            # Keep the hint in standalone tracebacks, not in the update receipt.
+            self.add_note("Run `hermes webapp` to rebuild the Webapp.")
 
 
 def _failure_text(exc: BaseException) -> str:
@@ -228,7 +234,8 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
             step()
             return True
         except Exception as exc:  # health: allow BLE001 -- collected and raised after the independent steps
-            print(f"  ⚠ {name} failed: {_failure_text(exc)}")
+            if not isinstance(exc, WebappBuildError):
+                print(f"  ⚠ {name} failed: {_failure_text(exc)}")
             failures.append((name, exc))
             return False
 
@@ -332,8 +339,7 @@ def _rebuild_served_webapp(project_root: Path, publish_stage) -> None:
         prepare_webapp_renderer(project_root, explicit=True)
     except BaseException:
         try:
-            if mark_webapp_stale(project_root):
-                print("  ⓘ The Webapp stays unavailable until `hermes webapp` rebuilds it.")
+            mark_webapp_stale(project_root)
         except OSError as exc:
             print(f"  ⚠ Could not mark the Webapp out of date: {exc}")
         raise

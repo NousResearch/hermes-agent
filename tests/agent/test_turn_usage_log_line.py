@@ -266,3 +266,35 @@ def test_a_refusal_only_chat_completions_call_still_times_its_first_output(fake_
         agent.close()
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
     assert len(lines) == 1 and " http_send=" in lines[0] and " first_output=refusal" in lines[0], lines
+
+
+def test_a_stale_attempts_late_output_never_stamps_the_retry(caplog):
+    """A worker left reading after its attempt was retired (stale kill, then retry) can still finish
+    with a refusal or text: it must not stamp the retry's clock or log the turn line."""
+    import threading
+    from agent.stream_diag import (TURN_TRACE, TurnTrace, api_timed_open, api_timing_start, bind_turn_trace,
+                                   note_first_output, note_refusal)
+    agent = SimpleNamespace(session_id="s")
+    token = TURN_TRACE.set(TurnTrace(session_id="s"))
+    try:
+        agent._api_turn_trace = bind_turn_trace(agent)
+        retired, sent = threading.Event(), threading.Event()
+
+        def stale_worker():
+            api_timed_open(agent, lambda: None)  # attempt A sends from its own worker thread
+            sent.set()
+            retired.wait(5)
+            note_refusal(agent, stop_reason="refusal")  # A finishes after the retry started
+            note_first_output(agent, "text")
+
+        worker = threading.Thread(target=stale_worker)
+        worker.start()
+        sent.wait(5)
+        retry = api_timing_start(agent)  # attempt B
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            retired.set()
+            worker.join(5)
+        assert "first_delta" not in retry and agent._api_turn_trace.logged is False
+        assert not [r for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    finally:
+        TURN_TRACE.reset(token)

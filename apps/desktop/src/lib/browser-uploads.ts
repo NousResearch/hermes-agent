@@ -102,6 +102,7 @@ function sandboxedHtmlBlob(bytes: Uint8Array, assetsBasePath: string): Blob {
 
 interface StageResponse {
   detail?: unknown
+  mime_type?: string
   path?: string
   staged_upload?: HermesStagedUpload
 }
@@ -125,7 +126,7 @@ function uploadFailure(status: number, detail: unknown): string {
     : `File upload failed (${status})`
 }
 
-type OnStaged = (path: string, name: string, staged?: HermesStagedUpload) => void
+type OnStaged = (path: string, name: string, staged?: HermesStagedUpload, mediaMime?: string) => void
 
 /** A clip goes to /api/chat/media-upload (base64 JSON, as image-upload), not the 16 MiB file route. */
 async function stageBrowserMedia(
@@ -155,7 +156,7 @@ async function stageBrowserMedia(
     throw new Error(uploadFailure(response.status, payload.detail))
   }
 
-  onStaged(payload.path, file.name)
+  onStaged(payload.path, file.name, undefined, payload.mime_type)
 
   return payload.path
 }
@@ -306,12 +307,19 @@ export function createBrowserUploadsBridge({
   previewUrls
 }: BrowserUploadsOptions): Pick<
   Window['hermesDesktop'],
-  'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
+  'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'getStagedMediaMime' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
 > {
   const displayNames = new Map<string, string>()
   const stagedUploads = new Map<string, HermesStagedUpload>()
+  const stagedMediaMimes = new Map<string, string>()
 
-  const rememberStaged: OnStaged = (path, name, staged) => {
+  const rememberStaged: OnStaged = (path, name, staged, mediaMime) => {
+    // A clip staged by /api/chat/media-upload is already where the session reads it: the send
+    // admits it by path and MIME instead of reading it back through the 16 MiB file read.
+    if (mediaMime) {
+      rememberBounded(stagedMediaMimes, path, mediaMime)
+    }
+
     // Keep the existing string-path bridge for pickers and drops. Composer chips
     // carry this small source descriptor so draft cloning and retries retain it.
     if (staged?.path === path) {
@@ -375,6 +383,7 @@ export function createBrowserUploadsBridge({
 
   return {
     getStagedFileDisplayName: (path: string) => displayNames.get(path),
+    getStagedMediaMime: (path: string) => stagedMediaMimes.get(path),
     getStagedFileForAttach: (path: string) => stagedUploads.get(path),
     saveImageBuffer: saveBuffer,
     savePastedText: (text: string) => stageBrowserFile(

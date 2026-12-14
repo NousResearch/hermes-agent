@@ -29,6 +29,7 @@ from agent.model_metadata import (
     get_cached_context_length,
     parse_context_limit_from_error,
     save_context_length,
+    save_provider_context_length,
     fetch_model_metadata,
     _MODEL_CACHE_TTL,
 )
@@ -2114,3 +2115,17 @@ def test_gemini_subfloor_write_evicts_only_stale_route():
         )
         == floor // 4
     )
+
+
+def test_gemini_proxy_write_through_the_provider_persistence_seam_keeps_the_floor():
+    """The production persistence callers (turn_usage / turn_overflow) go through
+    save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider), so a Gemini
+    proxy route configured with provider="gemini" must hit the floor there too."""
+    model, base_url = "gemini-3.5-flash", "https://gemini-proxy.example/v1"
+    floor = DEFAULT_CONTEXT_LENGTHS["gemini"]
+
+    save_provider_context_length(model, base_url, floor // 8, provider="gemini")
+    assert get_cached_context_length(model, base_url) is None
+
+    save_provider_context_length(model, base_url, floor, provider="gemini")
+    assert get_cached_context_length(model, base_url) == floor

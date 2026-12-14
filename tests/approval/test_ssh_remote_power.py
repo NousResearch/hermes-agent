@@ -17,7 +17,8 @@ _DESCRIPTION = "shut down or reboot a remote host (ssh)"
     f"ssh bastion \"ssh pc 'sudo {_R}'\"",
     f"ssh db -tt -- sudo {_R}",  # options again after the host, as OpenSSH reads them
     f"ssh db 'rg --hostname-bin={_R} --pretty root /etc/passwd'",  # rg runs its hostname helper
-    f"ssh 2>/dev/null db 'sudo systemctl {_PO}'",  # a redirect is the shell's, not ssh's host
+    f"ssh 2>/dev/null db 'sudo systemctl {_PO}'",  # a redirect among ssh's words: not parsed, prompts
+    f"ssh db <<< y sudo {_R}",
     f"ssh db 'kill -0 -1; sudo {_R}'",  # another floor rule matching first does not hide the power one
 ])
 def test_remote_power_command_prompts_without_the_local_floor(command):

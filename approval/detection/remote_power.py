@@ -20,7 +20,11 @@ _POWER_WORD_RE = re.compile(r"(?<![\w.-])(?:reboot|poweroff|shutdown|halt|kexec)
 # the scan stops reading and prompts anyway: each one is a read of the power rules over every variant.
 _MAX_REMOTE_CHECKS = 64
 _MAX_REMOTE_CHARS = 16384
-_REDIRECT_RE = re.compile(r"[0-9]*(?:>>|<<|<>|>&|<&|>\||&>|[<>])")
+# A shell redirect among ssh's own words (`ssh 2>/dev/null db ...`): its spellings (`2>e>o`, `<<< y`,
+# a target word) are many, so the remote command is not parsed past it; a power word in that ssh
+# command then prompts.
+_REDIRECT_RE = re.compile(r"[0-9]*[<>]|&>")
+UNREADABLE = "\0"
 _WORD_RE = re.compile(r"""\s*+((?:"(?:[^"\\]|\\.)*+"|'[^']*+'|[^\s"']++)++)""")
 _SYSTEM_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
 # `-G` prints the resolved config, `-V` the version, `-N` runs no command, `-O` sends a control request.
@@ -40,10 +44,8 @@ def _remote_command(rest: str) -> str | None:
     pos, value_next, options, host_seen = 0, False, True, False
     while match := _WORD_RE.match(rest, pos):
         word, word_end = match.group(1), match.end()
-        if redirect := _REDIRECT_RE.match(word):  # `2>/dev/null`, `> log`: the shell's, not ssh's argv
-            value_next = redirect.end() == len(word)
-            pos = word_end
-            continue
+        if _REDIRECT_RE.match(word):
+            return UNREADABLE
         if value_next:
             value_next = False
         elif options and word == "--":
@@ -109,10 +111,15 @@ class SshRemotePowerMatcher:
             name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower()
             if name.removesuffix(".exe") != "ssh":
                 continue
-            remote = _remote_command(_shell_command_segment(text, end))
+            segment = _shell_command_segment(text, end)
+            remote = _remote_command(segment)
+            if remote == UNREADABLE:
+                if _POWER_WORD_RE.search(segment):
+                    return (True, "ssh command with a redirect names a power word")
+                continue
             if not remote or not _POWER_WORD_RE.search(remote):
                 continue
-            checks[1] += len(remote)  # data-only payloads are read too (their command words), so they count here
+            checks[1] += len(segment)  # the whole ssh command is parsed, data-only payloads included
             if checks[1] > _MAX_REMOTE_CHARS:
                 return (True, "too many remote commands to read")
             if _only_data_commands(remote, _iter_shell_command_word_spans):

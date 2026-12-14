@@ -25,6 +25,7 @@ beforeEach(stubThreadEnvironment)
 afterEach(() => {
   cleanup()
   $freeTierNotices.set([])
+  $dismissedFreeTierNoticeIds.set([])
   $gateway.set(null)
   vi.unstubAllGlobals()
 })

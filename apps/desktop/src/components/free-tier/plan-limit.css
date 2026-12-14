@@ -1,6 +1,7 @@
 /* Nous plan blue stays vivid on the CTA; lift the icon/link ink on dark surfaces. */
 .free-plan-limit-card,
-.free-plan-limit-strip {
+.free-plan-limit-strip,
+.free-tier-plan-notice {
   --plan-blue: #0000f2;
   --plan-accent: var(--plan-blue);
   --plan-ink: #000d53;
@@ -77,6 +78,7 @@
 
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 0.875rem;
   margin-top: 0.375rem;
   max-width: 640px;

@@ -54,7 +54,9 @@ export function sanitizePortalNoticeUrl(raw: string | undefined): string | null 
   try {
     const url = new URL(raw)
 
-    return url.origin === PORTAL_ORIGIN ? url.toString() : null
+    return url.protocol === 'https:' && !url.username && !url.password && url.origin === PORTAL_ORIGIN
+      ? url.toString()
+      : null
   } catch {
     return null
   }

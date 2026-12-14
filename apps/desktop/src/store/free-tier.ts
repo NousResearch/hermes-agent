@@ -39,7 +39,11 @@ export const $freeTierSignInOpen = computed(
 
 // Fed here, beside the atom, so every importer of this store gets the same link.
 $freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open }))
-
+$freeTierStatus.listen(status => {
+  if (status === null) {
+    setFreeTierNotices([])
+  }
+})
 function isFreeTierStatus(value: unknown): value is FreeTierStatus {
   return typeof value === 'object' && value !== null && typeof (value as FreeTierStatus).has_guest === 'boolean'
 }

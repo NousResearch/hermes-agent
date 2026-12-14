@@ -8,9 +8,8 @@
    not exist, so each tone keeps the shell's soft fill and primary ink rather than inventing a
    colour — Classic has never drawn these notices as tinted pills. */
 .free-tier-notice-pill {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
+  display: inline-block;
+  min-inline-size: 0;
   overflow: hidden;
   max-inline-size: 100%;
   padding: 0.125rem 0.5rem;

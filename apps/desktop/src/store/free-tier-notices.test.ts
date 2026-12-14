@@ -36,6 +36,8 @@ describe('sanitizePortalNoticeUrl', () => {
 
   it.each([
     'http://portal.nousresearch.com/welcome',
+    'blob:https://portal.nousresearch.com/trial',
+    'https://user:pass@portal.nousresearch.com/welcome',
     'javascript:alert(1)',
     'data:text/html,hello',
     'https://evil.example/welcome',

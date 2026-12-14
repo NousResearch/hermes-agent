@@ -151,6 +151,7 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
           key={mode}
           keysEditable={keysEditable}
           mode={mode}
+          nousRefresh={status.engines[mode]?.nousLogin === 'refresh'}
           onAuthChange={onAuthChange}
           ready={status.engines[mode]?.available === true}
           scope={scope}
@@ -164,6 +165,8 @@ interface EngineAccessRowProps {
   authFor: (key: string) => unknown
   /** `voice_chat_mode` names this engine (not Auto). */
   chosen: boolean
+  /** The Nous login has expired and the next call refreshes it. */
+  nousRefresh: boolean
   held: HeldCredentials
   keysEditable: boolean
   mode: LiveEngineMode
@@ -198,7 +201,8 @@ function nextCallLine(
 
   const lines: Record<LiveCredentialKind, () => string> = {
     api_key: () => c.voiceAccessNextApiKey(vendor),
-    nous: () => c.voiceAccessNextNous,
+    // Auto never runs on Nous credits (backend: `chosen`), so only a chosen engine's next call does.
+    nous: () => (chosen ? c.voiceAccessNextNous : c.voiceAccessNextNousNotAuto),
     subscription: () =>
       nousBackup
         ? c.voiceAccessNextSubscriptionThenNous(plan)
@@ -218,6 +222,7 @@ function EngineAccessRow({
   held,
   keysEditable,
   mode,
+  nousRefresh,
   onAuthChange,
   ready,
   scope
@@ -293,7 +298,7 @@ function EngineAccessRow({
       </div>
       {nousRoute ? (
         <span className="text-muted-foreground" data-testid="voice-engine-nous">
-          {c.voiceAccessNous(held.nous === true)}
+          {nousRefresh ? c.voiceAccessNousRefresh : c.voiceAccessNous(held.nous === true)}
         </span>
       ) : null}
       <span className="text-xs">{nextCallLine(c, auth, held, signIn?.plan ?? vendor, vendor, chosen)}</span>

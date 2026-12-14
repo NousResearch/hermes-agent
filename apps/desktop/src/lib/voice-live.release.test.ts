@@ -41,18 +41,22 @@ function install(answer: Record<string, unknown>) {
     configurable: true,
     value: { getUserMedia: vi.fn(async () => stream) }
   })
-  const gate = { release: Promise.resolve() }
+  // `answers`: what each release request gets, in order ('network' throws); then a confirmed close.
+  const gate = { answers: [] as Array<'network' | Record<string, unknown>>, release: Promise.resolve() }
   const api = vi.fn(async (request: { path: string }) => {
-    if (request.path === RELEASE) {
-      await gate.release
+    if (request.path !== RELEASE) {
+      return { ok: true, transport: { sdp: 'answer', type: 'answer' }, ...answer }
     }
 
-    return respond(request)
+    await gate.release
+    const next = gate.answers.shift() ?? { ok: true, released: true, retry: false }
+
+    if (next === 'network') {
+      throw new Error('backend unreachable')
+    }
+
+    return next
   })
-  const respond = (request: { path: string }) =>
-    request.path === RELEASE
-      ? { ok: true, released: true }
-      : { ok: true, transport: { sdp: 'answer', type: 'answer' }, ...answer }
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: { api }
@@ -99,7 +103,75 @@ describe('GPT-Live release on Nous credits', () => {
 
     session.close()
 
-    expect(rig.track.enabled).toBe(false)
+    expect(rig.track.stop).toHaveBeenCalled()
+    expect(rig.releases()).toHaveLength(1)
+  })
+
+  it('keeps asking until the gateway confirms the close, then stops, with no warning', async () => {
+    const rig = install({ release_id: 'olg_5', session: { id: 'olg_5' } })
+    rig.gate.answers.push({ ok: true, released: false, retry: true }, 'network')
+    const onReleaseUnconfirmed = vi.fn()
+    const session = new VoiceLiveSession({
+      onClosed: vi.fn(),
+      onDelegation: () => undefined,
+      onError: () => undefined,
+      onReleaseUnconfirmed
+    })
+    await session.start([])
+    vi.useFakeTimers()
+
+    try {
+      session.close()
+      await vi.advanceTimersByTimeAsync(60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(rig.releases()).toHaveLength(3)
+    expect(onReleaseUnconfirmed).not.toHaveBeenCalled()
+  })
+
+  it('warns once, and stops retrying, when the close could never be confirmed', async () => {
+    const rig = install({ release_id: 'olg_6', session: { id: 'olg_6' } })
+    rig.gate.answers.push(...Array.from({ length: 10 }, () => ({ ok: true, released: false, retry: true })))
+    const onReleaseUnconfirmed = vi.fn()
+    const onClosed = vi.fn()
+    const session = new VoiceLiveSession({
+      onClosed,
+      onDelegation: () => undefined,
+      onError: () => undefined,
+      onReleaseUnconfirmed
+    })
+    await session.start([])
+    vi.useFakeTimers()
+
+    try {
+      session.close()
+      // The user's media is gone at once; nothing waits on the gateway for that.
+      expect(rig.track.stop).toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(120_000)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(rig.releases()).toHaveLength(3)
+    expect(onReleaseUnconfirmed).toHaveBeenCalledTimes(1)
+    expect(onClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it('never has two releases of the same call in flight', async () => {
+    const rig = install({ release_id: 'olg_7', session: { id: 'olg_7' } })
+    let answer: () => void = () => undefined
+    rig.gate.release = new Promise<void>(resolve => (answer = () => resolve()))
+    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    session.close()
+    rig.channel.close?.()
+    answer()
+    await vi.waitFor(() => expect(rig.releases()).toHaveLength(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
     expect(rig.releases()).toHaveLength(1)
   })
 

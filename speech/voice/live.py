@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -109,6 +110,11 @@ ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="Op
 _RELEASE_LIMIT = 64
 _releases: OrderedDict[str, tuple[str, str]] = OrderedDict()
 _releases_lock = threading.Lock()
+# Releases being sent right now: a second one for the same id waits for the first's outcome.
+_releasing: set[str] = set()
+# Close attempts per release, and the pauses between them (the gateway's close is idempotent).
+_RELEASE_ATTEMPTS = 3
+_RELEASE_BACKOFF_S = (0.5, 1.5)
 
 
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
@@ -136,14 +142,38 @@ def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
     return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY, env_var) if key else None
 
 
-def _nous_credits(read_only: bool) -> Optional[LiveCredential]:
-    """The profile's Nous login on the ``openai-live`` gateway route, or None. Paid access only (the
-    gateway refuses the free tier): the same entitlement, URL and token readers every managed tool
-    uses. ``read_only`` (status) never refreshes, rewrites or fetches: the account as this machine
-    knows it (cached snapshot, else the stored token's claims) and a peek at the token."""
+@dataclass(frozen=True)
+class _NousLogin:
+    credential: Optional[LiveCredential] = None
+    # Status only: an expired login the next call refreshes (startable, not yet verified).
+    refresh: bool = False
+    # A signed-in account that cannot run live voice on Nous credits: why, in the user's words.
+    refusal: str = ""
+
+
+def _nous_refusal(account: Any) -> str:
+    """Why a signed-in Nous account cannot run GPT-Live on its credits, or "" when it is not signed in."""
+    if not (account and account.logged_in):
+        return ""
+    if account.paid_service_access is False:
+        return ("GPT-Live: live voice on Nous credits needs a paid Nous subscription or purchased credits. "
+                "Upgrade your Nous plan, or add an OpenAI API key.")
+    return (nous_account.format_nous_portal_entitlement_message(account, capability="GPT-Live on Nous credits",
+                                                                in_chat=True)
+            or "GPT-Live could not verify your Nous login: sign in again (hermes auth add nous).")
+
+
+def _nous_login(read_only: bool) -> _NousLogin:
+    """The profile's Nous login on the ``openai-live`` gateway route. Paid access only (the gateway
+    refuses the free tier): the same entitlement, URL and token readers every managed tool uses.
+    ``read_only`` (status) never refreshes, rewrites or fetches: the account as this machine knows
+    it (cached snapshot, else the stored token's claims), a stored expired-but-refreshable login
+    counted as startable (``refresh``), and a peek at the token. A call resolves the login for real."""
+    refresh = False
     try:
         if read_only:
             account = nous_account.local_nous_portal_account_info()
+            refresh = account is None and nous_account.nous_login_refreshable()
             origin = managed_tool_gateway.build_vendor_gateway_url(NOUS_GATEWAY_VENDOR)
             token = managed_tool_gateway.peek_nous_access_token()
         else:
@@ -152,11 +182,11 @@ def _nous_credits(read_only: bool) -> Optional[LiveCredential]:
             origin, token = (gateway.gateway_origin, gateway.nous_user_token) if gateway else ("", None)
     except (ValueError, OSError) as exc:  # a bad TOOL_GATEWAY_SCHEME or an unreadable auth store: no Nous credits
         logger.warning("GPT-Live: Nous credits are unavailable (%s)", exc)
-        return None
-    if not (account and account.logged_in and account.tool_gateway_entitled_for(NOUS_GATEWAY_VENDOR)
-            and origin and token):
-        return None
-    return LiveCredential(token, f"{origin.rstrip('/')}/v1", live_auth.KIND_NOUS, SOURCE_NOUS)
+        return _NousLogin()
+    entitled = refresh or bool(account and account.logged_in and account.tool_gateway_entitled_for(NOUS_GATEWAY_VENDOR))
+    if entitled and origin and token:
+        return _NousLogin(LiveCredential(token, f"{origin.rstrip('/')}/v1", live_auth.KIND_NOUS, SOURCE_NOUS), refresh)
+    return _NousLogin(refusal="" if entitled else _nous_refusal(account))
 
 
 @dataclass(frozen=True)
@@ -165,7 +195,7 @@ class _Credentials:
     candidates: list[LiveCredential]
     sign_in: Optional[LiveCredential]
     key: Optional[LiveCredential]
-    nous: Optional[LiveCredential]
+    nous: _NousLogin
 
 
 def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _Credentials:
@@ -175,8 +205,8 @@ def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _C
     uses = live_auth.kinds(preference)
     sign_in = _chatgpt_sign_in(read_only) if read_only or live_auth.KIND_SUBSCRIPTION in uses else None
     key = _api_key(live)
-    nous = _nous_credits(read_only) if read_only or live_auth.KIND_NOUS in uses else None
-    return _Credentials(preference, live_auth.ordered(preference, sign_in, key, nous), sign_in, key, nous)
+    nous = _nous_login(read_only) if read_only or live_auth.KIND_NOUS in uses else _NousLogin()
+    return _Credentials(preference, live_auth.ordered(preference, sign_in, key, nous.credential), sign_in, key, nous)
 
 
 def _chatgpt_voice(live: dict[str, Any]) -> str:
@@ -205,8 +235,10 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     subscription = first == live_auth.KIND_SUBSCRIPTION
     return {
         **live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
-                                  creds.nous),
+                                  creds.nous.credential),
         "picked_by_auto": first != live_auth.KIND_NOUS,
+        # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
+        "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
         "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
     }
@@ -318,8 +350,10 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None, *, cho
     creds = _resolve_credentials(_live_section())
     candidates = [cred for cred in creds.candidates if chosen or cred.kind != live_auth.KIND_NOUS]
     if not candidates:
+        if chosen and creds.nous.refusal:
+            raise RuntimeError(creds.nous.refusal)
         status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
-                                         creds.nous)
+                                         creds.nous.credential)
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
     result, fallback = live_auth.open_with_fallback(
         ACCESS, creds.preference, candidates, lambda cred: _open_and_track(cred, sdp_offer, history),
@@ -327,25 +361,62 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None, *, cho
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 
 
+def _close_on_gateway(base_url: str, release_id: str) -> dict[str, Any]:
+    """``POST {base}/live/sessions/{id}/close`` (idempotent on the gateway), up to
+    ``_RELEASE_ATTEMPTS`` times. ``released``: the gateway confirmed the close; ``retry``: it could
+    not be confirmed (network, 5xx, 429, no token) and the session is still open."""
+    url = f"{base_url}/live/sessions/{quote(release_id, safe='')}/close"
+    for attempt in range(_RELEASE_ATTEMPTS):
+        if attempt:
+            time.sleep(_RELEASE_BACKOFF_S[attempt - 1])
+        token = managed_tool_gateway.read_nous_access_token()
+        if not token:
+            logger.warning("GPT-Live: no Nous token to close session %s (attempt %d)", release_id, attempt + 1)
+            continue
+        req = urllib.request.Request(url, data=b"{}", method="POST",
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        try:
+            with open_credentialed_url(req, timeout=20) as resp:
+                raw = resp.read(65536).decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:  # the gateway no longer knows it: already settled
+                return {"released": False, "retry": False}
+            logger.warning("GPT-Live: the Nous gateway refused to close %s (%s, attempt %d)", release_id, exc.code,
+                           attempt + 1)
+            continue
+        except (urllib.error.URLError, OSError) as exc:
+            logger.warning("GPT-Live: the Nous gateway did not close %s (%s, attempt %d)", release_id, exc, attempt + 1)
+            continue
+        try:
+            usage = json.loads(raw or "{}").get("usage")
+        except (ValueError, AttributeError):
+            usage = None
+        return {"released": True, "retry": False, "usage": usage if isinstance(usage, dict) else {}}
+    return {"released": False, "retry": True}
+
+
 def release_session(release_id: str) -> dict[str, Any]:
-    """End a Nous-credits session on the gateway (``POST /v1/live/sessions/{id}/close``) so it is
-    billed for exactly the time used. ``{"released": True, "usage": {...}}`` once; ``{"released":
-    False}`` for an id this process did not open, already released, or a close the gateway did not
-    take (its sweep then settles the session)."""
+    """End a Nous-credits session on the gateway so billing stops exactly where the user hung up.
+
+    ``{"released": True, "retry": False, "usage": {...}}`` once the gateway confirmed the close;
+    ``{"released": False, "retry": True}`` while it could not be confirmed (this process keeps the
+    session, so the caller may ask again) or another release of it is in flight; ``{"released":
+    False, "retry": False}`` for an id this process did not open for this profile, one already
+    released, or one the gateway no longer knows."""
     home = str(get_hermes_home())
     with _releases_lock:
         opened = _releases.get(release_id)
-        base_url = _releases.pop(release_id)[1] if opened and opened[0] == home else None
-    token = managed_tool_gateway.read_nous_access_token() if base_url else None
-    if not base_url or not token:
-        return {"released": False}
-    req = urllib.request.Request(
-        f"{base_url}/live/sessions/{quote(release_id, safe='')}/close", data=b"{}", method="POST",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        if not opened or opened[0] != home:
+            return {"released": False, "retry": False}
+        if release_id in _releasing:
+            return {"released": False, "retry": True}
+        _releasing.add(release_id)
+    outcome: dict[str, Any] = {"released": False, "retry": True}
     try:
-        with open_credentialed_url(req, timeout=20) as resp:
-            usage = json.loads(resp.read(65536).decode("utf-8") or "{}").get("usage")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        logger.warning("GPT-Live: the Nous gateway did not close session %s (%s)", release_id, exc)
-        return {"released": False}
-    return {"released": True, "usage": usage if isinstance(usage, dict) else {}}
+        outcome = _close_on_gateway(opened[1], release_id)
+    finally:
+        with _releases_lock:
+            _releasing.discard(release_id)
+            if not outcome["retry"]:
+                _releases.pop(release_id, None)
+    return outcome

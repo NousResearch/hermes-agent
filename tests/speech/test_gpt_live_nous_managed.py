@@ -21,6 +21,8 @@ from speech.voice.live_engines import (LiveSessionRequest, create_live_session, 
                                        resolve_voice_live_status)
 from tools import managed_tool_gateway
 
+_LOCAL_ACCOUNT = nous_account.local_nous_portal_account_info
+
 NOUS_TOKEN = "nous-access-token-0001"
 GATEWAY = "https://openai-live-gateway.gw.test"
 _CODEX_BASE = "https://chatgpt.com/backend-api/codex"
@@ -88,6 +90,9 @@ def gateway(monkeypatch):
     """Answer the gateway like the real one; record every request (url, headers, body)."""
     seen: list[dict] = []
     refuse: dict[str, tuple[int, str]] = {}
+    # Statuses the next close requests answer, in order (then 200); 0 = the network fails.
+    close_answers: list[int] = []
+    on_close: list = []
 
     def call(req, timeout=0):
         url = req.full_url
@@ -97,11 +102,20 @@ def gateway(monkeypatch):
             if fragment in url:
                 raise urllib.error.HTTPError(url, status, "Refused", {}, io.BytesIO(body.encode()))
         if url.endswith("/close"):
+            for hook in on_close:
+                hook()
+            status = close_answers.pop(0) if close_answers else 200
+            if status == 0:
+                raise urllib.error.URLError("gateway unreachable")
+            if status != 200:
+                raise urllib.error.HTTPError(url, status, "Close failed", {}, io.BytesIO(b'{"error": {"message": "x"}}'))
             return _Resp({"usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}})
         return _Resp({"session": {"id": "olg_123"}, "transport": {"type": "webrtc", "sdp": "v=0 answer"}})
 
     monkeypatch.setattr(live, "open_credentialed_url", call)
-    return type("Gateway", (), {"seen": seen, "refuse": refuse})()
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    return type("Gateway", (), {"seen": seen, "refuse": refuse, "close_answers": close_answers,
+                                "on_close": on_close})()
 
 
 @pytest.mark.parametrize("auth, signed_in, api_key, nous, source", [
@@ -162,15 +176,16 @@ def test_hanging_up_closes_the_session_on_the_gateway_once(creds, gateway, monke
     closes = [r for r in gateway.seen if r["url"].endswith("/close")]
     assert [r["url"] for r in closes] == [f"{GATEWAY}/v1/live/sessions/olg_123/close"]
     assert closes[0]["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
-    assert released == {"released": True, "usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}}
-    assert again == {"released": False}
+    assert released == {"released": True, "retry": False,
+                        "usage": {"seconds": 35, "active_seconds": 35, "paused_seconds": 0}}
+    assert again == {"released": False, "retry": False}
 
 
 def test_release_never_reaches_the_gateway_for_a_session_it_did_not_open(creds, gateway):
     creds.nous = "paid"
 
-    assert release_live_session("gpt-live", "olg_someone_else") == {"released": False}
-    assert release_live_session("gpt-live", "../../admin") == {"released": False}
+    assert release_live_session("gpt-live", "olg_someone_else") == {"released": False, "retry": False}
+    assert release_live_session("gpt-live", "../../admin") == {"released": False, "retry": False}
     assert gateway.seen == []
 
 
@@ -181,7 +196,7 @@ def test_another_profile_cannot_release_the_session(creds, gateway, monkeypatch,
     release_id = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
 
     monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "b")
-    assert release_live_session("gpt-live", release_id) == {"released": False}
+    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
     monkeypatch.setattr(live, "get_hermes_home", lambda: tmp_path / "a")
     assert release_live_session("gpt-live", release_id)["released"] is True
     assert [r["url"] for r in gateway.seen if r["url"].endswith("/close")] == [
@@ -284,3 +299,118 @@ def test_status_never_refreshes_the_nous_login(creds, monkeypatch):
     status = live.gpt_live_status({"gpt_live": {}})
 
     assert (status["available"], status["source"], status["credentials"]["nous"]) == (True, "Nous subscription", True)
+
+
+
+def _closes(gateway):
+    return [r for r in gateway.seen if r["url"].endswith("/close")]
+
+
+def _open_nous_call(creds, monkeypatch):
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    return create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))["release_id"]
+
+
+def test_a_transient_close_failure_is_retried_within_one_release(creds, gateway, monkeypatch):
+    release_id = _open_nous_call(creds, monkeypatch)
+    gateway.close_answers.extend([503, 0])
+
+    released = release_live_session("gpt-live", release_id)
+
+    assert released["released"] is True
+    assert len(_closes(gateway)) == 3
+
+
+def test_a_close_the_gateway_never_confirmed_keeps_the_session_for_a_later_retry(creds, gateway, monkeypatch):
+    """Billing stops exactly only at a close the gateway confirmed: until then the backend keeps the
+    session (bounded attempts per release), says the caller should retry, and a later release
+    reaches the gateway again."""
+    release_id = _open_nous_call(creds, monkeypatch)
+    gateway.close_answers.extend([503, 503, 0])
+
+    first = release_live_session("gpt-live", release_id)
+    attempts = len(_closes(gateway))
+    second = release_live_session("gpt-live", release_id)
+
+    assert first == {"released": False, "retry": True}
+    assert attempts == 3
+    assert second["released"] is True
+    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
+
+
+def test_a_session_the_gateway_no_longer_knows_is_let_go(creds, gateway, monkeypatch):
+    release_id = _open_nous_call(creds, monkeypatch)
+    gateway.close_answers.append(404)
+
+    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
+    assert release_live_session("gpt-live", release_id) == {"released": False, "retry": False}
+    assert len(_closes(gateway)) == 1
+
+
+def test_a_release_already_in_flight_is_not_sent_twice(creds, gateway, monkeypatch):
+    release_id = _open_nous_call(creds, monkeypatch)
+    nested = []
+    gateway.on_close.append(lambda: nested.append(release_live_session("gpt-live", release_id)) if not nested else None)
+
+    assert release_live_session("gpt-live", release_id)["released"] is True
+    assert nested == [{"released": False, "retry": True}]
+    assert len(_closes(gateway)) == 1
+
+
+def _expired_refreshable_login(monkeypatch, *, paid=True, refresh_token="rt-1"):
+    import base64
+    import time as _time
+
+    def part(payload):
+        return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+    token = f"{part({'alg': 'none'})}.{part({'sub': 'u1', 'paid_access': paid, 'exp': int(_time.time()) - 600})}.sig"
+    state = {"access_token": token, "expires_at": "2020-01-01T00:00:00+00:00", "portal_base_url": "https://portal.test",
+             **({"refresh_token": refresh_token} if refresh_token else {})}
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda _provider: state)
+    monkeypatch.setattr(nous_account, "local_nous_portal_account_info", _LOCAL_ACCOUNT)
+    nous_account.reset_nous_portal_account_info_cache()
+
+
+def test_status_reports_an_expired_but_refreshable_nous_login_without_refreshing_it(creds, monkeypatch):
+    """Cold cache, an expired access token and a refresh token: GPT-Live is startable (the call
+    refreshes the login), and status says the login will refresh; status itself never refreshes."""
+    creds.nous = "paid"
+    _expired_refreshable_login(monkeypatch)
+
+    def forbidden(**_kw):
+        raise AssertionError("status must not refresh or fetch")
+
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", forbidden)
+    monkeypatch.setattr(managed_tool_gateway, "read_nous_access_token", forbidden)
+
+    status = live.gpt_live_status({"gpt_live": {}})
+
+    assert (status["available"], status["source"]) == (True, "Nous subscription")
+    assert status["credentials"]["nous"] is True
+    assert status["nous_login"] == "refresh"
+
+
+@pytest.mark.parametrize("paid, refresh_token", [(False, "rt-1"), (True, "")])
+def test_an_expired_login_that_cannot_run_live_voice_is_not_offered(creds, monkeypatch, paid, refresh_token):
+    creds.nous = "paid"
+    _expired_refreshable_login(monkeypatch, paid=paid, refresh_token=refresh_token)
+
+    status = live.gpt_live_status({"gpt_live": {}})
+
+    assert status["credentials"]["nous"] is False and status["available"] is False
+
+
+def test_a_chosen_call_on_a_refreshed_login_without_paid_access_says_so(creds, gateway, monkeypatch):
+    """The start resolves the login for real; when the refreshed account has no paid access the
+    user reads that reason, not a generic "needs a credential"."""
+    creds.nous = "free"  # what the refreshed account says
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "nous"}})
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert not isinstance(err.value, live_policy.MissingLiveCredential)
+    assert "paid Nous subscription" in str(err.value)
+    assert gateway.seen == []

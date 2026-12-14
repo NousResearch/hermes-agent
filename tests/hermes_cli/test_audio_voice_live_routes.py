@@ -125,4 +125,4 @@ def test_release_route_rejects_an_unknown_engine_and_ignores_an_unknown_session(
     assert client.post("/api/audio/voice-live/release",
                        json={"engine": "carrier-pigeon", "release_id": "x"}).status_code == 400
     resp = client.post("/api/audio/voice-live/release", json={"engine": "gpt-live", "release_id": "never-opened"})
-    assert resp.json() == {"ok": True, "released": False}
+    assert resp.json() == {"ok": True, "released": False, "retry": False}

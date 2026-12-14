@@ -23,16 +23,17 @@ COHORT = {
 }
 
 
-def _run(tmp_path, *results, retry=True):
-    cohort = tmp_path / "cohort.json"
-    cohort.write_text(json.dumps(COHORT), encoding="utf-8")
-    args = [sys.executable, str(SCRIPT), "--cohort", str(cohort)]
+def _run(tmp_path, *results, retry=True, extra=(), cohort=COHORT):
+    path = tmp_path / "cohort.json"
+    path.write_text(json.dumps(cohort), encoding="utf-8")
+    args = [sys.executable, str(SCRIPT), "--cohort", str(path)]
     for i, batch in enumerate(results):
         path = tmp_path / f"results-{i}.jsonl"
         path.write_text("\n".join(json.dumps(r) for r in batch), encoding="utf-8")
         args += ["--results", str(path)]
     if retry:
         args += ["--retry-out", str(tmp_path / "retry.json")]
+    args += list(extra)
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False)
 
 
@@ -66,7 +67,55 @@ def test_alias_and_failed_lookup_reconcile_before_totals_and_retry_closes_the_ga
     ]
     done = _run(tmp_path, first, second)
     assert done.stdout.startswith("**3/3 entities complete** · 0 unresolved (none)")
-    assert "Targeted retry" not in done.stdout
+    assert "Targeted retry: none" in done.stdout
+    # The same --retry-out is rewritten, so nothing already complete stays queued for a paid rerun.
+    assert json.loads((tmp_path / "retry.json").read_text(encoding="utf-8"))["entities"] == []
+
+
+def test_retry_corrections_unicode_names_and_cell_text_reconcile_exactly(tmp_path):
+    cohort = {**COHORT, "evidence_floor": 1, "entities": [
+        {"id": "tencent", "name": "腾讯"}, {"id": "baidu", "name": "百度"},
+        {"id": "pipe", "name": "Foo | Bar"}]}
+    first = [
+        {"entity": "百度", "status": "ok", "maturity": "GA",
+         "fields": {"pricing": "-10"}, "sources": ["https://baidu.example"]},
+        {"entity": "腾讯", "status": "ok", "maturity": "production",
+         "fields": {"pricing": "10"}, "sources": ["https://tencent.example"]},
+        {"entity": "Foo | Bar", "status": "failed", "error": "line one\nline | two"},
+        {"entity": "Hooli", "status": "ok"},
+    ]
+    retry = [{"entity": "腾讯", "status": "ok", "maturity": "ga",
+              "fields": {"pricing": "10"}, "sources": ["https://tencent.example/b"]}]
+    out = _run(tmp_path, first, retry, cohort=cohort)
+    assert out.returncode == 0, out.stderr
+    # 百度's result did not complete 腾讯; the rubric-valid retry replaced the off-rubric level.
+    assert "| baidu | 百度 | ✅ complete | GA |" in out.stdout
+    assert "| tencent | 腾讯 | ✅ complete | ga |" in out.stdout
+    assert "| pipe | Foo \\| Bar | ⚠️ failed |" in out.stdout and "error: line one line \\| two |" in out.stdout
+    rows = [line for line in out.stdout.splitlines() if line.startswith("| ") and "---" not in line]
+    assert len(rows) == 4 and all(line.count(" | ") == 6 for line in rows)
+    as_json = json.loads(_run(tmp_path, first, retry, cohort=cohort, extra=["--json"]).stdout)
+    assert as_json["off_cohort"] == ["Hooli"]
+    signs = [first[0], {**first[0], "fields": {"pricing": "10"}, "sources": ["https://b.example"]}]
+    assert "conflict: pricing: '-10' vs '10'" in _run(tmp_path, signs, cohort=cohort).stdout
+
+
+def test_ambiguous_cohorts_and_malformed_sources_are_refused(tmp_path):
+    ok = {"entity": "Globex", "status": "ok", "maturity": "beta", "fields": {"pricing": "x"}}
+    cases = {
+        "duplicate entity id 'acme'": ({**COHORT, "entities": [*COHORT["entities"], {"id": "acme", "name": "Other"}]}, ok),
+        "has no letters or digits": ({**COHORT, "entities": [*COHORT["entities"], {"id": "x", "name": "!!"}]}, ok),
+        "must be a list of URLs": (COHORT, {**ok, "sources": "https://globex.example/one"}),
+        "is not an http(s) URL": (COHORT, {**ok, "sources": ["globex press release"]}),
+    }
+    for message, (cohort, record) in cases.items():
+        (tmp_path / "cohort.json").write_text(json.dumps(cohort), encoding="utf-8")
+        (tmp_path / "r.jsonl").write_text(json.dumps(record), encoding="utf-8")
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--cohort", str(tmp_path / "cohort.json"), "--results", str(tmp_path / "r.jsonl")],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        assert out.returncode == 2 and message in out.stderr, (message, out.stderr)
 
 
 def test_a_label_naming_two_entities_is_refused(tmp_path):

@@ -28,7 +28,7 @@ import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
-import { jaReportExport } from './ja_report_export'
+import { jaPromptCache } from './ja_prompt_cache'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
@@ -3572,36 +3572,7 @@ export const jaOverrides = {
       closeCommandCenter: 'コマンドセンターを閉じる',
       openCommandCenter: 'コマンドセンターを開く',
       showTerminal: 'ターミナルを表示',
-      promptCacheLive: 'キャッシュ有効',
-      promptCacheCold: 'キャッシュ切れ',
-      promptCacheLiveTitle: until =>
-        `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
-      promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
-      togglePromptCache: 'プロンプトキャッシュ',
-      promptCacheMissHeading: '直近のキャッシュミス',
-      promptCacheMissNone: 'このチャットではまだキャッシュミスはありません。',
-      promptCacheMissUnreported: 'このプロバイダーはキャッシュ読み取りを報告しないため、ミスを確認できません。',
-      promptCacheMissCounts: (expected, surprises) => `想定内の再構築 ${expected} 回 · 想定外のミス ${surprises} 回`,
-      promptCacheMissRecached: tokens => `想定外のミスで約 ${tokens} トークンを再キャッシュ`,
-      promptCacheMissScope: 'このチャットのみ：サブエージェントとキープアライブは数えません。',
-      promptCacheMissCause: {
-        compaction: 'コンパクション',
-        route_change: 'モデルまたはルートの切り替え',
-        new_session: '新しいセッション',
-        tools_changed: 'ツール一覧が変更された',
-        system_changed: 'システムプロンプトが変更された',
-        history_changed: '以前のメッセージが変更された',
-        effort_changed: '推論の強度が変更された',
-        thinking_changed: '思考モードが変更された',
-        expired: 'キャッシュの期限切れ',
-        provider: 'プロバイダーが破棄',
-      },
-      promptCacheMissConfidence: {
-        expected: '想定内',
-        likely: '可能性が高い',
-        possible: '可能性あり',
-        unknown: '原因不明',
-      },
+      promptCache: jaPromptCache,
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',
       backend: 'バックエンド',

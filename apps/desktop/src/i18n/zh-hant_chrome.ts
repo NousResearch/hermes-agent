@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPromptCache } from './zh-hant_prompt_cache'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -441,36 +442,7 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
-      promptCacheLive: '快取有效',
-      promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
-      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
-      togglePromptCache: '提示快取',
-      promptCacheMissHeading: '最近一次快取未命中',
-      promptCacheMissNone: '此對話尚無快取未命中。',
-      promptCacheMissUnreported: '此供應商不回報快取讀取，因此無法看到未命中。',
-      promptCacheMissCounts: (expected, surprises) => `預期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,
-      promptCacheMissRecached: tokens => `意外未命中重新快取了約 ${tokens} 個權杖`,
-      promptCacheMissScope: '僅限此對話：不計入子代理與保活請求。',
-      promptCacheMissCause: {
-        compaction: '上下文壓縮',
-        route_change: '切換了模型或路由',
-        new_session: '新工作階段',
-        tools_changed: '工具清單已變更',
-        system_changed: '系統提示已變更',
-        history_changed: '較早的訊息已變更',
-        effort_changed: '推理強度已變更',
-        thinking_changed: '思考模式已變更',
-        expired: '快取已過期',
-        provider: '被供應商捨棄',
-      },
-      promptCacheMissConfidence: {
-        expected: '預期內',
-        likely: '很可能',
-        possible: '可能',
-        unknown: '原因未知',
-      },
+      promptCache: zhHantPromptCache,
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',

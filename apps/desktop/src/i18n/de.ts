@@ -28,7 +28,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
-import { deReportExport } from './de_report_export'
+import { dePromptCache } from './de_prompt_cache'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -5105,36 +5105,7 @@ export const deOverrides = {
       closeCommandCenter: 'Command Center schließen',
       openCommandCenter: 'Command Center öffnen',
       showTerminal: 'Terminal anzeigen',
-      promptCacheLive: 'Cache aktiv',
-      promptCacheCold: 'Cache kalt',
-      promptCacheLiveTitle: until =>
-        `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
-      promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
-      togglePromptCache: 'Prompt-Cache',
-      promptCacheMissHeading: 'Letzter Cache-Fehltreffer',
-      promptCacheMissNone: 'In diesem Chat noch kein Cache-Fehltreffer.',
-      promptCacheMissUnreported: 'Dieser Anbieter meldet keine Cache-Lesevorgänge, daher ist ein Fehltreffer nicht erkennbar.',
-      promptCacheMissCounts: (expected, surprises) => `${expected} erwartete Neuaufbauten · ${surprises} unerwartete Fehltreffer`,
-      promptCacheMissRecached: tokens => `~${tokens} Tokens durch unerwartete Fehltreffer neu gecacht`,
-      promptCacheMissScope: 'Nur dieser Chat: Subagenten und Keep-alives werden nicht gezählt.',
-      promptCacheMissCause: {
-        compaction: 'Komprimierung',
-        route_change: 'Modell- oder Routenwechsel',
-        new_session: 'neue Sitzung',
-        tools_changed: 'Werkzeugliste geändert',
-        system_changed: 'Systemprompt geändert',
-        history_changed: 'frühere Nachrichten geändert',
-        effort_changed: 'Denkaufwand geändert',
-        thinking_changed: 'Denkmodus geändert',
-        expired: 'Cache war abgelaufen',
-        provider: 'vom Anbieter verworfen',
-      },
-      promptCacheMissConfidence: {
-        expected: 'erwartet',
-        likely: 'wahrscheinlich',
-        possible: 'möglich',
-        unknown: 'Ursache unbekannt',
-      },
+      promptCache: dePromptCache,
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',
       gatewayReady: 'bereit',

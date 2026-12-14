@@ -29,7 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
-import { zhReportExport } from './zh_report_export'
+import { zhPromptCache } from './zh_prompt_cache'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -4495,36 +4495,7 @@ export const zhOverrides = {
       closeCommandCenter: '关闭命令中心',
       openCommandCenter: '打开命令中心',
       showTerminal: '显示终端',
-      promptCacheLive: '缓存有效',
-      promptCacheCold: '缓存失效',
-      promptCacheLiveTitle: until =>
-        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
-      promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
-      togglePromptCache: '提示缓存',
-      promptCacheMissHeading: '最近一次缓存未命中',
-      promptCacheMissNone: '此对话尚无缓存未命中。',
-      promptCacheMissUnreported: '此提供商不报告缓存读取，因此无法看到未命中。',
-      promptCacheMissCounts: (expected, surprises) => `预期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,
-      promptCacheMissRecached: tokens => `意外未命中重新缓存了约 ${tokens} 个令牌`,
-      promptCacheMissScope: '仅限此对话：不计入子代理和保活请求。',
-      promptCacheMissCause: {
-        compaction: '上下文压缩',
-        route_change: '切换了模型或路由',
-        new_session: '新会话',
-        tools_changed: '工具列表已变更',
-        system_changed: '系统提示词已变更',
-        history_changed: '较早的消息已变更',
-        effort_changed: '推理强度已变更',
-        thinking_changed: '思考模式已变更',
-        expired: '缓存已过期',
-        provider: '被提供商丢弃',
-      },
-      promptCacheMissConfidence: {
-        expected: '预期内',
-        likely: '很可能',
-        possible: '可能',
-        unknown: '原因未知',
-      },
+      promptCache: zhPromptCache,
       hideTerminal: '隐藏终端',
       gateway: '网关',
       backend: '后端',

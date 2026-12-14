@@ -32,7 +32,9 @@ describe('applyPreviewGuestUserAgent', () => {
 
   it.each([
     ['Hermes', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Safari/537.36'],
-    ['Electron', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36']
+    ['Electron', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'],
+    // The app token is the app's NAME, not a fixed word: dev, nightly and renamed builds differ.
+    ['renamed-app', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes-Nightly/1.2.3-beta HermesHelper/9 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36']
   ])('normalizes when only the %s product token remains', (_token, userAgent) => {
     const session = {
       getUserAgent: vi.fn(() => userAgent),

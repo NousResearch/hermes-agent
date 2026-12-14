@@ -258,6 +258,8 @@ export function useVoiceRecorder({
 
           notifyError(error, voiceCopy.recordingFailed)
         },
+        // The OS ended the capture (device switch, another app took the mic): settle what was heard.
+        onCaptureEnded: () => void stop(),
         onPcm: stream.push,
         onPcmRate: stream.open
       })

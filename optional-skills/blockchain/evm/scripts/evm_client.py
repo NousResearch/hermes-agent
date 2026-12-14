@@ -726,6 +726,13 @@ def _wallet_balances(chain: str, address: str, tokens: dict[str, str], *, batch:
     return native, holdings, failed
 
 
+def _wallet_price(value: Any) -> Optional[float]:
+    """Accept only nonnegative JSON numbers within the finite float range."""
+    if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+        return value
+    return None
+
+
 def cmd_wallet(args: argparse.Namespace) -> None:
     address = require_address(args.address)
     chain   = args.chain
@@ -735,7 +742,7 @@ def cmd_wallet(args: argparse.Namespace) -> None:
 
     known = dict(list(KNOWN_TOKENS.get(chain, {}).items())[:limit])
     native_val, holdings, failed = _wallet_balances(chain, address, known, batch=True)
-    native_usd_price = None if no_prices or native_val is None else get_native_price(chain)
+    native_usd_price = None if no_prices or native_val is None else _wallet_price(get_native_price(chain))
     native_usd = round(native_val * native_usd_price, 4) if native_usd_price is not None else None
     if not no_prices and native_val and native_usd_price is None:
         failed.append("native_price_usd")
@@ -747,9 +754,9 @@ def cmd_wallet(args: argparse.Namespace) -> None:
         if not no_prices and balance is not None:
             cg_id = COINGECKO_IDS.get(symbol)
             if cg_id:
-                token_price = cg_price_by_id(cg_id)
+                token_price = _wallet_price(cg_price_by_id(cg_id))
             if token_price is None:
-                token_price = cg_price_by_contract(chain, addr)
+                token_price = _wallet_price(cg_price_by_contract(chain, addr))
             if token_price is None:
                 failed.append(f"{symbol}.price_usd")
             else:
@@ -1155,7 +1162,7 @@ def cmd_multichain(args: argparse.Namespace) -> None:
         try:
             known = KNOWN_TOKENS.get(chain, {})
             native_bal, holdings, failed = _wallet_balances(chain, address, known, batch=False)
-            native_price = get_native_price(chain) if native_bal is not None else None
+            native_price = _wallet_price(get_native_price(chain)) if native_bal is not None else None
             native_usd = round(native_bal * native_price, 2) if native_price is not None else None
             if native_bal and native_price is None:
                 failed.append("native_price_usd")
@@ -1168,7 +1175,7 @@ def cmd_multichain(args: argparse.Namespace) -> None:
                 "total_usd": native_usd or 0.0,
             }
             for symbol, contract, raw, human in holdings:
-                tok_price = cg_price_by_contract(chain, contract) if human is not None else None
+                tok_price = _wallet_price(cg_price_by_contract(chain, contract)) if human is not None else None
                 tok_usd = round(human * tok_price, 2) if tok_price is not None else None
                 if human is not None and tok_price is None:
                     failed.append(f"{symbol}.price_usd")

@@ -212,18 +212,63 @@ def test_transport_failure_preserves_earlier_batch(evm, capsys):
     assert report["portfolio_total_usd"] is None
 
 
-def test_unpriced_holding_is_not_valued_at_zero(evm, capsys):
-    evm.cg_price_by_contract.return_value = None
+@pytest.mark.parametrize(
+    "price",
+    [None, "2.00", False, -1, float("nan"), float("inf"), pytest.param(10**400, id="overflow")],
+)
+def test_unpriced_holding_is_not_valued_at_zero(evm, capsys, price):
+    evm.cg_price_by_contract.return_value = price
     report = wallet(
         evm,
         capsys,
-        result("0x0"),
+        result(hex(10**18)),
         [result(word(1), 0), result(word(0))],
         result(word(0)),
     )
+    assert report["native_value_usd"] == 2500
     assert report["erc20_tokens"][0]["balance"] == 1
+    assert report["erc20_tokens"][0]["price_usd"] is None
+    assert report["erc20_tokens"][0]["value_usd"] is None
+    assert report["partial"] is True
     assert report["failed_queries"] == ["AAA.price_usd"]
     assert report["portfolio_total_usd"] is None
+
+
+@pytest.mark.parametrize("quote", [0, 2.5])
+def test_wallet_invalid_price_by_id_uses_contract_quote(evm, capsys, monkeypatch, quote):
+    monkeypatch.setitem(evm.COINGECKO_IDS, "AAA", "aaa")
+    evm.cg_price_by_id.return_value = "2.00"
+    evm.cg_price_by_contract.return_value = quote
+    evm.get_native_price.return_value = False
+    report = wallet(
+        evm,
+        capsys,
+        result(hex(10**18)),
+        [result(word(1), 0), result(word(0))],
+        result(word(0)),
+    )
+    assert report["native_balance"] == 1
+    assert report["native_price_usd"] is None
+    assert report["erc20_tokens"][0]["value_usd"] == quote
+    assert report["failed_queries"] == ["native_price_usd"]
+    assert report["portfolio_total_usd"] is None
+
+
+def test_multichain_invalid_prices_keep_balances(evm, capsys):
+    evm.get_native_price.return_value = float("nan")
+    evm.cg_price_by_contract.return_value = "2.00"
+    evm._http_post = Mock(
+        side_effect=[result(hex(10**18)), result(word(1)), result(word(0)), result(word(0))]
+    )
+    evm.cmd_multichain(evm.build_parser().parse_args(["multichain", ADDRESS]))
+    report = json.loads(capsys.readouterr().out)
+    chain = report["chains"]["ethereum"]
+    assert chain["native_balance"] == 1
+    assert chain["native_price_usd"] is None
+    assert chain["tokens"] == [{"symbol": "AAA", "balance": 1, "value_usd": None}]
+    assert chain["failed_queries"] == ["native_price_usd", "AAA.price_usd"]
+    assert chain["total_usd"] is None
+    assert report["grand_total_usd"] is None
 
 
 def test_no_usable_balance_is_a_command_error(evm, monkeypatch, capsys):

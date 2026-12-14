@@ -989,3 +989,33 @@ def test_undo_under_a_named_profile_preserves_the_install_profile_of_the_same_na
 
     assert (writer / "SOUL.md").read_text() == "the install's own writer\n"
     assert not (coder / "profiles/writer").exists()
+
+
+@pytest.mark.parametrize("messaging_off", [True, False])
+def test_a_profile_transferred_again_after_its_undo_is_served(homes, monkeypatch, messaging_off):
+    from hermes_cli.profiles import profiles_to_serve
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "platforms:\n  telegram:\n    enabled: true\n")
+    _write(src, "profiles/writer/.env", "TELEGRAM_BOT_TOKEN=WRITER-TG\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=messaging_off)
+    _import(monkeypatch, dst, _undo_point(dst), keep_host=True)
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=messaging_off)
+
+    assert "writer" in {name for name, _ in profiles_to_serve(multiplex=True)}
+
+
+@pytest.mark.platforms("posix")
+def test_keep_host_refuses_a_linked_tombstone_directory(homes, monkeypatch):
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    _write(tmp, "outside/writer", "unrelated\n")
+    (dst / "profiles").mkdir()
+    (dst / "profiles/.deleted").symlink_to(tmp / "outside", target_is_directory=True)
+
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, dst, archive, keep_host=True)
+    assert exc.value.code == 1
+    assert (tmp / "outside/writer").read_text() == "unrelated\n"

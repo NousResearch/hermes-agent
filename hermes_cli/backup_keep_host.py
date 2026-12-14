@@ -70,6 +70,7 @@ from typing import Any, Callable, Optional
 from hermes_cli.archive_safe import normalize_archive_parts
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
+from hermes_constants import clear_named_profile_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -455,6 +456,8 @@ class KeepHostImport:
         restore would land elsewhere, and a backup never carries what is behind one."""
         from hermes_cli.backup import _is_link_path
         folders = {Path(rel).parent for rel in self.rels} | {Path("profiles", name, "x") for name in self.created}
+        if self.profiles or self.created:  # tombstones are written and cleared outside the profile home
+            folders.add(Path("profiles", ".deleted"))
         for folder in {Path(*f.parts[:n]) for f in folders for n in range(1, len(f.parts) + 1)}:
             if _is_link_path(self.root / folder):
                 raise KeepHostRefused(f"{folder.as_posix()} is a linked folder; nothing was restored. "
@@ -491,6 +494,10 @@ class KeepHostImport:
         if reused:
             print("  An earlier transfer into this agent did not finish; its undo point still applies.")
         print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: hermes import {self.undo} --force --keep-host")
+
+        # Import explicitly recreates these profiles, even after Undo retired them.
+        for name in sorted(self.profiles):
+            clear_named_profile_deleted(self.root / "profiles" / name)
 
     def skips(self, parts: tuple[str, ...]) -> bool:
         """Members the destination keeps its own copy of."""

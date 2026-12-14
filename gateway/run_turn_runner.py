@@ -1177,6 +1177,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         register_gateway_notify(session_key, approval_transport(self))
         try:
             run_message = self._native_image_run_message()
+            if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
+                    and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
+                # A clip that could not be attached natively left a path note: keep it in the saved row.
+                persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution

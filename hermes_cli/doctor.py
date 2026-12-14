@@ -20,6 +20,7 @@ _env_path = get_env_path()
 load_hermes_dotenv(hermes_home=_env_path.parent, project_env=PROJECT_ROOT / ".env")
 
 from hermes_cli.colors import Colors, color
+from hermes_cli.doctor_auth import configured_oauth_providers, oauth_provider_should_show
 from hermes_cli.doctor_report import Finding, _section, check_bool, check_info, doctor_check, warn_on_error
 from hermes_cli.doctor_connectivity import (
     _has_healthy_oauth_fallback_for_apikey_provider, bedrock_is_configured_provider, build_probes, run_probes,
@@ -70,18 +71,26 @@ from hermes_cli.doctor_state import (
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     """Refresh-free OAuth status snapshot (doctor must never trigger a token refresh)."""
+    configured_oauth = configured_oauth_providers()
     with warn_on_error("Auth provider status", "(could not check: {e})"):
         from hermes_cli.auth import get_nous_auth_status_local, get_codex_auth_status, get_minimax_oauth_auth_status
-        _login_row("Nous Portal auth", get_nous_auth_status_local())
+        nous_status = get_nous_auth_status_local()
+        if oauth_provider_should_show("nous", nous_status, configured=configured_oauth):
+            _login_row("Nous Portal auth", nous_status)
         # Native OAuth is Hermes' own device-code flow; the Codex CLI only imports existing ~/.codex/auth.json
         # tokens, so the hint sits under the Codex row (not as another provider's remedy).
-        if not _login_row("OpenAI Codex auth", get_codex_auth_status(), show_error=True) and not _safe_which("codex"):
-            check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
+        codex_status = get_codex_auth_status()
+        if oauth_provider_should_show("openai-codex", codex_status, configured=configured_oauth):
+            if not _login_row("OpenAI Codex auth", codex_status, show_error=True) and not _safe_which("codex"):
+                check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
         minimax_status = get_minimax_oauth_auth_status()
-        _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
+        if oauth_provider_should_show("minimax-oauth", minimax_status, configured=configured_oauth):
+            _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
     with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
         from hermes_cli.auth import get_xai_oauth_auth_status
-        _login_row("xAI OAuth", get_xai_oauth_auth_status() or {}, show_error=True)
+        xai_status = get_xai_oauth_auth_status() or {}
+        if oauth_provider_should_show("xai-oauth", xai_status, configured=configured_oauth):
+            _login_row("xAI OAuth", xai_status, show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:

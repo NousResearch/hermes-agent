@@ -127,6 +127,46 @@ describe('AboutSettings', (): void => {
     $shellChoice.set(null)
   })
 
+  it.each([
+    [false, 'control', 'Hello from Hermes'],
+    [true, 'b', 'Greetings from Mount Olympus'],
+    [true, 'unknown', 'Hello from Hermes'],
+    [false, 'offline', 'Hello from Hermes']
+  ] as const)('shows the Desktop demo only on request (redesign: %s, result: %s)', async (redesign, variant, greeting) => {
+    $shellChoice.set(redesign)
+    const api = vi.fn()
+    if (variant === 'offline') {
+      api.mockRejectedValue(new Error('offline'))
+    } else {
+      api.mockResolvedValue({ variants: { 'agent-smoke-v1': variant } })
+    }
+    vi.stubGlobal('hermesDesktop', { api })
+    try {
+      render(<AboutSettings />)
+      expect(api).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Show demo greeting' }))
+      expect(await screen.findByText(greeting)).toBeTruthy()
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({
+        connectionId: 'local',
+        path: '/api/webapp/experiments/evaluate',
+        body: { experiments: ['agent-smoke-v1'] }
+      }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the Desktop demo out of the Webapp', () => {
+    vi.stubGlobal('__HERMES_UI_SURFACE__', 'webapp')
+    try {
+      render(<AboutSettings />)
+      expect(screen.queryByText('Show demo greeting')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('shows shared version details and refreshes each remote gateway independently', (): void => {
     const { rerender } = render(<AboutSettings />)
 

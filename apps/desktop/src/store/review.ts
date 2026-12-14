@@ -454,9 +454,13 @@ async function syncReviewViewed(
   const marks = viewedMarksFor(key)
   const { scope, baseRef } = reviewReadParams()
 
-  // Revisions read for another repo/scope/profile say nothing about this list.
+  // Revisions read for another repo/scope/profile say nothing about this list,
+  // except the diff on screen (its re-read follows): its toggle stays usable.
   if ($reviewViewedKey.get() !== key) {
-    $reviewRevisions.set({})
+    const selected = $reviewSelectedPath.get()
+    const diff = $reviewDiff.get()
+
+    $reviewRevisions.set(selected && diff ? { [selected]: diffRevision(diff) } : {})
     $reviewViewedRenames.set({})
     $reviewViewedKey.set(key)
   }
@@ -489,10 +493,12 @@ async function syncReviewViewed(
   const blobs = new Map(dropped.map(([path, revision]) => [revisionNewBlob(revision), path]))
   blobs.delete(null)
 
+  // Branch and last-turn lists report every path as `M`, so any unmarked path
+  // there may be the new side of a move.
+  const mayBeNew = (file: HermesReviewFile) => scope !== 'uncommitted' || NEW_FILE_STATUS.test(file.status)
+
   const added =
-    blobs.size > 0
-      ? await readRevisions(files.filter(file => !(file.path in marks) && NEW_FILE_STATUS.test(file.status)))
-      : {}
+    blobs.size > 0 ? await readRevisions(files.filter(file => !(file.path in marks) && mayBeNew(file))) : {}
 
   if (!owns()) {
     return

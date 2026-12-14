@@ -124,9 +124,10 @@ describe('viewed marks follow the revision that was read', () => {
     await settle()
     await markViewed('old/name.ts')
 
-    // `git mv` after staging lists as delete + add (the shape the live review list reports).
-    repo['old/name.ts'] = { blobs: '1111111..0000000', status: 'D' }
-    repo['new/name.ts'] = { blobs: '0000000..aaaaaaa', status: 'A' }
+    // A committed `git mv`: the branch list reports both paths as `M` (it carries no
+    // add/delete status), the old one now deleted, the new one added.
+    repo['old/name.ts'] = { blobs: '1111111..0000000' }
+    repo['new/name.ts'] = { blobs: '0000000..aaaaaaa' }
     await settle()
 
     expect($reviewViewedRenames.get()).toEqual({ 'new/name.ts': 'old/name.ts' })
@@ -138,6 +139,18 @@ describe('viewed marks follow the revision that was read', () => {
     await markViewed('new/name.ts')
     expect($reviewViewedRenames.get()).toEqual({})
     expect($reviewViewedPaths.get().has('new/name.ts')).toBe(true)
+  })
+
+  it('keeps the open diff markable when the list moves to another scope', async () => {
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' } })
+    $reviewScope.set('uncommitted')
+    await settle()
+    await selectReviewFile(file('a.ts'))
+
+    $reviewScope.set('branch')
+    await settle()
+    toggleReviewViewed('a.ts')
+    expect($reviewViewedPaths.get().has('a.ts')).toBe(true)
   })
 
   it('keeps marks per pull request: another PR reviewed from the same checkout starts unread', async () => {

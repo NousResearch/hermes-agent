@@ -20,6 +20,7 @@ SuperGrok / X Premium+ sign-in as a realtime credential from #154117 (GianlucaMi
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import urllib.error
@@ -164,6 +165,8 @@ def _mint_client_secret(cred: LiveCredential, timeout_s: float) -> dict[str, Any
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, exc.read().decode("utf-8", "replace")[:400]) from exc
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
+        raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
 
 def _mint_signed_in(cred: LiveCredential, timeout_s: float) -> tuple[dict[str, Any], LiveCredential]:

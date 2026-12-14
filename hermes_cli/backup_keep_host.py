@@ -241,8 +241,22 @@ def _platform_blocks(cfg: dict[str, Any], pid: str) -> list[dict[str, Any]]:
     return [h[pid] for h in holders if isinstance(h, dict) and isinstance(h.get(pid), dict)]
 
 
+def _legacy_flags(raw: bytes) -> dict[str, Any]:
+    """The gateway.json base layer, before any config.yaml switches override it."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:
+        return {}  # The gateway ignores malformed legacy files.
+    platforms = data.get("platforms") if isinstance(data, dict) else None
+    if not isinstance(platforms, dict):
+        return {}
+    return {pid: block["enabled"] for pid, block in platforms.items()
+            if isinstance(block, dict) and "enabled" in block}
+
+
 def messaging_off(cfg: dict[str, Any], env_text: str,
-                  bots: Optional[dict[str, tuple[str, tuple[str, ...]]]] = None) -> tuple[dict[str, Any], list[str]]:
+                  bots: Optional[dict[str, tuple[str, tuple[str, ...]]]] = None, *,
+                  legacy: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], list[str]]:
     """``cfg`` with every messaging bot it would run switched off, and the names switched off.
 
     A bot runs when a block sets ``enabled: true``, or when none sets ``enabled`` and ``env_text``
@@ -256,6 +270,8 @@ def messaging_off(cfg: dict[str, Any], env_text: str,
     for pid, (label, names) in bots.items():
         blocks = _platform_blocks(out, pid)
         flags = [block["enabled"] for block in blocks if "enabled" in block]
+        if not flags and legacy and pid in legacy:
+            flags.append(legacy[pid])
         if not (any(is_truthy_value(flag) for flag in flags) or (not flags and env.intersection(names))):
             continue
         for block in blocks:
@@ -403,11 +419,12 @@ class KeepHostImport:
     import's reservation."""
 
     def __init__(self, root: Path, members: list[str], prefix: str, source: Path, external: Mapping[str, Path],
-                 had_profiles: Optional[set[str]] = None, messaging_off: bool = False,
+                 zf: zipfile.ZipFile, messaging_off: bool = False,
                  routines_paused: bool = False):
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
+        self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
         self.routines_paused = routines_paused
@@ -429,6 +446,11 @@ class KeepHostImport:
             self.rels.add("/".join(parts))
             if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
+            # Config can precede gateway.json in the zip, or be absent altogether.
+            if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
+                label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
+                self.legacy_flags[label] = _legacy_flags(zf.read(member))
+        had_profiles = _had_profiles(zf, prefix)
         # Restoring an undo point: a profile the agent did not have then came with the transfer.
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
@@ -534,7 +556,7 @@ class KeepHostImport:
         """``cfg`` with its bots switched off under ``--messaging-off`` (as it is without the flag)."""
         if not self.messaging_off:
             return cfg
-        out, off = messaging_off(cfg, env_text)
+        out, off = messaging_off(cfg, env_text, legacy=self.legacy_flags.get(home))
         if off:
             self.switched_off[home] = off
         return out
@@ -932,7 +954,7 @@ def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str,
             raise KeepHostRefused("--routines-paused needs --keep-host")
         yield None
         return
-    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), external, _had_profiles(zf, prefix),
+    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), external, zf,
                             messaging_off=getattr(args, "messaging_off", False),
                             routines_paused=getattr(args, "routines_paused", False))
     policy.refuse_linked_folders()

@@ -1034,3 +1034,29 @@ def test_transfer_token_only_root_arrives_off(homes, monkeypatch, empty_config):
 
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", dotenv_values(dst / ".env")["TELEGRAM_BOT_TOKEN"])
     assert not load_gateway_config().platforms[Platform.TELEGRAM].enabled
+
+
+@pytest.mark.parametrize("with_config", [False, True])
+def test_transfer_legacy_bot_arrives_off(homes, monkeypatch, with_config):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli.web_server_messaging import _write_platform_enabled
+
+    src, dst, tmp = homes
+    (src / ".env").unlink()
+    (src / "config.yaml").unlink()
+    if with_config:
+        _write(src, "config.yaml", "display: {skin: ares}\n")
+    _write(src, "gateway.json", json.dumps({"platforms": {"telegram": {"enabled": True, "token": "legacy"}}}))
+    _write(src, "profiles/work/gateway.json", json.dumps({"platforms": {"telegram": {"enabled": True, "token": "work"}}}))
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True, messaging_off=True)
+
+    bot = load_gateway_config().platforms[Platform.TELEGRAM]
+    assert bot.token == "legacy"
+    with monkeypatch.context() as profile:
+        profile.setenv("HERMES_HOME", str(dst / "profiles/work"))
+        work = load_gateway_config().platforms[Platform.TELEGRAM]
+        assert work.token == "work"
+        assert not work.enabled
+    assert not bot.enabled
+    _write_platform_enabled("telegram", True)
+    assert load_gateway_config().platforms[Platform.TELEGRAM].enabled

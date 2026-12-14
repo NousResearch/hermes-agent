@@ -2,6 +2,7 @@ import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } f
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import { droppedMediaKind } from '@/lib/media-attachments'
 import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
@@ -10,6 +11,10 @@ const STAGED_UPLOAD_CACHE_LIMIT = 256
  *  a staged image back through /api/fs/read-data-url. Mirrors WEBAPP_ATTACHMENT_MAX_BYTES
  *  (hermes_constants.py), the cap on both. */
 export const BROWSER_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+
+/** The largest audio file or video the browser stages (/api/chat/media-upload, CHAT_MEDIA_MAX_BYTES
+ *  in hermes_cli/web_upload_limit.py). The send queues the staged path, so no read-back cap applies. */
+export const BROWSER_MEDIA_UPLOAD_MAX_BYTES = 64 * 1024 * 1024
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.bmp': 'image/bmp',
@@ -122,12 +127,49 @@ function uploadFailure(status: number, detail: unknown): string {
 
 type OnStaged = (path: string, name: string, staged?: HermesStagedUpload) => void
 
+/** A clip goes to /api/chat/media-upload (base64 JSON, as image-upload), not the 16 MiB file route. */
+async function stageBrowserMedia(
+  bootstrap: BrowserBootstrap,
+  file: File,
+  profile: null | string,
+  onStaged: OnStaged
+): Promise<string> {
+  if (file.size > BROWSER_MEDIA_UPLOAD_MAX_BYTES) {
+    throw new Error(
+      `The clip is larger than ${BROWSER_MEDIA_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB, the largest audio or video the browser can attach.`
+    )
+  }
+
+  const { response, text } = await browserFetch(bootstrap, {
+    body: JSON.stringify({ data_url: await blobToDataUrl(file), filename: file.name || 'clip' }),
+    headers: { 'Content-Type': 'application/json' },
+    method: 'POST',
+    path: '/api/chat/media-upload',
+    profile,
+    timeoutMs: 180_000
+  })
+
+  const payload = stageResponse(text)
+
+  if (!response.ok || !payload.path) {
+    throw new Error(uploadFailure(response.status, payload.detail))
+  }
+
+  onStaged(payload.path, file.name)
+
+  return payload.path
+}
+
 async function stageBrowserFile(
   bootstrap: BrowserBootstrap,
   file: File,
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
+  if (droppedMediaKind(file, file.name)) {
+    return stageBrowserMedia(bootstrap, file, profile, onStaged)
+  }
+
   // The server refuses a larger file anyway, with a 413 that doesn't name the limit: say it here.
   // The reason leaves out the name, which a drop warning adds: a long name would push the reason
   // past readableError's length cap and lose the limit.

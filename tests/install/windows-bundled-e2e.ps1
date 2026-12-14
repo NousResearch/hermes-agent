@@ -42,19 +42,41 @@ function Get-KnownRelaunchFailure([string]$Message, $OldSide, $NewSide, [int]$Ol
     Write-Host "  $($receipt.explanation)"
     return $receipt
 }
-# What a user does when Hermes did not come back after an update: open it from Start. Explorer
-# resolves the package's AppsFolder entry (AUMID = family!applicationId) as the Start menu does.
-# A Start launch gets the user's registry environment, not this process's, so the sandbox goes
-# to HKCU\Environment first (restored in finally). Each .NET write broadcasts WM_SETTINGCHANGE
-# "Environment" (1 s per-window timeout), which refreshes Explorer's copy.
+# Every way NEW starts after the update (v1.0.4+'s waiter relaunches through Task Scheduler, a
+# Start launch goes through Explorer) gets the user's registry environment, not this process's.
+# So the sandbox goes to HKCU\Environment before the update is triggered; the raw prior values
+# and kinds are restored in finally. Each .NET write broadcasts WM_SETTINGCHANGE "Environment"
+# (1 s per-window timeout), which refreshes Explorer's copy.
 $SandboxEnvNames = @('HERMES_HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'HOME')
 $PriorUserEnv = $null
-function Open-FromStart($Side, $Installed) {
+function Publish-SandboxEnv {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     $script:PriorUserEnv = @{}
+    try {
+        foreach ($name in $SandboxEnvNames) {
+            $script:PriorUserEnv[$name] = if ($key -and $null -ne $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')) {
+                @{ value=$key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'); kind=$key.GetValueKind($name) }
+            } else { $null }
+        }
+    } finally { if ($key) { $key.Dispose() } }
     foreach ($name in $SandboxEnvNames) {
-        $script:PriorUserEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'User')
         [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name, 'Process'), 'User')
     }
+}
+function Restore-UserEnv {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        foreach ($name in $script:PriorUserEnv.Keys) {
+            $prior = $script:PriorUserEnv[$name]
+            if ($prior) { $key.SetValue($name, $prior.value, $prior.kind) } else { $key.DeleteValue($name, $false) }
+        }
+    } finally { $key.Dispose() }
+    # One broadcast for the raw writes above: deleting a throwaway name makes .NET notify Explorer.
+    [Environment]::SetEnvironmentVariable('HERMES_E2E_ENV_RESTORED', $null, 'User')
+}
+# What a user does when Hermes did not come back after an update: open it from Start. Explorer
+# resolves the package's AppsFolder entry (AUMID = family!applicationId) as the Start menu does.
+function Open-FromStart($Side, $Installed) {
     $aumid = "$($Installed.package.PackageFamilyName)!$($Side.applicationId)"
     Write-Host "  [start] opening Hermes from its Start entry: shell:AppsFolder\$aumid"
     Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "shell:AppsFolder\$aumid"
@@ -243,6 +265,7 @@ try {
     $waiterLog = Join-Path $env:TEMP 'hermes-relaunch-waiter.log'
     if (Test-Path -LiteralPath $waiterLog) { Move-Item -LiteralPath $waiterLog -Destination "$waiterLog.before-update" -Force }
     Remove-Item -LiteralPath (Join-Path $Work 'known-failure.json'), (Join-Path $Work 'known-failure-state.json') -Force -ErrorAction SilentlyContinue
+    Publish-SandboxEnv
     $clickStart = Get-Date
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
@@ -346,12 +369,12 @@ try {
         try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir (Join-Path $Proof 'update-evidence') -Since $LegStart -Identity $m.old.identity -OldInstallLocation $oldLoc }
         catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)" }
     }
-    if (-not $newDownload.process.HasExited) { Stop-Process -Id $newDownload.process.Id -ErrorAction SilentlyContinue }
+    if ($newDownload -and -not $newDownload.process.HasExited) { Stop-Process -Id $newDownload.process.Id -ErrorAction SilentlyContinue }
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue }
     if ($oldDriver -and -not $oldDriver.HasExited) { Stop-Process -Id $oldDriver.Id -ErrorAction SilentlyContinue }
     if (-not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
     if ($PriorUserEnv) {
-        foreach ($name in $PriorUserEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $PriorUserEnv[$name], 'User') }
+        try { Restore-UserEnv } catch { Write-Host "::warning::could not restore HKCU\Environment: $($_.Exception.Message)" }
     }
     if ($loopbackExempted) {
         # A teardown error must not replace the leg's own or skip the package removal below.

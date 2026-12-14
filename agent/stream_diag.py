@@ -101,7 +101,11 @@ def _current_timing(agent: Any) -> Optional[dict]:
     """The agent's current attempt clock, or None when the calling thread opened an attempt for this
     agent that has since been replaced (a retired worker). Threads that opened none use the current."""
     timing = getattr(agent, "_api_timing", None)
-    owned = getattr(_attempt_owner, "by_agent", {}).get(id(agent))
+    by_agent = getattr(_attempt_owner, "by_agent", None)
+    try:
+        owned = by_agent.get(agent) if by_agent is not None else None
+    except TypeError:  # an agent that cannot be weakly referenced is never tracked
+        owned = None
     if owned is not None and owned is not timing:
         return None
     return timing if isinstance(timing, dict) else {}
@@ -112,8 +116,10 @@ def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
     return once the headers arrived, so ``headers`` is stamped on THIS attempt's dict."""
     timing = api_timing_start(agent)
     if isinstance(timing, dict):
-        by_agent = _attempt_owner.__dict__.setdefault("by_agent", {})
-        by_agent[id(agent)] = timing
+        # Weak keys: a finished agent's entry goes with it (pool workers live for the process).
+        by_agent = _attempt_owner.__dict__.setdefault("by_agent", weakref.WeakKeyDictionary())
+        with contextlib.suppress(TypeError):
+            by_agent[agent] = timing
     opened = open_fn(*args, **kwargs)
     api_timing_mark(timing, "headers")
     return opened

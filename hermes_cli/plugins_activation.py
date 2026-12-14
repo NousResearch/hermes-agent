@@ -190,6 +190,39 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     return result
 
 
+CODE_SKEW_REFUSAL = ("Hermes itself was updated under this running process, so it does not load new plugin "
+                     "code; restart it to load the plugin as it is on disk: hermes gateway restart")
+
+
+def reload_from_disk(name: str) -> dict[str, Any]:
+    """Load plugin ``name``'s files as they are on disk now (an in-place edit, a pull, a same-version
+    commit), with no download, reinstall or restart: the activation an update runs after it moved the
+    files (:func:`activate_plugin_now`), under the plugin's update lock so it never loads a tree an
+    update is replacing. ``{"ok": True, "name": <key>, **activation}``, or ``{"ok": False, "error"}``
+    when it is refused (unknown, bundled or pip-installed, or Hermes was updated under this process:
+    new plugin code must not load into a pre-update process, the same rule the auto-update tick keeps).
+    Whether the reload took is the plugin row's ``load_state`` read afterwards, never this reply."""
+    from contextlib import nullcontext
+
+    from gateway.code_skew import detect_code_skew
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    from hermes_cli.plugins_revision import UNTRACKED_SOURCES
+
+    found = plugins_cmd._find_plugin_entry(name)
+    if found is None:
+        return {"ok": False, "error": f"Plugin '{name}' is not installed."}
+    source, key = found[3], found[5]
+    if source in UNTRACKED_SOURCES:
+        return {"ok": False, "error": f"Plugin '{key}' is {'part of Hermes' if source == 'bundled' else 'pip-installed'}; "
+                                     "it loads new code when the process that runs it restarts."}
+    if detect_code_skew() is not None:
+        return {"ok": False, "error": CODE_SKEW_REFUSAL}
+    target = plugins_cmd._user_installed_plugin_dir(key)
+    with plugin_update_lock(target) if target is not None else nullcontext():
+        return {"ok": True, "name": key, **activate_plugin_now(key)}
+
+
 def reload_running_gateway() -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running

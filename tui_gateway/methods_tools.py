@@ -1640,6 +1640,9 @@ def _plugin_rows() -> list[dict]:
     out = []
     active = pc._category_active_names()
     owned_tools = _plugin_tool_ownership()
+    # What THIS process loaded (never a discovery here: the listing reads, it does not load).
+    loaded_plugins = dict(_tools_mod("hermes_cli.plugins").get_plugin_manager()._plugins)
+    load_state = _tools_mod("hermes_cli.plugins_revision").load_state
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
     for name, version, desc, source, _dir, key in sorted(entries):
@@ -1665,7 +1668,9 @@ def _plugin_rows() -> list[dict]:
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
-            **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
+            **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {}),
+            # The code this process runs vs the files on disk now: ``stale`` after an in-place change.
+            **(load_state(loaded_plugins.get(key), str(version or "")) if source != "bundled" else {})})
     return out
 
 
@@ -1818,6 +1823,24 @@ def _plugins_update(rid, params):
     return _ok(rid, _with_activation(payload, payload["name"]))
 
 
+def _plugins_reload(rid, params):
+    """Load a plugin's files as they are on disk now, without reinstalling or restarting (its row read
+    ``load_state: stale``). Answers the activation an update reports plus the refreshed ``plugin`` row,
+    whose ``load_state`` says whether the reload took; a refusal changes nothing (4021)."""
+    ident = (params.get("key") or params.get("name") or "").strip()
+    if not ident:
+        return _err(rid, 4019, "plugins.reload requires a 'key' or 'name'")
+    _ensure_plugin_activation_listener()
+    result = _tools_mod("hermes_cli.plugins_activation").reload_from_disk(ident)
+    if not result.get("ok"):
+        return _err(rid, 4021, result.get("error") or "reload failed")
+    key = result["name"]
+    row = next((r for r in _plugin_rows() if r["key"] == key), None)
+    payload = {"ok": True, "name": key, "plugin": row, "restart_required": bool(result.get("restart_required")),
+               **{k: result[k] for k in ("gateway_reloaded", "platforms_restarted", "activation") if k in result}}
+    return _ok(rid, _with_activation(payload, key))
+
+
 def _plugins_remove(rid, params):
     """Uninstall a user install (``<HERMES_HOME>/plugins/<name>``) — the same core as ``hermes plugins
     remove`` and the dashboard; bundled plugins and paths outside the plugins dir are refused there."""
@@ -1907,12 +1930,13 @@ def _plugins_presence(rid, params):
 _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "presence": _plugins_presence,
                     "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                     "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,
-                    "update": _plugins_update, "remove": _plugins_remove, "settings": _plugins_settings,
+                    "update": _plugins_update, "reload": _plugins_reload, "remove": _plugins_remove,
+                    "settings": _plugins_settings,
                     "update_all": _plugins_update_all, "auto_update": _plugins_auto_update, "check": _plugins_check}
 
 @_scoped_rpc("plugins.manage", 5026, catch_resolve=False)
 def _(rid, params: dict) -> dict:
-    """Plugins Hub RPC dispatcher (list/onboarding/presence/toggle/install/inspect/update/remove/settings/update_all/auto_update/check)."""
+    """Plugins Hub RPC dispatcher (list/onboarding/presence/toggle/install/inspect/update/reload/remove/settings/update_all/auto_update/check)."""
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 

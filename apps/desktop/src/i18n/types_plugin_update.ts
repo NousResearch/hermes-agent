@@ -34,6 +34,20 @@ export interface PluginUpdateTranslations {
   updatedGit: (name: string) => string
 }
 
+/** Plugins tab copy for an installed plugin whose files changed after the agent loaded it (`load_state`), and
+ *  the Reload-from-disk action that loads them without a reinstall. */
+export interface PluginLoadStateTranslations {
+  loadStale: string
+  loadStaleTip: (name: string, running: string, onDisk: string) => string
+  loadFailedBadge: string
+  loadFailedTip: (name: string, error: string) => string
+  reloadFromDisk: string
+  reloadFromDiskTip: string
+  reloaded: (name: string) => string
+  reloadStillStale: (name: string) => string
+  reloadFailed: (name: string) => string
+}
+
 /** Copy for the Plugins tab's "Update all" action and its auto-update switch (`plugins.auto_apply`). */
 export interface PluginUpdateAllTranslations {
   updateAll: string

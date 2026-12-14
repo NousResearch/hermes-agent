@@ -32,6 +32,7 @@ import { enNotices } from './en_notices'
 import { enNotifications } from './en_notifications'
 import { enOnboarding } from './en_onboarding'
 import { enPersonalities } from './en_personalities'
+import { enPluginLoadState } from './en_plugin_load_state'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
@@ -2287,6 +2288,7 @@ export const en: Translations = {
       pinnedBadge: (sha: string) => `pinned @ ${sha}`,
       ...enPluginUpdate,
       ...enPluginUpdateAll,
+      ...enPluginLoadState,
       ...enDesktopHalf,
       ...enPluginPreviewAccess,
       uninstall: 'Uninstall',

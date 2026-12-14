@@ -5,8 +5,13 @@ every sweep and says nothing about whether the code changed. The digest here is 
 source content (its ``.py`` files and manifests), so it is equal across sweeps of an untouched
 plugin and differs once an update (a catalog re-pin, a git pull, files replaced in place) lands.
 
-Two readers: the gateway's platform reconcile (an updated platform plugin's adapter is rebuilt from
-the new code, an untouched one keeps running) and the dashboard's plugin API remount.
+Three readers: the gateway's platform reconcile (an updated platform plugin's adapter is rebuilt from
+the new code, an untouched one keeps running), the dashboard's plugin API remount, and the plugin
+rows every Plugins surface lists (:func:`load_state`: the code this process runs against the code on
+disk now, so an in-place change shows without reinstalling).
+
+A Agent Plugins v1 (portable) package carries no Python: its skills, MCP configs and manifest under a
+dot-directory are its code, so its digest reads every file (``every_file``).
 """
 
 from __future__ import annotations
@@ -20,12 +25,17 @@ from typing import Any
 # Never source: bytecode and vendored front-end packages.
 _SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
 _MANIFESTS = frozenset({"plugin.yaml", "plugin.yml", "manifest.json", "pyproject.toml"})
+_VCS_DIRS = frozenset({".git", ".hg", ".svn"})
+# Bundled plugins move with Hermes itself (code skew covers them); a pip entry point has no plugin
+# directory to read.
+UNTRACKED_SOURCES = frozenset({"bundled", "entrypoint"})
 
 
-def source_digest(root: Any) -> str:
+def source_digest(root: Any, *, every_file: bool = False) -> str:
     """Digest of the Python sources and manifests under directory ``root`` (path + content, so a
-    checkout that rewrites files with the same bytes reads as unchanged). The digest of nothing for a
-    path that is not a readable directory. Blocking: reads the files.
+    checkout that rewrites files with the same bytes reads as unchanged); with ``every_file``, of
+    every regular file but VCS metadata (a portable package). The digest of nothing for a path that is
+    not a readable directory. Blocking: reads the files.
 
     Only the directory's own regular files are read. ``root`` itself may be a link (a plugin installed
     as a link to a checkout); a link inside it is never followed, to a file or a directory: what it
@@ -37,9 +47,10 @@ def source_digest(root: Any) -> str:
     except (OSError, RuntimeError):
         return digest.hexdigest()[:16]
     for dirpath, dirnames, filenames in os.walk(base):  # followlinks=False: linked directories are not entered
-        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS
+                             and (d not in _VCS_DIRS if every_file else not d.startswith(".")))
         links = [name for name in dirnames if Path(dirpath, name).is_symlink()]
-        sources = sorted(name for name in filenames if name.endswith(".py") or name in _MANIFESTS)
+        sources = sorted(name for name in filenames if every_file or name.endswith(".py") or name in _MANIFESTS)
         for filename in (*links, *sources):
             path = Path(dirpath, filename)
             try:
@@ -68,10 +79,39 @@ def plugin_revision(loaded: Any) -> str:
     revision = getattr(loaded, "revision", None)
     if revision is None:
         manifest = getattr(loaded, "manifest", None)
-        path = getattr(manifest, "path", None)
-        revision = f"{getattr(manifest, 'version', '') or ''}:{source_digest(path) if path else ''}"
+        revision = f"{getattr(manifest, 'version', '') or ''}:{_disk_digest(manifest)}"
         try:
             loaded.revision = revision
         except AttributeError:  # an entry that cannot hold it is read again next time
             pass
     return revision
+
+
+def _disk_digest(manifest: Any) -> str:
+    path = getattr(manifest, "path", None)
+    return source_digest(path, every_file=bool(getattr(manifest, "portable", False))) if path else ""
+
+
+def load_state(loaded: Any, disk_version: str) -> dict[str, str]:
+    """The plugin row's runtime fields: what this process loaded of one installed plugin against what
+    is on its disk now (``disk_version`` = the manifest version the listing just read).
+
+    ``load_state`` is ``current`` (it runs the code on disk), ``stale`` (the files changed after the
+    load: an in-place edit, a pull, a same-version commit; ``loaded_*`` name the running code,
+    ``disk_*`` the files a reload would load) or ``failed`` (its last load raised: ``load_error``).
+    {} when this process has not loaded it (disabled, not yet discovered, skipped by a version gate)
+    and for bundled plugins, which move with Hermes itself. A pin the user holds (``--ref``) is a
+    disk-side choice and reads ``current`` once loaded. Blocking: reads the plugin's files."""
+    manifest = getattr(loaded, "manifest", None)
+    revision = getattr(loaded, "revision", None)
+    if revision is None or getattr(manifest, "source", "") in UNTRACKED_SOURCES or not getattr(manifest, "path", None):
+        return {}
+    if getattr(loaded, "load_failed", False):
+        return {"load_state": "failed", "load_error": str(getattr(loaded, "error", "") or "")}
+    if not getattr(loaded, "enabled", False):
+        return {}
+    loaded_version, _, loaded_digest = revision.rpartition(":")
+    disk_digest = _disk_digest(manifest)
+    stale = (loaded_version, loaded_digest) != (str(disk_version or ""), disk_digest)
+    return {"load_state": "stale" if stale else "current", "loaded_version": loaded_version,
+            "loaded_digest": loaded_digest, "disk_digest": disk_digest}

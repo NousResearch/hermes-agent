@@ -536,6 +536,32 @@ old pin until updated, so the update names them for every agent and asks
 that agent's gateway to check again on its next tick (which applies them
 unless auto-update is off).
 
+#### Code that changed after it loaded
+
+A plugin's files can change under a running agent without any update: a
+`git pull` in a linked checkout, a same-version commit, or an edit in place.
+The agent keeps running the code it imported. Every installed plugin row
+(Desktop and TUI `plugins.manage list`) compares the code the backend loaded
+with the files on disk now, by version and a digest of the plugin's sources:
+
+| Row shows | Meaning |
+|---|---|
+| nothing | the agent runs the files on disk |
+| **Running older code** | the files changed after the load; the tip names the running and on-disk revisions (`v1.0.0 · 2a26bf5b` vs `v1.0.0 · dcab4143`) |
+| **Failed to load** | the last load raised; the tip carries the error |
+
+**Reload from disk** loads the plugin as it is on disk, with no download,
+reinstall or restart: the same activation an update runs after it moves the
+files (MCP servers and skills reach open chats now, Python tools load in new
+sessions). The warning clears only when the backend reads the new code back;
+a reload that fails shows **Failed to load** instead. A reload is refused,
+changing nothing, while an update of the same plugin runs, and while
+`hermes update` has replaced Hermes's own code under the running process
+(restart that process instead).
+A plugin held with `--ref` is a choice about which commit is on disk, so it is
+never flagged once it runs that commit. Bundled and pip-installed plugins are
+not compared: they load new code when their process restarts.
+
 If a manifest changes or introduces `update_url`, Hermes refuses the new address
 until you approve it with `hermes plugins trust-update-url NAME`. This is a
 feed-source check, not a sandbox against already trusted plugin code.

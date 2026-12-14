@@ -40,6 +40,7 @@ import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
 import type {
   DesktopHalfMismatchTranslations,
+  PluginLoadStateTranslations,
   PluginUpdateAllTranslations,
   PluginUpdateTranslations
 } from './types_plugin_update'
@@ -2023,6 +2024,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     tabPlugins: string
     plugins: PluginUpdateTranslations &
       PluginUpdateAllTranslations &
+      PluginLoadStateTranslations &
       DesktopHalfMismatchTranslations &
       PluginPreviewAccessTranslations & {
         agentTitle: string

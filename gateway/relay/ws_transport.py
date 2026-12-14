@@ -24,6 +24,7 @@ from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.session import SessionSource
 from gateway.relay.descriptor import CapabilityDescriptor
+from gateway.relay.redial_backoff import DEFAULT_FIRST_WINDOW_S, DEFAULT_MAX_WINDOW_S, RedialBackoff
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
 from hermes_cli.urllib_security import require_tls_or_loopback
 
@@ -401,8 +402,8 @@ class WebSocketRelayTransport:
         gateway_id: Optional[str] = None,
         upgrade_secret: Optional[str] = None,
         reconnect: bool = False,
-        reconnect_backoff_s: float = 1.0,
-        reconnect_max_backoff_s: float = 30.0,
+        reconnect_backoff_s: float = DEFAULT_FIRST_WINDOW_S,
+        reconnect_max_backoff_s: float = DEFAULT_MAX_WINDOW_S,
     ) -> None:
         if not WEBSOCKETS_AVAILABLE:
             raise RuntimeError(
@@ -425,9 +426,11 @@ class WebSocketRelayTransport:
         # Reconnect supervisor: re-dial + re-handshake after an UNEXPECTED close
         # (not disconnect()), which makes the connector drain this instance's
         # buffered backlog on the new handshake. Off by default (stub/tests).
+        # Waits are full-jitter exponential (see redial_backoff): a connector restart
+        # drops the whole fleet at once, and a fixed delay re-dials it all at once.
         self._reconnect = reconnect
-        self._reconnect_backoff_s = reconnect_backoff_s
-        self._reconnect_max_backoff_s = reconnect_max_backoff_s
+        self._redial = RedialBackoff(reconnect_backoff_s, reconnect_max_backoff_s)
+        self._redial_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
         self._supervisor: Optional[asyncio.Task[None]] = None
         # Dormant close (go_dormant) is distinct from disconnect() (terminal) and
         # an unexpected close (fast re-dial): the socket closes WITHOUT _closing,
@@ -495,6 +498,24 @@ class WebSocketRelayTransport:
         self._auth_retry_pending = False
         # Whether the dial in flight carried no upgrade credentials (set per dial).
         self._dialed_without_credentials = False
+
+    @property
+    def _reconnect_backoff_s(self) -> float:
+        """Window of the first re-dial after a drop (the wait is uniform in [0, window])."""
+        return self._redial.first_window_s
+
+    @_reconnect_backoff_s.setter
+    def _reconnect_backoff_s(self, value: float) -> None:
+        self._redial.first_window_s = max(0.0, value)
+        self._redial.max_window_s = max(self._redial.max_window_s, self._redial.first_window_s)
+
+    @property
+    def _reconnect_max_backoff_s(self) -> float:
+        return self._redial.max_window_s
+
+    @_reconnect_max_backoff_s.setter
+    def _reconnect_max_backoff_s(self, value: float) -> None:
+        self._redial.max_window_s = max(self._redial.first_window_s, value)
 
     # ── lifecycle ────────────────────────────────────────────────────────
     async def connect(self) -> bool:
@@ -945,6 +966,7 @@ class WebSocketRelayTransport:
                         )
                 elif not self._closing and not credentials_required:
                     logger.warning("relay ws read loop ended: %s", exc)
+            self._note_connection_ended(ws, generation)
             # Socket closed. Exactly ONE dialer may be live at a time: the reader
             # that dies while a dialer is already mid-dial (socket installed,
             # hello still in flight) must NOT start a second one — that dialer's
@@ -977,6 +999,13 @@ class WebSocketRelayTransport:
             # NOW with the dict shape callers expect (never an exception); a
             # send_media one is marked ambiguous (_AMBIGUOUS_ON_READER_EXIT_OPS).
             self._fail_pending(self._settle_connection_lost)
+
+    def _note_connection_ended(self, ws: Any, generation: int) -> None:
+        """Tell the re-dial ladder this connection ended and with which close code.
+        Read off the socket, not the reader's exception: a clean close (1000/1001)
+        ends the iteration without raising."""
+        close_code = getattr(ws, "close_code", None)
+        self._redial.connection_down(generation, close_code if isinstance(close_code, int) else None)
 
     def _dialer_running(self) -> bool:
         """True while the backoff supervisor or the fresh-token retry is live."""
@@ -1063,13 +1092,19 @@ class WebSocketRelayTransport:
         return True
 
     async def _reconnect_loop(self) -> None:
-        """Re-dial with capped exponential backoff until a dial succeeds (its reader
-        takes over) or disconnect(). Never raises out. After go_dormant() start from
-        the dormant cadence; a successful dial clears _dormant so any LATER
-        unexpected drop uses the fast backoff."""
-        backoff = self._dormant_redial_s if self._dormant else self._reconnect_backoff_s
+        """Re-dial on the jittered backoff ladder until a dial succeeds (its reader
+        takes over) or disconnect(). Never raises out. After go_dormant() the first
+        re-dial keeps the dormant cadence, then joins the ladder; a successful dial
+        clears _dormant so any LATER unexpected drop uses the ladder from the start.
+        The ladder only resets after a connection stays healthy (RedialBackoff)."""
+        dormant_first = self._dormant
         while not self._closing:
-            await asyncio.sleep(backoff)
+            if dormant_first:
+                delay, dormant_first = self._dormant_redial_s, False
+            else:
+                delay = self._redial.next_delay()
+                logger.info("relay ws re-dialing in %.1fs (attempt %d)", delay, self._redial.attempt)
+            await self._redial_sleep(delay)
             if self._closing:
                 return
             await self._await_redial_hold()
@@ -1087,7 +1122,6 @@ class WebSocketRelayTransport:
                 if self._latch_if_fresh_token_refused(exc):
                     return
                 logger.warning("relay ws reconnect failed: %s", exc)
-                backoff = min(backoff * 2, self._reconnect_max_backoff_s)
 
     def hold_redial(self) -> None:
         """Park the reconnect supervisor until release_redial() or the hold cap."""
@@ -1139,6 +1173,8 @@ class WebSocketRelayTransport:
             self._descriptor = descriptor
         # Upgrade auth passed at least once: a LATER 4401 is a revocation.
         self._handshake_succeeded = True
+        # Time this connection: only one that stays up resets the re-dial ladder.
+        self._redial.connection_up(self._dial_generation)
         if newly_ready and self._on_platform_ready is not None and not self._closing:
             try:
                 self._on_platform_ready(platform)

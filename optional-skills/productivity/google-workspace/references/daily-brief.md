@@ -22,6 +22,25 @@ Search a bounded recent window plus messages connected to meeting participants, 
 
 Match by thread references, participant addresses, company/domain, event title, and project context. Treat fuzzy matches as suggestions, not facts â€” one shared keyword is not an association. Extract promised documents, unanswered questions, pre-read links, and decisions needed. Done when each meeting has either preparation items or an explicit "no preparation found."
 
+### 4b. Relationship context (optional)
+
+Only when the user has said which other sources may explain who a sender is (their CRM's command-line export, Drive), add why an urgent sender matters now. Write those lookups to a sources file, one read-only command each, with `{sender}` where the sender's address goes, and run the helper on the message. The helper runs each command itself, so a lookup that has lost access shows up as lost:
+
+```bash
+python $GAPI gmail get MESSAGE_ID > msg.json
+python ${HERMES_HOME:-$HOME/.hermes}/skills/productivity/google-workspace/scripts/relationship_context.py \
+  --message msg.json --sources sources.json
+```
+
+```json
+{"sources": [
+  {"name": "crm", "argv": ["python", "/path/to/the/users/crm_lookup.py", "--email", "{sender}"]},
+  {"name": "drive", "argv": ["python", "/path/to/google_api.py", "drive", "search", "{sender}", "--max", "5"], "keyed_by": "sender"}
+]}
+```
+
+Each command prints a JSON list of records (`account`, `emails`, `domains`, `kind`: deal / commitment / interaction, `title`, `status`, `date`, `url`); Drive search output is read as documents. The helper links a record only through the exact sender address, or through a company domain exactly one account claims; a domain two accounts share and a company named in the message never link. It prints the new message, then the linked prior commitment, open deal and last interaction, each with its source, date and link, then one line per source. A lookup that fails or has lost access contributes nothing and is named (`ACCESS REVOKED - context removed`). Quote that section as it is, under the email item, and say "email only" when nothing linked. Done when every context line in the brief names a source and a date.
+
 ### 5. Build the brief
 
 Use this order:
@@ -47,6 +66,8 @@ Draft replies, create calendar holds, or add tasks only after presenting them â€
 - Treating tentative meetings as confirmed.
 - Associating an email to a meeting from one shared keyword alone.
 - Creating calendar events while the user only requested a brief.
+- Joining a sender to a client because of a company name or a shared domain; only the relationship helper's links count.
+- Mixing relationship context into the summary of the new message, or keeping context from a source that just failed.
 
 ## Verification
 

@@ -3,6 +3,7 @@
 from typing import Any
 
 from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide, elide_middle
+from session_rules.turns import is_compression_continuation_marker
 
 
 def _user_quote_text(msg: dict[str, Any], content: str) -> str:
@@ -51,7 +52,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     seen: set[str] = set()
     used = 0
     for msg in reversed(turns):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
         text = _user_quote_text(msg, _content_text_for_contains(msg.get("content")))
         if not text or text in seen:

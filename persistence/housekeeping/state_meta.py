@@ -1,6 +1,6 @@
 """Core-owned key/value bookkeeping contract.
 
-The production store keeps a small ``state_meta`` table of core-owned bookkeeping keys: scheduler and repair gates (``cli.py`` startup repairs, the kanban retag gate), per-session goal, loop, and heartbeat state (``hermes_cli/goals.py``, ``hermes_cli/loops.py``, ``hermes_cli/heartbeat.py``), and storage-version stamps. Callers reach those keys through ``StateMetaRepository``, a typed, scope-aware get and set.
+The production store keeps a small ``state_meta`` table of core-owned bookkeeping keys: scheduler and repair gates (``cli.py`` startup repairs, the kanban retag gate), per-session goal, loop, and heartbeat state (``hermes_cli/goals/``, ``hermes_cli/loops.py``, ``hermes_cli/heartbeat.py``), and storage-version stamps. Callers reach those keys through ``StateMetaRepository``, a typed, scope-aware get and set.
 
 Scope of the promise: this is a store for keys the CORE OWNS, addressed by literal string, scope-isolated like every other capability. It is NOT a plugin escape hatch and NOT a generic query surface: there is no enumeration of the whole table, no typed values, no expiry, and no transactional composition with other capabilities (the retag verb that gates itself on a meta key owns that atomicity inside ``SessionRepository.retag_worker_sessions``). A plugin needing durable state uses its own storage; a new core key is a code change in the owning module, never a runtime registration.
 
@@ -39,6 +39,13 @@ class StateMetaRepository(Protocol):
 
     def set(self, key: str, value: str) -> None:
         """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
+        ...
+
+    def replace(self, key: str, expected: str, value: str) -> bool:
+        """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
+        ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
+        store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
+        ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
         ...
 
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:

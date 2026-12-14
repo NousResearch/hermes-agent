@@ -14,7 +14,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
-from agent.tool_result_classification import tool_may_have_side_effect
+from tools.results import tool_may_have_side_effect
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
 from hermes_cli.timefmt import coerce_epoch
 
@@ -32,7 +32,7 @@ _DANGLING_NOTICES = (
 
 
 # Every executor ends the killed run's ``output`` with a bracketed marker line: "[Command
-# interrupted]" (tools/environments/, exit 130), "[Command interrupted - Modal ...]"
+# interrupted]" (terminal_backends/, exit 130), "[Command interrupted - Modal ...]"
 # (managed_modal.py, exit 130), "[execution interrupted ...]" (code_execution_tool.py, exit -1).
 _INTERRUPT_MARKER_LINE = re.compile(r"^\[(?:command|execution) interrupted\b[^\n]*\]\s*$", re.IGNORECASE)
 

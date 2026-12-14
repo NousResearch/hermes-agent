@@ -69,6 +69,12 @@ export function errorCardText(
     }
   }
 
+  if (surface?.code === 'data_policy_denied' && surface.freeModel) {
+    const copy = thread.errorDataPolicyFreeModel
+
+    return { body: render(copy.body, provider, model), title: render(copy.title, provider, model) }
+  }
+
   const key = errorCardKey(surface)
 
   if ('code' in key) {

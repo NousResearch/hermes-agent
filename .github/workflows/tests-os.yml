@@ -12,17 +12,17 @@ name: OS-specific tests
 # is where those markers actually execute:
 #
 #   macos    → ``-m platforms``    on blacksmith-12vcpu-macos-latest
-#   windows  → ``-m platforms``    on blacksmith-32vcpu-windows-2025 and windows-latest-32-arm-core
+#   windows  → ``-m platforms``    on blacksmith-16vcpu-windows-2025 and windows-latest-16-core-arm
 #
 # (tests/conftest.py's ``pytest_collection_modifyitems`` hook skips
 # foreign-OS ``platforms(...)`` markers on each host, so one shared ``-m
 # platforms`` expression selects "this host's own marked tests" on either
 # lane — the helper narrows WHICH FILES get imported first.)
 #
-# Deliberately NOT sliced. The marked set is small (tens of tests, not
-# thousands), so one plain ``pytest`` process per OS is both faster and far
-# less machinery than the per-file parallel runner the Linux lane uses.
-# Each lane FAILS when it selects zero tests (pytest exit code 5) — a
+# Not sliced. The marked set is small next to the Linux suite, so one runner
+# per OS and architecture is enough: on Windows arm64 every slice would pay the
+# ~3 min checkout + native build + setup-pm again. Each lane
+# FAILS when it selects zero tests (pytest exit code 5) — a
 # renamed marker or bad selector can never report a green job that ran
 # nothing.
 
@@ -42,6 +42,14 @@ on:
           caller gates them on the classifier's desktop_updater lane so a PR
           that never touched that surface cannot be failed by it. Push /
           dispatch runs fail open (classifier sets every lane true).
+        type: boolean
+        required: false
+        default: true
+      windows_arm64:
+        description: >-
+          Run the Windows ARM64 OS-specific test job. Gated on the
+          classifier's windows_arm64 lane on pull requests; push, dispatch,
+          and release runs fail open (default true).
         type: boolean
         required: false
         default: true
@@ -82,39 +90,116 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Two slices: on the old free standard runner (3 cores, 3 workers) one lane ran
-          # ~7.5 min and became the slowest required job once the Linux suite split.
-          - name: macOS-only tests (1/2)
+          # One job: on 12 vCPU the whole lane takes ~3.4 min (two slices took ~2.5 min
+          # each, and every slice bills its own setup and rounded-up minute).
+          # 16 workers on 12 vCPU: with 12 the VM idles ~22% (files wait on child
+          # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
+          # each), and 20 was no faster (3 runs).
+          - name: macOS-only tests
             runner: blacksmith-12vcpu-macos-latest
             marker: macos
-            slice: 1/2
-          - name: macOS-only tests (2/2)
-            runner: blacksmith-12vcpu-macos-latest
-            marker: macos
-            slice: 2/2
+            workers: '16'
+          # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
+          # ~2 min ahead of the slowest required jobs, for half the price per minute.
+          # Not more workers than cores: these files spawn nested PowerShell trees, and
+          # CPU-count parallelism already starves cold child startup before the
+          # fixture's idle deadline.
           - name: Windows-only tests
-            runner: blacksmith-32vcpu-windows-2025
+            runner: blacksmith-16vcpu-windows-2025
             marker: windows
-          - name: Windows-only tests (arm64, 1/2)
-            runner: windows-latest-32-arm-core
-            marker: windows
-            timeout: 60
-            slice: 1/2
-          - name: Windows-only tests (arm64, 2/2)
-            runner: windows-latest-32-arm-core
-            marker: windows
-            timeout: 60
-            slice: 2/2
+            workers: '16'
     steps:
+      # macOS has no Blacksmith git mirror (Linux and Windows do), so a plain checkout
+      # downloads the whole depth-1 tree from GitHub: 12-80 s, ~20 s typical. Seeding
+      # the workspace with a pack of a recent main commit first lets the checkout's
+      # fetch name that commit as a "have" and download only the difference (measured
+      # 22-28 s -> ~12.5 s with a day-old seed, ~4 s with a seed of the same commit).
+      # The seed is a bare pack plus the shallow list, never a config, so no
+      # credential can ride in it. index-pack re-hashes every object, so a tampered
+      # pack cannot pass off other content under a real object id; on top of that,
+      # only main pushes write it. A missing or broken seed only means a full fetch.
+      - name: Restore the git seed
+        if: runner.os == 'macOS'
+        id: git-seed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git-seed
+          key: git-seed-never-exact
+          restore-keys: |
+            git-seed-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Seed the workspace repository
+        if: steps.git-seed.outputs.cache-matched-key != ''
+        shell: bash
+        run: |
+          set -uo pipefail
+          seed="$RUNNER_TEMP/git-seed"
+          # The checkout keeps an existing repository only with a detached HEAD and
+          # origin's exact URL, and offers every ref as a "have": refs/seed/base is
+          # one no checkout refspec writes.
+          if ! {
+            base="$(cat "$seed/commit")" &&
+            git init -q . &&
+            git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" &&
+            git index-pack --stdin < "$seed"/pack/pack-*.pack > /dev/null &&
+            cp "$seed/shallow" .git/shallow &&
+            git update-ref refs/seed/base "$base" &&
+            git update-ref --no-deref HEAD "$base" &&
+            git read-tree "$base"
+          }; then
+            echo "::warning::could not seed the repository; the checkout fetches everything"
+            rm -rf .git
+          fi
+          rm -rf "$seed"
+
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
 
-      # No arm64 wheels for some of the extras below: PM builds them from sdist.
-      - name: Set up native ARM64 build dependencies
-        if: runner.os == 'Windows' && runner.arch == 'ARM64'
-        uses: ./.github/actions/setup-windows-build-deps
+      - name: Drop the git seed's ref
+        # Leaves the refs a plain checkout has; the seed's objects stay in the pack.
+        if: steps.git-seed.outputs.cache-matched-key != ''
+        shell: bash
+        run: git update-ref -d refs/seed/base
+
+      - name: Name today's git seed (main only)
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: git-seed-today
+        shell: bash
+        run: echo "key=git-seed-${RUNNER_OS}-${RUNNER_ARCH}-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Look up today's git seed (main only)
+        if: steps.git-seed-today.outputs.key != ''
+        id: git-seed-probe
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git-seed
+          key: ${{ steps.git-seed-today.outputs.key }}
+          lookup-only: true
+
+      - name: Build today's git seed (main only)
+        # One seed a day: a day of main commits is a ~10 MB fetch on top of it.
+        if: steps.git-seed-today.outputs.key != '' && steps.git-seed-probe.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/git-seed"
+          rm -rf "$seed"
+          mkdir -p "$seed/pack"
+          git rev-parse HEAD > "$seed/commit"
+          git rev-parse HEAD > "$seed/shallow"
+          git rev-list --objects HEAD | git pack-objects -q "$seed/pack/pack" > /dev/null
+          # Restores rebuild the index from the pack itself (index-pack above).
+          rm -f "$seed"/pack/pack-*.idx "$seed"/pack/pack-*.rev
+          du -sh "$seed"
+
+      - name: Save today's git seed (main only)
+        if: steps.git-seed-today.outputs.key != '' && steps.git-seed-probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git-seed
+          key: ${{ steps.git-seed-today.outputs.key }}
 
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
@@ -138,6 +223,25 @@ jobs:
         timeout-minutes: 3
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Restore per-file duration cache
+        # Same mechanism as tests.yml's duration cache, in separate per-lane entries
+        # (``os-`` prefix, below). run_tests_parallel.py submits files
+        # longest-first only when test_durations.json exists; without it they start in
+        # path order, so the slowest Windows files (tests/scripts/desktop_update,
+        # tests/scripts/install) start last and run alone for the job's final 30-50 s.
+        # It also arms the per-file timeout scaler (_effective_file_timeout), which only
+        # ever raises a file's bound. Exact key never matches (run_id differs);
+        # restore-keys picks the newest main save for this marker and architecture.
+        # The ``os-`` prefix keeps tests.yml's ``test-durations-`` restore-key from
+        # matching these entries and this one from matching tests.yml's. PRs read, only
+        # main writes; no cache means today's path order.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-never-exact
+          restore-keys: |
+            os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-
 
       - name: Run ${{ matrix.marker }} tests
         # scripts/run_tests.sh — the canonical runner, same as every other
@@ -168,8 +272,21 @@ jobs:
           LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
 
           # Process substitution would hide the helper's exit status, so write
-          # to a file and check it explicitly.
-          if ! python scripts/ci/list_os_marked_tests.py \
+          # to a file and check it explicitly. --skip-integration-modules: a file
+          # whose module-level pytestmark carries ``integration`` has no test that
+          # ``-m "platforms and not integration"`` below can select (e2e-windows and
+          # install-update-e2e run tests/e2e/core/windows{,_update}, windows-venv-e2e.yml
+          # runs tests/pm/test_long_paths_windows_live.py); listing it only paid a
+          # 2-7 s pytest import per file on Windows. tests/ci collects the dropped
+          # files on Linux so a PR still sees their collection errors. Passed only
+          # where the selector has it: Stable Release and Canary E2E run this
+          # workflow from main against an admitted commit that can predate the
+          # flag, and that commit's selector exits 2 on it.
+          SKIP_ARGS=()
+          if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+            SKIP_ARGS+=(--skip-integration-modules)
+          fi
+          if ! python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
                  "${{ matrix.marker }}" > "$LIST"; then
             echo "::error::could not enumerate ${{ matrix.marker }} test files"
             exit 1
@@ -209,21 +326,122 @@ jobs:
             -m "platforms and not integration" \
             -v --tb=short
         env:
-          # These files spawn nested PowerShell trees. CPU-count parallelism
-          # starves cold child startup before the fixture's idle deadline.
-          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && (runner.arch == 'ARM64' && '16' || '16') || '' }}
-          HERMES_TEST_SLICE: ${{ matrix.slice || '' }}
+          # Per row: see the matrix comments.
+          HERMES_TEST_WORKERS: ${{ matrix.workers }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
 
+      - name: Save per-file duration cache (main only)
+        # As in tests.yml: the runner writes only green first-attempt durations, and a
+        # red test step skips this, so a hang on main cannot ratchet its own bound.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when
         # every earlier step passed: a step that failed midway can leave its own temp files
         # (a half-extracted download, a worktree its later cleanup never removed).
+        uses: ./.github/actions/check-clean-worktree
+
+  os-tests-win-arm64:
+    # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
+    # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
+    # every job's minutes rounded up: one job pays that setup, one runner queue and
+    # one rounding instead of two. Not 32 cores: the step is CPU-bound (32 workers on
+    # 16 cores doubled the summed file time), but at 32 cores
+    # test_install_ps1_pinned_git_extract.py alone (~115-130 s, one test) sets the
+    # step's length, so the job got ~90 s shorter for ~1.6x the price per run. Not 8
+    # cores: there test_failed_setup_never_runs_child_and_releases_handles
+    # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
+    # Separated from os-tests so pull requests outside ARM64 paths skip it while
+    # push, dispatch, and release runs still execute it.
+    name: Windows-only tests (arm64)
+    if: inputs.windows_arm64
+    runs-on: windows-latest-16-core-arm
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit }}
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: git,ripgrep,pnpm
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+          # Keep only the wheels built from source (the few locked packages with no
+          # win_arm64 wheel) and let uv fetch the rest: restoring the full ~875 MB
+          # cache took ~45 s here, a cold PyPI install of the other wheels ~5 s.
+          python-cache-contents: built
+
+      - name: Warm PowerShell's module analysis cache
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Restore per-file duration cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-never-exact
+          restore-keys: |
+            os-test-durations-windows-${{ runner.arch }}-
+
+      - name: Run windows tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+          SKIP_ARGS=()
+          if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+            SKIP_ARGS+=(--skip-integration-modules)
+          fi
+          if ! python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
+                 windows > "$LIST"; then
+            echo "::error::could not enumerate windows test files"
+            exit 1
+          fi
+          if [ ! -s "$LIST" ]; then
+            echo "::error::empty windows file list"
+            exit 1
+          fi
+          echo "selected file(s) for windows:"
+          cat "$LIST"
+          EXTRA_ARGS=()
+          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
+            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          HERMES_TEST_WORKERS: '16'
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Save per-file duration cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-windows-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
   install-update-e2e:

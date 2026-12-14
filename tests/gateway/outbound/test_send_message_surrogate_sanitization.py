@@ -34,8 +34,8 @@ def _make_config():
 def _send(message):
     send_mock = AsyncMock(return_value={"success": True})
     with patch("gateway.config.load_gateway_config", return_value=_make_config()), \
-         patch("tools.interrupt.is_interrupted", return_value=False), \
-         patch("model_tools._run_async", side_effect=_run_async_immediately), \
+         patch("tools.context.is_interrupted", return_value=False), \
+         patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
          patch("gateway.outbound.send._send_to_platform", new=send_mock), \
          patch("gateway.mirror.mirror_to_session", return_value=True):
         result = json.loads(

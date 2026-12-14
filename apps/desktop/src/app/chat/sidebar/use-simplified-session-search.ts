@@ -1,0 +1,137 @@
+import { useStore } from '@nanostores/react'
+import { useEffect, useState } from 'react'
+
+import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
+import type { SessionInfo, SessionSearchResponse } from '@/hermes'
+import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { $profiles } from '@/store/profile'
+
+import { searchResultToSession } from './search-result-to-session'
+import { sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
+import { useSimplifiedOwner } from './use-simplified-agents'
+
+interface SearchScope {
+  connectionId?: string
+  profile: string
+}
+
+/** Only v2 searches the union of agents; classic keeps its existing search contract. */
+export function useSimplifiedSessionSearch(query: string) {
+  const profiles = useStore($profiles)
+  const roster = useStore($fleetRoster)
+  const owner = useSimplifiedOwner()
+  const [state, setState] = useState({
+    rows: [] as SessionInfo[],
+    // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
+    reportedActivity: new Map<string, number>(),
+    pending: false,
+    failed: false
+  })
+  // An untagged capability scope rides the ambient request; this is the connection that request
+  // actually lands on. The same backend reached through an explicit `local` pin (a profile row's
+  // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
+  // be the same chats, and the duplicate rows then shared one stored id across two owner tags
+  // (HADESK-608). One canonical owner per (machine, profile).
+  const ambientConnection =
+    useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
+  const scopes = new Map<string, SearchScope>()
+
+  const addScope = (connectionId: string | undefined, profile: string) => {
+    const pinned = (connectionId ?? '').trim()
+    const scope = pinned ? { connectionId: pinned, profile } : { profile }
+    const key = JSON.stringify([pinned || ambientConnection || '', profile])
+
+    if (!scopes.has(key)) {
+      scopes.set(key, scope)
+    }
+  }
+
+  for (const p of profiles) {
+    addScope(owner ?? undefined, p.name)
+  }
+
+  for (const agent of roster?.agents ?? []) {
+    addScope(agent.connectionId, agent.profile)
+  }
+
+  const scopeKey = JSON.stringify([...scopes.values()])
+  useEffect(() => {
+    let cancelled = false
+    setState({ rows: [], reportedActivity: new Map(), pending: Boolean(query), failed: false })
+
+    if (!query) {
+      return
+    }
+
+    const targets: SearchScope[] = JSON.parse(scopeKey)
+    // Stamped once: a connection switch mid-flight must not relabel rows that answer the old one.
+    const ambientStamp = getApiRequestConnection() ?? undefined
+
+    const timer = window.setTimeout(async () => {
+      const results = await Promise.allSettled(
+        targets.map(async scope => {
+          const response = await hermesApi<SessionSearchResponse>({
+            ...capabilityScoped(scope),
+            path: `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}`
+          })
+
+          // Tag the row with the owner its actions must route to. A scope that resolves to the
+          // ambient machine keeps the ambient stamp the loaded list uses (null stays bare), so a
+          // search hit for an already-loaded chat collapses onto that row instead of appearing as a
+          // second, owner-conflicting twin. The backend's own `profile` wins over the requested one:
+          // gateways that resolve a profile alias report the profile that actually served the hit.
+          const sameMachine = ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
+          const connectionId = sameMachine ? ambientStamp : scope.connectionId
+
+          // Canonical chats have their own row and opening flow; never expose ordinary session actions.
+          return response.results
+            .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
+            .map(hit => ({
+              connectionId,
+              profile: (hit.profile ?? '').trim() || scope.profile,
+              row: searchResultToSession(hit),
+              reported: hit.last_active
+            }))
+        })
+      )
+
+      if (!cancelled) {
+        const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value : []))
+        const rows = new Map<string, SessionInfo>()
+        const reportedActivity = new Map<string, number>()
+
+        for (const { connectionId, profile, row, reported } of hits) {
+          const owned: SessionInfo = {
+            ...row,
+            connection_id: connectionId,
+            profile
+          }
+          const key = sessionRowKey(owned)
+
+          if (!rows.has(key)) {
+            rows.set(key, owned)
+
+            if (typeof reported === 'number' && Number.isFinite(reported)) {
+              reportedActivity.set(key, reported)
+            }
+          }
+        }
+
+        setState({
+          rows: [...rows.values()],
+          reportedActivity,
+          pending: false,
+          failed: results.some(result => result.status === 'rejected')
+        })
+      }
+    }, 200)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [ambientConnection, query, scopeKey])
+
+  return state
+}

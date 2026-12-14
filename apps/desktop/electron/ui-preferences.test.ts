@@ -172,3 +172,116 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     assert.equal(fs.readFileSync(file, 'utf8'), before)
   }
 )
+
+test('lock-atomic bases rebase concurrent JSON record and list writes across native and Python writers', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const GUIDANCE = 'hermes.desktop.guidance.v1'
+  const FAVORITES = 'hermes.desktop.favorite-models'
+
+  // Peer (Desktop) records both splash marks and stars B.
+  await writeUiPreferences(file, {
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'peer::B']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' })
+    }
+  })
+
+  // Stale native client writes from an older base without having seen the peer's write.
+  const nativeMerged = await writeUiPreferences(file, {
+    bases: {
+      [FAVORITES]: JSON.stringify(['host::A']),
+      [GUIDANCE]: null
+    },
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'native::C']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable' })
+    }
+  })
+
+  assert.deepEqual(JSON.parse(nativeMerged.values[GUIDANCE]), {
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(nativeMerged.values[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B'])
+
+  // Stale Webapp client (Python writer) independently marks checkIn and stars D from the same stale base.
+  const pyRebase = `
+import json
+from hermes_cli.ui_preferences import write_preferences
+res = write_preferences(
+    {
+        "${GUIDANCE}": json.dumps({"firstTimeSplash": "not_applicable", "checkIn": "seen"}),
+        "${FAVORITES}": json.dumps(["host::A", "web::D"]),
+    },
+    bases={
+        "${GUIDANCE}": None,
+        "${FAVORITES}": json.dumps(["host::A"]),
+    },
+)
+print(json.dumps(res["values"]))
+`
+  const pyOut = execFileSync(python, ['-c', pyRebase], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: pythonEnv(home, root)
+  }).trim()
+  const pyValues = JSON.parse(pyOut) as Record<string, string>
+
+  assert.deepEqual(JSON.parse(pyValues[GUIDANCE]), {
+    checkIn: 'seen',
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(pyValues[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B', 'web::D'])
+})
+
+test('explicit null delete resets a preference even when bases is supplied and a peer edited the list', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const VISIBLE = 'hermes.desktop.visible-models'
+
+  await writeUiPreferences(file, {
+    values: { [VISIBLE]: JSON.stringify(['openai::gpt-5', 'anthropic::']) }
+  })
+
+  const afterReset = await writeUiPreferences(file, {
+    bases: { [VISIBLE]: JSON.stringify(['openai::gpt-5']) },
+    values: { [VISIBLE]: null }
+  })
+
+  assert.equal(VISIBLE in afterReset.values, false)
+  assert.equal(VISIBLE in readUiPreferences(file).values, false)
+})
+
+test('list rebase handles large catalog lists in linear time while preserving order and edits', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const KNOWN = 'hermes.desktop.known-models'
+  const n = 4000
+  const base = Array.from({ length: n }, (_, i) => `p::m${i}`)
+  const theirs = [...base, 'p::peer-added']
+  const mine = [...base.slice(1), 'p::mine-added']
+
+  await writeUiPreferences(file, { values: { [KNOWN]: JSON.stringify(theirs) } })
+
+  const started = performance.now()
+  const merged = await writeUiPreferences(file, {
+    bases: { [KNOWN]: JSON.stringify(base) },
+    values: { [KNOWN]: JSON.stringify(mine) }
+  })
+  const elapsedMs = performance.now() - started
+
+  const result = JSON.parse(merged.values[KNOWN]) as string[]
+  assert.equal(result.includes('p::m0'), false)
+  assert.equal(result.includes('p::peer-added'), true)
+  assert.equal(result.includes('p::mine-added'), true)
+  assert.equal(result.length, n + 1)
+  assert.ok(elapsedMs < 3000, `expected linear list rebase (<3000ms for n=${n}), took ${elapsedMs.toFixed(1)}ms`)
+})

@@ -155,6 +155,12 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 
 
 class GatewayTurnProgressMixin:
+
+    def _skip_discord_voice_consult_text_progress(self) -> bool:
+        """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
+        (no "running terminal" bubbles in #general for a spoken task; decided at turn start)."""
+        return getattr(self._ctx, "voice_consult_silent", False)  # ty: ignore[missing-attribute]
+
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
     def _schedule(self, coro, log_message: str, loop=None):
@@ -221,6 +227,10 @@ class GatewayTurnProgressMixin:
             ctx.log_queue.put(f"{ts}  {tool_name}:{preview_str}".rstrip())
         if not ctx.progress_queue or not ctx._run_still_current():
             return
+        # Live Discord supervisor consult: don't dump progress bubbles into the bound text
+        # channel unless discord_text_mirror is on.
+        if self._skip_discord_voice_consult_text_progress():
+            return
         if event_type == "tool.completed" and not ctx.long_tool_hint_fired[0]:
             self._progress_onboarding_hint(kwargs)
             return
@@ -265,7 +275,7 @@ class GatewayTurnProgressMixin:
         from gateway.warning_notifications import render_notification
         status = kwargs.get("status")
         try:
-            from tools.delegate_tool import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
+            from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
             if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
                 line = format_subagent_failure_line(
                     kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
@@ -1001,7 +1011,22 @@ class GatewayTurnProgressMixin:
     def voice_ack_callback(self, call_id, tool_name, args):
         """tool_start_callback: speak a one-time ack in the voice channel."""
         ctx = self._ctx
-        if ctx._voice_ack_fired[0] or ctx._voice_ack_guild[0] is None or not ctx._run_still_current():
+        if ctx._voice_ack_guild[0] is None or not ctx._run_still_current():
+            return
+        # Grok Voice hand-off: a silent status note to the voice (rate-limited inside
+        # narrate_tool) instead of the one-shot TTS ack.
+        if getattr(ctx, "voice_consult_turn", False):
+            _rt_ctrl = self._runner._voice_realtime_controller_for_ack(ctx)  # ty: ignore[missing-attribute]
+            if _rt_ctrl is not None:
+                _rt_ctrl.narrate_tool(tool_name)
+            return
+        # Any other turn (typed message) while a supervisor session is live: grok owns the
+        # speaker — skip the classic TTS ack entirely. The session lives on the turn's own
+        # (profile) adapter.
+        _rt_session = getattr(self._runner._delivery_adapter_for(ctx.source), "voice_realtime_session", None)  # ty: ignore[missing-attribute]
+        if _rt_session is not None and _rt_session(ctx._voice_ack_guild[0]) is not None:
+            return
+        if ctx._voice_ack_fired[0]:
             return
         ctx._voice_ack_fired[0] = True
         # The bot whose call the guild was resolved on (#139345), not the default profile's.
@@ -1021,7 +1046,8 @@ class GatewayTurnProgressMixin:
 
     def _native_card_gate(self) -> bool:
         ctx = self._ctx
-        return bool(ctx.progress_queue) and ctx._run_still_current() and not self._agent_interrupted()
+        return (bool(ctx.progress_queue) and ctx._run_still_current() and not self._agent_interrupted()
+                and not self._skip_discord_voice_consult_text_progress())
 
     # ── Slack-native task cards: ID-bearing lifecycle callbacks (#29483) ── These ride
     # agent.tool_start_callback / agent.tool_complete_callback so start/completion events correlate by the
@@ -1127,10 +1153,11 @@ class GatewayTurnProgressMixin:
             "ttl_ms": notice.ttl_ms, "key": notice.key, "id": notice.id}),
             platform=ctx.source.platform, user_config=ctx.user_config, diagnostic=is_diagnostic_notice(notice))
 
-    def _local_notice_clear_callback_sync(self, key) -> None:
-        """Recovery -> ``notification.clear`` for local viewers (main's TUI payload)."""
+    def _local_notice_clear_callback_sync(self, key, scope=None) -> None:
+        """Recovery -> ``notification.clear`` for local viewers (main's TUI payload); ``scope`` per
+        ``NotificationClearPayload``."""
         if key and self._status_live():
-            self._publish_execution("notification.clear", {"key": str(key)})
+            self._publish_execution("notification.clear", {"key": str(key), **({"scope": scope} if scope else {})})
 
     def _status_live(self) -> bool:
         """Status adapter present and this run is still the current generation."""
@@ -1159,13 +1186,16 @@ class GatewayTurnProgressMixin:
                 # Main's CLI repainted its status-bar title when the auto-title landed.
                 authority, canonical_id, _generation = self._approval_owner
 
-                def republish(title, title_source):
+                async def publish():
                     from gateway.session_contract import SessionRef
-                    from gateway.session_local import local_session_info
-                    ref = SessionRef(getattr(authority, "profile_id", ""), canonical_id)
-                    authority.sessions[canonical_id].event_stream.publish(
-                        canonical_id, local_session_info(authority, ref), event_type="session.info")
-                agent._on_session_title = republish
+                    from gateway.session_local import publish_local_session_info
+                    publish_local_session_info(authority, SessionRef(getattr(authority, "profile_id", ""), canonical_id))
+
+                # Read and publish on the owner loop, like every other session.info publisher: read on
+                # the title thread, a snapshot from before a model pick could be stamped after it and
+                # land last, and viewers accept it (it names the current generation).
+                agent._on_session_title = lambda title, title_source: self._schedule(
+                    publish(), "Local session title republish failed to schedule")
                 return
             runner = self._runner
             source = runner._recover_discord_auto_thread_source(ctx.source, ctx.session_key)

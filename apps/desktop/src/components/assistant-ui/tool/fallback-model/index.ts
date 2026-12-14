@@ -715,10 +715,10 @@ const OUTCOME_COPY_KEYS: Partial<Record<ConnectorOutcome, string>> = {
 
 /** The row's word for where a failed app call stopped, so "not sent" never reads like "may have run",
  *  and the sentence the expanded row leads with. */
-function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label: string } | undefined {
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
   const key = status === 'success' ? undefined : OUTCOME_COPY_KEYS[connectorOutcome(part.result) ?? 'failed']
 
-  return key ? { detail: translateNow(`${key}Detail`), label: translateNow(key) } : undefined
+  return key ? { detail: translateNow(`${key}Detail`), label: translateNow(key) } : { detail: '' }
 }
 
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
@@ -1571,7 +1571,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const outcome = outcomeCopy(part, status)
 
   const detail = error
-    ? [outcome?.detail ?? '', error, detailBody]
+    ? [outcome.detail, error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1609,7 +1609,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
-    outcomeLabel: outcome?.label,
+    outcomeLabel: outcome.label,
     previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,

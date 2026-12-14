@@ -86,7 +86,10 @@ def _press_js(leg, finder: str, frames):
 
 def _switch_lane(leg, branch, path, frames):
     """Switch the chat to another worktree the way a user does: composer branch menu > Worktrees."""
-    _key(leg, "Escape", "Escape", 27)
+    # Close the popover with its own button: an Escape that lands in the Browser pane means Back.
+    if leg.eval(f"!!document.querySelector('{POPOVER}')"):
+        leg.click(selector=TRIGGER)
+        leg.wait_for(f"!document.querySelector('{POPOVER}')", 10, "the Dev servers popover to close")
     frames.hold(0.4)
     leg.eval("""document.querySelector('button[aria-label="New branch"]').focus()""")
     _key(leg, "Enter", "Enter", 13)
@@ -154,15 +157,19 @@ def _row_text(leg, folder):
     return leg.eval(f"({_server(folder)})?.innerText || ''")
 
 
+def _page_h1(leg):
+    return leg.eval("""(async () => { const w = document.querySelector('webview');
+        if (!w || !w.executeJavaScript) return '';
+        try { return await w.executeJavaScript("document.querySelector('h1')?.innerText || ''") } catch { return '' } })()""") or ""
+
+
 def _open_url_and_read(leg, frames, folder):
     leg.eval(f"({_server(folder)}).querySelector('[data-slot=\"preview-servers-url\"]').click()")
     frames.hold(0.5)
     end = time.monotonic() + 30
     text = ""
     while time.monotonic() < end:
-        text = leg.eval("""(async () => { const w = document.querySelector('webview');
-            if (!w || !w.executeJavaScript) return '';
-            try { return await w.executeJavaScript("document.querySelector('h1')?.innerText || ''") } catch { return '' } })()""") or ""
+        text = _page_h1(leg)
         if text:
             break
         frames.grab()
@@ -198,6 +205,8 @@ def _lane_a(leg, frames):
 def _lane_b(leg, frames, lane_b):
     _switch_lane(leg, "lane-b", lane_b, frames)
     leg.record("lane_b_cwd", _cwd(leg))
+    # The tab keeps lane A's page through the switch; no earlier error comes back.
+    leg.record("page_after_switch", _page_h1(leg))
     _ensure_browser(leg, DEAD_DEFAULT)
     _open_popover(leg, frames)
     leg.record("lane_b_before", leg.dom_text(POPOVER) or "")
@@ -207,6 +216,9 @@ def _lane_b(leg, frames, lane_b):
     _run_recipe(leg, "api/", frames)
     _run_recipe(leg, "docs/", frames)  # never approved
     _approve(leg, frames, "the docs approval")
+    # A server's address is a link only once it is Ready.
+    starting_links = f"{POPOVER} [data-server-state=\"starting\"] [data-slot=\"preview-servers-url\"]"
+    leg.record("links_while_starting", leg.eval(f"document.querySelectorAll({json.dumps(starting_links)}).length"))
     _wait_states(leg, frames, ["ready", "ready", "failed"], timeout=STUCK_TIMEOUT)
     leg.record("lane_b_failure", leg.dom_text('[data-server-state="failed"]'))
     _park(leg)

@@ -113,15 +113,10 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
       setAsking(result.approval_required && result.recipe ? { recipe: result.recipe, serverId } : null)
     })
 
+  // One call: approving a server's command relaunches that same server, never a second copy.
   const approve = ({ recipe, serverId }: PendingApproval) =>
     act(async () => {
-      // Approving records the command; a running server it belongs to is then relaunched.
-      await startPreviewServer(cwd, recipe.id, true)
-
-      if (serverId) {
-        await restartPreviewServer(cwd, serverId)
-      }
-
+      await (serverId ? restartPreviewServer(cwd, serverId, true) : startPreviewServer(cwd, recipe.id, true))
       setAsking(null)
     })
 
@@ -141,7 +136,15 @@ export function PreviewServersButton({ onNavigate, triggerClassName }: PreviewSe
           </Button>
         </PopoverTrigger>
       </Tip>
-      <PopoverContent align="end" className="w-96 p-0" data-slot="preview-servers" sideOffset={6}>
+      <PopoverContent
+        align="end"
+        className="w-96 p-0"
+        data-slot="preview-servers"
+        // Escape closes this popover only: through the React tree it would also reach the Browser
+        // pane, where Escape means Back.
+        onKeyDown={event => event.key === 'Escape' && event.stopPropagation()}
+        sideOffset={6}
+      >
         <div className="border-b border-border/60 px-3 py-2">
           <div className="text-xs font-semibold">{copy.title}</div>
           {snapshot ? (
@@ -268,8 +271,8 @@ function ApprovalCard({
 
 const STATE_DOT: Record<PreviewServerRow['state'], string> = {
   failed: 'bg-destructive',
-  ready: 'bg-emerald-500',
-  starting: 'bg-amber-400 animate-pulse'
+  ready: 'bg-ds-success',
+  starting: 'bg-ds-warning animate-pulse'
 }
 
 function ServerRow({
@@ -298,14 +301,21 @@ function ServerRow({
         <span className="shrink-0 text-[0.625rem] text-muted-foreground">{copy.states[server.state]}</span>
       </div>
       <div className="mt-1 flex items-center gap-1 pl-4">
-        <button
-          className="truncate font-mono text-[0.6875rem] text-primary underline-offset-2 hover:underline"
-          data-slot="preview-servers-url"
-          onClick={onOpen}
-          type="button"
-        >
-          {server.url}
-        </button>
+        {/* Only a Ready server's address is ours to open; until then it is just where it will be. */}
+        {server.state === 'ready' ? (
+          <button
+            className="truncate font-mono text-[0.6875rem] text-primary underline-offset-2 hover:underline"
+            data-slot="preview-servers-url"
+            onClick={onOpen}
+            type="button"
+          >
+            {server.url}
+          </button>
+        ) : (
+          <span className="truncate font-mono text-[0.6875rem] text-muted-foreground" data-slot="preview-servers-address">
+            {server.url}
+          </span>
+        )}
         <span className="flex-1" />
         <Button disabled={busy} onClick={onRestart} size="xs" variant="ghost">
           {copy.restart}

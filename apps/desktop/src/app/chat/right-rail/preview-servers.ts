@@ -35,8 +35,9 @@ export const listPreviewServers = (cwd: string) => call<PreviewServersSnapshot>(
 export const startPreviewServer = (cwd: string, recipeId: string, approve = false) =>
   call<StartResult>('preview.servers.start', { approve, cwd, recipe_id: recipeId })
 
-export const restartPreviewServer = (cwd: string, serverId: string) =>
-  call<RpcResult<'preview.servers.restart'>>('preview.servers.restart', { cwd, server_id: serverId })
+/** Relaunches the server; `approve` is set only from the user's explicit approval click. */
+export const restartPreviewServer = (cwd: string, serverId: string, approve = false) =>
+  call<RpcResult<'preview.servers.restart'>>('preview.servers.restart', { approve, cwd, server_id: serverId })
 
 /** One server, or (no id) every server started for this checkout. */
 export const stopPreviewServers = (cwd: string, serverId?: string) =>

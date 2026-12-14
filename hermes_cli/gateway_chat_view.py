@@ -109,7 +109,7 @@ class GatewayChatView:
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
-        self.unsaved = None  # ``unsaved`` cause of any message.complete this run
+        self.unsaved: str | None = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
         self.finite_admission = None
         self._finite_events = []
@@ -344,9 +344,11 @@ class GatewayChatView:
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
-        self.unsaved = payload.get("unsaved") or self.unsaved  # sticky: a lost reply never comes back
+        cause = payload.get("unsaved")
+        if isinstance(cause, str) and cause:
+            self.unsaved = cause  # sticky: a lost reply never comes back
         said = payload.get("status") == "interrupted" or payload.get("failure_reason") == "disk_full"
-        if (said or payload.get("unsaved")) and isinstance(warning, str) and warning.strip():
+        if (said or cause) and isinstance(warning, str) and warning.strip():
             print(warning.strip(), file=sys.stderr, flush=True)
         self.completions[admission] = payload
 

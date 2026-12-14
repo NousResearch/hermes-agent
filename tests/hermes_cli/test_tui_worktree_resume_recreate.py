@@ -154,6 +154,27 @@ def test_resume_does_not_recreate_a_tree_on_a_full_disk(tmp_path, monkeypatch, c
     assert 'worktree prune --emergency' in err and f'worktree add {tree}' in err
 
 
+def test_low_space_refusal_keeps_a_desktop_tree_recoverable(tmp_path, monkeypatch):
+    """Desktop has no launcher record. Git's registration is the only way to retry after cleanup."""
+    import shutil
+
+    from hermes_cli.tui_worktree_resume import recreate_tui_worktree
+    from hermes_constants import get_hermes_home
+
+    repo = _repo(tmp_path)
+    tree = repo / '.worktrees' / 'desktop'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-b', 'topic', str(tree)], check=True)
+    shutil.rmtree(tree)
+    (get_hermes_home() / 'config.yaml').write_text('worktree_min_free_gb: 2\n', encoding='utf-8')
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: SimpleNamespace(free=1024))
+    assert recreate_tui_worktree(str(tree), 'desktop-wt') is None
+    assert not tree.exists()
+
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: SimpleNamespace(free=10 ** 12))
+    assert recreate_tui_worktree(str(tree), 'desktop-wt') == str(tree)
+    assert subprocess.check_output(['git', '-C', str(tree), 'branch', '--show-current'], text=True).strip() == 'topic'
+
+
 def test_resume_never_creates_a_missing_dir_the_launcher_did_not_make(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     foreign = repo / '.worktrees' / 'hermes-deadbeef'  # looks like ours; no launcher record

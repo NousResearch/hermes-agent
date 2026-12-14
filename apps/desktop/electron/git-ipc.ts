@@ -43,7 +43,6 @@ export interface GitIpcDeps {
 export function registerGitIpc(deps: GitIpcDeps) {
   const { resolveGitBinary, resolveGhBinary } = deps
 
-
   // Git-driven worktree management ("Start work" flow). Errors surface to the
   // renderer as rejected promises so it can toast a friendly message.
   ipcMain.handle('hermes:git:worktreeList', async (_event, repoPath) =>

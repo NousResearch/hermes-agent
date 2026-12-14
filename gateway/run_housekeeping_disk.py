@@ -106,7 +106,6 @@ def tend_reserve() -> None:
         logger.debug("Disk reserve: config backend unavailable")
 
 
-
 def maybe_post_auto_prune_prompt(runner, loop) -> None:
     """One housekeeping tick: post the prompt to every served profile that has a home channel, a
     low disk and no decision yet. Cheap when nothing is due (two syscalls + a YAML read per

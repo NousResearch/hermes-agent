@@ -25,11 +25,11 @@ import {
 } from './parts'
 import { parsePluginCard } from './plugin-card'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
   storedToolMessagePart,
-  textFromUnknown,
   toolPartFromStoredCall,
   withUniqueToolCallIds
 } from './tool-parts'
@@ -834,7 +834,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const rawReasoning =
       message.reasoning || message.reasoning_content || reasoningTextFromDetails(message.reasoning_details)
 
-    const reasoning = message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    // The gateway passes stored reasoning through as it was written, so it is made text here.
+    const reasoning = textFromUnknown(
+      message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    )
 
     if (reasoning && message.role === 'assistant') {
       parts.push(reasoningPart(reasoning, message.timestamp))

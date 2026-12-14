@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, type ChatMessagePart, toChatMessages } from '@/lib/chat-messages'
+import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
-import type { SessionMessage } from '@/types/hermes'
 
 import {
   attachmentDisplayText,
@@ -224,15 +223,12 @@ describe('toRuntimeMessage text parts', () => {
     // Same array back: a healthy row costs no copy and no re-render downstream.
     expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
 
-    // A stored row whose reasoning is not text hydrates into a non-string part.
-    const [hydrated] = toChatMessages([
-      { content: 'reply', reasoning: { summary: 'why' }, role: 'assistant' }
-    ] as unknown as SessionMessage[])
-
-    const content = toRuntimeMessage(hydrated).content as ChatMessagePart[]
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
 
     expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
-    expect(content[1]).toBe(hydrated.parts[1])
+    expect(content[1]).toBe(healthy[1])
   })
 })
 

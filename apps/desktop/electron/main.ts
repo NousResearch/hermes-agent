@@ -106,6 +106,7 @@ import {
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 import { bootstrapSnapshot } from './bootstrap-state'
+import { installBrowserNavGestures } from './browser-nav-gestures'
 import {
   BROWSER_WINDOW_HEIGHT,
   BROWSER_WINDOW_MIN_HEIGHT,
@@ -5996,36 +5997,6 @@ function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
   webContents.send('hermes:preview-nav', command)
 }
 
-/**
- * The native back/forward gestures, which never reach the renderer on their own.
- *
- * - macOS: a two/three-finger swipe. Chromium's own overscroll navigation is
- *   off in an Electron window, so the OS gesture surfaces as this event and
- *   nothing consumes it. Requires "Swipe between pages" in System Settings.
- * - Windows/Linux: the dedicated back/forward buttons on a mouse, delivered as
- *   `WM_APPCOMMAND`.
- */
-function installBrowserNavGestures(window) {
-  window.on('swipe', (_event, direction) => {
-    if (direction === 'left' || direction === 'right') {
-      // Swipe LEFT moves the page left, revealing what's behind it — that's
-      // back. Matches Safari, Chrome, and Finder.
-      sendPreviewNavCommand(direction === 'left' ? 'back' : 'forward')
-    }
-  })
-
-  window.on('app-command', (event, command) => {
-    if (command !== 'browser-backward' && command !== 'browser-forward') {
-      return
-    }
-
-    // Claim it either way: unhandled, Chromium walks the HOST document's
-    // history, which would navigate the app shell itself.
-    event.preventDefault()
-    sendPreviewNavCommand(command === 'browser-backward' ? 'back' : 'forward')
-  })
-}
-
 function sendOpenFolderRequested() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return
@@ -11368,7 +11339,9 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
 function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {}) {
   installPreviewShortcut(win)
   installDevToolsShortcut(win)
-  installBrowserNavGestures(win)
+  installBrowserNavGestures(win, {
+    focusedWebContents: () => electronWebContents.getFocusedWebContents()
+  })
 
   // Claim Ctrl/Cmd+F in the main process — on Pop!_OS / GNOME-based Linux
   // distros the Ctrl+F keydown does not reach the renderer's `view.findInPage`

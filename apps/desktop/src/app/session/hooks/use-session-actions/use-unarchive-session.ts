@@ -21,6 +21,17 @@ interface ArchiveUndo {
   pinScope: string
 }
 
+async function restoreOnOwner(storedSessionId: string, owner: SessionOwnerScope, undo?: ArchiveUndo, archived?: SessionInfo) {
+  // One fenced write: the pin mirror treats a published row as server truth.
+  const repin = Boolean(undo && (undo.pinIndex >= 0 || archived?.pinned))
+  if (repin) {
+    await mutateSessionHttp(storedSessionId, 'PATCH', { archived: false, pinned: true }, owner)
+  } else {
+    await setSessionArchived(storedSessionId, false, owner)
+  }
+  return repin
+}
+
 /** Undo and the Archived view share the same restore. Undo knows the exact route even
  *  if the archived list is cold or another chat has taken focus since the write. */
 export function useUnarchiveSession() {
@@ -39,13 +50,7 @@ export function useUnarchiveSession() {
       const owner = undo ? undo.owner : (sessionOwnerRouteFromRow(archived) ?? profile)
 
       try {
-        const repin = undo && (undo.pinIndex >= 0 || archived?.pinned)
-        // One fenced write: the pin mirror treats a published row as server truth.
-        if (repin) {
-          await mutateSessionHttp(storedSessionId, 'PATCH', { archived: false, pinned: true }, owner)
-        } else {
-          await setSessionArchived(storedSessionId, false, owner)
-        }
+        const repin = await restoreOnOwner(storedSessionId, owner, undo, archived)
         const active = !undo || undo.pinScope === connectionScopeSuffix($connection.get(), false)
         if (active) {
           $archivedSessions.set(

@@ -4480,6 +4480,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
       resultInterrupted: string
+      /** Where a failed app (connector) call stopped; `failed` (the app answered with an error) has no label. */
+      connectorOutcome: {
+        notSent: string
+        unknown: string
+        confirmed: string
+      }
       memoryWriteNoted: string
       previewSummary: (size: string) => string
       previewSummaryUnknown: string

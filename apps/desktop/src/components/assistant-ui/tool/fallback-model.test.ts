@@ -632,3 +632,23 @@ describe('toolCallFailed on delegate_task result shapes', () => {
     expect(toolCallFailed({ result: { results: [{ status: 'failed', error: 'boom' }] } })).toBe(false)
   })
 })
+
+describe('connector call outcomes', () => {
+  const failure = (outcome: string) =>
+    part({
+      isError: true,
+      result: JSON.stringify({ error: { code: 'X', message: 'Request failed.', outcome } }),
+      toolName: 'connectors__notion__UPDATE_PAGE'
+    })
+
+  // A refusal changed nothing; a lost reply may have run: the row never paints them alike.
+  it('labels a call that was never sent apart from one whose outcome is unknown', () => {
+    const notSent = buildToolView(failure('not_sent'), '')
+    const unknown = buildToolView(failure('unknown'), '')
+
+    expect([notSent.status, notSent.outcomeLabel]).toEqual(['error', 'Not sent'])
+    expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
+    expect(buildToolView(failure('failed'), '').outcomeLabel).toBeUndefined()
+    expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
+  })
+})

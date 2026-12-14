@@ -182,6 +182,18 @@ export function connectorCalls(name: string, args: ToolCallMessagePart['result']
   })
 }
 
+/** Where a failed connector call stopped, as the backend stamps it on the call's error: `not_sent` changed
+ *  nothing, `unknown` may have run, `confirmed` ran and only saving its output failed. */
+export type ConnectorOutcome = 'confirmed' | 'failed' | 'not_sent' | 'unknown'
+
+const CONNECTOR_OUTCOMES: readonly ConnectorOutcome[] = ['confirmed', 'failed', 'not_sent', 'unknown']
+
+export function connectorOutcome(result: ToolCallMessagePart['result']): ConnectorOutcome | undefined {
+  const outcome = connectorText(recordOf(recordOf(result).error).outcome)
+
+  return CONNECTOR_OUTCOMES.find(known => known === outcome)
+}
+
 /** Authorization URLs may carry tokens; reject non-HTTPS or embedded credentials. */
 export function connectorAuthorizationUrl(value: ToolCallMessagePart['result']): string | null {
   const text = connectorText(value)

@@ -5670,6 +5670,11 @@ export const deOverrides = {
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
+      connectorOutcome: {
+        notSent: 'Nicht gesendet',
+        unknown: 'Ergebnis unbekannt',
+        confirmed: 'Ausgeführt, Ausgabe nicht gespeichert'
+      },
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,
       previewSummaryUnknown: 'Vorschau wird angezeigt',

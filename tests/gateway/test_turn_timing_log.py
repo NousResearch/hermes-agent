@@ -104,8 +104,7 @@ async def test_fifo_admitted_restored_event_logs_once(tmp_path, monkeypatch, cap
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.platforms.base import SendResult
     from gateway.platforms.event import MessageEvent
-    from gateway.session_authority import initialize_session_authority
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_authority import admission_row, initialize_session_authority
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
     from tests.waiting import async_wait_until
     from tests.gateway.test_internal_event_pin_wiring import _capture
@@ -143,20 +142,22 @@ async def test_fifo_admitted_restored_event_logs_once(tmp_path, monkeypatch, cap
                                    timeout=30, what="FIFO timing turn")
         assert len(executed) == 1 and executed[0] is not event
         assert any(item is executed[0] for item in restored)
-        rows = list_session_admissions(authority.db, session_id=calls[0]["session_id"], pending_only=False)
+        rows = [admission_row(record) for record in authority.persistence.admissions.list(
+            session_id=calls[0]["session_id"], pending_only=False)]
         assert len(rows) == 1 and rows[0]["request_id"] == "fixture-message"
         line, = _lines(caplog)
         assert "outcome=ok handler=" in line and "since_msg=" in line
         assert "PRIVATE_FIFO_BODY" not in line
         assert "model=" not in line and "delivery=" not in line
     finally:
-        authority.db.close()
+        authority.persistence.close()
 
 
 def test_runner_projects_agent_timing(monkeypatch):
+    import asyncio
     from tests.gateway.test_runner_compressed_receipt import _CompressingAgent
     from tests.gateway.test_compression_failure_session_sync import (
-        _install_compression_failure_agent, _run_compression_failure_turn, _runner, _SessionStore)
+        SESSION_KEY, _install_compression_failure_agent, _runner, _SessionStore)
     from gateway.config import Platform
     from gateway.session import SessionSource
     original = _CompressingAgent.run_conversation
@@ -165,5 +166,8 @@ def test_runner_projects_agent_timing(monkeypatch):
     monkeypatch.setattr(_CompressingAgent, "run_conversation", run)
     _install_compression_failure_agent(monkeypatch, _CompressingAgent)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="fixture", chat_type="dm", user_id="fixture")
-    result = _run_compression_failure_turn(_runner(_SessionStore()), source)
+    result = asyncio.run(asyncio.wait_for(_runner(_SessionStore())._run_agent(
+        message="continue", context_prompt="", history=[{"role": "user", "content": "old question"}],
+        source=source, session_id="session-before-compression", session_key=SESSION_KEY,
+    ), timeout=15))
     assert result["turn_timing"] == {"tools_s": 2.5}

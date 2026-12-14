@@ -2,7 +2,7 @@
  * Tests for electron/connection-config.ts.
  *
  * Run with: node --test electron/connection-config.test.ts
- * (Wire into npm test:desktop:platforms in package.json.)
+ * (Wire into pnpm run test:desktop:platforms in package.json.)
  *
  * These are the pure helpers behind the remote-gateway connection settings:
  * URL normalization, WS-URL construction (token vs OAuth ticket), auth-mode
@@ -187,7 +187,7 @@ test('profileRemoteOverride returns the per-profile remote with defaulted auth m
 
 test('profileRemoteOverride preserves an explicit oauth auth mode', () => {
   const config = { profiles: { coder: { mode: 'remote', url: 'https://x', authMode: 'oauth' } } }
-  assert.equal(profileRemoteOverride(config, 'coder').authMode, 'oauth')
+  assert.equal(profileRemoteOverride(config, 'coder')?.authMode, 'oauth')
 })
 
 test('profileRemoteOverride preserves normalized remote headers', () => {
@@ -583,6 +583,53 @@ test('resolveProfileBackendRoute only tags a descriptor when the backend is shar
 
     assert.equal(Boolean(resolved.descriptorProfile), resolved.scopePath)
     assert.ok(!resolved.descriptorProfile || resolved.backend === 'primary')
+  }
+})
+
+test('GitHub PR previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/git/github-pr?owner=NousResearch&repo=hermes-agent&number=165012'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
+  }
+})
+
+test('Linear issue previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/linear/issue?identifier=HADESK-455&workspace=hermes'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    assert.ok(resolved.requestPath.includes('identifier=HADESK-455'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
   }
 })
 
@@ -1081,8 +1128,8 @@ test('resolveProfileApiRequest keeps gateway lifecycle verbs on the primary with
 
 test('resolveProfileApiRequest routes action-status polls with the action-spawning routes', () => {
   // /api/actions/{name}/status must land on the SAME backend as the endpoints
-  // that spawn actions (skills hub install/uninstall/update, mcp catalog
-  // install): _spawn_hermes_action registers the dynamic action name only in
+  // that spawn actions (skills hub install/uninstall/update):
+  // _spawn_hermes_action registers the dynamic action name only in
   // the spawning process. Splitting the pair 404s the poll with
   // "Unknown action: skills-install-<slug>-<hash>".
   assert.deepEqual(
@@ -1100,13 +1147,6 @@ test('resolveProfileApiRequest routes action-status polls with the action-spawni
       requestMethod: 'POST'
     }),
     { backendProfile: null, requestPath: '/api/skills/hub/install?profile=iris' }
-  )
-  // MCP catalog installs spawn background actions too — same pairing rule.
-  assert.deepEqual(
-    resolveProfileApiRequest('iris', '/api/mcp/catalog/install', {
-      requestMethod: 'POST'
-    }),
-    { backendProfile: null, requestPath: '/api/mcp/catalog/install?profile=iris' }
   )
 })
 
@@ -1517,17 +1557,16 @@ test('withTransientRetries retries transport blips but not auth rejections', asy
 
 test('gateway WS URL IPC result serializes success and the auth-vs-transport matrix', async () => {
   assert.deepEqual(await gatewayWsUrlIpcResult(async () => 'wss://gateway.example.com/api/ws?ticket=fresh'), {
-    ok: true,
-    wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh'
+    hermesIpc: 'ok',
+    value: { ok: true, wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh' }
   })
 
   for (const statusCode of [401, 403]) {
     const error = Object.assign(new Error(`${statusCode}: rejected`), { statusCode })
 
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: `${statusCode}: rejected`,
-      needsOauthLogin: true,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: `${statusCode}: rejected`, needsOauthLogin: true, ok: false }
     })
   }
 
@@ -1537,8 +1576,8 @@ test('gateway WS URL IPC result serializes success and the auth-vs-transport mat
     Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
   ]) {
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: error.message,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: error.message, ok: false }
     })
   }
 })

@@ -189,7 +189,8 @@ def _nous_login(read_only: bool) -> _NousLogin:
     if entitled and origin and token:
         return _NousLogin(LiveCredential(token, f"{origin.rstrip('/')}/v1", live_auth.KIND_NOUS, SOURCE_NOUS), refresh)
     refusal = "" if entitled else _nous_refusal(account)
-    return _NousLogin(refusal=refusal, unverified=bool(refusal) and account.paid_service_access is not False)
+    return _NousLogin(refusal=refusal,
+                      unverified=bool(refusal) and account is not None and account.paid_service_access is not False)
 
 
 @dataclass(frozen=True)

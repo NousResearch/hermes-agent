@@ -1,11 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopCloudAgent } from '@/global'
+import type { DesktopCloudAgent, DesktopCloudDiscoverResult } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import type { TransferOptions } from '@/lib/agent-transfer'
+import { discoverCloudAgents } from '@/lib/hermes-cloud-agents'
 import { $agentTransfers } from '@/store/agent-transfer'
 import type * as Connections from '@/store/connections'
 import { $settingsScopeOverride } from '@/store/settings-scope'
@@ -54,7 +55,7 @@ vi.mock('@/lib/hermes-cloud-agents', () => ({
     return { portalBaseUrl: '', signedIn: mocks.signedIn }
   },
   connectCloudAgent: mocks.connectCloudAgent,
-  discoverCloudAgents: async () => ({ agents: [AGENT], needsOrgSelection: false, org: null, orgs: [] }),
+  discoverCloudAgents: vi.fn(async () => ({ agents: [AGENT], needsOrgSelection: false, org: null, orgs: [] })),
   PORTAL_AGENTS_URL: 'https://portal.example/agents',
   transferAvailable: () => true,
   transferRequest: vi.fn()
@@ -71,6 +72,7 @@ afterEach(() => {
   $agentTransfers.set({})
   connection.set(null)
   $settingsScopeOverride.set(null)
+  vi.mocked(discoverCloudAgents).mockReset()
   mocks.transferAgent.mockReset()
   mocks.undoTransfer.mockClear()
   mocks.signedIn = true
@@ -96,7 +98,67 @@ async function startTransfer() {
   fireEvent.click(screen.getByRole('button', { name: 'Replace Agent One' }))
 }
 
+const team: DesktopCloudDiscoverResult = {
+  agents: [AGENT, { ...AGENT, id: 'two', name: 'Agent Two' }],
+  needsOrgSelection: false,
+  org: { id: 'org', isPersonal: false, name: 'Team', role: 'OWNER', slug: 'team' }
+}
+
 describe('Transfer to Hermes Cloud', () => {
+  it('does not start discovery if Settings closes during the sign-in check', async () => {
+    const page = renderPage()
+    expect(mocks.cloudStatus).toHaveBeenCalledOnce()
+    page.unmount()
+    await Promise.resolve()
+    expect(discoverCloudAgents).not.toHaveBeenCalled()
+  })
+
+  it.each(['confirmation', 'transfer'])(
+    'ignores late discovery after canceling %s and picking another agent',
+    async stage => {
+      const late = Promise.withResolvers<DesktopCloudDiscoverResult>()
+      vi.mocked(discoverCloudAgents).mockResolvedValueOnce(team).mockReturnValueOnce(late.promise)
+      renderPage()
+      if (stage === 'confirmation') {
+        fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
+      } else {
+        mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
+        await startTransfer()
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Agent Two/ }))
+      await act(async () => {
+        late.reject(new Error('stale discovery'))
+        await late.promise.catch(() => undefined)
+      })
+      expect(screen.getByRole('button', { name: 'Replace Agent Two' })).toBeTruthy()
+      if (stage === 'confirmation') {
+        expect(discoverCloudAgents).toHaveBeenCalledOnce()
+      } else {
+        expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
+      }
+    }
+  )
+
+  it('ignores a canceled transfer completing during another agent’s run', async () => {
+    const first = Promise.withResolvers<AgentTransfer.TransferResult>()
+    vi.mocked(discoverCloudAgents).mockResolvedValue(team)
+    mocks.transferAgent.mockReturnValueOnce(first.promise).mockReturnValueOnce(new Promise(() => undefined))
+    renderPage()
+    await startTransfer()
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Agent Two/ }))
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: 'Replace Agent Two' }))
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      first.resolve({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/first.zip' })
+    })
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
   it('retains Undo when the restore fails away from Settings', async () => {
     let fail!: (e: Error) => void
     mocks.transferAgent.mockImplementationOnce((...args: unknown[]) => {

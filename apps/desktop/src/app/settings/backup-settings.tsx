@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -47,7 +47,7 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
 type Selection =
   | { kind: 'signin' }
-  | { kind: 'agents' }
+  | { kind: 'agents'; org?: string; reuse?: boolean }
   | { kind: 'confirm'; agent: DesktopCloudAgent }
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void }
@@ -136,7 +136,7 @@ function BackupCard({
 
 /** Nous sign-in and agent discovery, with the team picker a multi-team account needs. */
 function useCloudAgents(
-  enabled: boolean,
+  selection: Selection | null,
   onSignedOut: () => void,
   onError: (message: string, retry: () => void) => void
 ) {
@@ -144,16 +144,25 @@ function useCloudAgents(
   const [org, setOrg] = useState<string | undefined>()
   const [orgs, setOrgs] = useState<DesktopCloudOrg[] | null>(null)
 
+  const generation = useRef(0)
   const discover = useCallback(
     async (orgId?: string) => {
+      const token = ++generation.current
       try {
-        if (!(await cloudStatus()).signedIn) {
+        const status = await cloudStatus()
+        if (token !== generation.current) {
+          return
+        }
+        if (!status.signedIn) {
           onSignedOut()
 
           return
         }
 
         const result = await discoverCloudAgents(orgId)
+        if (token !== generation.current) {
+          return
+        }
 
         if (result.needsOrgSelection) {
           setOrgs(result.orgs)
@@ -163,17 +172,23 @@ function useCloudAgents(
           setOrg(result.org?.slug ?? result.org?.id ?? orgId)
         }
       } catch (error) {
-        onError(transferErrorMessage(error), () => void discover(orgId))
+        if (token === generation.current) {
+          onError(transferErrorMessage(error), () => void discover(orgId))
+        }
       }
     },
     [onError, onSignedOut]
   )
 
   useEffect(() => {
-    if (enabled) {
-      void discover()
+    if (selection?.kind === 'agents' && !selection.reuse) {
+      void discover(selection.org)
     }
-  }, [discover, enabled])
+
+    return () => {
+      generation.current++
+    }
+  }, [discover, selection])
 
   return { agents, discover, org, orgs }
 }
@@ -220,11 +235,11 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
     (message: string, retry: () => void) => setSelection({ kind: 'error', message, retry }),
     []
   )
-  const cloud = useCloudAgents(!operation && selection.kind === 'agents', signedOut, failed)
+  const cloud = useCloudAgents(operation ? null : selection, signedOut, failed)
   const openPortal = () => openExternalLink(PORTAL_AGENTS_URL)
 
   const backToAgents = () => {
-    setSelection({ kind: 'agents' })
+    setSelection({ kind: 'agents', org: operation?.org ?? cloud.org })
     if (operation) {
       dismissTransfer(operation)
     }
@@ -277,7 +292,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={() => setSelection({ kind: 'agents' })}
+          onCancel={() => setSelection({ kind: 'agents', reuse: true })}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),

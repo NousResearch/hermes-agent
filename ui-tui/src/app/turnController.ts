@@ -9,10 +9,12 @@ import {
   STREAM_TYPING_BATCH_MS
 } from '../config/timing.js'
 import { t } from '../i18n/runtime.js'
+import { agentTrail } from '../lib/agentRows.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
 import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
+import { isRunning } from '../lib/subagentTree.js'
 import {
   boundedLiveRenderText,
   estimateTokensRough,
@@ -26,6 +28,7 @@ import {
 } from '../lib/text.js'
 import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '../types.js'
 
+import { finishAgentSnapshot, finishBackgroundAgent } from './agentRoster.js'
 import type { Notice } from './interfaces.js'
 import { resetFlowOverlays } from './overlayStore.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
@@ -363,7 +366,7 @@ class TurnController {
       streamPendingTools: opts.keepTurnArchive ? this.pendingSegmentTools : [],
       streamSegments: opts.keepTurnArchive ? this.segmentMessages : [],
       streaming: '',
-      subagents: [],
+      subagents: opts.keepTurnArchive ? getTurnState().subagents : [],
       tools: [],
       turnTrail: []
     })
@@ -768,10 +771,12 @@ class TurnController {
 
     // Archive prepended so the trail msg anchors under the user prompt,
     // not between thinking/tools and final assistant text.
+    const finishedSubagents = getTurnState().subagents
     const finalMessages: Msg[] = [
       ...archiveDoneTodos(),
       ...segments,
-      ...(hasDetails(finalDetails) ? [finalDetails] : [])
+      ...(hasDetails(finalDetails) ? [finalDetails] : []),
+      ...agentTrail(finishedSubagents.filter(item => !isRunning(item)))
     ]
 
     if (finalText) {
@@ -784,7 +789,6 @@ class TurnController {
     // Archive the turn's spawn tree to history BEFORE idle() drops subagents
     // from turnState.  Lets /replay and the overlay's history nav pull up
     // finished fan-outs without a round-trip to disk.
-    const finishedSubagents = getTurnState().subagents
     const sessionId = getUiState().sid
 
     if (finishedSubagents.length > 0) {
@@ -1129,82 +1133,79 @@ class TurnController {
   upsertSubagent(
     p: SubagentEventPayload,
     patch: (current: SubagentProgress) => Partial<SubagentProgress>,
-    opts: { createIfMissing?: boolean } = { createIfMissing: true }
+    opts: { createIfMissing?: boolean; onComplete?: (msg: Msg) => void } = { createIfMissing: true }
   ) {
     // Stable id: prefer the server-issued subagent_id (survives nested
     // grandchildren + cross-tree joins).  Fall back to the composite key
     // for older gateways that omit the field — those produce a flat list.
     const id = p.subagent_id || `sa:${p.task_index}:${p.goal || 'subagent'}`
 
-    patchTurnState(state => {
-      const existing = state.subagents.find(item => item.id === id)
+    const { subagents } = getTurnState()
+    const existing = subagents.find(item => item.id === id)
 
-      // Late events (subagent.complete/tool/progress arriving after message.complete
-      // has already fired idle()) would otherwise resurrect a finished
-      // subagent into turn.subagents and block the "finished" title on the
-      // /agents overlay.  When `createIfMissing` is false we drop silently.
-      if (!existing && !opts.createIfMissing) {
-        return state
-      }
+    if (!opts.onComplete && (existing ? !isRunning(existing) : !opts.createIfMissing)) {
+      return
+    }
 
-      const base: SubagentProgress = existing ?? {
-        delegationId: p.delegation_id ?? undefined,
-        depth: p.depth ?? 0,
-        goal: p.goal,
-        id,
-        index: p.task_index,
-        model: p.model ?? undefined,
-        notes: [],
-        parentId: p.parent_id ?? null,
-        startedAt: Date.now(),
-        status: 'running',
-        taskCount: p.task_count ?? 1,
-        thinking: [],
-        toolCount: p.tool_count ?? 0,
-        tools: [],
-        toolsets: p.toolsets ?? undefined
-      }
+    const prior = opts.onComplete ? finishAgentSnapshot(id, existing) : existing
+    const base: SubagentProgress = prior ?? {
+      depth: p.depth ?? 0,
+      goal: p.goal,
+      id,
+      index: p.task_index,
+      notes: [],
+      parentId: p.parent_id ?? null,
+      startedAt: Date.now(),
+      status: 'running',
+      taskCount: p.task_count ?? 1,
+      thinking: [],
+      toolCount: p.tool_count ?? 0,
+      tools: []
+    }
+    const next = { ...mergeSubagentProgress(base, p), ...patch(base) }
 
-      // Map snake_case payload keys onto camelCase state.  Only overwrite
-      // when the event actually carries the field; `??` preserves prior
-      // values across streaming events that emit partial payloads.
-      const outputTail = p.output_tail
-        ? p.output_tail.map(e => ({
-            isError: Boolean(e.is_error),
-            preview: String(e.preview ?? ''),
-            tool: String(e.tool ?? 'tool')
-          }))
-        : base.outputTail
+    if (!existing && opts.onComplete) {
+      finishBackgroundAgent(next, opts.onComplete)
+      return
+    }
 
-      const next: SubagentProgress = {
-        ...base,
-        apiCalls: p.api_calls ?? base.apiCalls,
-        delegationId: p.delegation_id ?? base.delegationId,
-        depth: p.depth ?? base.depth,
-        filesRead: p.files_read ?? base.filesRead,
-        filesWritten: p.files_written ?? base.filesWritten,
-        goal: p.goal || base.goal,
-        inputTokens: p.input_tokens ?? base.inputTokens,
-        model: p.model ?? base.model,
-        outputTail,
-        outputTokens: p.output_tokens ?? base.outputTokens,
-        parentId: p.parent_id ?? base.parentId,
-        reasoningTokens: p.reasoning_tokens ?? base.reasoningTokens,
-        taskCount: p.task_count ?? base.taskCount,
-        toolCount: p.tool_count ?? base.toolCount,
-        toolsets: p.toolsets ?? base.toolsets,
-        ...patch(base)
-      }
-
-      // Stable order: by spawn (depth, parent, index) rather than insert time.
-      // Without it, grandchildren can shuffle relative to siblings when
-      // events arrive out of order under high concurrency.
-      const subagents = existing
-        ? state.subagents.map(item => (item.id === id ? next : item))
-        : [...state.subagents, next].sort((a, b) => a.depth - b.depth || a.index - b.index)
-
-      return { ...state, subagents }
+    // Stable order: by spawn (depth, parent, index) rather than insert time.
+    // Without it, grandchildren can shuffle relative to siblings when
+    // events arrive out of order under high concurrency.
+    patchTurnState({
+      subagents: existing
+        ? subagents.map(item => (item.id === id ? next : item))
+        : [...subagents, next].sort((a, b) => a.depth - b.depth || a.index - b.index)
     })
+  }
+}
+
+function mergeSubagentProgress(base: SubagentProgress, p: SubagentEventPayload): SubagentProgress {
+  const outputTail = p.output_tail?.map(e => ({
+    isError: Boolean(e.is_error),
+    preview: String(e.preview ?? ''),
+    tool: String(e.tool ?? 'tool')
+  }))
+
+  return {
+    ...base,
+    apiCalls: p.api_calls ?? base.apiCalls,
+    delegationId: p.delegation_id ?? base.delegationId,
+    depth: p.depth ?? base.depth,
+    filesRead: p.files_read ?? base.filesRead,
+    filesWritten: p.files_written ?? base.filesWritten,
+    goal: p.goal || base.goal,
+    inputTokens: p.input_tokens ?? base.inputTokens,
+    machine: p.machine ?? base.machine,
+    model: p.model ?? base.model,
+    outputTail: outputTail ?? base.outputTail,
+    outputTokens: p.output_tokens ?? base.outputTokens,
+    parentId: p.parent_id ?? base.parentId,
+    reasoningTokens: p.reasoning_tokens ?? base.reasoningTokens,
+    remote: p.remote ?? base.remote,
+    taskCount: p.task_count ?? base.taskCount,
+    toolCount: p.tool_count ?? base.toolCount,
+    toolsets: p.toolsets ?? base.toolsets
   }
 }
 

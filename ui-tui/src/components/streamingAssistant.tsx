@@ -1,10 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 
+import { useAgentRoster } from '../app/agentRoster.js'
 import type { AppLayoutProgressProps } from '../app/interfaces.js'
 import { toggleTodoCollapsed, useTurnSelector } from '../app/turnStore.js'
 import { $uiState } from '../app/uiStore.js'
 import { blockRenders } from '../domain/blockLayout.js'
+import { agentTrail } from '../lib/agentRows.js'
 import { appendToolShelfMessage } from '../lib/liveProgress.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
 
@@ -35,9 +37,11 @@ export const StreamingAssistant = memo(function StreamingAssistant({
   const streamPendingTools = useTurnSelector(state => state.streamPendingTools)
   const streaming = useTurnSelector(state => state.streaming)
   const activeTools = useTurnSelector(state => state.tools)
+  const roster = useAgentRoster()
+  const tasks = useMemo(() => agentTrail(roster), [roster])
   const showStreamingArea = Boolean(streaming)
 
-  if (!progress.showProgressArea && !showStreamingArea && !activeTools.length) {
+  if (!progress.showProgressArea && !showStreamingArea && !activeTools.length && !tasks.length) {
     return null
   }
 
@@ -50,6 +54,10 @@ export const StreamingAssistant = memo(function StreamingAssistant({
 
   if (activeTools.length) {
     blocks.push({ key: 'active-tools', msg: { kind: 'trail', role: 'system', text: '' }, tools: activeTools })
+  }
+
+  for (const msg of tasks) {
+    blocks.push({ key: `agent:${msg.subagent.id}`, msg })
   }
 
   if (showStreamingArea) {

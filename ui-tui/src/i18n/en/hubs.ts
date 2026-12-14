@@ -27,6 +27,8 @@ export const hubsEn = {
       // {0} max spawn depth, {1} max concurrent children
       caps: (depth: number, children: string) => `caps d${depth}/${children}`,
       inheritModel: 'inherit',
+      local: 'local',
+      remote: 'remote',
       subagentFallback: 'subagent',
       empty: 'No subagents this turn. Trigger delegate_task to populate the tree.',
       timeline: 'Timeline',

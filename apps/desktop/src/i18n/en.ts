@@ -2409,7 +2409,7 @@ export const en: Translations = {
     extendedTranscript: 'Extended transcript',
     transcriptTruncated: 'Showing the latest 16 KiB',
     transcriptUnavailable: 'Live transcript unavailable',
-
+    execution: { local: 'Local', remote: 'Remote' },
     close: 'Close agents',
     title: 'Spawn tree',
     subtitle: 'Live subagent activity for the current turn.',

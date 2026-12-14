@@ -321,7 +321,10 @@ def _initialize_run_state(self, *, store_factory) -> None:
 
 
 def _http_routes(self) -> list[tuple[str, str, Any]]:
+    from gateway.cluster.routes import ClusterRoutes
+    self._cluster_routes = ClusterRoutes(self)
     return [
+        *self._cluster_routes.routes(),
         ("POST", "/v1/runs", self._handle_runs), ("GET", "/v1/runs/{run_id}", self._handle_get_run),
         ("GET", "/v1/runs/{run_id}/events", self._handle_run_events),
         ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
@@ -340,6 +343,8 @@ def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
 
 def _close_run_idempotency_store(self) -> None:
     try:
+        if (cluster := getattr(self, "_cluster_routes", None)) is not None:
+            cluster.close()
         if getattr(self, "_run_idempotency_store", None) is not None:
             self._run_idempotency_store.close()
     except Exception:

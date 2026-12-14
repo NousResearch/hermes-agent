@@ -2183,6 +2183,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
   gatewayGroupOpen: GatewayGroupOpenCopy
   agents: {
+    execution: { local: string; remote: string }
     extendedTranscript: string
     transcriptTruncated: string
     transcriptUnavailable: string
@@ -2223,7 +2224,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     durationMinutes: (minutes: number, seconds: number) => string
     tokens: (value: number | string) => string
   }
-
   commandCenter: {
     close: string
     paletteTitle: string

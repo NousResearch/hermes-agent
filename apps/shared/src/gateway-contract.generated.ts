@@ -2647,7 +2647,7 @@ export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
 }
-/** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
+/** ``gateway.session_ancillary.subagent_row`` projection of one live child record. */
 export interface SubagentSnapshot {
   subagent_id: string
   parent_id?: string | null
@@ -2655,6 +2655,8 @@ export interface SubagentSnapshot {
   goal?: string | null
   delegation_id?: string | null
   model?: string | null
+  machine?: string | null
+  remote?: boolean | null
   started_at?: number | null
   status?: SubagentStatus | null
   tool_count?: number | null
@@ -6665,6 +6667,8 @@ export interface SubagentEventPayload {
   delegation_id?: string | null
   depth?: number | null
   model?: string | null
+  machine?: string | null
+  remote?: boolean | null
   tool_count?: number | null
   toolsets?: string[] | null
   input_tokens?: number | null

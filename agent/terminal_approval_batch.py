@@ -14,6 +14,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
+from agent.delegation_context import linked_execution
 from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
@@ -295,7 +296,8 @@ def terminal_approval_batch(agent, calls, messages, task_id):
     from gateway.session_context import get_session_env
     from approval import gate as approval
     from agent.tool_executor import _parse_tool_call
-    if (len(calls) < 2 or get_session_env("HERMES_SESSION_SOURCE") != "desktop"
+    if (len(calls) < 2 or linked_execution(agent) is not None
+            or get_session_env("HERMES_SESSION_SOURCE") != "desktop"
             or approval._gateway_notify_cb(approval.get_current_session_key()) is None):
         yield
         return

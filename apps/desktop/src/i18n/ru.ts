@@ -1786,7 +1786,7 @@ export const ruOverrides = {
     extendedTranscript: 'Подробный журнал',
     transcriptTruncated: 'Последние 16 КиБ',
     transcriptUnavailable: 'Текущий журнал недоступен',
-
+    execution: { local: 'Локально', remote: 'Удалённо' },
     close: 'Закрыть агентов',
     title: 'Дерево запусков',
     subtitle: 'Активные субагенты текущего хода в реальном времени.',

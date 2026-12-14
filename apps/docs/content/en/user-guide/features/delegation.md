@@ -270,6 +270,179 @@ A subagent's background processes are also **killed when the subagent finishes**
 
 A process that finishes while the child is still running needs no handoff: the child reads it (`poll`/`wait`/`log`) and reports it. If the child never reads it, the exit code and output tail are attached to its result as `unread_completions` and shown to the parent. Whatever is still running and was neither killed nor handed off is named on its result (`orphaned_processes`) and in the parent's delegation notice as terminated, so the parent hears from the runtime, never from the child's prose, that "the watcher is running" is no longer true. For CI watchers the better pattern is still: the child returns the fact (PR number, SHA) and the parent launches its own watcher.
 
+## Choose a linked device for a task
+
+Linking gives the agent a choice of devices. **It does not turn on load balancing.** In a
+new chat, try “Review the tests on spark-1 and check the implementation here on spark-0.”
+The agent can select a device for each task. If it doesn't select one, the task runs locally
+by default. You can also ask it to keep all work on the current machine.
+
+The initiating device runs the subagent and calls its configured model. The linked device
+opens a separate Git worktree and runs approved tools there. For example, `spark-0` can
+use its model to review code on `spark-1` without setting up a model on `spark-1`.
+Both ends must support `tools-v1`. Hermes won't fall back to sending an entire task to an
+older worker.
+
+**Trust boundary:** Hermes doesn't forward model credentials, prompts or conversation
+history to the worker. Tool arguments (including commands, paths and file contents) cross
+the link. Tool output goes back to the initiating device and can reach its model provider.
+Keep secrets out of both. Worktrees separate changes, **not** access to files or the
+network. Only link profiles you control. Use a dedicated low-privilege account, especially
+if you grant terminal access. Uncommitted changes aren't copied.
+
+### Link a saved machine
+
+In **Settings → Machines**, saving a connection lets you reach a gateway. It does **not**
+grant permission to run delegated tools. Use the **default profile on both machines** and
+clean checkouts of the same Git commit. The paths can be different. The sending gateway
+must be able to use the saved connection. Credentials stored only in Desktop’s encrypted
+storage aren't available to the gateway.
+
+1. On `spark-0`, choose `spark-1` from your saved machines. Confirm the suggested project
+   folder or use **Change** → **Select folder**. Choose **Request link**. Approval grants
+   file reads and writes. The checkout is a working directory, not a sandbox. Link only
+   machines you trust, and leave terminal access off unless you need shell commands.
+2. On `spark-1`, open **Settings → Machines** in the default profile. Check which machine
+   asked, the local checkout and the requested permissions. **Approve** only a request you
+   recognize. Terminal access requires explicit consent on both sides.
+3. Return to `spark-0` within ten minutes. Hermes exchanges the keys and checks the signed
+   worker connection through the saved gateway. You don't need to copy codes or set up a
+   separate API server. Wait for **Link verified**. Turn on **Automatically distribute tasks**
+   if you want Hermes to choose where tasks run. Start a new chat at the project root.
+
+That lets `spark-0` send work to `spark-1`, **not** the other way around. To send work back,
+repeat the request and approval from the opposite side. With automatic distribution off,
+you can still ask for a specific machine. Stop running tasks before unlinking. If a machine is offline,
+remove the stale entry there too. A revoked key can't be used to retrieve receipts.
+
+### Advanced: link with codes instead
+
+Use the manual option for a **two-way** link over private API servers instead of a saved
+gateway. This is a separate setup, not a prerequisite for linking a saved machine.
+
+1. Enable the [API server](./api-server.md) on both devices. Only a device initiating work needs a model.
+   Each device needs a private HTTPS URL for the other server, or a secure tunnel to its
+   loopback listener. This is **not** the Webapp sign-in URL. No dashboard or API key is exchanged.
+2. In **Settings → Machines**, open the advanced linking options and
+   choose **Create invitation** on the first device, for example `spark-0`. Check its suggested
+   name and project, enter `spark-1` and its API server URL, and confirm the absolute path to
+   the local clean Git root. Names start with a lowercase letter and use only lowercase letters,
+   digits and hyphens. Both sides grant file reads and writes. Only select terminal commands
+   if you trust the other device with shell access. Choose **Create code** → **Copy invitation**.
+3. On `spark-1`, choose **Join with code** and paste the invitation. Check both names and the
+   project, enter `spark-0`’s API server URL yourself and review the local Git root. The paths
+   can differ, but the commits must match. If terminal access was requested, explicitly approve
+   it or ask for a file-only invitation. Choose **Join and create reply** → **Copy reply**.
+4. On `spark-0`, paste the **Reply code** and choose **Finish linking**. Exchange both public
+   codes directly between the owners within ten minutes, not through an untrusted intermediary.
+   Neither code contains a private key, address or local path. Linking runs a signed check of the
+   route, project compatibility and capacity. **Test link** repeats it on demand. To test execution,
+   start a new chat at the shared Git root and ask Hermes to
+   delegate a task to `spark-1`. A running chat doesn't gain new device choices.
+5. Repeat for additional peers (one project, permission set and incoming slot per profile).
+   **Unlink** on either end prevents new work across that link. Stop running jobs first:
+   revoking a key does not undo work or retain access to remote receipts. Remove the stale
+   entry on the other device too. Private keys stay in the profile’s `linked-devices` store;
+   pair again after restoring on another machine. Managed installations and safe workers
+   do not use Settings links.
+
+### See where a task runs
+
+In Desktop and Webapp, the task cards show **Local · spark-0** or
+**Remote · spark-1** when Hermes reports that placement. Expand the work summary after
+the turn to see the cards again. In the TUI, look for `spark-0 (local)` or `spark-1 (remote)`
+beside each running or completed task.
+
+**Local** means the device running the parent agent, not necessarily the device displaying
+the chat. The label identifies where the subagent runs its tools, not where its model is
+hosted. Older conversations without placement data may have no label.
+
+The agent uses the existing `delegate_task` tool. `device` goes **inside each task**, not
+on the whole batch. For example, from `spark-0`:
+
+```json
+{"tasks": [{"goal": "Review the tests", "device": "spark-1"}, {"goal": "Check the implementation", "device": "spark-0"}]}
+```
+
+If a selected device is offline, busy, unlinked or incompatible, Hermes refuses that task
+rather than running it somewhere else. Other tasks in the batch can still run.
+
+### Manual links (alternative)
+
+A nonempty `delegation.cluster` configuration takes precedence over Settings links. Use
+it instead for one-way grants, multiple projects, additional capacity or placement modes.
+
+1. Run the [API server](./api-server.md) on each receiving device. Use a private HTTPS
+   endpoint with a trusted certificate, or a secure tunnel to `http://127.0.0.1:PORT`.
+   Keep the clocks within one minute of each other. Each receiver needs its own clean clone
+   of the shared project. Configure the model on the initiating profile.
+2. Generate a fresh random key per pair (for example, `openssl rand -hex 32`). Store the
+   **same** value in the profile secrets on both ends: `HERMES_CLUSTER_SPARK_1_KEY` on
+   `spark-0` and `HERMES_CLUSTER_SPARK_0_KEY` on `spark-1`. The variable names the **other**
+   device, uppercased with hyphens replaced by underscores. Do not reuse an API server key.
+3. In `spark-0`'s `config.yaml`, merge this into the existing delegation section:
+
+```yaml
+delegation:
+  cluster:
+    enabled: true
+    name: spark-0
+    slots: 1
+    projects:
+      hermes: /srv/projects/hermes-agent
+    toolsets: [file, terminal]
+    peers:
+      spark-1:
+        url: https://spark-1.example.net
+        accept: true
+        mode: auto
+```
+
+On `spark-1`, swap the two names, point `url` back at `spark-0`, and use its own absolute
+Git root under the same project name. Use lowercase names starting with a letter, followed
+by letters, digits or hyphens. Each peer needs a `url` to send work and `accept: true`
+to receive it; omit either direction for a one-way link. Add another peer with its own
+key to use more devices. Links are direct, not transitive.
+
+Restart the receiving gateways and start new sessions. From `spark-0`, run
+`hermes peer cluster spark-1 --check hermes`. This checks the link and project without
+sending a prompt. `busy: 0, slots: 1` means one free slot. Check the reverse direction
+from `spark-1` with `hermes peer cluster spark-0 --check hermes`.
+
+### Placement and recovery
+
+- To balance **unassigned** tasks, use the setting in **Machines** or set
+  `delegation.balance_linked_devices` to `true` in the sending profile's `config.yaml`.
+  Start a new chat. This is off by default for
+  both Settings and manual links. Explicit device choices get slots first.
+- With balancing enabled, `auto` selects the lowest fraction of occupied slots, preferring
+  local work on a tie. `preferred` favors that peer even for a single unassigned task.
+  Neither mode enables balancing. `idle` only uses an idle peer; `paused` blocks new placements
+  on that link. Existing jobs remain queryable. `slots` (1–64) limits inbound work, not
+  the number of local children. Load reflects Hermes activity, not system CPU or GPU use.
+- Both profiles must agree on project name, clean Git commit, OS, architecture and toolsets
+  (`file`, `terminal`, or both). Start at the configured Git root on a local terminal backend.
+  The parent must have the granted tools. The subagent uses the initiating profile’s normal
+  delegation model settings. The worker accepts file operations and foreground terminal
+  commands only, subject to the grant. It doesn't support background processes or process
+  management. Non-default delegation backends, profile routes, nested delegation, images,
+  output schemas and continuations aren't eligible for remote placement.
+- Balancing skips unavailable or incompatible peers before dispatch. Once submitted, a job
+  is **not** automatically rerun elsewhere, even if the reply is lost. The receiver
+  rechecks capacity and can refuse a race for the last slot. A retry of a tool call on the
+  same open job uses the same sequence number, so a lost reply doesn't repeat a write.
+  After 45 seconds without a heartbeat the worker requests cancellation and cleans up the
+  checkout when the active tool stops. Cancellation doesn't roll back completed actions.
+- The normal result includes `route.machine`, `route.job_id`, and remote worktree details.
+  Changes stay on that device: inspect the returned branch, archive ref or retained path
+  there. Nothing is pushed, synced or merged back automatically.
+- Use the normal list and stop controls. Remote jobs cannot be steered or continued.
+  If the parent exits, use `cluster_jobs` from the background handle or recovery notice:
+  `hermes peer cluster spark-1 JOB_ID` reads the execution status and worktree details,
+  not the model’s answer. Append `--stop` to request cancellation. The worker retains
+  completed records for 24 hours. `unknown` is not
+  evidence the job never ran. Check the receiver before retrying.
+
 ## Model Override
 
 You can configure a different model for subagents via `config.yaml` — useful for delegating simple tasks to cheaper/faster models:

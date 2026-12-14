@@ -979,8 +979,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     turnController.pushActivity(t('gatewayMsg.agents.workingNudge'), 'info')
   }
 
-  const resetAgentsNudgeTurnState = () => {
+  const handleMessageStart = (payload: Extract<AnyGatewayEvent, { type: 'message.start' }>['payload']) => {
     agentsNudgedThisTurn = false
+    turnController.startMessage()
+
+    if (payload?.display_text && payload.display_kind !== 'hidden') {
+      appendMessage({ role: 'system', text: payload.display_text })
+    }
   }
 
   const refreshDelegationStatus = (force = false) => {
@@ -1320,8 +1325,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'message.start':
-        resetAgentsNudgeTurnState()
-        turnController.startMessage()
+        handleMessageStart(ev.payload)
 
         return
       case 'status.update': {
@@ -1823,7 +1827,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
             status: normalizeSubagentStatus(done.status, 'completed'),
             summary: done.summary || done.text || c.summary
           }),
-          { createIfMissing: false }
+          { createIfMissing: false, onComplete: appendMessage }
         )
 
         return

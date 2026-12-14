@@ -360,6 +360,10 @@ class _ChildProgressRelay:
             if self.session_ref.get(src):
                 kw[dst] = str(self.session_ref[src])
         kw["tool_count"] = self.tool_count
+        if self.session_ref.get("machine"):
+            kw.update(machine=self.session_ref["machine"], remote=self.session_ref["remote"])
+            if self.session_ref.get("model"):
+                kw["model"] = self.session_ref["model"]
         return kw
 
     def _relay(self, event_type: str, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs):

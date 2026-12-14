@@ -130,7 +130,7 @@ export const zhHantCapabilities = {
     extendedTranscript: '完整記錄尾端',
     transcriptTruncated: '顯示最新 16 KiB',
     transcriptUnavailable: '即時記錄無法使用',
-
+    execution: { local: '本機', remote: '遠端' },
     close: '關閉代理',
     title: '派生樹',
     subtitle: '目前回合的子代理即時活動。',

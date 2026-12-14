@@ -2842,6 +2842,7 @@ export const esOverrides = {
     extendedTranscript: 'Transcripción ampliada',
     transcriptTruncated: 'Mostrando los últimos 16 KiB',
     transcriptUnavailable: 'Transcripción en vivo no disponible',
+    execution: { local: 'Local', remote: 'Remoto' },
     close: 'Cerrar agentes',
     title: 'Árbol de generación',
     subtitle: 'Actividad de subagentes en vivo para el turno actual.',
@@ -4900,7 +4901,6 @@ export const esOverrides = {
       viewAllLogs: 'Ver todos los registros →',
       messagingPlatforms: 'Plataformas de mensajería',
       machineStatus: (machine, status) => `Estado de ${machine}: ${status}`,
-
       address: 'Dirección',
       deviceActions: device => `Detalles y acciones del dispositivo: ${device}`,
       expandAgentsFor: device => `Expandir los agentes de ${device}`,

@@ -73,18 +73,20 @@ def _ensure_gitignore_entry(repo_root: str) -> None:
         logger.debug("subagent worktree: could not update .gitignore: %s", exc)
 
 
-def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None) -> Optional[dict[str, str]]:
+def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None, *,
+                             revision: str = "HEAD", worktree_dir: Optional[Path] = None) -> Optional[dict[str, str]]:
     """Create an isolated worktree for one child; None (silent downgrade) outside git/on failure."""
     repo_root = resolve_repo_root(parent_cwd)
     if not repo_root:
         return None
     wt_name = f"subagent-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
     branch = f"hermes-subagent/{wt_name}"
-    wt_path = Path(repo_root) / ".worktrees" / wt_name
+    wt_path = (worktree_dir or Path(repo_root) / ".worktrees") / wt_name
     try:
         wt_path.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_gitignore_entry(repo_root)
-        base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
+        if worktree_dir is None:
+            _ensure_gitignore_entry(repo_root)
+        base = _run_git(["rev-parse", revision], cwd=repo_root)
         base_commit = base.stdout.strip() if base.returncode == 0 else ""
         # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
         from hermes_cli._subprocess_compat import workspace_git
@@ -92,7 +94,7 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         if add is None:
             logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
             return None
-        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, "HEAD"], cwd=repo_root, env=add[1],
+        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, revision], cwd=repo_root, env=add[1],
                           git=add[0])
     except Exception as exc:
         logger.warning("subagent worktree: creation failed: %s", exc)

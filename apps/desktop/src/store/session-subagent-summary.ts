@@ -1,5 +1,7 @@
 import { computed } from 'nanostores'
 
+import type { SubagentExecution } from '@/lib/subagent-execution'
+
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
@@ -14,7 +16,7 @@ import { $sessions, lineageAliases } from './session'
 import { $sessionStates } from './session-states'
 import { $subagentsBySession, activeSubagentCount, type SubagentProgress, type SubagentStatus } from './subagents'
 
-export interface SubagentPopoverTask {
+export interface SubagentPopoverTask extends SubagentExecution {
   goal: string
   id: string
   startedAt: number
@@ -60,6 +62,8 @@ function sameTasks(a: readonly SubagentPopoverTask[], b: readonly SubagentPopove
       left.id === right.id &&
       left.status === right.status &&
       left.goal === right.goal &&
+      left.machine === right.machine &&
+      left.remote === right.remote &&
       left.startedAt === right.startedAt
     )
   })

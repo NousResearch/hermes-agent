@@ -1,12 +1,13 @@
-"""``hermes peer`` — bot-to-bot DMs across machines/gateways.
+"""``hermes peer`` — bot-to-bot DMs and linked-device delegation across gateways.
 
 A *peer* is another Hermes gateway running the ``api_server`` platform; its stock
-API is the transport (no new server surface). ``dm`` resolves the remote canonical
+chat API transports DMs. ``dm`` resolves the remote canonical
 "Bot Chat" session (creating it when missing) and runs ONE synchronous turn — the
 cross-machine twin of ``hermes -p <bot> chat --in ~ -c "Bot Chat"``. ``run``/``status``
 /``stop`` do the same turn through the async Runs API. Peer labels/URLs live in
 config.yaml (``bot_peers``); the key lives in ``~/.hermes/.env`` as
 ``HERMES_PEER_<NAME>_KEY``. ``<peer>/<profile>`` targets the ``/p/<profile>/`` mirror.
+``cluster`` checks delegation.cluster links and jobs with separate pairwise keys.
 """
 
 from __future__ import annotations
@@ -453,7 +454,40 @@ def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str,
     return _emit(args, payload, [reply or "(no reply)"])
 
 
+def _peer_cluster(args) -> int:
+    """Probe a configured link, or recover/stop a leaf after the originating process exited."""
+    import httpx
+    from agent.subagents.cluster.client import Link
+    from agent.subagents.cluster.policy import capabilities, membership, project_revision
+
+    cluster = membership()
+    if cluster is None or args.name not in cluster.outgoing:
+        print("No outbound link. Check delegation.cluster and the peer's profile key.", file=sys.stderr)
+        return 1
+    if args.check and not args.job_id and not args.stop:
+        root = cluster.projects.get(args.check)
+        if not root or not (revision := project_revision(root)):
+            print("Shared project missing, dirty or not a local Git root.", file=sys.stderr)
+            return 1
+        path, data = "capacity", capabilities(cluster, args.check, revision)
+    elif not args.check and re.fullmatch("[0-9a-f]{32}", args.job_id or ""):
+        path = f"jobs/{args.job_id}" + ("/stop" if args.stop else "")
+        data = {} if args.stop else None
+    else:
+        print("Specify either --check PROJECT or JOB_ID [--stop].", file=sys.stderr)
+        return 2
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            result = Link(cluster.name, cluster.peers[args.name]).request(client, path, data)
+    except (httpx.HTTPError, ValueError):
+        print("Cannot authenticate the peer response. Check URL, keys, clocks and acceptance.", file=sys.stderr)
+        return 1
+    print(json.dumps({"peer": args.name, **result}, indent=2))
+    return int(result.get("status") in ("refused", "unknown", "failed"))
+
+
 _REGISTRY_ACTIONS = {
+    "cluster": _peer_cluster,
     "add": _peer_add, "set": _peer_add, "remove": _peer_remove, "rm": _peer_remove,
     "list": _peer_list, "ls": _peer_list, None: _peer_list}
 
@@ -491,13 +525,13 @@ def cmd_peer(args) -> int:
 def build_peer_parser(subparsers) -> None:
     """Attach the ``peer`` subcommand to ``subparsers``."""
     parser = subparsers.add_parser(
-        "peer", help="Bot-to-bot DMs across machines (peer Hermes gateways)",
+        "peer", help="Message peer gateways and check linked-device delegation",
         description="Register other Hermes gateways as peers and message their agents. "
             "'hermes peer dm <peer>[/<agent>] \"...\"' delivers into the remote "
             "agent's canonical Bot Chat over the peer's API server and prints "
             "the reply — the cross-machine twin of 'hermes -p <bot> chat'. "
-            "The peer must run the api_server platform; its API_SERVER_KEY is "
-            "stored locally as a credential in ~/.hermes/.env.",
+            "The peer must run the api_server platform. Messaging uses its API_SERVER_KEY. "
+            "The cluster command uses delegation.cluster and a separate key per link.",
         epilog=(
             "Examples:\n"
             "  hermes peer add spark --url http://spark.lan:8377 --key <API_SERVER_KEY>\n"
@@ -507,6 +541,7 @@ def build_peer_parser(subparsers) -> None:
             "  hermes peer run spark --idempotency-key ticket-123 < long-task.txt\n"
             "  hermes peer status spark run_abc123\n"
             "  hermes peer stop spark run_abc123\n"
+            "  hermes peer cluster spark-1 --check hermes\n"
             "  hermes peer remove spark\n"
             "\n"
             "Exit codes: 0 ok, 1 delivery/peer error, 2 usage error."),
@@ -520,6 +555,11 @@ def build_peer_parser(subparsers) -> None:
     add_p.add_argument("--note", default="", help="Optional description")
 
     peer_sub.add_parser("list", aliases=["ls"], help="List registered peers")
+    cluster = peer_sub.add_parser("cluster", help="Check a cluster link or inspect a delegated job")
+    cluster.add_argument("name", help="Peer in delegation.cluster.peers")
+    cluster.add_argument("job_id", nargs="?", help="Job ID from the child's route or cluster_jobs")
+    cluster.add_argument("--stop", action="store_true", help="Request cancellation of this job")
+    cluster.add_argument("--check", metavar="PROJECT", help="Check compatibility without sending a task")
 
     rm_p = peer_sub.add_parser("remove", aliases=["rm"], help="Remove a peer")
     rm_p.add_argument("name", help="Peer name")

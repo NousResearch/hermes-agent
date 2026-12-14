@@ -128,6 +128,15 @@ it('renders the queue from the session.info pending fanout, excluding the starte
   } finally { h.cleanup() }
 })
 
+it('keeps automation prompts out of the editable user queue alongside human input', async () => {
+  const h = mount('queue')
+
+  try {
+    h.fanout([{ ...row('wake', 'auto', 'private model context'), automation: true }, row('human', 'in-4', 'next')])
+    await expect.poll(() => h.queue.queuedDisplay).toEqual(['next'])
+  } finally { h.cleanup() }
+})
+
 it('deletes a server-queued row through prompt.cancel rather than local removal', async () => {
   const h = mount('queue')
 

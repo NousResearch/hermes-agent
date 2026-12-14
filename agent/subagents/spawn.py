@@ -17,6 +17,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from hermes_cli import lifecycle
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.cluster.store import database as device_database
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
@@ -234,6 +236,8 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    local_machine: Optional[str] = None,
+    placement=None,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -259,8 +263,12 @@ def _build_child_agent(
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    if placement is not None:
+        # No inherited MCP groups or nested delegation on a linked execution host.
+        child_toolsets = list(placement.requirements["toolsets"])
+        child_disabled_toolsets.append("process_manage")
     child_prompt = _build_child_system_prompt(
-        workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
+        workspace_path=None if placement else _resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
     )
     parent_api_key = getattr(parent_agent, "api_key", None)
@@ -270,6 +278,10 @@ def _build_child_agent(
     # Shared ref: session_id once the child exists, delegation_id once
     # delegate_task stamps it — both ride on every relayed event.
     child_session_ref: dict[str, Any] = {}
+    if placement is not None:
+        child_session_ref.update(machine=placement.link.peer.name, remote=True)
+    elif local_machine:
+        child_session_ref.update(machine=local_machine, remote=False)
     child_progress_cb = _build_child_progress_callback(
         task_index, goal, parent_agent, task_count, subagent_id=subagent_id, parent_id=parent_subagent_id,
         depth=max(0, child_depth - 1),  # 0 = first-level child for the UI
@@ -363,12 +375,6 @@ def _build_child_agent(
     child._inherited_cache_scope = sibling_cache_scope(parent_agent)
     child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
     _apply_child_compression_cap(child, delegation_cfg)
-    # Ownership chain for action=list/steer/stop; weakref so a finished parent
-    # can be collected while a detached child record lingers in the registry.
-    try:
-        child._delegate_parent_ref = weakref.ref(parent_agent)
-    except TypeError:
-        child._delegate_parent_ref = None  # non-weakref-able test doubles
     # Sidebar marker: subagent sessions stay out of session pickers even when a
     # parent delete orphans them (mirrors /branch's ``_branched_from``). The
     # subagent_id lets a viewer find the stored transcript once the live registry
@@ -385,17 +391,28 @@ def _build_child_agent(
     if child_pool is not None:
         child._credential_pool = child_pool
 
+    if placement is not None:
+        from agent.subagents.cluster.client import Execution  # health: allow PLC0415 -- local spawns skip HTTP
+        Execution.bind(placement, child, _uuid.uuid4().hex)
+    return _announce_child(parent_agent, child, goal, child_progress_cb, parent_sid, parent_subagent_id)
+
+
+def _announce_child(parent_agent, child, goal, child_progress_cb, parent_sid, parent_subagent_id):
+    # A detached child must not pin a finished parent in the live registry.
+    try:
+        child._delegate_parent_ref = weakref.ref(parent_agent)
+    except TypeError:
+        child._delegate_parent_ref = None  # non-weakref-able test doubles
     _attach_child(parent_agent, child)  # interrupt propagation
     # spawn_requested now — the child may queue for seconds when the pool is
     # saturated — then the subagent_start lifecycle hook.
     _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal)
     with _quiet("subagent_start hook invocation failed", exc_info=True):
-        from hermes_cli.lifecycle import invoke_hook as _invoke_hook
-        _invoke_hook(
+        lifecycle.invoke_hook(
             "subagent_start", parent_session_id=parent_sid,
             parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
-            child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
-            child_role=effective_role, child_goal=goal,
+            child_session_id=getattr(child, "session_id", None), child_subagent_id=child._subagent_id,
+            child_role=child._delegate_role, child_goal=goal,
         )
     return child
 
@@ -503,7 +520,8 @@ def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
     live_deleg_id: Optional[str], live_writers: list, task_images: Optional[list[Optional[list[str]]]] = None,
-    rebuild: Optional[list[dict[str, Any]]] = None,
+    rebuild: Optional[list[dict[str, Any]]] = None, remote: Optional[dict] = None,
+    local_machine: Optional[str] = None,
 ) -> tuple[list[tuple], Optional[str]]:
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
@@ -521,6 +539,8 @@ def _build_children(
             _child_context = append_output_contract(_child_context, _task_schema)
         try:
             child = _build_child_preserving_parent_tools(
+                **({"placement": remote[i]} if remote and i in remote else {}),
+                **({"local_machine": local_machine} if local_machine else {}),
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
                 **_route_overrides(route),
@@ -678,6 +698,15 @@ def delegate_task(
         return tool_error(err)
     from agent.subagents.auto_resume import refuse_waiting_duplicates
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)
+    # Resolve once from the parent's storage, not a worker thread's ambient profile (#91996).
+    _live_home = _parent_live_home(parent_agent)
+    remote, local_machine = None, None
+    if cfg.get("cluster") or device_database().is_file() or any("device" in task for task in task_list or ()):
+        from agent.subagents.cluster.placement import placements  # health: allow PLC0415 -- cold import adds 25 ms
+        routes, remote, local_machine = placements(
+            parent_agent, _live_home, task_list, routes, task_schemas, task_images,
+            enabled=credentials_cfg is None, balance=cfg.get("balance_linked_devices") is True,
+        )
     # Fail closed per task: a task its backend cannot route is refused alone (its entry carries the error); the call
     # is a tool error only when no task can run.
     runnable = [r for r in routes if not r.error]
@@ -694,18 +723,6 @@ def delegate_task(
     overall_start = time.monotonic()
     # Live transcripts: cache/delegation/live/<id>/task-<n>.log per task, a side channel with zero effect on message
     # content or prompt caching. Best-effort: on failure live_paths is empty and delegation proceeds.
-    #
-    # The transcripts' profile home is resolved from stable parent-owned
-    # state (the parent's per-profile storage handle), NOT ambient
-    # get_hermes_dir(): this thread may have crossed a raw threading.Thread
-    # boundary that dropped the session's _HERMES_HOME_OVERRIDE ContextVar,
-    # and process-wide HERMES_HOME is unstable under concurrent
-    # multi-profile workers — either way transcripts could land in the
-    # wrong profile (#91996). The handle's profile directory IS the
-    # home; None falls back to today's ambient resolve
-    # (with a warning — that fallback is exactly the #91996 failure mode).
-    _live_home = _parent_live_home(parent_agent)
-
     from agent.subagents.live_log import create_live_transcripts
     live_deleg_id, live_writers, live_paths = create_live_transcripts(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
@@ -718,7 +735,8 @@ def delegate_task(
 
     children, err = _build_children(
         task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, remote=remote,
+        local_machine=local_machine,
     )
     if err:
         return tool_error(err)

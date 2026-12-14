@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -6,7 +6,12 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $activeSessionId } from '@/store/session'
-import { $subagentsBySession, clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import {
+  $subagentsBySession,
+  clearSessionSubagents,
+  reconcileSubagentSnapshot,
+  upsertSubagent
+} from '@/store/subagents'
 
 import { DelegateTool } from './delegate'
 
@@ -34,15 +39,11 @@ function view(): SessionView {
   } satisfies SessionView
 }
 
-function renderCard() {
+function renderCard(result?: unknown) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
-        <DelegateTool
-          args={{ tasks: [{ goal: 'Inspect the delegate card' }] }}
-          result={undefined}
-          toolCallId="call-1"
-        />
+        <DelegateTool args={{ tasks: [{ goal: 'Inspect the delegate card' }] }} result={result} toolCallId="call-1" />
       </SessionViewProvider>
     </I18nProvider>
   )
@@ -53,6 +54,59 @@ afterEach(() => {
   clearSessionSubagents(SESSION)
   $subagentsBySession.set({})
   $activeSessionId.set(null)
+})
+
+describe('delegate execution location', () => {
+  it('shows the reported host through sparse snapshots, live activity and completion, without guessing a default', () => {
+    const child = { goal: 'Inspect the delegate card', subagent_id: 'worker' }
+    const { container } = renderCard()
+    expect(container.textContent).not.toMatch(/Local|Remote/)
+
+    act(() => {
+      upsertSubagent(
+        SESSION,
+        { ...child, machine: 'spark-0', remote: true, status: 'queued' },
+        true,
+        'subagent.spawn_requested'
+      )
+    })
+    expect(container.textContent).toContain('Remote · spark-0')
+
+    act(() => {
+      upsertSubagent(SESSION, { ...child, status: 'running' }, true, 'subagent.start')
+      reconcileSubagentSnapshot(SESSION, [child])
+      upsertSubagent(SESSION, { ...child, text: 'Reviewing' }, false, 'subagent.progress')
+    })
+    expect(container.textContent).toContain('Remote · spark-0')
+
+    act(() => upsertSubagent(SESSION, { ...child, status: 'completed' }, false, 'subagent.complete'))
+    expect(container.textContent).toContain('Remote · spark-0')
+  })
+
+  it('does not infer locality from a machine name and accepts an explicit local completion', () => {
+    const child = { goal: 'Inspect the delegate card', subagent_id: 'worker' }
+    upsertSubagent(SESSION, { ...child, machine: 'desk', remote: 'false' }, true, 'subagent.start')
+    const { container } = renderCard()
+    expect(container.textContent).toContain('desk')
+    expect(container.textContent).not.toMatch(/Local|Remote/)
+    act(() => upsertSubagent(SESSION, { ...child, remote: false, status: 'completed' }, false, 'subagent.complete'))
+    expect(container.textContent).toContain('Local · desk')
+  })
+
+  it('keeps the local host on a background card after the live roster is gone', () => {
+    const result = { status: 'dispatched', placements: { '0': { machine: 'desk', remote: false } } }
+    const { container } = renderCard(JSON.stringify(result))
+    expect(container.textContent).toContain('Local · desk')
+  })
+
+  it.each([
+    { results: [{ status: 'ok', route: { backend: 'cluster', machine: 'west' } }] },
+    { status: 'dispatched', cluster_jobs: { '0': { machine: 'west', job_id: 'job-a' } } }
+  ])('restores the machine from saved delegation result %#', result => {
+    const { container } = renderCard(JSON.stringify(result))
+    expect(container.textContent).toContain('Remote · west')
+    expect(container.textContent).not.toContain('job-a')
+  })
 })
 
 describe('delegate card fade', () => {

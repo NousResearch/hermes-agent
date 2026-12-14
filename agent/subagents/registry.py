@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_constants import get_hermes_home, hermes_home_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -212,8 +213,16 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
 # Registry record fields never exposed to the TUI/RPC snapshot.
 _PRIVATE_RECORD_KEYS = frozenset({
     "agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer",
-    "goal_preview", "owner_profile_home",
+    "goal_preview", "owner_profile_home", "job_id",
 })
+
+def local_child_count() -> int:
+    """Only this profile's local leaves compete with an inbound cluster job for slots."""
+    home = hermes_home_key(get_hermes_home())
+    with _active_subagents_lock:
+        return sum(not row.get("remote") and row.get("owner_profile_home") in (None, home)
+                   for row in _active_subagents.values())
+
 
 def list_active_subagents() -> list[dict[str, Any]]:
     """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
@@ -298,6 +307,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
+            **{k: r[k] for k in ("machine", "remote", "job_id") if k in r},
             "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
         })
     from agent.subagents.auto_resume import waiting_entries

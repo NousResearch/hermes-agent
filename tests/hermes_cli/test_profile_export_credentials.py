@@ -37,6 +37,7 @@ _EXTRA_STORES = {
     "teams_pipeline_store.json", "mem0.json",
     "browser-profiles/live/Default/Cookies", "browser_profiles/default/Default/Login Data",
     "mcp-tokens/srv.json", "vault/vault.key", "platforms/pairing/approved.json", "slack_tokens.json",
+    "linked-devices/grants.db",
     "webhook_subscriptions.json", ".ssh/id_rsa", ".aws/credentials", ".gnupg/x", ".kube/config", ".envrc",
     "webapp/session-token",  # the Webapp browser's credential (gateway.webapp_listener.TOKEN_PATH)
     "webapp/native-sign-in-tokens.json",  # its listener's grants to native apps (webapp_sign_in.RECORD_PATH)

@@ -13,6 +13,7 @@ from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
+from agent.delegation_context import linked_execution
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
@@ -90,6 +91,14 @@ def _tier_in_effect(child: Any) -> Any:
         if scope.get("speed") == "fast":
             return "priority"
     return None
+
+
+def execution_host(child: Any) -> dict[str, Any]:
+    """Placement is fixed at dispatch; never look up current membership to label history."""
+    identity = getattr(child, "_progress_identity_ref", None)
+    if isinstance(identity, dict) and identity.get("machine"):
+        return {"machine": identity["machine"], "remote": identity["remote"]}
+    return {}
 
 
 def _route_report(child: Any) -> Optional[dict[str, Any]]:
@@ -498,8 +507,12 @@ def _register_child(
     # polls never rescan prompts or run Path.resolve() while holding the registry lock.
     goal_preview = _preview_goal(goal)
     owner_profile_home = _derive_owner_profile_home(child, parent_agent, owner_session_record)
+    placement = execution_host(child)
+    if placement.get("remote"):
+        placement.update(accepting_steer=False, job_id=child.job_id)
     _register_subagent({
         "subagent_id": _subagent_id,
+        **placement,
         "parent_id": _str_or_none(getattr(child, "_parent_subagent_id", None)),
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
@@ -947,6 +960,10 @@ class _ChildRun:
         import uuid as _uuid
         self.child_task_id = self.subagent_id or f"subagent-{self.task_index}-{_uuid.uuid4().hex[:8]}"
         self.parent_task_id = getattr(self.parent_agent, "_current_task_id", None)
+        if linked_execution(self.child) is not None:
+            # The receiving gateway owns this checkout. No local workspace or resumable transcript.
+            self.wall_start = time.time()
+            return
         # Seed the child's cwd record from the parent's: same starting directory,
         # but the child's later `cd`s stay in its own record. Per-session container
         # isolation keys containers by task_id; the child must share the PARENT's.
@@ -995,6 +1012,8 @@ class _ChildRun:
             summary=redact_child_text(summary, force=False) if summary is not None else None,
         )
         _append_missed_steer(entry, late_steer)
+        if "route" not in entry and (route := _route_report(self.child)):
+            entry["route"] = route
         return self.attach_worktree(entry)
 
     def close_steering(self) -> Optional[str]:
@@ -1078,7 +1097,8 @@ class _ChildRun:
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
-                return child.run_conversation(
+                runner = linked_execution(child) or child
+                return runner.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )
 

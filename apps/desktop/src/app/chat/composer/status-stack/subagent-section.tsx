@@ -4,11 +4,13 @@ import { SubagentRow } from '@/app/agents'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
+import { SubagentMachine } from '@/components/chat/subagent-machine'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
+import type { SubagentExecution } from '@/lib/subagent-execution'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
 import { $sessionWorktreesBySession } from '@/store/session-worktrees'
@@ -28,7 +30,7 @@ interface SubagentSectionProps {
   seedTasks?: readonly SubagentPopoverTask[]
 }
 
-interface SeedRowModel {
+interface SeedRowModel extends SubagentExecution {
   goal: string
   id: string
   startedAt: number
@@ -43,6 +45,8 @@ function seedRowModels(
   const models: SeedRowModel[] = seedTasks.slice(0, seedCount).map(task => ({
     goal: task.goal,
     id: `roster-subagent:${task.id}`,
+    machine: task.machine,
+    remote: task.remote,
     startedAt: task.startedAt,
     status: task.status === 'queued' ? 'queued' : 'running'
   }))
@@ -121,6 +125,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
     goal: string
     id: string
     line: string
+    execution: SubagentExecution
     onActivate?: () => void
     seconds?: number
     status: 'queued' | 'running'
@@ -159,6 +164,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
         <OverflowTip label={model.goal}>
           <span className="block truncate text-xs text-(--ui-text-primary)">{model.goal}</span>
         </OverflowTip>
+        <SubagentMachine task={model.execution} />
         <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">{model.line}</span>
       </span>
     </StatusRow>
@@ -167,6 +173,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
   const row = (item: SubagentProgress) =>
     presentRow({
       branch: branchOf(item.id) ?? undefined,
+      execution: item,
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
@@ -180,6 +187,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
   // and opening one would query a runtime id this stack does not own yet.
   const seedRow = (seed: SeedRowModel) =>
     presentRow({
+      execution: seed,
       goal: seed.goal || t.statusStack.subagent,
       id: seed.id,
       line: seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity,

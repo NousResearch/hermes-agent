@@ -4,10 +4,10 @@ model-sent call and the registration. ``agent.subagents.spawn.delegate_task`` do
 from typing import Any
 
 from agent.subagents import config as delegate_tool_config
-from agent.subagents.spawn import delegate_task
+from agent.subagents import spawn
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
-from tools.registry import registry
+from tools.registry import registry, tool_error
 
 
 def check_delegate_requirements() -> bool:
@@ -252,11 +252,10 @@ def adopt_session_delegation_mode(agent: Any) -> None:
 
 
 def _model_background_value(args: dict, parent_agent=None) -> bool:
-    """Background flag for the MODEL-facing dispatch path (registry fallback). Top-level delegations always run in the
+    """Background flag for the MODEL-facing dispatch path. Top-level delegations always run in the
     background — the model does not choose — for single tasks and fan-out batches alike (one async unit, one
     consolidated result); an orchestrator subagent (depth > 0) is the exception since it needs its workers' results
-    within its own turn. The live path is ``run_agent._dispatch_delegate_task``; this mirrors it for the rare case
-    the intercept is bypassed. Direct Python callers keep the synchronous default."""
+    within its own turn. Direct Python callers keep the synchronous default."""
     return not getattr(parent_agent, "_delegate_depth", 0) > 0
 
 _MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}
@@ -268,17 +267,24 @@ def _strip_model_hidden_task_fields(tasks: Any) -> Any:
     return [{k: v for k, v in t.items() if k not in _MODEL_HIDDEN_TASK_FIELDS} if isinstance(t, dict) else t for t in tasks]
 
 
+def dispatch_model_delegation(args: dict, *, parent_agent=None, **kw) -> str:
+    # Unknown top-level arguments normally only warn. Ignoring a misplaced pin could run on the wrong host.
+    if "device" in args:
+        return tool_error("Set device inside each tasks[] entry, not on the batch. No tasks started.")
+    return spawn.delegate_task(
+        goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
+        max_iterations=args.get("max_iterations"), role=args.get("role"),
+        background=_model_background_value(args, parent_agent), output_schema=args.get("output_schema"),
+        images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
+        parent_agent=parent_agent,
+    )
+
+
 registry.register(
     name="delegate_task",
     toolset="delegation",
     schema=DELEGATE_TASK_SCHEMA,
-    handler=lambda args, **kw: delegate_task(
-        goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
-        max_iterations=args.get("max_iterations"), role=args.get("role"),
-        background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
-        images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
-        parent_agent=kw.get("parent_agent"),
-    ),
+    handler=dispatch_model_delegation,
     check_fn=check_delegate_requirements,
     emoji="🔀",
     dynamic_schema_overrides=_build_dynamic_schema_overrides,

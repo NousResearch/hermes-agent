@@ -36,6 +36,24 @@ def runtime(monkeypatch):
         reg.update(snapshot)
 
 
+def test_reconnect_shows_each_worker_without_disclosing_control_handles(runtime):
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import local_child_count
+
+    _, owner, transport, call = runtime
+    for name, remote in (("east", False), ("west", True)):
+        child = SimpleNamespace(_subagent_id=name, _delegate_depth=1,
+                                _progress_identity_ref={"machine": name, "remote": remote})
+        if remote:
+            child.machine, child.job_id = name, "private-handle"
+        _register_child(child, None, "inspect", owner_session_id="ui-owner",
+                        owner_transport=transport, owner_session_record=owner)
+    rows = call("subagent.list")["result"]["subagents"]
+    assert {(r.get("machine"), r.get("remote")) for r in rows} == {("east", False), ("west", True)}
+    assert local_child_count() == 1
+    assert "private-handle" not in json.dumps(rows)
+
+
 def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
     from agent.subagents import background as bg
     from agent.subagents.child_run import _register_child

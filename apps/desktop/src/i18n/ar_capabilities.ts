@@ -89,7 +89,7 @@ export const arCapabilities = {
     extendedTranscript: 'سجل موسّع',
     transcriptTruncated: 'عرض أحدث 16 KiB',
     transcriptUnavailable: 'السجل المباشر غير متاح',
-
+    execution: { local: 'محلي', remote: 'عن بُعد' },
     close: 'إغلاق الوكلاء',
     title: 'شجرة التوليد',
     subtitle: 'نشاط الوكلاء الفرعيين المباشر للدور الحالي.',

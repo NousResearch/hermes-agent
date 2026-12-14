@@ -2849,6 +2849,7 @@ export const deOverrides = {
     extendedTranscript: 'Extended Transcript',
     transcriptTruncated: 'Zeigt die letzten 16 KiB',
     transcriptUnavailable: 'Live-Transcript nicht verfügbar',
+    execution: { local: 'Lokal', remote: 'Remote' },
     close: 'Agents schließen',
     title: 'Spawn-Baum',
     subtitle: 'Live-Subagent-Aktivität für die aktuelle Runde.',
@@ -4915,7 +4916,6 @@ export const deOverrides = {
       viewAllLogs: 'Alle Logs ansehen →',
       messagingPlatforms: 'Messaging-Plattformen',
       machineStatus: (machine, status) => `Status von ${machine}: ${status}`,
-
       address: 'Adresse',
       deviceActions: device => `Gerätedetails und Aktionen: ${device}`,
       expandAgentsFor: device => `Agenten von ${device} ausklappen`,

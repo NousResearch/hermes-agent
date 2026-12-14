@@ -36,7 +36,7 @@ it('keeps collapsed live chrome to one row without losing count or restore contr
 it('opens the selected live transcript on Enter while details remain independently accessible', async () => {
   patchUiState({ sid: 'owner' })
   applyAgentSnapshot('owner', {
-    subagents: [{ subagent_id: 'child', goal: 'Inspect ownership', status: 'running' }],
+    subagents: [{ subagent_id: 'child', goal: 'Inspect ownership', status: 'running', machine: 'worker', remote: true }],
     delegations: []
   })
 
@@ -65,6 +65,7 @@ it('opens the selected live transcript on Enter while details remain independent
 
   try {
     await vi.waitFor(() => expect(output).toContain('Inspect ownership'))
+    expect(output).toContain('worker (remote)')
     stdin.write('\r')
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith('subagent.tail', { session_id: 'owner', subagent_id: 'child' })
@@ -73,6 +74,7 @@ it('opens the selected live transcript on Enter while details remain independent
     output = ''
     stdin.write('d')
     await vi.waitFor(() => expect(output).toContain('Inspect ownership'))
+    expect(output).toContain('worker (remote)')
     expect(output).not.toContain('CHILD_TOOL_OUTPUT')
     output = ''
     stdin.write('t')

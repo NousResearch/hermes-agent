@@ -7,6 +7,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
+import { SubagentMachine } from '@/components/chat/subagent-machine'
 import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
 import { useI18n } from '@/i18n'
@@ -55,16 +56,6 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
   return <CheckCircle2 aria-label={label} className="size-3.5 text-ds-success" />
 }
 
-/**
- * One delegated child: who it is on the first line, what it is doing on the
- * second.
- *
- * The title carries the goal and the model running it — the two things that
- * identify a child you didn't dispatch yourself — with the elapsed time
- * trailing while it works. Underneath, a single ticking line of its relayed
- * activity, so a fan-out of five children costs ten lines of transcript
- * whatever they get up to.
- */
 function DelegateRowView({ row }: { row: DelegateRow }) {
   const parentSessionId = useStore(useSessionView().$storedId)
   const { t } = useI18n()
@@ -113,6 +104,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
         {live && <ActivityTimerText className={cn(SCAFFOLD_META_CLASS, 'ml-auto')} seconds={elapsed} />}
         <Codicon className="ml-auto shrink-0 text-(--conversation-scaffold-text)" name="agent" size="0.625rem" />
       </div>
+      <SubagentMachine className="ps-5" task={row} />
       {activity.length > 0 && (
         <div className="min-w-0 max-w-full pl-5">
           <ToolRunTicker>

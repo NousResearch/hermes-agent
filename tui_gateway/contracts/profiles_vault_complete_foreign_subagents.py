@@ -696,7 +696,7 @@ method("session.foreign.import", params=SessionForeignIdParams, result=SessionFo
 
 
 class SubagentSnapshot(Result):
-    """``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record."""
+    """``gateway.session_ancillary.subagent_row`` projection of one live child record."""
 
     subagent_id: str
     parent_id: str | None = None
@@ -704,6 +704,8 @@ class SubagentSnapshot(Result):
     goal: str | None = None
     delegation_id: str | None = None
     model: str | None = None
+    machine: str | None = None
+    remote: bool | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
     tool_count: int | None = None

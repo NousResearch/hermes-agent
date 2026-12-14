@@ -104,7 +104,7 @@ const trailAllHidden = (ctx: DetailsCtx): boolean =>
 
 /**
  * Whether a settled transcript block paints anything. A trail renders nothing
- * when it has no reasoning/tools/todos to show (e.g. the finalDetails segment
+ * when it has no reasoning/tools/todos/subagents to show (e.g. the finalDetails segment
  * that carries only a token tally) or when every section it does have is hidden
  * (`/verbose details hidden`); every other block draws at least one row. A block that
  * renders nothing is *transparent* to grouping: the block below it draws its
@@ -114,13 +114,20 @@ const trailAllHidden = (ctx: DetailsCtx): boolean =>
  * default/collapsed modes content-bearing trails always render, so this is a
  * no-op there.
  */
-export const blockRenders = (msg: Pick<Msg, 'kind' | 'thinking' | 'todos' | 'tools'>, ctx: DetailsCtx): boolean => {
+export const blockRenders = (
+  msg: Pick<Msg, 'kind' | 'subagent' | 'thinking' | 'todos' | 'tools'>,
+  ctx: DetailsCtx
+): boolean => {
   if (msg.kind !== 'trail') {
     return true
   }
 
   if (msg.todos?.length) {
     return true
+  }
+
+  if (msg.subagent) {
+    return sectionMode('subagents', ctx.detailsMode, ctx.sections, ctx.commandOverride) !== 'hidden'
   }
 
   if (!(msg.tools?.length || msg.thinking?.trim())) {

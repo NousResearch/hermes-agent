@@ -8,6 +8,8 @@ it('never rolls event progress back when an older live snapshot arrives', () => 
   const event: SubagentProgress = {
     id: 'child',
     goal: 'inspect',
+    machine: 'here',
+    remote: false,
     depth: 0,
     index: 0,
     parentId: null,
@@ -20,7 +22,7 @@ it('never rolls event progress back when an older live snapshot arrives', () => 
   }
 
   const stale = {
-    subagents: [{ subagent_id: event.id, status: 'queued', tool_count: 1 }],
+    subagents: [{ subagent_id: event.id, status: 'queued' as const, tool_count: 1, machine: 'there', remote: true }],
     delegations: []
   }
 
@@ -29,6 +31,7 @@ it('never rolls event progress back when an older live snapshot arrives', () => 
     const [row] = mergeAgentRoster([latest], stale)
     expect(row?.status).toBe(latest.status)
     expect(row?.toolCount).toBe(latest.toolCount)
+    expect(row).toMatchObject({ machine: 'here', remote: false })
   }
 })
 

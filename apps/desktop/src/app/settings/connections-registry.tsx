@@ -28,6 +28,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
+import { useMachineLinks } from './delegation/linked-devices'
 import { disconnectSavedConnection } from './disconnect-connection'
 import { useUpdateAllMachines } from './machine-version'
 import { SettingsPageHeaderActions } from './page-header-slot'
@@ -326,6 +327,7 @@ export function ConnectionsRegistrySection({
   remoteAuthModeRef.current = remote.credentials.authMode
 
   const bridge = window.hermesDesktop?.connections
+  const { links, manual } = useMachineLinks(!compose)
   const cloud = useCloudRegistryWiring(editor, s.removeConfirmDesc, registry?.connections)
   const hasLocal = Boolean(registry?.connections.some(c => c.kind === 'local'))
 
@@ -771,6 +773,8 @@ export function ConnectionsRegistrySection({
           </div>
         )}
 
+        {links}
+        {manual}
         {launchPolicy}
 
         {dialogs}
@@ -816,12 +820,14 @@ export function ConnectionsRegistrySection({
         <SettingsCard>{connectionRows}</SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
+      {links}
       {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
+        count={advancedCount + 1 + Number(Boolean(manual)) + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >
+        {manual}
         {advanced}
         {launchPolicy}
         {updateAllRow && <SettingsCard>{updateAllRow}</SettingsCard>}

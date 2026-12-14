@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { type SubagentExecution, subagentExecution } from '@/lib/subagent-execution'
 import { capitalize } from '@/lib/text'
 
 export type SubagentStatus = 'completed' | 'failed' | 'interrupted' | 'queued' | 'running'
@@ -12,7 +13,7 @@ export interface SubagentStreamEntry {
   text: string
 }
 
-export interface SubagentProgress {
+export interface SubagentProgress extends SubagentExecution {
   id: string
   parentId: null | string
   goal: string
@@ -222,6 +223,7 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || prev?.delegationId,
+    ...subagentExecution(payload, prev),
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,

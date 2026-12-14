@@ -285,6 +285,25 @@ def _recovery_lines(evt: dict) -> list[str]:
     return lines
 
 
+def _host_label(result: dict) -> str:
+    if not result.get("machine") or not isinstance(result.get("remote"), bool):
+        return ""
+    return f"{result['machine']} · {'remote' if result['remote'] else 'local'}"
+
+
+def _remote_job_lines(result: dict) -> list[str]:
+    route = result.get("route")
+    if not isinstance(route, dict) or route.get("backend") != "cluster":
+        return []
+    lines = [f"Remote job on {route.get('machine')}: {route.get('job_id')} (no local file sync)."]
+    tree = route.get("workspace") or {}
+    if tree.get("archive"):
+        lines.append(f"Remote archive: {tree['archive']}")
+    if tree.get("path") and not tree.get("pruned"):
+        lines.append(f"Remote checkout: {tree['path']}")
+    return lines
+
+
 def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> str:
     """Consolidated block for a delegate_task fan-out that finished as one unit."""
     results, goals = evt.get("results") or [], evt.get("goals") or []
@@ -320,7 +339,11 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
+        if host := _host_label(r):
+            header += f", device={host}"
         lines += ["", header + ") ---"]
+        remote = _remote_job_lines(r)
+        lines += remote
         if r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
@@ -333,7 +356,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
         if r_status not in _DONE:
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
-        if r.get("live_transcript"):
+        if not remote and r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += _process_accounting_lines(r)
     return "\n".join(lines)
@@ -415,7 +438,10 @@ def async_delegation_display_text(evt: dict) -> str:
         labels.append(label)
         index = result.get("task_index", 0)
         goal = goals[index] if 0 <= index < len(goals) else result.get("goal", "")
-        titles.append(" ".join(str(goal or "Background task").split()))
+        title = " ".join(str(goal or "Background task").split())
+        if host := _host_label(result):
+            title = f"{host}: {title}"
+        titles.append(title)
     if len(results) == 1:
         return f"Subagent Task {labels[0]}: {_short_title(titles[0])}"
     outcome = labels[0] if len(set(labels)) == 1 else "Finished with Issues"

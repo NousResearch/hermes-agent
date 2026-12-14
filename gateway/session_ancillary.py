@@ -705,6 +705,7 @@ def subagent_row(record):
     ``session.transcript`` reads for its ``subagent_id``."""
     child = getattr(record.get('agent'), 'session_id', None)
     return {**{key: record.get(key) for key in _SUBAGENT_FIELDS},
+            **{key: record[key] for key in ('machine', 'remote') if key in record},
             'child_session_id': child if isinstance(child, str) and child else None}
 
 

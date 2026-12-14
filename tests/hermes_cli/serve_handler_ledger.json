@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 376
+   "undecided": 389
   },
   "rpc": {
    "authority": 123,
@@ -80,6 +80,8 @@
   {"current_path": "hermes_cli.web_routers.dashboard_ui:get_plugins_hub", "decision": "undecided", "handler": "GET /api/dashboard/plugins/hub", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:rescan_dashboard_plugins", "decision": "undecided", "handler": "GET /api/dashboard/plugins/rescan", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:get_dashboard_themes", "decision": "undecided", "handler": "GET /api/dashboard/themes", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:list_devices", "decision": "undecided", "handler": "GET /api/delegation/devices", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.device_worker:worker", "decision": "undecided", "handler": "GET /api/delegation/devices/worker/{path:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.delegation:get_delegation_routing", "decision": "undecided", "handler": "GET /api/delegation/routing", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:list_desktop_plugins; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:read_desktop_plugin_file; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/read", "kind": "http", "ref": ""},
@@ -250,6 +252,17 @@
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_enable", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/{name:path}/enable", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_update", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/{name:path}/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_plugin_visibility", "decision": "undecided", "handler": "POST /api/dashboard/plugins/{name:path}/visibility", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:approve", "decision": "undecided", "handler": "POST /api/delegation/devices/approve", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:balance", "decision": "undecided", "handler": "POST /api/delegation/devices/balance", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:check", "decision": "undecided", "handler": "POST /api/delegation/devices/check", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:dismiss", "decision": "undecided", "handler": "POST /api/delegation/devices/dismiss", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:exchange", "decision": "undecided", "handler": "POST /api/delegation/devices/exchange", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:link", "decision": "undecided", "handler": "POST /api/delegation/devices/link", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:offer", "decision": "undecided", "handler": "POST /api/delegation/devices/offer", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:refresh", "decision": "undecided", "handler": "POST /api/delegation/devices/refresh", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:remove", "decision": "undecided", "handler": "POST /api/delegation/devices/remove", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.devices:request_link", "decision": "undecided", "handler": "POST /api/delegation/devices/request", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.device_worker:worker", "decision": "undecided", "handler": "POST /api/delegation/devices/worker/{path:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:adopt_desktop_plugin_half; surface: desktop_plugins", "decision": "undecided", "handler": "POST /api/desktop-plugins/adopt", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:reconcile_desktop_plugins; surface: desktop_plugins", "decision": "undecided", "handler": "POST /api/desktop-plugins/reconcile", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:reveal_env_var", "decision": "undecided", "handler": "POST /api/env/reveal", "kind": "http", "ref": ""},

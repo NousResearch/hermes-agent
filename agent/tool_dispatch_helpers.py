@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
+from agent.delegation_context import linked_execution
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -105,6 +106,17 @@ def _context_pruned_argument_paths(tool_name: str, args: Any) -> list[str]:
 def _is_destructive_command(cmd: str) -> bool:
     """Heuristic: does this terminal command look like it modifies/deletes files?"""
     return bool(cmd) and bool(_DESTRUCTIVE_PATTERNS.search(cmd) or _REDIRECT_OVERWRITE.search(cmd))
+
+
+def prepare_tool_dispatch(agent, ref, execute, emit_tool_start):
+    """Select the executor after authorization; only catalog lookups stay on the inference host."""
+    from agent.terminal_approval_batch import prepare_current_terminal
+
+    channel = linked_execution(agent)
+    if channel is not None and ref.name not in {"tool_search", "tool_describe"}:
+        return lambda args: channel.call(ref.name, args), True
+    prepare_current_terminal(ref)
+    return execute, emit_tool_start
 
 
 def _extend_tool_timeout(tool_name: str, default: float | None) -> float | None:
@@ -611,4 +623,5 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "make_tool_result_message",
+    "prepare_tool_dispatch",
 ]

@@ -21,6 +21,8 @@ export interface SessionInfo extends SessionLiveInfo {
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string
+    automation?: boolean | null
+    display_kind?: 'hidden' | null
     input_id?: string
     target_session_id: string
     target_profile_home: string

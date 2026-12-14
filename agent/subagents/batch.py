@@ -16,7 +16,9 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from agent.subagents.background import _new_delegation_id, record_unit_child
-from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
+from agent.subagents.child_run import (
+    _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop, execution_host,
+)
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
@@ -68,7 +70,9 @@ class _Batch:
 
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
         from agent.subagents.spawn import _run_single_child
-        return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
+        entry = _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
+        entry.update(execution_host(child))
+        return entry
 
 
 def _announce_batch(parent_agent, n_tasks: int, live_deleg_id: Optional[str]) -> None:
@@ -101,6 +105,8 @@ def _report_child_done(parent_agent, spinner_ref, entry, tag, task_labels, n_tas
     label = task_labels[idx] if idx < len(task_labels) else f"Task {idx}"
     status = entry.get("status", "?")
     _slot = f"{tag} · {idx+1}/{n_tasks}" if tag else f"{idx+1}/{n_tasks}"
+    if entry.get("machine"):
+        _slot += f" · {entry['machine']} · {'remote' if entry['remote'] else 'local'}"
     schema_invalid = entry.get("schema_valid") is False and status == "completed"
     icon = "⚠" if schema_invalid else ("✓" if status == "completed" else "✗")
     completion_line = f"{icon} [{_slot}] {label}  ({entry.get('duration_seconds', 0)}s)"
@@ -401,6 +407,11 @@ _BACKGROUND_NOTES = {
     ),
 }
 
+def _cluster_jobs(batch: _Batch) -> dict[str, dict[str, str]]:
+    return {str(i): {"machine": child.machine, "job_id": child.job_id}
+            for i, _, child in batch.children if isinstance(getattr(child, "machine", None), str)}
+
+
 def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     """Model-facing handle for an accepted background call: one entry per async unit."""
     goals = [t["goal"] for t in batch.task_list]
@@ -421,9 +432,19 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
+    # Replayed cards have no live roster. Keep the original task indexes even
+    # when jobs are refused or finish in independent background groups.
+    placements = {str(i): host for i, _, child in batch.children if (host := execution_host(child))}
+    if placements:
+        payload["placements"] = placements
+    if jobs := _cluster_jobs(batch):
+        payload["cluster_jobs"] = jobs
+        payload["control_hint"] = ("Use action='list' or 'stop' with subagent_id. Remote jobs cannot be steered "
+                                   "or continued. Their changes stay on the listed device.")
     if batch.live_paths:
         payload["live_transcripts"] = list(batch.live_paths)
-        payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
+        payload["live_transcripts_hint"] = ("Remote logs show progress, not a full tool transcript."
+                                            if jobs else _BACKGROUND_NOTES["live_transcripts_hint"])
     return payload
 
 def _units_of(batch: _Batch) -> list[_Batch]:
@@ -463,6 +484,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,
         # Persist locators before starting workers; live_paths omits failed writers and can be compressed.
+        cluster_jobs=_cluster_jobs(unit),
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},

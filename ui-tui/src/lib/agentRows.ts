@@ -1,7 +1,24 @@
+import { stripAnsi } from '@hermes/shared/ansi'
 import type { AsyncDelegationRecord } from '@hermes/shared/gateway-types'
 
 import { t } from '../i18n/runtime.js'
-import type { SubagentProgress } from '../types.js'
+import type { Msg, SubagentProgress } from '../types.js'
+
+export function agentLocation({ machine, remote }: Pick<SubagentProgress, 'machine' | 'remote'>): string {
+  const alias = stripAnsi(machine ?? '').replace(/\s+/g, ' ').trim()
+  const side = typeof remote === 'boolean' ? t(remote ? 'hubs.agents.remote' : 'hubs.agents.local') : ''
+
+  return alias && side ? `${alias} (${side})` : alias || side
+}
+
+export function agentTrail(agents: readonly SubagentProgress[]) {
+  return agents.filter(agentLocation).map(({ goal, id, index, machine, remote, status, taskCount }) => ({
+    kind: 'trail',
+    role: 'system',
+    subagent: { goal, id, index, machine, remote, status, taskCount },
+    text: ''
+  } satisfies Msg))
+}
 
 // Pure merge + layout logic for the docked agents panel. Kept ink-free so it is
 // unit testable on its own; agentsPanel.tsx owns only the presentation.
@@ -120,8 +137,9 @@ export const buildAgentRows = (
   let done = 0
 
   for (const s of subagents) {
+    const activity = s.notes.at(-1) || s.outputTail?.at(-1)?.preview || s.tools.at(-1) || t('libText.agentRows.starting')
     const row: AgentRow = {
-      detail: s.notes.at(-1) || s.outputTail?.at(-1)?.preview || s.tools.at(-1) || t('libText.agentRows.starting'),
+      detail: [agentLocation(s), activity].filter(Boolean).join(' · '),
       elapsedSeconds: liveElapsed(s, nowMs),
       goal: s.goal || t('libText.agentRows.agent'),
       id: shortAgentId(s.id, ids),

@@ -9,7 +9,7 @@ import {
   useTerminalTitle
 } from '@hermes/ink'
 import { sharedControlParams } from '@hermes/shared/gateway-canonical'
-import type { SessionControlSnapshot } from '@hermes/shared/gateway-events'
+import type { SessionControlSnapshot, SubagentListResult } from '@hermes/shared/gateway-events'
 import type {
   AnyGatewayEvent,
   ClarifyLockResponse,
@@ -17,7 +17,6 @@ import type {
   SessionActiveListResponse,
   SessionCloseResponse,
   SharedControlRespondResponse,
-  SubagentListResponse,
   TerminalResizeResponse
 } from '@hermes/shared/gateway-types'
 import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
@@ -737,9 +736,9 @@ export function useMainApp(gw: GatewayClient) {
 
     const refresh = () => {
       const sid = ui.sid
-      gw.request<SubagentListResponse>('subagent.list', { session_id: sid })
+      gw.request<SubagentListResult>('subagent.list', { session_id: sid })
         .then(raw => {
-          const result = asRpcResult<SubagentListResponse>(raw)
+          const result = asRpcResult<SubagentListResult>(raw)
 
           if (!stopped && result && getUiState().sid === sid) {
             applyAgentSnapshot(sid, result)

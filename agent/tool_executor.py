@@ -32,6 +32,7 @@ from agent.display import (
     _detect_tool_failure,
 )
 from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+from agent.delegation_context import linked_execution
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
@@ -48,7 +49,7 @@ from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message, prepare_tool_dispatch,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -744,8 +745,7 @@ def _dispatch_authorized_once(
     elif ref.name == "skill_manage":
         agent._iters_since_skill = 0
 
-    from agent.terminal_approval_batch import prepare_current_terminal
-    prepare_current_terminal(ref)
+    execute, emit_tool_start = prepare_tool_dispatch(agent, ref, execute, emit_tool_start)
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
@@ -1054,8 +1054,8 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
             _safe_callback(agent.tool_progress_callback, "Tool progress", "tool.started", function_name, preview, display_args)
     _safe_callback(agent.tool_start_callback, "Tool start", tool_call_id, function_name, display_args)
 
-    if not agent._checkpoint_mgr.enabled or function_args.get("device") == "user":
-        return  # (a device="user" edit lands on the user's computer: no snapshot of this machine's tree)
+    if linked_execution(agent) or not agent._checkpoint_mgr.enabled or function_args.get("device") == "user":
+        return  # Never snapshot a path that belongs to another device.
     with contextlib.suppress(Exception):
         if function_name in {"write_file", "patch"}:
             _ensure_file_checkpoint(agent, function_name, function_args, effective_task_id)
@@ -1116,6 +1116,7 @@ def _commit_tool_result(
     observe_tool_outcome(agent, function_name, is_error)
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
+    local_paths = linked_execution(agent) is None
     if observed:
         if not blocked:
             function_result = agent._append_guardrail_observation(
@@ -1125,7 +1126,7 @@ def _commit_tool_result(
             logger.warning("Tool %s returned error (%.2fs): %s", function_name, tool_duration, error_preview(function_result))
         elif success_log_chars is not None:
             logger.info("tool %s completed (%.2fs, %d chars)", function_name, tool_duration, success_log_chars)
-        if not blocked:
+        if not blocked and local_paths:
             try:
                 agent._record_file_mutation_result(
                     function_name, function_args, function_result, is_error, task_id=effective_task_id,
@@ -1153,11 +1154,11 @@ def _commit_tool_result(
         )
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
-    if not blocked:  # which checkouts the conversation works in (the composer's branch list)
+    if not blocked and local_paths:
         session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
-    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args)
+    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args) if local_paths else None
     if subdir_hints:
         if _is_multimodal_tool_result(persisted_result):
             # Hint goes on the text summary part so the model still sees it; image blocks untouched.

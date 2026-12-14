@@ -2858,6 +2858,7 @@ export const frOverrides = {
     extendedTranscript: 'Transcription étendue',
     transcriptTruncated: 'Affichage des 16 Kio les plus récents',
     transcriptUnavailable: 'Transcription en direct indisponible',
+    execution: { local: 'Local', remote: 'À distance' },
     close: 'Fermer les agents',
     title: 'Arbre de création',
     subtitle: 'Activité en direct des sous-agents pour le tour en cours.',
@@ -4923,7 +4924,6 @@ export const frOverrides = {
       viewAllLogs: 'Voir tous les journaux →',
       messagingPlatforms: 'Plateformes de messagerie',
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
-
       address: 'Adresse',
       deviceActions: device => `Détails et actions de l’appareil : ${device}`,
       expandAgentsFor: device => `Développer les agents de ${device}`,

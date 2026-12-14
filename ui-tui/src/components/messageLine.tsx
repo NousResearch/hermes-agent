@@ -4,13 +4,15 @@ import { memo, useState } from 'react'
 
 import { TERMUX_TUI_MODE } from '../config/env.js'
 import { LONG_MSG } from '../config/limits.js'
-import { hasLeadGap } from '../domain/blockLayout.js'
+import { blockRenders, hasLeadGap } from '../domain/blockLayout.js'
 import { splitComposerHighlights } from '../domain/composerHighlights.js'
 import { sectionMode } from '../domain/details.js'
 import { userDisplay } from '../domain/messages.js'
 import { ROLE } from '../domain/roles.js'
 import { useT } from '../i18n/useT.js'
+import { agentLocation } from '../lib/agentRows.js'
 import { transcriptBodyWidth, transcriptGutterWidth } from '../lib/inputMetrics.js'
+import { statusGlyph } from '../lib/subagentGlyph.js'
 import { boundedLiveRenderText, compactPreview, isPasteBackedText } from '../lib/text.js'
 import { type GaugeStyle, hasUsageGauge, splitUsageGaugeLine } from '../lib/usageGauge.js'
 import type { Theme } from '../theme.js'
@@ -44,6 +46,25 @@ export const fmtMsgTimestamp = (createdAt: number | undefined): null | string =>
   const mm = String(date.getMinutes()).padStart(2, '0')
 
   return `[${hh}:${mm}]`
+}
+
+const hasThinkingTrail = (msg: Msg, tools: ActiveTool[], thinking: string) =>
+  msg.kind === 'trail' && (msg.tools?.length || tools.length || thinking)
+
+function AgentTaskLine({ gap, t, task }: { gap: boolean; t: Theme; task: NonNullable<Msg['subagent']> }) {
+  const T = useT().hubs.agents
+  const { color, glyph } = statusGlyph(task.status, t)
+  const index = task.taskCount > 1 ? `[${task.index + 1}/${task.taskCount}] ` : ''
+
+  return (
+    <Box marginTop={gap ? 1 : 0}>
+      <Text wrap="truncate-end">
+        <Text color={color}>{glyph} {T.status[task.status]}</Text>
+        <Text color={t.color.accent}> · {agentLocation(task)}</Text>
+        <Text color={t.color.text}> · {index}{compactPreview(task.goal || T.subagentFallback, 100)}</Text>
+      </Text>
+    </Box>
+  )
 }
 
 export const MessageLine = memo(function MessageLine({
@@ -88,6 +109,12 @@ export const MessageLine = memo(function MessageLine({
   const systemIsLong = msg.role === 'system' && msg.text.length > SYSTEM_COLLAPSE_CHARS
   const [systemOpen, setSystemOpen] = useState(false)
 
+  if (msg.subagent) {
+    return blockRenders(msg, { commandOverride: detailsModeCommandOverride, detailsMode, sections }) ? (
+      <AgentTaskLine gap={leadGap} t={t} task={msg.subagent} />
+    ) : null
+  }
+
   if (msg.kind === 'trail' && msg.todos?.length) {
     return (
       <TodoPanel
@@ -99,7 +126,7 @@ export const MessageLine = memo(function MessageLine({
     )
   }
 
-  if (msg.kind === 'trail' && (msg.tools?.length || tools.length || thinking)) {
+  if (hasThinkingTrail(msg, tools, thinking)) {
     return shouldShowThinkingTrail(msg, thinkingMode, toolsMode, activityMode) ? (
       <Box flexDirection="column" marginTop={leadGap ? 1 : 0}>
         <ToolTrail

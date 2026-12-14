@@ -40,6 +40,11 @@ def delegated_child_context(session_id: str | None = None) -> Iterator[None]:
         _DELEGATED_CHILD_CONTEXT.reset(token)
 
 
+def linked_execution(agent):
+    """Only an explicitly bound tool channel changes dispatch, never a machine display label."""
+    return getattr(agent, "__dict__", {}).get("_linked_execution")
+
+
 def is_delegated_child_context() -> bool:
     """Return True while code is running for a delegate_task child."""
     return bool(_DELEGATED_CHILD_CONTEXT.get())

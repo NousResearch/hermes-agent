@@ -13,6 +13,7 @@ import collections
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -162,7 +163,8 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
         owner_started_at = None
     task_payload = {
         key: record.get(key)
-        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
+        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
+                    "task_transcripts", "cluster_jobs", *_ROUTING_KEYS)
         if key in record}
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
@@ -263,6 +265,16 @@ def recover_abandoned_delegations() -> int:
             recoveries=recoveries, subagent_recoveries=subagent_recoveries(recovered, promised), limits=_limits())
 
 
+def _recovery_jobs(task: dict) -> dict:
+    # These locators can also come from a worker receipt. Never interpolate arbitrary worker text into commands.
+    jobs = task.get("cluster_jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    return {k: v for k, v in jobs.items() if isinstance(v, dict)
+            and re.fullmatch("[a-z][a-z0-9-]{0,47}", str(v.get("machine", "")))
+            and re.fullmatch("[0-9a-f]{32}", str(v.get("job_id", "")))}
+
+
 def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, Any]) -> tuple[list[Any], set[str]]:
     """``(recoveries, promised ids)``: the ``unknown`` outcome of every ``running`` unit whose owner
     is gone, and the subagents among *recovered* the scheduler will report on (``boot_notice``)."""
@@ -278,12 +290,18 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         delegation_id, last_state = row.delegation_id, row.state
         task = row.task if isinstance(row.task, dict) else {}
         error = "Delegation owner exited before recording a terminal result; outcome unknown."
+        jobs = _recovery_jobs(task)
+        if jobs:
+            error += " Check remote outcomes before retrying: " + "; ".join(
+                f"hermes peer cluster {job['machine']} {job['job_id']}" for job in jobs.values())
         recovered_results = _recovered_results(task, row.result, error)
         if recovered_results:
             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
             error = (f"Delegation owner exited before the unit finished; {done}/{len(recovered_results)} child "
                      "results were recorded and are included below, the rest are unknown.")
         diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
+        if jobs:
+            diagnostics["cluster_jobs"] = jobs
         # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
         # continue or re-dispatch from the event alone instead of opening files (#116000).
         from agent.subagents.recovery_hints import git_state_hint, transcript_tails
@@ -811,6 +829,7 @@ def _dispatch_admitted(
     progress_fn: Optional[Callable[[], tuple]], capacity_error: str, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
+    cluster_jobs: Optional[dict[str, dict[str, str]]] = None,
 ) -> dict[str, Any]:
     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
@@ -834,6 +853,7 @@ def _dispatch_admitted(
         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
         "slot_key": slot_key or delegation_id,
         **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
+        **({"cluster_jobs": cluster_jobs} if cluster_jobs else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;
@@ -946,6 +966,7 @@ def dispatch_async_delegation_batch(
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
+    cluster_jobs: Optional[dict[str, dict[str, str]]] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -963,7 +984,7 @@ def dispatch_async_delegation_batch(
         parent_session_id=parent_session_id, runner=runner,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
-        task_indexes=task_indexes, task_transcripts=task_transcripts,
+        task_indexes=task_indexes, task_transcripts=task_transcripts, cluster_jobs=cluster_jobs,
         capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "

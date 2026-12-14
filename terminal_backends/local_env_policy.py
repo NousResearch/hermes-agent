@@ -485,6 +485,8 @@ def _is_hermes_internal_secret(key: str) -> bool:
     no use for them, and ``served_profile_child_env`` puts back the ones whose value the child
     kept."""
     upper = key.upper()
+    if upper.startswith("HERMES_CLUSTER_") and upper.endswith("_KEY"):
+        return True
     if upper.startswith(BRIDGED_ENV_MARKER_PREFIX):
         return True
     if upper.startswith("AUXILIARY_") and upper.endswith(("_API_KEY", "_BASE_URL")):

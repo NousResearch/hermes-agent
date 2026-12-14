@@ -31,7 +31,15 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
     if (method === 'subagent.list') {
       return {
         subagents: [
-          { subagent_id: 'worker', goal: 'Recovered work', started_at: 1000, status: 'running', last_tool: 'read_file' }
+          {
+            subagent_id: 'worker',
+            goal: 'Recovered work',
+            started_at: 1000,
+            status: 'running',
+            last_tool: 'read_file',
+            machine: 'workstation',
+            remote: false
+          }
         ],
         delegations: []
       } as never
@@ -54,11 +62,14 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
 
   fireEvent.click(await screen.findByRole('button', { name: /1 Subagent/ }))
   await screen.findByText('Recovered work')
+  expect(screen.getByRole('button', { name: /Recovered work/ }).textContent).toContain('Local · workstation')
   expect(screen.getByText('Read File')).toBeTruthy()
   expect(request).toHaveBeenCalledWith('remote-owner', 'research', 'subagent.list', { session_id: 'parent' })
   expect($subagentsBySession.get().parent[0].startedAt).toBe(1000000)
   fireEvent.click(screen.getByRole('button', { name: /Recovered work/ }))
-  await waitFor(() => expect(document.querySelector('[data-slot="subagent-transcript"]')?.textContent).toContain(text))
+  const detail = view.container.querySelector('[data-slot="composer-subagent-detail"]')
+  expect(detail?.textContent).toContain('Local · workstation')
+  await waitFor(() => expect(detail?.querySelector('[data-slot="subagent-transcript"]')?.textContent).toContain(text))
   expect(request).toHaveBeenCalledWith('remote-owner', 'research', 'subagent.tail', {
     session_id: 'parent',
     subagent_id: 'worker'
@@ -68,7 +79,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
       <ComposerStatusStack queue={null} sessionId="other" />
     </MemoryRouter>
   )
-  expect(document.querySelector('[data-slot="subagent-transcript"]')).toBeNull()
+  expect(view.container.querySelector('[data-slot="subagent-transcript"]')).toBeNull()
 })
 
 it('does not resurrect a child completed while the roster snapshot was in flight', async () => {

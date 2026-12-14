@@ -638,7 +638,7 @@ def test_subagent_roster_survives_a_parent_rebuild():
     the conversation (durable owner id in this session's lineage, same session DB file), so the dock
     keeps the child; another conversation or another profile's DB never sees it."""
     import weakref
-    from gateway.session_ancillary import subagent_records
+    from gateway.session_ancillary import subagent_records, subagent_row
     from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
@@ -654,11 +654,14 @@ def test_subagent_roster_survives_a_parent_rebuild():
     child = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/a/state.db'))
     other_profile = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/b/state.db'))
     other_conv = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/a/state.db'))
-    _register_subagent({'subagent_id': 'live-child', 'agent': child, 'owner_agent_session_id': 'conv-1'})
+    _register_subagent({'subagent_id': 'live-child', 'agent': child, 'owner_agent_session_id': 'conv-1',
+                        'machine': 'west', 'remote': True, 'job_id': 'private-handle'})
     _register_subagent({'subagent_id': 'other-profile', 'agent': other_profile, 'owner_agent_session_id': 'conv-1'})
     _register_subagent({'subagent_id': 'other-conv', 'agent': other_conv, 'owner_agent_session_id': 'conv-2'})
     try:
-        assert [r['subagent_id'] for r in subagent_records(rebuilt)] == ['live-child']
+        rows = [subagent_row(record) for record in subagent_records(rebuilt)]
+        assert [(r['subagent_id'], r['machine'], r['remote']) for r in rows] == [('live-child', 'west', True)]
+        assert 'job_id' not in rows[0]
         # Read-only projection only: the control/tail path (no lineage) still sees nothing for the new parent.
         assert subagent_records(rebuilt, include_fallback_evicted=False) == []
     finally:

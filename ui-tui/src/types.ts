@@ -40,12 +40,14 @@ export interface SubagentProgress {
   index: number
   inputTokens?: number
   iteration?: number
+  machine?: string
   model?: string
   notes: string[]
   outputTail?: SubagentOutputEntry[]
   outputTokens?: number
   parentId: null | string
   reasoningTokens?: number
+  remote?: boolean
   startedAt?: number
   status: SubagentStatus
   summary?: string
@@ -156,6 +158,7 @@ export interface Msg {
   role: Role
   /** The durable message row of a resumed user prompt (backtrack browsing finds its prompt by it). */
   rowId?: number
+  subagent?: Pick<SubagentProgress, 'goal' | 'id' | 'index' | 'machine' | 'remote' | 'status' | 'taskCount'>
   text: string
   // Unix seconds the message was authored (persisted transcript timestamp on
   // rehydrate, wall clock at append time for live rows). Rendered as a dim

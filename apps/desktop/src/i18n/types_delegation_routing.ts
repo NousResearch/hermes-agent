@@ -1,4 +1,64 @@
 export interface DelegationRoutingTranslations {
+  devices: {
+    title: string
+    intro: string
+    chooseMachine: string
+    noConnections: string
+    request: string
+    gitHint: string
+    incoming: (peer: string) => string
+    expiresAt: (time: string) => string
+    removedOffline: string
+    approve: string
+    decline: string
+    pending: string
+    linked: string
+    denied: string
+    requestExpired: string
+    requestMismatch: string
+    requestConflict: string
+    requestOffline: string
+    balance: string
+    balanceHint: string
+    manual: string
+    manualHint: string
+    add: string
+    join: string
+    setup: string
+    name: string
+    peer: string
+    project: string
+    root: string
+    url: string
+    files: string
+    terminal: string
+    create: string
+    invitation: string
+    copyInvitation: string
+    accept: string
+    copyReply: string
+    exchange: string
+    sendReply: string
+    mine: string
+    other: string
+    confirm: string
+    saved: string
+    checking: string
+    check: string
+    unlink: string
+    ready: string
+    busy: string
+    offline: string
+    incompatible: string
+    blocked: string
+    names: string
+    address: string
+    checkout: string
+    conflict: string
+    mismatch: string
+    expired: string
+    failed: string
+  }
   title: string
   settingsTitle: string
   intro: string

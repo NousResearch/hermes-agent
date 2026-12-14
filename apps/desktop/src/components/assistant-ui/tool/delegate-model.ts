@@ -1,3 +1,4 @@
+import { type SubagentExecution, subagentExecution } from '@/lib/subagent-execution'
 import { firstStringField, normalize } from '@/lib/text'
 import type { SubagentProgress, SubagentStatus } from '@/store/subagents'
 
@@ -9,7 +10,7 @@ import { numberValue, parseMaybeObject } from './fallback-model'
  * actually doing, and the tool result carries how they finished. One row is
  * all three of those views of the same child.
  */
-export interface DelegateRow {
+export interface DelegateRow extends SubagentExecution {
   /** Latest relayed activity, oldest → newest. The card tickers the tail. */
   activity: string[]
   durationSeconds?: number
@@ -48,11 +49,18 @@ export function delegateGoals(args: unknown): string[] {
   return goal ? [goal] : []
 }
 
-function resultRows(result: unknown): Record<string, unknown>[] {
-  const record = parseMaybeObject(result)
+function resultRows(record: Record<string, unknown>): Record<string, unknown>[] {
   const results = Array.isArray(record.results) ? record.results : []
 
   return results.map(parseMaybeObject)
+}
+
+function savedExecution(entry: Record<string, unknown> | undefined, job: unknown): SubagentExecution {
+  const route = parseMaybeObject(entry?.route)
+  const cluster = route.backend === 'cluster' ? route : parseMaybeObject(job)
+  const machine = field(cluster, 'machine')
+
+  return subagentExecution(entry ?? {}, machine ? { machine, remote: true } : undefined)
 }
 
 // The delegate tool settles result rows with statuses like 'ok', 'error',
@@ -63,9 +71,7 @@ function settledRowStatus(status: string): DelegateRowStatus {
   return status === '' || status === 'ok' || status === 'completed' ? 'completed' : 'failed'
 }
 
-function dispatchedGoals(result: unknown): string[] {
-  const record = parseMaybeObject(result)
-
+function dispatchedGoals(record: Record<string, unknown>): string[] {
   if (field(record, 'status') !== 'dispatched') {
     return []
   }
@@ -83,20 +89,24 @@ function dispatchedGoals(result: unknown): string[] {
  */
 export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId = ''): DelegateRow[] {
   const goals = delegateGoals(args)
-  const finished = resultRows(result)
-  const dispatched = dispatchedGoals(result)
+  const record = parseMaybeObject(result)
+  const finished = resultRows(record)
+  const dispatched = dispatchedGoals(record)
+  const jobs = parseMaybeObject(record.cluster_jobs)
+  const placements = parseMaybeObject(record.placements)
   const titles = goals.length > 0 ? goals : dispatched.length > 0 ? dispatched : finished.map(() => 'Delegated task')
   const idle: DelegateRowStatus = result === undefined ? 'running' : 'dispatched'
   // Both the settled combined result and the background dispatch handle name
   // the delegation; native children carry the same id, so it is the one join
   // key that survives a repeated goal string (#136532).
-  const delegationId = field(parseMaybeObject(result), 'delegation_id') || undefined
+  const delegationId = field(record, 'delegation_id') || undefined
 
   return titles.map((goal, index) => {
     const entry = finished[index]
     const summary = entry ? field(entry, 'summary') : ''
 
     return {
+      ...savedExecution(entry ?? parseMaybeObject(placements[index]), jobs[index]),
       activity: summary ? [summary] : [],
       delegationId,
       durationSeconds: entry ? (numberValue(entry.duration_seconds) ?? undefined) : undefined,
@@ -108,12 +118,13 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
   })
 }
 
-function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: string): DelegateRow {
+function fromSubagent(live: SubagentProgress, fallback: DelegateRow): DelegateRow {
   return {
+    ...subagentExecution(live, fallback),
     activity: live.stream.map(entry => entry.text).filter(Boolean),
     durationSeconds: live.durationSeconds,
-    goal: live.goal || fallbackGoal,
-    id: live.id || fallbackId,
+    goal: live.goal || fallback.goal,
+    id: live.id || fallback.id,
     model: live.model,
     sessionId: live.sessionId,
     status: live.status
@@ -195,7 +206,7 @@ export function mergeDelegateRows(
     const matched =
       byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
 
-    return matched ? fromSubagent(matched, row.id, row.goal) : row
+    return matched ? fromSubagent(matched, row) : row
   })
 }
 

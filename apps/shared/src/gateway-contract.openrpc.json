@@ -47801,6 +47801,30 @@
             "default": null,
             "title": "Model"
           },
+          "machine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Machine"
+          },
+          "remote": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remote"
+          },
           "tool_count": {
             "anyOf": [
               {
@@ -48174,7 +48198,7 @@
       },
       "SubagentSnapshot": {
         "additionalProperties": false,
-        "description": "``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record.",
+        "description": "``gateway.session_ancillary.subagent_row`` projection of one live child record.",
         "properties": {
           "subagent_id": {
             "title": "Subagent Id",
@@ -48239,6 +48263,30 @@
             ],
             "default": null,
             "title": "Model"
+          },
+          "machine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Machine"
+          },
+          "remote": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remote"
           },
           "started_at": {
             "anyOf": [

@@ -18,6 +18,7 @@ import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
 import { useT } from '../i18n/useT.js'
+import { agentLocation } from '../lib/agentRows.js'
 import { asRpcResult } from '../lib/rpc.js'
 import { statusGlyph as agentStatusGlyph } from '../lib/subagentGlyph.js'
 import {
@@ -134,6 +135,12 @@ const formatRowId = (n: number): string => String(n + 1).padStart(2, ' ')
 const cycle = <T,>(order: readonly T[], current: T): T => order[(order.indexOf(current) + 1) % order.length]!
 
 const statusGlyph = (item: SubagentProgress, t: Theme) => agentStatusGlyph(item.status, t)
+
+function locationPrefix(item: SubagentProgress) {
+  const location = agentLocation(item)
+
+  return location ? `${location} · ` : ''
+}
 
 const prepareRows = (tree: SubagentNode[], sort: SortMode, filter: FilterMode): SubagentNode[] =>
   tree.length === 0 ? [] : flattenTree([...tree].sort(SORT_COMPARATORS[sort])).filter(FILTER_PREDICATES[filter])
@@ -375,7 +382,7 @@ function Detail({ id, node, t }: { id?: string; node: SubagentNode; t: Theme }) 
     <Box flexDirection="column">
       <Text bold color={t.color.text} wrap="wrap">
         {id ? <Text color={t.color.accent}>#{id} </Text> : null}
-        <Text color={color}>{glyph}</Text> {item.goal}
+        <Text color={color}>{glyph}</Text> {locationPrefix(item)}{item.goal}
       </Text>
 
       <Box flexDirection="column" marginTop={1}>
@@ -499,7 +506,9 @@ function ListRow({
   const heatIdx = hotnessBucket(node.aggregate.hotness, peak, palette.length)
   const heatMarker = heatIdx >= 2 ? palette[heatIdx]! : null
 
-  const goal = compactPreview(node.item.goal || T.subagentFallback, width - 28 - node.item.depth * 2)
+  const location = locationPrefix(node.item)
+  const available = Math.max(8, width - 28 - node.item.depth * 2 - location.length)
+  const goal = compactPreview(node.item.goal || T.subagentFallback, available)
   const toolsCount = node.aggregate.totalTools > 0 ? ` ·${node.aggregate.totalTools}t` : ''
   const kids = node.children.length ? ` ·${node.children.length}↓` : ''
   const line = node.item.status === 'running' ? node.item.tools.at(-1) : undefined
@@ -517,7 +526,7 @@ function ListRow({
       <Text color={active ? fg : t.color.muted}>{formatRowId(index)} </Text>
       {indentFor(node.item.depth)}
       {heatMarker ? <Text color={active ? fg : heatMarker}>▍</Text> : null}
-      <Text color={active ? fg : color}>{glyph}</Text> {goal}
+      <Text color={active ? fg : color}>{glyph}</Text> {location}{goal}
       <Text color={active ? fg : t.color.muted}>
         {toolsCount}
         {kids}
@@ -566,7 +575,7 @@ function DiffPane({
 
             return (
               <Text color={t.color.muted} key={s.id} wrap="truncate-end">
-                <Text color={color}>{glyph}</Text> {s.goal || T.subagentFallback}
+                <Text color={color}>{glyph}</Text> {locationPrefix(s)}{s.goal || T.subagentFallback}
               </Text>
             )
           })}

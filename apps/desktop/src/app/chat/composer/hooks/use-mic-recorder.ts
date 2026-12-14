@@ -176,11 +176,12 @@ export async function openSharedMic(
 /** A recorder whose every capture track ended stops, so its take settles
  *  instead of waiting on a meter that hears nothing. Returns the unsubscribe:
  *  a shared stream outlives the take. */
-function stopWhenCaptureEnds(stream: MediaStream, recorder: MediaRecorder): () => void {
+function stopWhenCaptureEnds(stream: MediaStream, recorder: MediaRecorder, onStopping: () => void): () => void {
   const tracks = stream.getAudioTracks?.() ?? []
 
   const onEnded = () => {
     if (recorder.state !== 'inactive' && tracks.every(track => track.readyState === 'ended')) {
+      onStopping()
       recorder.stop()
     }
   }
@@ -249,6 +250,8 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const generationRef = useRef(0)
   // A take whose capture ended with no stop() waiting: the next stop() returns it.
   const endedTakeRef = useRef<MicRecording | null>(null)
+  // The capture ended and the recorder is stopping: its take is still on the way to onstop.
+  const captureStoppingRef = useRef(false)
   const offCaptureEndRef = useRef<(() => void) | null>(null)
 
   const cleanup = () => {
@@ -257,6 +260,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     stopMeterRef.current = null
     offCaptureEndRef.current?.()
     offCaptureEndRef.current = null
+    captureStoppingRef.current = false
 
     pcmTapRef.current?.disconnect()
     pcmTapRef.current = null
@@ -506,7 +510,10 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     ownsStreamRef.current = !options.mic
     streamRef.current = stream
     recorderRef.current = recorder
-    offCaptureEndRef.current = stopWhenCaptureEnds(stream, recorder)
+    captureStoppingRef.current = false
+    offCaptureEndRef.current = stopWhenCaptureEnds(stream, recorder, () => {
+      captureStoppingRef.current = true
+    })
     heardSpeechRef.current = false
     speechStartedAtRef.current = undefined
     meterFailedRef.current = false
@@ -583,6 +590,13 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const stop: MicRecorderHandle['stop'] = () =>
     new Promise<MicRecording | null>(resolve => {
       const recorder = recorderRef.current
+
+      // The capture just ended and the take has not reached onstop yet: wait for it there.
+      if (recorder && captureStoppingRef.current && !stopResolverRef.current) {
+        stopResolverRef.current = resolve
+
+        return
+      }
 
       if (!recorder || recorder.state === 'inactive') {
         const ended = endedTakeRef.current

@@ -1303,6 +1303,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "List rooms across this backend's profiles, each tagged with the profile that stores it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.log",
       "summary": "A monotonic room-log delta after since_seq, bounded by count and page bytes.",
       "params": [
@@ -1317,6 +1335,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsLogResult"
+        }
+      }
+    },
+    {
+      "name": "groups.members.update",
+      "summary": "Replace the local roster of an idle hosted room while preserving the room and its history.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsMembersUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsRenameResult"
         }
       }
     },
@@ -1646,7 +1682,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image before the turn is sent.",
+      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
       "params": [
         {
           "name": "params",
@@ -1844,7 +1880,7 @@
     },
     {
       "name": "mcp.catalog",
-      "summary": "Curated MCP presets with per-profile installed/enabled state and the env keys each needs.",
+      "summary": "Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.",
       "params": [
         {
           "name": "params",
@@ -1862,7 +1898,7 @@
     },
     {
       "name": "mcp.servers.add",
-      "summary": "Add a server to the profile's config from a catalog preset and/or an explicit config.",
+      "summary": "Add a server to the profile's config from a CLI preset and/or an explicit config.",
       "params": [
         {
           "name": "params",
@@ -2024,12 +2060,12 @@
     },
     {
       "name": "mcp.servers.test",
-      "summary": "Connect, list tools, disconnect \u2014 an OAuth server with no token on disk is reported as not ok.",
+      "summary": "Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.",
       "params": [
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/McpServerNameParams"
+            "$ref": "#/components/schemas/McpServersTestParams"
           }
         }
       ],
@@ -2037,6 +2073,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/McpServersTestResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach",
+      "summary": "Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach_bytes",
+      "summary": "Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachBytesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
         }
       }
     },
@@ -3823,6 +3895,24 @@
       }
     },
     {
+      "name": "shared_metrics.desktop_connections",
+      "summary": "Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SharedMetricsDesktopDailyResult"
+        }
+      }
+    },
+    {
       "name": "shared_metrics.desktop_daily",
       "summary": "Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry.",
       "params": [
@@ -4058,7 +4148,7 @@
     },
     {
       "name": "skills.reload",
-      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.",
+      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.",
       "params": [
         {
           "name": "params",
@@ -4597,6 +4687,24 @@
       }
     },
     {
+      "name": "vault.update",
+      "summary": "Edit a local vault item in place (fields left out keep their stored values).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VaultUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VaultUpdateResult"
+        }
+      }
+    },
+    {
       "name": "verification.status",
       "summary": "Best known verification evidence for a cwd/session; read-only, never runs checks.",
       "params": [
@@ -4932,7 +5040,7 @@
       },
       "ActiveSubagent": {
         "additionalProperties": true,
-        "description": "One live child from ``tools/delegate_tool_registry.py::list_active_subagents`` (the record\nis extended by the child runner \u2014 ``missed_steer`` etc. \u2014 so it stays open).",
+        "description": "One live child from ``agent/subagents/registry.py::list_active_subagents`` (the record\nis extended by the child runner \u2014 ``missed_steer`` etc. \u2014 so it stays open).",
         "properties": {
           "subagent_id": {
             "title": "Subagent Id",
@@ -5964,6 +6072,133 @@
           "attached"
         ],
         "title": "AttachedImageResult",
+        "type": "object"
+      },
+      "AttachedMediaResult": {
+        "additionalProperties": false,
+        "description": "``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn\n(``agent/media_input.py`` decides native parts vs a path note at submit).",
+        "properties": {
+          "attached": {
+            "title": "Attached",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bytes"
+          },
+          "remainder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remainder"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          }
+        },
+        "required": [
+          "attached"
+        ],
+        "title": "AttachedMediaResult",
         "type": "object"
       },
       "AutoContinue": {
@@ -7570,7 +7805,7 @@
       },
       "BotDeliveryRow": {
         "additionalProperties": false,
-        "description": "``tools/bot_delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last\nwrite (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``)\nfor ``failed`` \u2014 ``unknown_outcome`` means the target may have acted: never resend it.",
+        "description": "``bots/delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last\nwrite (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``)\nfor ``failed`` \u2014 ``unknown_outcome`` means the target may have acted: never resend it.",
         "properties": {
           "delivery_id": {
             "title": "Delivery Id",
@@ -8527,6 +8762,9 @@
                 "type": "string"
               },
               {
+                "type": "boolean"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -8802,37 +9040,6 @@
         "title": "CanonicalConfigSetParams",
         "type": "object"
       },
-      "CanonicalControlParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "execution_generation": {
-            "title": "Execution Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "session_id",
-          "execution_generation"
-        ],
-        "title": "CanonicalControlParams",
-        "type": "object"
-      },
       "CanonicalCorrectionAck": {
         "additionalProperties": false,
         "properties": {
@@ -8906,6 +9113,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -8991,6 +9209,18 @@
             ],
             "default": null,
             "title": "Row Cwd"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "model": {
             "anyOf": [
@@ -9493,6 +9723,49 @@
         "title": "CanonicalGroupsPeerRevokeParams",
         "type": "object"
       },
+      "CanonicalInterruptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "hold_queue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Queue"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation"
+        ],
+        "title": "CanonicalInterruptParams",
+        "type": "object"
+      },
       "CanonicalListParams": {
         "additionalProperties": false,
         "properties": {
@@ -9748,6 +10021,42 @@
             ],
             "default": null,
             "title": "Steering"
+          },
+          "client": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalClientLabel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "automation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automation"
+          },
+          "display_kind": {
+            "anyOf": [
+              {
+                "const": "hidden",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Kind"
           }
         },
         "required": [
@@ -10935,6 +11244,18 @@
             "default": null,
             "title": "Yolo"
           },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
+          },
           "api_mode": {
             "anyOf": [
               {
@@ -11186,6 +11507,32 @@
         "title": "CanonicalSessionListRow",
         "type": "object"
       },
+      "CanonicalSessionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalSessionParams",
+        "type": "object"
+      },
       "CanonicalSessionRef": {
         "additionalProperties": false,
         "properties": {
@@ -11319,6 +11666,18 @@
             },
             "title": "Pending",
             "type": "array"
+          },
+          "queue_held": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queue Held"
           },
           "prompts": {
             "items": {
@@ -11692,6 +12051,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "terminal_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Backend"
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -11840,6 +12211,18 @@
             ],
             "default": null,
             "title": "Yolo"
+          },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
           },
           "api_mode": {
             "anyOf": [
@@ -12004,6 +12387,11 @@
             "title": "Unattended",
             "type": "boolean"
           },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
+            "type": "boolean"
+          },
           "surface": {
             "anyOf": [
               {
@@ -12037,6 +12425,17 @@
             "default": false,
             "title": "Voice Turn",
             "type": "boolean"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "display_kind": {
             "anyOf": [
@@ -12341,7 +12740,7 @@
       },
       "ChangeSignalPayload": {
         "additionalProperties": true,
-        "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet.changed.",
+        "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet/groups/sessions/projects.",
         "properties": {},
         "title": "ChangeSignalPayload",
         "type": "object"
@@ -12493,6 +12892,18 @@
             ],
             "default": null,
             "title": "Answers"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
           }
         },
         "required": [
@@ -12723,6 +13134,21 @@
               }
             ],
             "default": null
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDeviceDescriptor"
+              },
+              {
+                "$ref": "#/components/schemas/UserDeviceOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Device"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -12752,12 +13178,92 @@
             "default": false,
             "title": "Client Activity",
             "type": "boolean"
+          },
+          "client_activity_connection": {
+            "default": false,
+            "title": "Client Activity Connection",
+            "type": "boolean"
+          },
+          "project_sessions_paging": {
+            "default": false,
+            "title": "Project Sessions Paging",
+            "type": "boolean"
+          },
+          "device_bridge": {
+            "default": false,
+            "title": "Device Bridge",
+            "type": "boolean"
+          },
+          "device_bridge_profiles": {
+            "default": false,
+            "title": "Device Bridge Profiles",
+            "type": "boolean"
+          },
+          "device_bridge_connections": {
+            "default": false,
+            "title": "Device Bridge Connections",
+            "type": "boolean"
           }
         },
         "required": [
           "server_requests"
         ],
         "title": "ClientCapabilitiesResult",
+        "type": "object"
+      },
+      "ClientHelloParams": {
+        "additionalProperties": false,
+        "description": "What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or\n``gateway.capabilities``) advertised ``resumed_handshake``.",
+        "properties": {
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientCapabilitiesParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "replay_epoch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Epoch"
+          },
+          "watermarks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "title": "Watermarks",
+            "type": "object"
+          },
+          "session_epochs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 256,
+            "title": "Session Epochs",
+            "type": "object"
+          },
+          "session_profiles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 256,
+            "title": "Session Profiles",
+            "type": "object"
+          }
+        },
+        "title": "ClientHelloParams",
         "type": "object"
       },
       "ClipboardPasteParams": {
@@ -12826,6 +13332,18 @@
             ],
             "default": null,
             "title": "Desktop Subcommands"
+          },
+          "slash_exec": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slash Exec"
           }
         },
         "title": "CommandCatalogMeta",
@@ -13218,6 +13736,20 @@
             },
             "title": "Plugin Commands",
             "type": "object"
+          },
+          "plugin_busy_commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugin Busy Commands",
+            "type": "array"
+          },
+          "retired": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Retired",
+            "type": "object"
           }
         },
         "title": "CommandsCatalogResult",
@@ -13518,12 +14050,15 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
         "properties": {
           "value": {
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "boolean"
               },
               {
                 "type": "null"
@@ -14363,6 +14898,78 @@
             "default": null,
             "title": "Tools"
           },
+          "tool_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Count"
+          },
+          "tools_listing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools Listing"
+          },
+          "server_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Server Instructions"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update"
+          },
+          "disabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disabled"
+          },
+          "removed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removed"
+          },
           "hint": {
             "anyOf": [
               {
@@ -14774,9 +15381,11 @@
         "enum": [
           "authorize",
           "connect",
+          "disable",
           "enable",
           "install",
-          "reconnect"
+          "reconnect",
+          "remove"
         ],
         "title": "ConnectionTargetAction",
         "type": "string"
@@ -14870,6 +15479,18 @@
             ],
             "default": null,
             "title": "Cwd"
+          },
+          "previous_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Target"
           }
         },
         "required": [
@@ -17520,6 +18141,370 @@
         "title": "DelegationStatusResult",
         "type": "object"
       },
+      "DeviceAuthorizeRequestParams": {
+        "additionalProperties": false,
+        "description": "Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a\n``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "tool": {
+            "maxLength": 64,
+            "title": "Tool",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "title": "Summary",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 1000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "tool",
+          "summary"
+        ],
+        "title": "DeviceAuthorizeRequestParams",
+        "type": "object"
+      },
+      "DeviceAuthorizeResult": {
+        "additionalProperties": false,
+        "description": "``grant`` to carry on each ``device.exec`` of this tool call, or ``denied``. A ``session`` grant\ncovers later calls in the same chat until it expires, the app restarts or the setting changes.",
+        "properties": {
+          "grant": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grant"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "once",
+                  "session"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "expires_in_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires In S"
+          },
+          "denied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denied"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          }
+        },
+        "title": "DeviceAuthorizeResult",
+        "type": "object"
+      },
+      "DeviceCancelRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "exec_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Exec Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "exec_id"
+        ],
+        "title": "DeviceCancelRequestParams",
+        "type": "object"
+      },
+      "DeviceCancelResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "DeviceCancelResult",
+        "type": "object"
+      },
+      "DeviceExecRequestParams": {
+        "additionalProperties": false,
+        "description": "Run one shell script on the user's computer with the device's POSIX shell (``bash -c``; ``-l``\nwhen ``login``), stdin from ``stdin``, combined stdout+stderr captured.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "exec_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Exec Id",
+            "type": "string"
+          },
+          "grant": {
+            "maxLength": 200,
+            "title": "Grant",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "login": {
+            "default": false,
+            "title": "Login",
+            "type": "boolean"
+          },
+          "timeout_s": {
+            "default": 180,
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "stdin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stdin"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "exec_id",
+          "grant",
+          "command"
+        ],
+        "title": "DeviceExecRequestParams",
+        "type": "object"
+      },
+      "DeviceExecResult": {
+        "additionalProperties": false,
+        "properties": {
+          "output": {
+            "title": "Output",
+            "type": "string"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "output",
+          "exit_code"
+        ],
+        "title": "DeviceExecResult",
+        "type": "object"
+      },
+      "DeviceReleaseRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "grant": {
+            "maxLength": 200,
+            "title": "Grant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "grant"
+        ],
+        "title": "DeviceReleaseRequestParams",
+        "type": "object"
+      },
+      "DeviceReleaseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "released": {
+            "default": true,
+            "title": "Released",
+            "type": "boolean"
+          }
+        },
+        "title": "DeviceReleaseResult",
+        "type": "object"
+      },
       "DiagnosticsShareNousParams": {
         "additionalProperties": false,
         "properties": {
@@ -17791,7 +18776,7 @@
       },
       "DisplayLease": {
         "additionalProperties": false,
-        "description": "``tools/bot_desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a\ncapability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself.",
+        "description": "``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a\ncapability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself.",
         "properties": {
           "holder": {
             "$ref": "#/components/schemas/LeaseHolder"
@@ -18158,7 +19143,7 @@
       },
       "DisplayStatus": {
         "additionalProperties": false,
-        "description": "``tools/bot_desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for.",
+        "description": "``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for.",
         "properties": {
           "profile": {
             "title": "Profile",
@@ -18928,11 +19913,34 @@
       },
       "ErrorPayload": {
         "additionalProperties": false,
-        "description": "Every ``_emit(\"error\", \u2026)`` site sets exactly ``message``.",
+        "description": "Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals).",
         "properties": {
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "error_surface": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorSurface"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -18943,7 +19951,7 @@
       },
       "ErrorSurface": {
         "additionalProperties": true,
-        "description": "``agent/error_surface.py::_surface`` \u2014 advisory {layer, code, retryable} (+ identity, + auth hint,\n+ ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a\nusage-window plan's limit).",
+        "description": "``agent/error_surface.py::_surface`` \u2014 advisory {layer, code, retryable} (+ identity, + auth hint,\n+ ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a\nusage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``).",
         "properties": {
           "layer": {
             "title": "Layer",
@@ -18993,6 +20001,30 @@
             "default": null,
             "title": "Resets At"
           },
+          "billing_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Billing Url"
+          },
+          "org_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Org Id"
+          },
           "usage_limit": {
             "anyOf": [
               {
@@ -19015,7 +20047,7 @@
       },
       "FailedDelegation": {
         "additionalProperties": false,
-        "description": "``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation.",
+        "description": "``agent.subagents.background.failed_delegations_for_session`` row: one failed task of an async delegation.",
         "properties": {
           "delegation_id": {
             "title": "Delegation Id",
@@ -19627,6 +20659,11 @@
           "per_session_exclusive_submit": {
             "title": "Per Session Exclusive Submit",
             "type": "boolean"
+          },
+          "resumed_handshake": {
+            "default": false,
+            "title": "Resumed Handshake",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19673,6 +20710,50 @@
             ],
             "default": null,
             "title": "Session Authority"
+          },
+          "skin_etag": {
+            "default": "",
+            "title": "Skin Etag",
+            "type": "string"
+          },
+          "skin_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skin Profile"
+          },
+          "profile_skins": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/SkinPayload"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Skins"
+          },
+          "resumed_handshake": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resumed Handshake"
           }
         },
         "required": [
@@ -19685,7 +20766,7 @@
       },
       "GoalContractSnapshot": {
         "additionalProperties": false,
-        "description": "``hermes_cli/goals.py::GoalContract.to_dict``.",
+        "description": "``hermes_cli/goals/manager.py::GoalContract.to_dict``.",
         "properties": {
           "outcome": {
             "default": "",
@@ -20550,6 +21631,50 @@
         "title": "GroupsDiscardResult",
         "type": "object"
       },
+      "GroupsListAllResult": {
+        "additionalProperties": false,
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/ListedProfileRoom"
+            },
+            "title": "Rooms",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "unread_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread Profiles"
+          }
+        },
+        "required": [
+          "rooms",
+          "next_offset"
+        ],
+        "title": "GroupsListAllResult",
+        "type": "object"
+      },
       "GroupsListParams": {
         "additionalProperties": false,
         "properties": {
@@ -20731,6 +21856,50 @@
           "authority"
         ],
         "title": "GroupsLogResult",
+        "type": "object"
+      },
+      "GroupsMembersUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMemberInput"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "expected_revision",
+          "members"
+        ],
+        "title": "GroupsMembersUpdateParams",
         "type": "object"
       },
       "GroupsPeerInviteParams": {
@@ -22286,6 +23455,147 @@
         "title": "ImageRenderResult",
         "type": "object"
       },
+      "InboxItem": {
+        "additionalProperties": false,
+        "description": "A scheduled job's finished (or still running) run session filed into the profile's Inbox.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_name": {
+            "title": "Job Name",
+            "type": "string"
+          },
+          "delivered_at": {
+            "title": "Delivered At",
+            "type": "number"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "job_id",
+          "job_name",
+          "delivered_at",
+          "preview",
+          "unread",
+          "running"
+        ],
+        "title": "InboxItem",
+        "type": "object"
+      },
+      "InboxListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "InboxListParams",
+        "type": "object"
+      },
+      "InboxListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboxItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "unread_count": {
+            "title": "Unread Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "unread_count"
+        ],
+        "title": "InboxListResult",
+        "type": "object"
+      },
+      "InboxReadParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "read": {
+            "default": true,
+            "title": "Read",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "InboxReadParams",
+        "type": "object"
+      },
+      "InboxReadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "unread"
+        ],
+        "title": "InboxReadResult",
+        "type": "object"
+      },
       "InflightTurn": {
         "additionalProperties": false,
         "description": "``session_auto_continue._inflight_snapshot``: the live (or retained failed) turn a reconnecting\nclient rebuilds its bubbles from.",
@@ -23305,6 +24615,137 @@
         "title": "LegacyPluginRow",
         "type": "object"
       },
+      "ListedProfileRoom": {
+        "additionalProperties": false,
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "authority_gateway_id": {
+            "title": "Authority Gateway Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "number"
+          },
+          "idempotent": {
+            "default": false,
+            "title": "Idempotent",
+            "type": "boolean"
+          },
+          "disbanded_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disbanded At"
+          },
+          "latest_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Seq"
+          },
+          "adopted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adopted"
+          },
+          "claim_event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "authority_claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "name",
+          "members",
+          "authority_gateway_id",
+          "authority_epoch",
+          "revision",
+          "created_at",
+          "updated_at",
+          "profile"
+        ],
+        "title": "ListedProfileRoom",
+        "type": "object"
+      },
       "LiveSessionStatus": {
         "enum": [
           "idle",
@@ -24144,6 +25585,29 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "schema_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Chars"
+          },
+          "annotations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpToolAnnotations"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -24217,7 +25681,7 @@
       },
       "McpServerRuntimeRow": {
         "additionalProperties": false,
-        "description": "Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows.",
+        "description": "Safe projection of ``tools.mcp.manager.get_mcp_status`` rows.",
         "properties": {
           "name": {
             "title": "Name",
@@ -24433,6 +25897,18 @@
             ],
             "default": null,
             "title": "Plugin"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
           }
         },
         "required": [
@@ -24448,7 +25924,7 @@
       },
       "McpServersAddParams": {
         "additionalProperties": false,
-        "description": "``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
+        "description": "``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -24662,6 +26138,37 @@
         "title": "McpServersStatusResult",
         "type": "object"
       },
+      "McpServersTestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "title": "Refresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpServersTestParams",
+        "type": "object"
+      },
       "McpServersTestResult": {
         "additionalProperties": false,
         "description": "``ok: false`` carries ``error``; ``prompts`` / ``resources`` are only counted on success.",
@@ -24736,6 +26243,167 @@
           "oauth_needed"
         ],
         "title": "McpServersTestResult",
+        "type": "object"
+      },
+      "McpToolAnnotations": {
+        "additionalProperties": false,
+        "properties": {
+          "readOnlyHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Readonlyhint"
+          },
+          "destructiveHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destructivehint"
+          },
+          "idempotentHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotenthint"
+          },
+          "openWorldHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Openworldhint"
+          }
+        },
+        "title": "McpToolAnnotations",
+        "type": "object"
+      },
+      "MediaAttachBytesParams": {
+        "additionalProperties": false,
+        "description": "``content_base64`` (or the ``data`` alias) carries the bytes (\u2264 64 MiB decoded); ``filename`` /\n``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Base64"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filename"
+          },
+          "ext": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ext"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaAttachBytesParams",
+        "type": "object"
+      },
+      "MediaAttachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "MediaAttachParams",
         "type": "object"
       },
       "MessageCompletePayload": {
@@ -24938,6 +26606,18 @@
             ],
             "default": null,
             "title": "Paused"
+          },
+          "unsaved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unsaved"
           }
         },
         "title": "MessageCompletePayload",
@@ -25455,6 +27135,18 @@
             "title": "Daybreak",
             "type": "boolean"
           },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Window"
+          },
           "reasoning": {
             "title": "Reasoning",
             "type": "boolean"
@@ -25470,6 +27162,21 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "reasoning_efforts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Efforts"
           }
         },
         "required": [
@@ -25790,11 +27497,11 @@
             ],
             "default": null
           },
-          "usage_levels": {
+          "usage_multipliers": {
             "anyOf": [
               {
                 "additionalProperties": {
-                  "type": "string"
+                  "type": "number"
                 },
                 "type": "object"
               },
@@ -25803,7 +27510,46 @@
               }
             ],
             "default": null,
-            "title": "Usage Levels"
+            "title": "Usage Multipliers"
+          },
+          "usage_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Basis"
+          },
+          "usage_basis_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Basis Name"
+          },
+          "usage_free_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Free Models"
           },
           "limit": {
             "anyOf": [
@@ -25849,6 +27595,12 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "picker_usage": {
+            "default": false,
+            "description": "Only the on-demand providers' usage rows; builds no catalog.",
+            "title": "Picker Usage",
+            "type": "boolean"
           },
           "session_id": {
             "anyOf": [
@@ -26042,10 +27794,27 @@
       },
       "NotificationClearPayload": {
         "additionalProperties": false,
+        "description": "``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the\nNous route, or its free model suppresses the line). ``account``: the account recovered, for every session\nof this backend/profile. A client showing one notice per key for many sessions withdraws only those claims\nand dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright.",
         "properties": {
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session",
+                  "account"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
           }
         },
         "required": [
@@ -26410,6 +28179,20 @@
             ],
             "default": null,
             "title": "Run Id"
+          },
+          "step": {
+            "default": "preferences",
+            "enum": [
+              "preferences",
+              "model"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "started": {
+            "default": false,
+            "title": "Started",
+            "type": "boolean"
           }
         },
         "required": [
@@ -26423,6 +28206,18 @@
         "additionalProperties": false,
         "description": "``mark_profile_offered`` also latches ``onboarding.seen.profile_build_offered`` in the root config,\nso the first chat after onboarding gets the plain intro instead of the profile offer.",
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "run": {
             "title": "Run",
             "type": "boolean"
@@ -26430,6 +28225,32 @@
           "mark_profile_offered": {
             "default": false,
             "title": "Mark Profile Offered",
+            "type": "boolean"
+          },
+          "sessionless": {
+            "default": false,
+            "title": "Sessionless",
+            "type": "boolean"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "enum": [
+                  "preferences",
+                  "model"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Step"
+          },
+          "restart": {
+            "default": false,
+            "title": "Restart",
             "type": "boolean"
           }
         },
@@ -26552,9 +28373,26 @@
         "additionalProperties": false,
         "description": "``assume_fresh``: the unpackaged desktop's ``--fresh-install`` launch; the backend treats this\nmachine as one that never used Hermes. Packaged builds never send it.",
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "assume_fresh": {
             "default": false,
             "title": "Assume Fresh",
+            "type": "boolean"
+          },
+          "sessionless": {
+            "default": false,
+            "title": "Sessionless",
             "type": "boolean"
           }
         },
@@ -26913,7 +28751,7 @@
       },
       "PendingApproval": {
         "additionalProperties": true,
-        "description": "One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.",
+        "description": "One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.",
         "properties": {
           "request_id": {
             "anyOf": [
@@ -28744,13 +30582,6 @@
             "title": "Gauges",
             "type": "array"
           },
-          "top_tier_model_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Top Tier Model Ids",
-            "type": "array"
-          },
           "subscription_model_ids": {
             "items": {
               "type": "string"
@@ -28845,7 +30676,7 @@
       },
       "PluginActivation": {
         "additionalProperties": false,
-        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).",
+        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).",
         "properties": {
           "name": {
             "title": "Name",
@@ -28911,6 +30742,13 @@
             ],
             "default": null,
             "title": "Load Error"
+          },
+          "dashboard_api_failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Api Failed",
+            "type": "array"
           }
         },
         "required": [
@@ -28918,6 +30756,55 @@
           "key"
         ],
         "title": "PluginActivation",
+        "type": "object"
+      },
+      "PluginCapabilityConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "hash"
+        ],
+        "title": "PluginCapabilityConsent",
+        "type": "object"
+      },
+      "PluginCapabilityDisclosure": {
+        "additionalProperties": false,
+        "properties": {
+          "declared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Declared",
+            "type": "array"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "descriptions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Descriptions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "declared",
+          "hash",
+          "descriptions"
+        ],
+        "title": "PluginCapabilityDisclosure",
         "type": "object"
       },
       "PluginCardDirectivePayload": {
@@ -29073,6 +30960,91 @@
         "title": "PluginCatalogLookupStatus",
         "type": "string"
       },
+      "PluginCheckRow": {
+        "additionalProperties": false,
+        "description": "``hermes_cli.plugins_updates.CheckResult.to_json()`` \u2014 one plugin's read-only update check\n(``plugins.manage check``); ``update_available`` is None when the check could not tell.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "class": {
+            "title": "Class",
+            "type": "string"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest"
+          },
+          "update_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Available"
+          },
+          "needs_fixing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Needs Fixing"
+          },
+          "min_hermes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Min Hermes"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "class"
+        ],
+        "title": "PluginCheckRow",
+        "type": "object"
+      },
       "PluginLiveNow": {
         "additionalProperties": false,
         "properties": {
@@ -29088,6 +31060,13 @@
               "$ref": "#/components/schemas/PluginLiveSkill"
             },
             "title": "Skills",
+            "type": "array"
+          },
+          "dashboard_apis": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Apis",
             "type": "array"
           }
         },
@@ -29151,6 +31130,66 @@
           "name"
         ],
         "title": "PluginLiveSkill",
+        "type": "object"
+      },
+      "PluginRequestParams": {
+        "additionalProperties": false,
+        "description": "``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own\ndesktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask\nits own half); ``payload`` is the plugin's own JSON.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "payload": {
+            "default": null,
+            "title": "Payload"
+          }
+        },
+        "required": [
+          "session_id",
+          "plugin",
+          "name"
+        ],
+        "title": "PluginRequestParams",
+        "type": "object"
+      },
+      "PluginRequestResult": {
+        "additionalProperties": false,
+        "description": "``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,\nor the handler threw).",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "value": {
+            "default": null,
+            "title": "Value"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PluginRequestResult",
         "type": "object"
       },
       "PluginRestartTarget": {
@@ -29378,6 +31417,21 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "default_platforms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Platforms"
           }
         },
         "required": [
@@ -29455,7 +31509,8 @@
           "onboarding",
           "presence",
           "update_all",
-          "auto_update"
+          "auto_update",
+          "check"
         ],
         "title": "PluginsAction",
         "type": "string"
@@ -29515,7 +31570,7 @@
       },
       "PluginsManageParams": {
         "additionalProperties": false,
-        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it).",
+        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -29640,6 +31695,17 @@
             ],
             "default": null,
             "title": "Inspected Sha"
+          },
+          "capability_consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityConsent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "accept_capabilities": {
             "anyOf": [
@@ -29776,6 +31842,21 @@
             "default": null,
             "title": "Gateway Reloaded"
           },
+          "platforms_restarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Platforms Restarted"
+          },
           "activation": {
             "anyOf": [
               {
@@ -29878,6 +31959,17 @@
             ],
             "default": null,
             "title": "Python Dependencies"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityDisclosure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "known_issues": {
             "anyOf": [
@@ -30208,6 +32300,21 @@
             ],
             "default": null,
             "title": "Current"
+          },
+          "check_results": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PluginCheckRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Results"
           },
           "auto_apply": {
             "anyOf": [
@@ -30554,7 +32661,7 @@
       },
       "ProcessEntry": {
         "additionalProperties": true,
-        "description": "``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``.",
+        "description": "``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -30798,7 +32905,7 @@
       },
       "ProcessKillResult": {
         "additionalProperties": true,
-        "description": "``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses.",
+        "description": "``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses.",
         "properties": {
           "status": {
             "$ref": "#/components/schemas/ProcessKillStatus"
@@ -31510,6 +33617,66 @@
           "id"
         ],
         "title": "ProfileSessionPreview",
+        "type": "object"
+      },
+      "ProfileSessionsChangePayload": {
+        "additionalProperties": false,
+        "description": "Per-profile delta inside a ``sessions.changed`` broadcast.",
+        "properties": {
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "session_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Ids"
+          },
+          "deleted_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deleted Ids"
+          },
+          "full_refresh": {
+            "default": false,
+            "title": "Full Refresh",
+            "type": "boolean"
+          },
+          "tree_changed": {
+            "default": false,
+            "title": "Tree Changed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile",
+          "seq"
+        ],
+        "title": "ProfileSessionsChangePayload",
         "type": "object"
       },
       "ProfileWorkerSession": {
@@ -32872,6 +35039,18 @@
             },
             "title": "Sessions",
             "type": "array"
+          },
+          "sessionCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessioncount"
           }
         },
         "required": [
@@ -32979,6 +35158,45 @@
             },
             "title": "Sessionids",
             "type": "array"
+          },
+          "hasMore": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hasmore"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          },
+          "shelfSessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectTreeSession"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shelfsessions"
           }
         },
         "required": [
@@ -33183,6 +35401,18 @@
             ],
             "default": null,
             "title": "Git Repo Root"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "parent_session_id": {
             "anyOf": [
@@ -33415,6 +35645,68 @@
           "id"
         ],
         "title": "ProjectsArchiveParams",
+        "type": "object"
+      },
+      "ProjectsChangedPayload": {
+        "additionalProperties": true,
+        "description": "``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic\nper-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways.",
+        "properties": {
+          "profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          },
+          "profile_seqs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Seqs"
+          },
+          "full_refresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Refresh"
+          },
+          "broadcast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Broadcast Id"
+          }
+        },
+        "title": "ProjectsChangedPayload",
         "type": "object"
       },
       "ProjectsCreateParams": {
@@ -33711,6 +36003,45 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "required": [
@@ -33893,6 +36224,33 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "per_project_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Per Project Limit"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "title": "ProjectsTreeParams",
@@ -34136,6 +36494,64 @@
           "admission_id"
         ],
         "title": "PromptCancelParams",
+        "type": "object"
+      },
+      "PromptHistoryAddParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PromptHistoryAddParams",
+        "type": "object"
+      },
+      "PromptHistoryAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PromptHistoryAddResult",
+        "type": "object"
+      },
+      "PromptHistoryListResult": {
+        "additionalProperties": false,
+        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "PromptHistoryListResult",
         "type": "object"
       },
       "PromptReceiptParams": {
@@ -34398,6 +36814,17 @@
             ],
             "default": null,
             "title": "Voice Turn"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "title_preview": {
             "anyOf": [
@@ -34709,6 +37136,121 @@
             ],
             "default": null,
             "title": "Accounts"
+          },
+          "on_demand": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "On Demand"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unavailable"
+          },
+          "model_shares": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProviderUsageShare"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Shares"
+          },
+          "display_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low_only",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Mode"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Precision"
+          },
+          "warn_used_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warn Used Percent"
+          },
+          "danger_used_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Danger Used Percent"
+          },
+          "show_unavailable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Show Unavailable"
+          },
+          "summary_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary Label"
           }
         },
         "title": "ProviderUsage",
@@ -34762,6 +37304,26 @@
           "state"
         ],
         "title": "ProviderUsageAccount",
+        "type": "object"
+      },
+      "ProviderUsageShare": {
+        "additionalProperties": false,
+        "description": "One model's share of the usage so far: a proportion of one allowance, not a per-model cap.",
+        "properties": {
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "model_id",
+          "percent"
+        ],
+        "title": "ProviderUsageShare",
         "type": "object"
       },
       "ProviderUsageWindow": {
@@ -34908,7 +37470,7 @@
       },
       "RelayAgentRow": {
         "additionalProperties": true,
-        "description": "A roster row the Desktop pushes (``tools/bot_relay.py::_normalize_roster_row``); invalid\nrows are dropped server-side, so the shape stays open.",
+        "description": "A roster row the Desktop pushes (``bots/relay.py::_normalize_roster_row``); invalid\nrows are dropped server-side, so the shape stays open.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -35000,7 +37562,7 @@
       },
       "RelayEnvelope": {
         "additionalProperties": true,
-        "description": "``tools/bot_relay.py::enqueue_envelope``.",
+        "description": "``bots/relay.py::enqueue_envelope``.",
         "properties": {
           "id": {
             "title": "Id",
@@ -38736,6 +41298,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -39836,6 +42409,18 @@
             },
             "title": "Messages",
             "type": "array"
+          },
+          "fork_after_row_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fork After Row Id"
           }
         },
         "required": [
@@ -40390,7 +42975,7 @@
       },
       "SessionMutateParams": {
         "additionalProperties": false,
-        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
+        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no\nmessage) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -40518,7 +43103,7 @@
       },
       "SessionPruneParams": {
         "additionalProperties": false,
-        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``).",
+        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
         "properties": {
           "filters": {
             "anyOf": [
@@ -40544,6 +43129,33 @@
             ],
             "default": null,
             "title": "Never Active Days"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ids"
+          },
+          "empty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty"
           }
         },
         "title": "SessionPruneParams",
@@ -40579,6 +43191,21 @@
             ],
             "default": null,
             "title": "Skipped"
+          },
+          "skipped_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skipped Ids"
           }
         },
         "required": [
@@ -40610,6 +43237,91 @@
           "reason"
         ],
         "title": "SessionReclaimedPayload",
+        "type": "object"
+      },
+      "SessionReplaySnapshot": {
+        "additionalProperties": false,
+        "description": "One session's replay window: the ``session.events.since`` answer batched, plus the session it\nbelongs to. ``open_requests`` stays None here \u2014 the answer carries the deduped union at the top\nlevel, so a reconnecting client's questions are re-delivered once.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalReplayEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "latest_seq": {
+            "title": "Latest Seq",
+            "type": "integer"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          },
+          "replay_epoch": {
+            "title": "Replay Epoch",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "snapshot_required": {
+            "title": "Snapshot Required",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "open_requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OpenRequestEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Requests"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "events",
+          "latest_seq",
+          "last_sequence",
+          "epoch",
+          "replay_epoch",
+          "truncated",
+          "snapshot_required",
+          "count",
+          "session_id"
+        ],
+        "title": "SessionReplaySnapshot",
         "type": "object"
       },
       "SessionResumeParams": {
@@ -40956,6 +43668,39 @@
         "title": "SessionResumeResult",
         "type": "object"
       },
+      "SessionResumedResult": {
+        "additionalProperties": false,
+        "description": "The ``client.hello`` answer \u2014 capabilities, skin identity, every session's replay and the open\nserver\u2192client requests, in ONE response.",
+        "properties": {
+          "capabilities_result": {
+            "$ref": "#/components/schemas/ClientCapabilitiesResult"
+          },
+          "skin_etag": {
+            "default": "",
+            "title": "Skin Etag",
+            "type": "string"
+          },
+          "per_session_replay": {
+            "items": {
+              "$ref": "#/components/schemas/SessionReplaySnapshot"
+            },
+            "title": "Per Session Replay",
+            "type": "array"
+          },
+          "open_requests": {
+            "items": {
+              "$ref": "#/components/schemas/OpenRequestEntry"
+            },
+            "title": "Open Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "capabilities_result"
+        ],
+        "title": "SessionResumedResult",
+        "type": "object"
+      },
       "SessionSaveParams": {
         "additionalProperties": false,
         "properties": {
@@ -41216,6 +43961,18 @@
               }
             ],
             "default": null
+          },
+          "prompt_cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Warm Until"
           }
         },
         "required": [
@@ -41323,6 +44080,18 @@
             ],
             "default": null,
             "title": "Title"
+          },
+          "voice_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Chat"
           }
         },
         "required": [
@@ -41779,6 +44548,18 @@
               }
             ],
             "default": null
+          },
+          "prompt_cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Warm Until"
           }
         },
         "title": "SessionUsagePayload",
@@ -42018,6 +44799,18 @@
             ],
             "default": null
           },
+          "cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Warm Until"
+          },
           "credits_lines": {
             "anyOf": [
               {
@@ -42128,6 +44921,138 @@
           "cwd"
         ],
         "title": "SessionWorkspaceMoveResult",
+        "type": "object"
+      },
+      "SessionWorktree": {
+        "additionalProperties": false,
+        "description": "One checkout a lane of the conversation worked in (``agent/session_worktrees.py``).",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          }
+        },
+        "required": [
+          "path",
+          "repo"
+        ],
+        "title": "SessionWorktree",
+        "type": "object"
+      },
+      "SessionWorktreesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorktree"
+            },
+            "title": "Worktrees",
+            "type": "array"
+          }
+        },
+        "title": "SessionWorktreesResult",
+        "type": "object"
+      },
+      "SessionsChangedPayload": {
+        "additionalProperties": true,
+        "description": "``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic\nper-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when\nrows cannot be attributed individually). All fields are optional so legacy empty ``{}``\npayloads remain valid in both directions.",
+        "properties": {
+          "profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileSessionsChangePayload"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Changes"
+          },
+          "full_refresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Refresh"
+          },
+          "broadcast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Broadcast Id"
+          }
+        },
+        "title": "SessionsChangedPayload",
         "type": "object"
       },
       "SetupBeat": {
@@ -42939,7 +45864,8 @@
               "click",
               "menu",
               "palette",
-              "shortcut"
+              "shortcut",
+              "state"
             ],
             "title": "Via",
             "type": "string"
@@ -42955,6 +45881,182 @@
           "count"
         ],
         "title": "SharedMetricsDesktopActionDay",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionInventory": {
+        "additionalProperties": false,
+        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "properties": {
+          "saved_ssh": {
+            "default": 0,
+            "title": "Saved Ssh",
+            "type": "integer"
+          },
+          "saved_remote": {
+            "default": 0,
+            "title": "Saved Remote",
+            "type": "integer"
+          },
+          "saved_cloud": {
+            "default": 0,
+            "title": "Saved Cloud",
+            "type": "integer"
+          },
+          "distinct_backends": {
+            "default": 0,
+            "title": "Distinct Backends",
+            "type": "integer"
+          },
+          "primary_kind": {
+            "default": "unknown",
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh",
+              "unknown"
+            ],
+            "title": "Primary Kind",
+            "type": "string"
+          },
+          "launch_mode": {
+            "default": "unknown",
+            "enum": [
+              "last_used",
+              "primary",
+              "unknown"
+            ],
+            "title": "Launch Mode",
+            "type": "string"
+          },
+          "token_auth": {
+            "default": 0,
+            "title": "Token Auth",
+            "type": "integer"
+          },
+          "oauth_auth": {
+            "default": 0,
+            "title": "Oauth Auth",
+            "type": "integer"
+          },
+          "cloud_synced": {
+            "default": 0,
+            "title": "Cloud Synced",
+            "type": "integer"
+          },
+          "cloud_manual": {
+            "default": 0,
+            "title": "Cloud Manual",
+            "type": "integer"
+          },
+          "access_headers": {
+            "default": 0,
+            "title": "Access Headers",
+            "type": "integer"
+          }
+        },
+        "title": "SharedMetricsDesktopConnectionInventory",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "launch",
+              "switch"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "failed_activate",
+              "failed_dial",
+              "failed_sign_in",
+              "ok",
+              "timed_out"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "trigger",
+          "outcome",
+          "count"
+        ],
+        "title": "SharedMetricsDesktopConnectionSwitch",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionsParams": {
+        "additionalProperties": false,
+        "description": "One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD)\nonly latches a resend and is never recorded; the backend buckets every count.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionInventory"
+          },
+          "used_kinds": {
+            "items": {
+              "enum": [
+                "cloud",
+                "local",
+                "remote",
+                "ssh"
+              ],
+              "type": "string"
+            },
+            "title": "Used Kinds",
+            "type": "array"
+          },
+          "used_count": {
+            "default": 0,
+            "title": "Used Count",
+            "type": "integer"
+          },
+          "switches": {
+            "items": {
+              "$ref": "#/components/schemas/SharedMetricsDesktopConnectionSwitch"
+            },
+            "title": "Switches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "SharedMetricsDesktopConnectionsParams",
         "type": "object"
       },
       "SharedMetricsDesktopDailyParams": {
@@ -43090,7 +46192,7 @@
       },
       "SharedMetricsDesktopFrictionParams": {
         "additionalProperties": false,
-        "description": "``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a\nclosed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame\nduration bucket), never message text.",
+        "description": "A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit).\nBoth are checked against the shared metrics vocabulary; never send message text.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -43178,6 +46280,23 @@
             "default": 0,
             "title": "Visible Ms",
             "type": "number"
+          },
+          "desktop_os": {
+            "anyOf": [
+              {
+                "enum": [
+                  "linux",
+                  "macos",
+                  "windows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Os"
           }
         },
         "required": [
@@ -44140,6 +47259,18 @@
             "default": "",
             "title": "Help Header",
             "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
           }
         },
         "title": "SkinPayload",
@@ -44167,6 +47298,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "ask_owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Owner"
           }
         },
         "required": [
@@ -45406,7 +48549,7 @@
       },
       "SubagentOutputTailEntry": {
         "additionalProperties": false,
-        "description": "``tools/delegate_tool_results.py::_extract_output_tail`` row.",
+        "description": "``agent/subagents/results.py::_extract_output_tail`` row.",
         "properties": {
           "tool": {
             "title": "Tool",
@@ -45445,6 +48588,13 @@
             "default": 0,
             "title": "Background",
             "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/SubagentRosterTask"
+            },
+            "title": "Tasks",
+            "type": "array"
           }
         },
         "required": [
@@ -45465,6 +48615,35 @@
           }
         },
         "title": "SubagentRosterResult",
+        "type": "object"
+      },
+      "SubagentRosterTask": {
+        "additionalProperties": false,
+        "description": "One live top-level child on ``subagent.roster`` (sidebar hover/focus popover).",
+        "properties": {
+          "subagent_id": {
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubagentStatus"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "goal",
+          "status",
+          "started_at"
+        ],
+        "title": "SubagentRosterTask",
         "type": "object"
       },
       "SubagentSnapshot": {
@@ -45614,7 +48793,7 @@
         "type": "object"
       },
       "SubagentStatus": {
-        "description": "Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /\n``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal.",
+        "description": "Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /\n``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal.",
         "enum": [
           "queued",
           "running",
@@ -46036,6 +49215,18 @@
           "logged_in": {
             "title": "Logged In",
             "type": "boolean"
+          },
+          "paid_plan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paid Plan"
           },
           "is_admin": {
             "anyOf": [
@@ -47145,7 +50336,7 @@
       },
       "ToolProgressPayload": {
         "additionalProperties": false,
-        "description": "``agent.tool_progress_relay.tool_progress_payload`` \u2014 an MCP server's\n``notifications/progress`` for a running call, throttled to one per 500 ms per call.",
+        "description": "``tools.context.tool_progress_payload`` \u2014 an MCP server's\n``notifications/progress`` for a running call, throttled to one per 500 ms per call.",
         "properties": {
           "tool_id": {
             "title": "Tool Id",
@@ -48218,6 +51409,18 @@
               }
             ],
             "default": null
+          },
+          "cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Warm Until"
           }
         },
         "title": "Usage",
@@ -48530,6 +51733,147 @@
           "available"
         ],
         "title": "UsageModel",
+        "type": "object"
+      },
+      "UserDeviceDescriptor": {
+        "additionalProperties": false,
+        "description": "The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when\nits \"Execution on this computer\" setting is on and the connection reaches a backend on ANOTHER\nmachine. The backend offers ``device=\"user\"`` on its device-capable tools and describes this computer\nin the system prompt; every action then crosses the ``device.*`` server requests to this connection\nonly. Electron is the authority: it refuses ``device.exec`` without a grant it minted itself.",
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "ask",
+              "always"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "os": {
+            "enum": [
+              "windows",
+              "macos",
+              "linux"
+            ],
+            "title": "Os",
+            "type": "string"
+          },
+          "os_version": {
+            "maxLength": 512,
+            "title": "Os Version",
+            "type": "string"
+          },
+          "arch": {
+            "maxLength": 32,
+            "title": "Arch",
+            "type": "string"
+          },
+          "hostname": {
+            "maxLength": 512,
+            "title": "Hostname",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 512,
+            "title": "Username",
+            "type": "string"
+          },
+          "home": {
+            "maxLength": 512,
+            "title": "Home",
+            "type": "string"
+          },
+          "shell": {
+            "maxLength": 512,
+            "title": "Shell",
+            "type": "string"
+          },
+          "shell_available": {
+            "title": "Shell Available",
+            "type": "boolean"
+          },
+          "cwd": {
+            "maxLength": 512,
+            "title": "Cwd",
+            "type": "string"
+          },
+          "temp_dir": {
+            "maxLength": 512,
+            "title": "Temp Dir",
+            "type": "string"
+          },
+          "computer_use": {
+            "default": false,
+            "title": "Computer Use",
+            "type": "boolean"
+          },
+          "app_version": {
+            "default": "",
+            "maxLength": 64,
+            "title": "App Version",
+            "type": "string"
+          },
+          "off_profiles": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxItems": 512,
+            "title": "Off Profiles",
+            "type": "array"
+          },
+          "connection_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "mode",
+          "os",
+          "os_version",
+          "arch",
+          "hostname",
+          "username",
+          "home",
+          "shell",
+          "shell_available",
+          "cwd",
+          "temp_dir"
+        ],
+        "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceOff": {
+        "additionalProperties": false,
+        "description": "The Desktop's \"Execution on this computer\" setting is Off: only the install id, never the machine's\nfacts (hostname, user, home, OS), so a backend learns \"turned off\" and nothing about the computer. It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before.",
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "mode": {
+            "const": "off",
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "mode"
+        ],
+        "title": "UserDeviceOff",
         "type": "object"
       },
       "ValueResult": {
@@ -49197,6 +52541,89 @@
         "title": "VaultUnlockResult",
         "type": "object"
       },
+      "VaultUpdateParams": {
+        "additionalProperties": false,
+        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secret"
+          }
+        },
+        "title": "VaultUpdateParams",
+        "type": "object"
+      },
+      "VaultUpdateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VaultUpdateResult",
+        "type": "object"
+      },
       "VerificationEvidenceRow": {
         "additionalProperties": true,
         "description": "One ``verification_events`` row (``agent/verification_evidence.py``).",
@@ -49482,6 +52909,37 @@
         "title": "VerificationStatusResult",
         "type": "object"
       },
+      "VoiceAside": {
+        "additionalProperties": false,
+        "description": "Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /\n``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live\nvoice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice\nChat, where Hermes still owes the spoken answer.",
+        "properties": {
+          "spoken": {
+            "title": "Spoken",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "live",
+                  "chained"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          }
+        },
+        "required": [
+          "spoken"
+        ],
+        "title": "VoiceAside",
+        "type": "object"
+      },
       "VoicePartialPayload": {
         "additionalProperties": false,
         "description": "``methods_voice`` voice.record ``on_partial`` \u2014 live STT text so far (``stt.streaming``).",
@@ -49765,10 +53223,17 @@
       },
       "VoiceTtsParams": {
         "additionalProperties": false,
+        "description": "``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off).",
         "properties": {
           "text": {
+            "default": "",
             "title": "Text",
             "type": "string"
+          },
+          "stop": {
+            "default": false,
+            "title": "Stop",
+            "type": "boolean"
           },
           "profile": {
             "anyOf": [
@@ -49783,9 +53248,6 @@
             "title": "Profile"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "VoiceTtsParams",
         "type": "object"
       },
@@ -49998,7 +53460,7 @@
       },
       "WakeInputDevice": {
         "additionalProperties": true,
-        "description": "``tools/wake_word.py::_describe_input_device`` \u2014 PortAudio diagnostics for the configured mic.",
+        "description": "``speech/wake_word/listener.py::_describe_input_device`` \u2014 PortAudio diagnostics for the configured mic.",
         "properties": {
           "selector": {
             "anyOf": [
@@ -50206,6 +53668,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
           }
         },
         "title": "WakeStartParams",
@@ -50213,7 +53687,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -50291,6 +53765,30 @@
             "default": null,
             "title": "Enabled Persisted"
           },
+          "persist_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist Error"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
+          },
           "capture": {
             "anyOf": [
               {
@@ -50326,6 +53824,21 @@
             ],
             "default": null,
             "title": "Frame Length"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -50379,7 +53892,7 @@
       },
       "WakeStatusResult": {
         "additionalProperties": false,
-        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``).",
+        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure.",
         "properties": {
           "listening": {
             "title": "Listening",
@@ -50432,6 +53945,11 @@
             "title": "Audio Silent",
             "type": "boolean"
           },
+          "engine_error": {
+            "default": "",
+            "title": "Engine Error",
+            "type": "string"
+          },
           "capture": {
             "title": "Capture",
             "type": "string"
@@ -50447,6 +53965,21 @@
           "frame_length": {
             "title": "Frame Length",
             "type": "integer"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -50528,6 +54061,43 @@
           "disabled_persisted"
         ],
         "title": "WakeStopResult",
+        "type": "object"
+      },
+      "WakeUnheardPhrase": {
+        "additionalProperties": false,
+        "description": "``speech/wake_word/phrases.py::UnheardPhrase`` \u2014 an agent's wake phrase the listener will\nnot answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or\n``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword).",
+        "properties": {
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Taken By"
+          }
+        },
+        "required": [
+          "phrase",
+          "profile",
+          "reason"
+        ],
+        "title": "WakeUnheardPhrase",
         "type": "object"
       },
       "WorkerExecution": {
@@ -50920,6 +54490,24 @@
       }
     },
     {
+      "name": "client.hello",
+      "summary": "The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response \u2014 ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClientHelloParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionResumedResult"
+        }
+      }
+    },
+    {
       "name": "command.observe",
       "summary": "Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired).",
       "params": [
@@ -51136,6 +54724,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "Host scoped: list visible rooms across served local profiles, most recently changed first.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.invite",
       "summary": "Operator only: mint one room grant for a member of another gateway's room.",
       "params": [
@@ -51226,6 +54832,42 @@
       }
     },
     {
+      "name": "inbox.list",
+      "summary": "The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxListResult"
+        }
+      }
+    },
+    {
+      "name": "inbox.read",
+      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxReadParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxReadResult"
+        }
+      }
+    },
+    {
       "name": "kanban.run",
       "summary": "Native-owner only: admit the dispatcher's current claim on a kanban task.",
       "params": [
@@ -51280,6 +54922,42 @@
       }
     },
     {
+      "name": "prompt.history.add",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptHistoryAddParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryAddResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.list",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryListResult"
+        }
+      }
+    },
+    {
       "name": "prompt.receipt",
       "summary": "Current receipt of one admission the caller submitted (or controls).",
       "params": [
@@ -51330,6 +55008,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/AdmissionStatus"
+        }
+      }
+    },
+    {
+      "name": "prompt.resume_queue",
+      "summary": "Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalSessionHandle"
         }
       }
     },
@@ -51538,7 +55234,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalControlParams"
+            "$ref": "#/components/schemas/CanonicalInterruptParams"
           }
         }
       ],
@@ -51587,7 +55283,7 @@
     },
     {
       "name": "session.prune",
-      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners.",
+      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
       "params": [
         {
           "name": "params",
@@ -51690,6 +55386,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StoredTranscriptResult"
+        }
+      }
+    },
+    {
+      "name": "session.worktrees",
+      "summary": "The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorktreesResult"
         }
       }
     },
@@ -51824,6 +55538,78 @@
       }
     },
     {
+      "name": "device.authorize",
+      "summary": "Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceAuthorizeRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceAuthorizeResult"
+        }
+      }
+    },
+    {
+      "name": "device.cancel",
+      "summary": "Kill a running device.exec (its whole process tree).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceCancelRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceCancelResult"
+        }
+      }
+    },
+    {
+      "name": "device.exec",
+      "summary": "Run one shell script on the user's computer under a grant device.authorize minted.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceExecRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceExecResult"
+        }
+      }
+    },
+    {
+      "name": "device.release",
+      "summary": "Drop a once-grant when its tool call ends.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceReleaseRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceReleaseResult"
+        }
+      }
+    },
+    {
       "name": "display.install.sudo",
       "summary": "Masked sudo password for the Bot Screen package install; app-level (empty session).",
       "params": [
@@ -51838,6 +55624,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ValueResult"
+        }
+      }
+    },
+    {
+      "name": "plugin.request",
+      "summary": "A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PluginRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PluginRequestResult"
         }
       }
     },
@@ -52414,6 +56218,18 @@
       ]
     },
     {
+      "name": "model_catalog.changed",
+      "summary": "A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "notice",
       "summary": "Informational one-liner for the session (capabilities refreshed).",
       "params": [
@@ -52595,12 +56411,12 @@
     },
     {
       "name": "projects.changed",
-      "summary": "projects.db moved; refetch the project list + tree.",
+      "summary": "projects.db moved; names affected profile(s) (empty {} = legacy full refresh).",
       "params": [
         {
           "name": "payload",
           "schema": {
-            "$ref": "#/components/schemas/ChangeSignalPayload"
+            "$ref": "#/components/schemas/ProjectsChangedPayload"
           }
         }
       ]
@@ -52739,12 +56555,12 @@
     },
     {
       "name": "sessions.changed",
-      "summary": "state.db moved; refetch the session list.",
+      "summary": "state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).",
       "params": [
         {
           "name": "payload",
           "schema": {
-            "$ref": "#/components/schemas/ChangeSignalPayload"
+            "$ref": "#/components/schemas/SessionsChangedPayload"
           }
         }
       ]

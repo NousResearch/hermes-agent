@@ -89,7 +89,10 @@ async def dispatch_busy_burst(adapter, event, session_key):
             burst.last_ts = time.monotonic()
             _arm(adapter, session_key, burst)
             return await _accepted(adapter, burst, event)
-        await asyncio.shield(_flush(adapter, session_key, burst))  # a different sender or kind: in order
+        # A different sender, kind or quote: the held burst commits first. Its commit is now the route's
+        # tail, and this input takes its place behind it NOW, before anything is awaited, so a later
+        # arrival cannot start a burst that commits ahead of this one.
+        _flush(adapter, session_key, burst)
     previous = _state(adapter, '_shared_burst_commits').get(session_key)
     if kind is not None and previous is not None and not previous.done() and _serial(adapter):
         await asyncio.wait({previous})  # one uncommitted burst per chat: the reader waits, as on main

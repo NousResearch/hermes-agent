@@ -7,6 +7,7 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 ``hermes_cli.web_server_chat`` re-export these names, so ``web_server.<name>`` keeps working.
 """
 
+import hmac
 import os
 import re
 import urllib.parse
@@ -24,6 +25,71 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 # Desktop file.attach sends a whole base64 data URL in one JSON-RPC frame;
 # uvicorn's 16 MiB default rejects files under the 256 MiB raw attach cap.
 _DESKTOP_ATTACHMENT_WS_MAX_BYTES = 384 * 1024 * 1024
+
+
+class DashboardAuthRefusal(SystemExit):
+    """The auth gate refused a gated bind because no sign-in provider is registered.
+
+    ``code`` is the actionable message, as for any ``SystemExit(<message>)``; the gateway's Webapp
+    listener reports it as its fallback reason. The type lets both the gateway
+    (``gateway.run_bootstrap``) and the standalone dashboard (``main_dashboard``) leave with
+    ``exit_status``: EX_CONFIG when the configuration decided it, 1 (restarted) when
+    ``retryable``, i.e. a plugin that could register a provider failed to load or plugin loading
+    had not finished.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+    @property
+    def exit_status(self) -> int:
+        """1 when a restart may register a provider, else EX_CONFIG, which the generated gateway
+        units and the Docker dashboard slot park on instead of restarting into the same refusal."""
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+        return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
+def is_provisioned_session_token(candidate: str, state=None) -> bool:
+    """True when *candidate* matches a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` preserved on
+    *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate or state is None:
+        return False
+    provisioned = getattr(state, "provisioned_session_token", None)
+    return bool(provisioned) and hmac.compare_digest(candidate.encode(), provisioned.encode())
+
+
+def matches_loopback_session_token(candidate: str, session_token: str, state=None) -> bool:
+    """True when *candidate* matches *session_token* or a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``
+    preserved on *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate:
+        return False
+    if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+        return True
+    return is_provisioned_session_token(candidate, state)
+
+
+def loopback_browser_token(request, session_token: str, header_name: str) -> Optional[str]:
+    """Return the browser credential *request* presented on the loopback gate, or None when it
+    authenticated with the provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` (or carried no token).
+
+    Matches ``web_server._has_valid_session_token`` header precedence (dedicated session header
+    before ``Authorization: Bearer``). A presented token that matches neither current credential
+    (such as a stale browser token racing ``browser_credential.rotate()``) is still returned so
+    generation binding fails closed on sign-out."""
+    state = request.app.state
+    session_header = request.headers.get(header_name, "")
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:] if auth.startswith("Bearer ") else ""
+    for candidate in (session_header, bearer):
+        if not candidate:
+            continue
+        if is_provisioned_session_token(candidate, state):
+            return None
+        if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+            return candidate
+    return session_header or bearer or None
 
 
 def _dashboard_public_hosts() -> frozenset[str]:
@@ -157,20 +223,31 @@ def listener_auth_required(host: str, trusted_public_hosts: frozenset[str]) -> b
 
 _GATEWAY_WS_PROTOCOL = "hermes-gateway-v1"
 _GATEWAY_WS_TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
+_PLUGIN_WS_PROTOCOL = "hermes-plugin-v1"
+_PLUGIN_WS_TICKET_PROTOCOL_PREFIX = "hermes-plugin-ticket."
+
+
+def _ws_subprotocol_ticket(ws, base_protocol: str, ticket_prefix: str) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous ``Sec-WebSocket-Protocol`` set."""
+    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
+    protocols = [value.strip() for value in raw.split(",") if value.strip()]
+    ticket_protocols = [value for value in protocols if value.startswith(ticket_prefix)]
+    if not ticket_protocols:
+        return "", "none"
+    if base_protocol not in protocols or len(ticket_protocols) != 1:
+        return "", "invalid"
+    ticket = ticket_protocols[0][len(ticket_prefix):]
+    return (ticket, "ok") if ticket else ("", "invalid")
 
 
 def _gateway_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
     """Return ``(ticket, reason)`` from an unambiguous gateway protocol set."""
-    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
-    protocols = [value.strip() for value in raw.split(",") if value.strip()]
-    ticket_protocols = [
-        value for value in protocols if value.startswith(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX)]
-    if not ticket_protocols:
-        return "", "none"
-    if _GATEWAY_WS_PROTOCOL not in protocols or len(ticket_protocols) != 1:
-        return "", "invalid"
-    ticket = ticket_protocols[0][len(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX):]
-    return (ticket, "ok") if ticket else ("", "invalid")
+    return _ws_subprotocol_ticket(ws, _GATEWAY_WS_PROTOCOL, _GATEWAY_WS_TICKET_PROTOCOL_PREFIX)
+
+
+def _plugin_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous plugin WebSocket protocol set."""
+    return _ws_subprotocol_ticket(ws, _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
 
 
 def ws_client_reason(ws, state) -> Optional[str]:
@@ -214,7 +291,7 @@ def _loopback_origin(origin: str) -> Optional[tuple[str, str, int]]:
         port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
     except ValueError:  # malformed authority, out-of-range / non-numeric port
         return None
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES:
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES or parsed.hostname is None or port is None:
         return None
     return parsed.scheme, parsed.hostname, port
 

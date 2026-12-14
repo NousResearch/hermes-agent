@@ -83,7 +83,9 @@ def _scaffold_parts(msg: dict, cache_marker: dict | None = None) -> list | None:
     """``[scaffold, tail]`` parts of a string user message with a registered scaffold, the
     marker (if any) on the scaffold; ``find_stable_prefix`` keeps the tail non-blank."""
     content = msg.get("content")
-    prefix = find_stable_prefix(content) if msg.get("role") == "user" and isinstance(content, str) else None
+    if msg.get("role") != "user" or not isinstance(content, str):
+        return None
+    prefix = find_stable_prefix(content)
     return None if prefix is None else [_text_part(prefix, cache_marker), _text_part(content[len(prefix):])]
 
 

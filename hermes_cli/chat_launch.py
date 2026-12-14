@@ -59,10 +59,21 @@ def _branch_lineage(persistence, session) -> list:
     return rows
 
 
-def print_exit_summary(session_id: str, *, command: str) -> None:
+def _print_resume_commands(command, resume_id, title, profile_flag, unsaved):
+    if unsaved:
+        from storage_user_copy import unsaved_exit_notice
+        print(f"\n{unsaved_exit_notice(unsaved)}")
+        return
+    print(f"\n{t('cli.session.exit_resume_hint')}\n  {command} --resume {resume_id}{profile_flag}")
+    if title:
+        print(f'  {command} -c "{title}"{profile_flag}')
+
+
+def print_exit_summary(session_id: str, *, command: str, unsaved: str | None = None) -> None:
     """Print the lines a chat launcher shows after its client exits: how to resume the session
     with *command* (for example ``hermes --tui``), its id, title, message count and tokens. Prints
-    nothing when the profile's store has no such session or the session has no messages."""
+    nothing when the profile's store has no such session or the session has no messages. *unsaved*
+    (the client's latest reply was not saved; its storage cause) replaces the resume commands."""
     try:
         from persistence_assembly import open_persistence_reader
         from hermes_cli.config import get_hermes_home
@@ -87,9 +98,7 @@ def print_exit_summary(session_id: str, *, command: str) -> None:
     from hermes_cli.profiles import get_active_profile_name
     active_profile = get_active_profile_name()
     profile_flag = "" if active_profile in ("default", "custom") else f" -p {active_profile}"
-    print(f"\n{t('cli.session.exit_resume_hint')}\n  {command} --resume {resume_id}{profile_flag}")
-    if title:
-        print(f'  {command} -c "{title}"{profile_flag}')
+    _print_resume_commands(command, resume_id, title, profile_flag, unsaved)
     print(f"\nSession:        {resume_id}")
     if title:
         print(f"Title:          {title}")

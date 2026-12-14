@@ -59,8 +59,8 @@ _PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
 # the end alphabetically.
 _PLATFORM_ORDER: tuple[str, ...] = (
     "telegram", "discord", "slack", "mattermost", "matrix", "whatsapp", "signal", "bluebubbles",
-    "email", "sms", "dingtalk", "feishu", "google_chat", "wecom", "wecom_callback",
-    "weixin", "qqbot", "api_server", "webhook",
+    "email", "sms", "google_chat",
+    "api_server", "webhook",
 )
 
 
@@ -229,14 +229,16 @@ class _WhatsAppOnboardingSession:
     starting_process: bool = False
     session_reserved: bool = False
     expiry_timer: threading.Timer | None = None
+    web_version: str = ""  # whatsapp.web_version, validated by the start route before the worker launches
 
 
 _whatsapp_onboarding_sessions: dict[str, _WhatsAppOnboardingSession] = {}
 
 
 def _whatsapp_session_path() -> Path:
-    from hermes_constants import get_hermes_dir
-    return get_hermes_dir("platforms/whatsapp/session", "whatsapp/session")
+    from hermes_cli.home_layout import HomeLayout
+
+    return HomeLayout.active().whatsapp_session_dir
 
 
 _WHATSAPP_PAYLOAD_FIELDS = (

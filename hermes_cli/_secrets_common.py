@@ -167,7 +167,6 @@ def rotate_token(
     if verify is not None and not verify(token):
         return 1
     save(token_env, token)
-    os.environ[token_env] = token
     clear_caches()
     console.print(f"[green]✓[/green] stored in {env_path()} as {token_env}.  "
                   "Takes effect on the next Hermes invocation.")

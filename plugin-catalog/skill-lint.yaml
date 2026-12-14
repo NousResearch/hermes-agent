@@ -1,0 +1,17 @@
+name: skill-lint
+repo: https://github.com/Shikhyy/hermes-skill-lint
+sha: "ce4b47c76cf7b6bffdfa1655fbfcfcbc43e72770"
+title: Skill Lint
+description: "Static linter for skills: checks SKILL.md files against the Hermes skill authoring standards (frontmatter, description rules, standard sections, references to files the skill does not contain, duplicate skill names, probable frontmatter key typos, POSIX-only scripts without platforms:), as the skill_lint tool and the /skill-lint command. Disclosure — read-only: it reads SKILL.md and script files (up to 1 MB each) under the skill folders Hermes searches, or under a folder passed as `path` after Hermes' own read denylist check, and makes no network requests, runs no subprocesses, calls no model and writes no files."
+maintainer: Shikhyy
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/Shikhyy/hermes-skill-lint/blob/ce4b47c76cf7b6bffdfa1655fbfcfcbc43e72770/README.md
+version: "0.2.0"
+capabilities:
+  provides_tools:
+    - skill_lint
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

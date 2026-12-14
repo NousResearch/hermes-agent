@@ -3594,7 +3594,7 @@ export const en: Translations = {
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
     voiceEngineNotInNous: 'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
-    voiceAccessDescription: 'Live voices run on your subscription sign-in or your own API key. With both, the subscription goes first and the API key takes over when the plan\'s voice allowance runs out.',
+    voiceAccessDescription: 'Live voices run on your Nous account (GPT-Live), your subscription sign-in or your own API key. Signed in to Nous, GPT-Live uses it first; otherwise the subscription goes first and the API key takes over when the plan\'s voice allowance runs out.',
     voiceAccessUse: engine => `${engine} runs on`,
     voiceAccessAuto: 'Subscription first, then API key',
     voiceAccessAutoNous: 'Nous first, then subscription, then API key',

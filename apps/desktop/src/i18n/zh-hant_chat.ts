@@ -53,7 +53,7 @@ export const zhHantChat = {
     voiceEngineLiveNeedsKey: 'GPT-Live：登入 Nous 或 ChatGPT，或新增 OpenAI API 金鑰',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：新增 Gemini API 金鑰',
     voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 帳戶（付費權限）、ChatGPT 登入或 OpenAI 金鑰；其他即時語音使用你自己的 xAI、Google 或 ElevenLabs 帳戶。語音轉文字 + Hermes 語音可用 Nous。',
-    voiceAccessDescription: '即時語音使用你的訂閱登入或你自己的 API 金鑰。兩者都有時，先用訂閱；當方案的語音額度用完時由 API 金鑰接手。',
+    voiceAccessDescription: '即時語音使用你的 Nous 帳戶（GPT-Live）、訂閱登入或你自己的 API 金鑰。登入 Nous 後，GPT-Live 優先使用 Nous；否則先用訂閱，當方案的語音額度用完時由 API 金鑰接手。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先訂閱，再 API 金鑰',
     voiceAccessAutoNous: '先 Nous，再訂閱，再 API 金鑰',

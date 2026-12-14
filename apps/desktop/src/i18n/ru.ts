@@ -2910,7 +2910,7 @@ export const ruOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live: войдите в Nous или ChatGPT либо добавьте API-ключ OpenAI',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
     voiceEngineNotInNous: 'GPT-Live работает через ваш аккаунт Nous (платный доступ), вход в ChatGPT или ключ OpenAI; другие живые голоса — через ваш собственный аккаунт xAI, Google или ElevenLabs. Распознавание речи + голос Hermes работают с Nous.',
-    voiceAccessDescription: 'Живые голоса работают по входу в подписку или по вашему API-ключу. Если есть оба, сначала используется подписка, а API-ключ подключается, когда голосовой лимит плана исчерпан.',
+    voiceAccessDescription: 'Живые голоса работают через аккаунт Nous (GPT-Live), вход в подписку или ваш API-ключ. При входе в Nous GPT-Live сначала использует его; иначе сначала используется подписка, а API-ключ подхватывает, когда голосовой лимит плана исчерпан.',
     voiceAccessUse: engine => `${engine} работает через`,
     voiceAccessAuto: 'Сначала подписка, потом API-ключ',
     voiceAccessAutoNous: 'Сначала Nous, потом подписка, потом API-ключ',

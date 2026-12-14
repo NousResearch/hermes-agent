@@ -323,11 +323,13 @@ function handleSubmitCatch(params: {
 // below re-establishes the correct runtime id instead of silently
 // sending to the wrong one. No stored target (an explicit runtime id) needs no proof.
 function runtimeProvenForTarget(
-  sessionId: string,
-  ownershipStoredSessionId: null | string,
+  sessionId: null | string,
+  explicitRuntimeId: null | string | undefined,
+  ownershipStoredSessionId: null | string | undefined,
   runtimeIdByStoredSessionId: Map<string, string>
 ): boolean {
-  if (!ownershipStoredSessionId) {
+  // No runtime to prove, or an explicit runtime id (authoritative), or no stored target.
+  if (!sessionId || explicitRuntimeId || !ownershipStoredSessionId) {
     return true
   }
 
@@ -343,6 +345,9 @@ function runtimeProvenForTarget(
 
   return !knownMismatch && !runtimeOwnedByOtherStored
 }
+
+// The draft's Enter clock comes down with its turn, unless a later turn has set its own since.
+const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
 
 // Only an explicit retry (the caller names the uncertain send's identity) reuses a retained entry; a
 // new message with the same text is a new turn. An id the composer just minted has nothing journaled
@@ -931,8 +936,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             scope.setMessages(current => current.filter(m => m.id !== optimisticId))
           }
 
-          // The draft's Enter clock, unless a later turn has set its own since.
-          setTurnStartedAt(current => (current === enteredAt ? null : current))
+          setTurnStartedAt(clearOwnClock(enteredAt))
 
           return
         }
@@ -963,6 +967,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         held?.[how]()
       }
 
+      const heldViewRouteMoved = () => heldCreatedView !== null && getRouteToken() !== startingRouteToken
+
       const abortForSessionSwitch = (optimisticSessionId: null | string): false => {
         settleCreatedView('abandon')
         dropOptimistic(optimisticSessionId)
@@ -989,7 +995,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       // An explicit runtime id (options.sessionId) is authoritative; a stored target needs proof.
-      if (sessionId && !runtimeProvenForTarget(sessionId, options?.sessionId ? null : targetStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
+      if (!runtimeProvenForTarget(sessionId, options?.sessionId, targetStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
         sessionId = null
       }
 
@@ -1213,8 +1219,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // runtime ref during that window (#47709). That ref mismatch is not
         // a user switch when the route, selection, and stored→runtime map
         // still name this create. A real switch moves route and selection
-        // onto a different chat, and that path still aborts.
-        if (activeSessionIdRef.current !== createdId) {
+        // onto a different chat, and that path still aborts. A held view has not navigated yet, so
+        // a route that moved since Enter is the user's and gets the same proof.
+        if (activeSessionIdRef.current !== createdId || heldViewRouteMoved()) {
           // A background stream retargets only the active runtime (#47709).
           // Route and selection still name the chat create just minted, and
           // that stored id still maps to this runtime. That is not a user
@@ -1230,11 +1237,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           } else {
             return abortForSessionSwitch(createdId)
           }
-        }
-
-        // A held view has not navigated yet, so any route move since Enter is the user's.
-        if (heldCreatedView && getRouteToken() !== startingRouteToken) {
-          return abortForSessionSwitch(createdId)
         }
 
         // Re-pin the baseline to the created chat for the rest of the

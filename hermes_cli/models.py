@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
 from agent.proxy_bypass import is_loopback_host
+from agent.models_dev import catalog_network_allowed
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -651,16 +652,13 @@ def fetch_openrouter_models(
 
     A list from the current manifest refreshes in the background on expiry. ``cache_only``
     also avoids waiting when the manifest changed or the list is missing."""
-    from agent.models_dev import catalog_network_allowed
     snapshot = _read_openrouter_catalog_disk()
-    networked = catalog_network_allowed()
     if snapshot is not None and snapshot.matches_manifest and not force_refresh:
-        if not snapshot.in_ttl and networked:
+        if not snapshot.in_ttl:
             _spawn_swr_refresh("openrouter")
         return list(snapshot.curated)
-    if cache_only or not networked:
-        if networked:
-            _spawn_swr_refresh("openrouter")
+    if cache_only or not catalog_network_allowed():
+        _spawn_swr_refresh("openrouter")
         return list(snapshot.curated if snapshot is not None else OPENROUTER_MODELS)
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
@@ -1790,13 +1788,12 @@ def _ollama_native_probe_reachable() -> bool:
 
 
 def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
-    """Fire-and-forget daemon refresh of *cache_key*'s cache entry, at most one in flight per key.
-    Failures are swallowed — the stale entry stays served until a later refresh succeeds.
-    ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
-    :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home: the same provider slug names a
-    # different disk cache and credential set per profile, so one profile's refresh must not
-    # suppress another's. Unscoped keeps the bare key (tests inspect the set by slug).
+    """Fire-and-forget daemon refresh of *cache_key*'s cache entry (one in flight per key; a failure
+    keeps the stale entry). ``refresh_fn`` (no-args → entry dict or None) serves ``custom:<base_url>``
+    keys. Never starts under ``catalogs_cache_only`` (a read-only preview sends nothing)."""
+    if not catalog_network_allowed():
+        return
+    # Routed profile: the inflight key includes the home (same slug, another cache and credentials).
     from hermes_constants import get_hermes_home_override, hermes_home_key
     inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
     with _swr_refresh_lock:

@@ -46,7 +46,7 @@ def acceptance_required(config: Optional[dict[str, Any]] = None) -> bool:
 def accepted_payers() -> dict[str, Any]:
     import json
     try:
-        data = json.loads(_store_path().read_text(encoding="utf-8"))
+        data = json.loads(_store_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     accepted = data.get("accepted") if isinstance(data, dict) else None
@@ -98,8 +98,22 @@ def refusal(*, role: str, provider: str, model: str, base_url: str, credential: 
             f"auth.require_paid_route_acceptance is on, so no model request was sent. {_ACCEPT_HINT}")
 
 
-def enforce(*, role: str, provider: str, model: str, base_url: str, credential: Any, api_mode: str = "") -> None:
+def enforce(*, role: str, provider: str, model: str, base_url: str, credential: Any, api_mode: str = "",
+            agent: Any = None) -> None:
+    """Raise ``PaidRouteNotAccepted`` for a refused route; with ``agent`` (a fallback switch), also show
+    the refusal the way every fallback notice is shown."""
     message = refusal(role=role, provider=provider, model=model, base_url=base_url, credential=credential,
                       api_mode=api_mode)
     if message:
+        if agent is not None:
+            from agent.fallback_notice import announce_fallback_switch
+            announce_fallback_switch(agent, f"⚠️ {message}")
         raise PaidRouteNotAccepted(message)
+
+
+def enforce_agent_route(agent: Any) -> None:
+    """The check on the route an agent was just built with (a session's primary or a delegation worker)."""
+    if not acceptance_required():
+        return
+    enforce(role="model", provider=str(agent.provider or ""), model=str(agent.model or ""),
+            base_url=str(agent.base_url or ""), credential=agent.api_key, api_mode=str(agent.api_mode or ""))

@@ -2024,11 +2024,6 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 model=agent.model, base_url=agent.base_url, provider=fb_provider, is_codex_backend=fb_provider == "openai-codex")
             return True
         except Exception as e:
-            from agent.route_acceptance import PaidRouteNotAccepted
-            if isinstance(e, PaidRouteNotAccepted):
-                # The user's own setting refused it: say so. Not marked unavailable, so an acceptance
-                # made while this session runs applies on the next switch.
-                announce_fallback_switch(agent, f"⚠️ {e}")
             if fb_provider == "nous":
                 unavailable.add(fb_key)
             logger.error("Failed to activate fallback %s: %s", fb_model, e)

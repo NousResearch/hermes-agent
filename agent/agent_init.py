@@ -2106,12 +2106,6 @@ def init_agent(
     _init_turn_state(agent, run_budget_seconds)
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
-    # Opt-in (auth.require_paid_route_acceptance): a primary or worker route that may bill is refused
-    # here, before any request, unless its payer was accepted.
-    from agent.route_acceptance import enforce as enforce_paid_route_acceptance
-    enforce_paid_route_acceptance(role="model", provider=str(agent.provider or ""), model=str(agent.model or ""),
-                                  base_url=str(agent.base_url or ""), credential=agent.api_key,
-                                  api_mode=str(agent.api_mode or ""))
     _init_fallback_chain(agent, fallback_model)
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
     persistence = persistence if persistence is not None else stand_in_interface(session_db)

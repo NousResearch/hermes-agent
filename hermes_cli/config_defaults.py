@@ -1695,17 +1695,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # its own logins (`hermes auth add <provider>`). `hermes auth add openai-codex` still offers the import
         # interactively.
         "adopt_external_logins": True,
-        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex.
-        # "device_code" (default): open a URL, enter a code. "browser": authorization-code + PKCE on
-        # the loopback listener http://localhost:1455/auth/callback (the redirect OpenAI registered
-        # for the Codex client) — for organizations that disable the device-code grant. Falls back
-        # to device code when that port is busy. `hermes auth add openai-codex --browser` opts in
-        # for one login without changing this key.
+        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex. "device_code"
+        # (default): open a URL, enter a code. "browser": authorization-code + PKCE on the loopback
+        # listener http://localhost:1455/auth/callback (OpenAI's registered Codex redirect) — for orgs
+        # that disable the device-code grant; falls back to device code when that port is busy.
+        # `hermes auth add openai-codex --browser` opts in for one login without changing this key.
         "codex_login_flow": "device_code",
-        # Refuse a primary, delegation-worker or fallback route that may bill per request (an API key on a
-        # metered provider, or an endpoint whose billing Hermes cannot see) until its payer was accepted
-        # with `hermes usage --routes --accept`. Plan-included and local routes never ask. Off by default.
-        "require_paid_route_acceptance": False,
+        "require_paid_route_acceptance": False,  # true: a route that may bill waits for `hermes usage --routes --accept`
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium

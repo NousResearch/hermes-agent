@@ -55,9 +55,10 @@ import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/pan
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
+import { SESSION_STATUS_PANE_ID } from '@/store/session-status'
 import { $portalShell } from '@/store/shell-variant'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
-const TOOLS = ['files', 'review', 'terminal']
+const TOOLS = ['files', 'review', 'terminal', SESSION_STATUS_PANE_ID]
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
 /** The redesign's tool panel has ONE width, whatever tool it shows: a user's resize (px), or null for

@@ -16,6 +16,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { RightSidebarPane } from '@/app/right-sidebar'
 import { ReviewPane } from '@/app/right-sidebar/review'
+import { useSessionStatusCopy } from '@/app/right-sidebar/session-status/session-status-copy'
 import type { GroupSetter } from '@/app/shell/group-setter'
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import type { TitlebarTool } from '@/app/shell/titlebar-controls'
@@ -152,6 +153,28 @@ export function ChatItemsPane() {
 
 export function ChatItemsTabTitle() {
   return <>{useChatItemsCopy().pane}</>
+}
+
+// ---------------------------------------------------------------------------
+// Session status — the focused chat's context usage, status and materials
+// ---------------------------------------------------------------------------
+
+const SessionStatusPaneBody = lazy(async () => ({
+  default: (await import('@/app/right-sidebar/session-status')).SessionStatusPane
+}))
+
+export function SessionStatusPaneContent() {
+  return (
+    <div className={ZONE_CONTENT}>
+      <Suspense fallback={null}>
+        <SessionStatusPaneBody />
+      </Suspense>
+    </div>
+  )
+}
+
+export function SessionStatusTabTitle() {
+  return <>{useSessionStatusCopy().pane}</>
 }
 
 // ---------------------------------------------------------------------------

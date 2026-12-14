@@ -9,6 +9,7 @@ import { $overviewOpen } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from '@/store/session-focus'
+import { $sessionStatusOpen } from '@/store/session-status'
 import { $portalShell } from '@/store/shell-variant'
 import { registerToolOpenState } from '@/store/tool-panel-panes'
 
@@ -33,7 +34,8 @@ const TOOL_STORES = {
   overview: $overviewOpen,
   files: $fileBrowserOpen,
   review: $reviewOpen,
-  terminal: $terminalTakeover
+  terminal: $terminalTakeover,
+  'session-status': $sessionStatusOpen
 } satisfies Record<string, WritableAtom<boolean>>
 
 export type ChatTool = keyof typeof TOOL_STORES

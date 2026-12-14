@@ -1,6 +1,8 @@
 import { compactNumber } from '@hermes/shared'
 import { useContext, useMemo } from 'react'
 
+import { revealSessionStatusPane } from '@/app/right-sidebar/session-status/reveal'
+import { useSessionStatusCopy } from '@/app/right-sidebar/session-status/session-status-copy'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
@@ -93,6 +95,31 @@ export function ContextUsagePanel({ breakdown, compact, loading, usage }: Contex
       {!loading && !categories.length && <p className="text-[0.6875rem] text-muted-foreground">{copy.empty}</p>}
 
       {compact && <CompactConversationRow compact={compact} />}
+
+      <OpenStatusPanelRow />
+    </div>
+  )
+}
+
+function OpenStatusPanelRow() {
+  const closeMenu = useContext(StatusbarMenuCloseContext)
+  const copy = useSessionStatusCopy()
+
+  return (
+    <div className="flex flex-col border-t border-(--ui-stroke-tertiary) pt-2" data-slot="context-open-status">
+      <Button
+        className="w-full justify-start"
+        onClick={() => {
+          closeMenu()
+          revealSessionStatusPane()
+        }}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        <Codicon name="pulse" size="0.75rem" />
+        {copy.openStatusPanel}
+      </Button>
     </div>
   )
 }

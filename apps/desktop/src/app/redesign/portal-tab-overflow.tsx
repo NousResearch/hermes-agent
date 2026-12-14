@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionStatusCopy } from '@/app/right-sidebar/session-status/session-status-copy'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
@@ -21,6 +22,7 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, newBrowserTab, openBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { focusedReviewOrigin, openReview } from '@/store/review'
+import { openSessionStatus, SESSION_STATUS_PANE_ID } from '@/store/session-status'
 
 import { $widthClass } from './breakpoints'
 import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
@@ -259,6 +261,8 @@ export function PortalPanelNewTabButton({ floating = false }: { floating?: boole
  *  `shownPanes` are the panel's tabs: whether one is a Browser decides what "Browser" means here. */
 export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: string; shownPanes: readonly string[] }) {
   const { t } = useI18n()
+  const statusCopy = useSessionStatusCopy()
+  const sessionStatusOpen = useStore($paneVisible(SESSION_STATUS_PANE_ID))
   const filesOpen = useStore($paneVisible('files'))
   const reviewOpen = useStore($paneVisible('review'))
   const terminalOpen = useStore($paneVisible('terminal'))
@@ -320,6 +324,13 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
 
           openReview(origin.cwd, origin.target)
         })
+    },
+    {
+      icon: 'pulse',
+      id: SESSION_STATUS_PANE_ID,
+      label: statusCopy.pane,
+      open: sessionStatusOpen,
+      onSelect: () => openOrFocus(SESSION_STATUS_PANE_ID, sessionStatusOpen, openSessionStatus)
     }
   ]
 

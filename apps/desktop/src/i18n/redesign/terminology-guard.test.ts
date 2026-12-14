@@ -17,6 +17,7 @@ import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { usePageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
+import { sessionStatusCopy } from '@/app/right-sidebar/session-status/session-status-copy'
 import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
@@ -192,6 +193,7 @@ function redesignCopyModules(): Record<string, unknown> {
     appearanceOverview: appearanceOverviewCopy('en'),
     capabilitiesPage: hook(useCapabilitiesPageCopy),
     chatItems: chatItemsCopy('en'),
+    sessionStatus: sessionStatusCopy('en'),
     designSystem: designSystemCopy('en'),
     discovery: discoveryCopy('en'),
     firstTime: firstTimeCopy('en'),

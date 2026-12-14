@@ -12,6 +12,13 @@ import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/ch
 import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
+import {
+  hideSessionStatusPane,
+  isSessionStatusVisible,
+  revealSessionStatusPane,
+  toggleSessionStatusPane
+} from '@/app/right-sidebar/session-status/reveal'
+import { sessionStatusCopy } from '@/app/right-sidebar/session-status/session-status-copy'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
 import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
@@ -49,6 +56,7 @@ import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { LocalizedTabTitle, translateNow } from '@/i18n'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
@@ -97,6 +105,12 @@ import {
 } from '@/store/session'
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
+import {
+  $sessionStatusOpen,
+  closeSessionStatus,
+  openSessionStatus,
+  SESSION_STATUS_PANE_ID
+} from '@/store/session-status'
 import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
@@ -130,7 +144,7 @@ import { bindBotsPaneToShell } from './bots-pane-shell'
 import { DeveloperRail } from './developer-rail'
 import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
-import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
+import { FilesPane, LogsPane, ReviewPaneContent, SessionStatusPaneContent, SessionStatusTabTitle } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
 import { ContribShellFrame } from './shell-frame'
 import { ContribWiring, WiredPane } from './wiring'
@@ -260,6 +274,7 @@ const renderOverviewPane = () => idle(<OverviewPane />)
 const renderTerminalPane = () => <WiredPane part="terminal" />
 const renderFilesPane = () => idle(<FilesPane />)
 const renderReviewPane = () => idle(<ReviewPaneContent />)
+const renderSessionStatusPane = () => idle(<SessionStatusPaneContent />)
 
 const toolPanes = (portal: boolean) => [
   {
@@ -338,6 +353,24 @@ const toolPanes = (portal: boolean) => [
       tabTitleText: () => translateNow('sidebar.review')
     },
     render: renderReviewPane
+  },
+  {
+    id: SESSION_STATUS_PANE_ID,
+    area: 'panes',
+    title: sessionStatusCopy(getRuntimeI18nLocale()).pane,
+    // Opened on demand (⌘⇧Y, ⌘K, the panel's "+", the Context Usage popover): never in a default layout.
+    data: {
+      placement: 'right',
+      collapsible: true,
+      dock: { pane: 'workspace', pos: 'right' },
+      ...(portal
+        ? developerToolSizing('17.5rem')
+        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      tabLead: portal ? () => <Codicon name="pulse" size="0.8125rem" /> : undefined,
+      tabTitle: () => <SessionStatusTabTitle />,
+      tabTitleText: () => sessionStatusCopy(getRuntimeI18nLocale()).pane
+    },
+    render: renderSessionStatusPane
   }
 ]
 registry.registerMany(toolPanes($portalShell.get()))
@@ -359,6 +392,30 @@ registry.registerMany([
   // Layout edit mode registers through the SAME declarative surfaces plugins
   // use: a rebindable keybind (collision-checked in the panel) + a ⌘K row
   // whose hotkey hint tracks the live binding.
+  {
+    id: 'view.toggleSessionStatus',
+    area: KEYBINDS_AREA,
+    data: {
+      id: 'view.toggleSessionStatus',
+      label: 'Toggle chat status panel',
+      defaults: ['mod+shift+y'],
+      run: toggleSessionStatusPane
+    } satisfies KeybindContribution
+  },
+  paletteToggle({
+    id: 'view.toggleSessionStatus',
+    label: 'Toggle chat status panel',
+    action: 'view.toggleSessionStatus',
+    keywords: ['status', 'context', 'materials', 'tokens', 'details', 'inspector', 'panel'],
+    get: isSessionStatusVisible,
+    set: open => {
+      if (open) {
+        revealSessionStatusPane()
+      } else {
+        hideSessionStatusPane()
+      }
+    }
+  }),
   {
     id: 'layout.editMode',
     area: KEYBINDS_AREA,
@@ -673,6 +730,8 @@ bindPaneVisibility(
   // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
   () => openReviewFor(null)
 )
+// Status & materials: not workspace-gated, so a detached chat can still inspect itself.
+bindPaneVisibility(SESSION_STATUS_PANE_ID, $sessionStatusOpen, closeSessionStatus, openSessionStatus)
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(
   OVERVIEW_PANE_ID,

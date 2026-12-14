@@ -10,6 +10,13 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
+_ROLLOVER_FOCUS = (
+    "Handoff to the next segment of this same chat: open work and the next safe action, the "
+    "user's decisions and constraints in their exact words (excluding secrets), in-flight helpers "
+    "and Kanban board/card IDs, and relevant file paths. Distinguish confirmed facts from proposals "
+    "and unknowns. Record pending approvals as pending; the handoff authorizes no new actions."
+)
+
 
 def compress_request(payload):
     """``session.mutate(compress)`` payload → the shared ``CompressRequest``.
@@ -20,6 +27,8 @@ def compress_request(payload):
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
     from agent.conversation_compression_manual import CompressRequest, parse_compress_args
+    if payload == {'rollover': True}:
+        return CompressRequest(focus_topic=_ROLLOVER_FOCUS)
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:
@@ -58,8 +67,13 @@ async def prepare_compress(authority, live, payload, prepared):
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
     from utils import is_truthy_value
     request = compress_request(payload)
+    rollover = payload.get('rollover') is True
     snapshot = prepared['snapshot']
     policy = restore_policy(snapshot['receipt']['policy'])
+    # A Desktop receipt stores source ``gui`` (or ``local`` after a peer refresh) and platform
+    # ``desktop``. Comparing source to ``desktop`` would refuse every real Desktop chat.
+    if rollover and policy.platform != 'desktop':
+        raise AuthorityRefusal('invalid_params', detail='Chat rollover requires a Desktop session')
     config = policy.config(authority)
     options = config.get('compression') or {}
     if options.get('checkpoint_required'):
@@ -68,6 +82,13 @@ async def prepare_compress(authority, live, payload, prepared):
     if runtime.get('api_mode') == 'codex_app_server':
         raise AuthorityRefusal('runtime_coordination_required')
     store = authority_persistence(authority)
+    if rollover and _rollover_awaits_input(store, snapshot['target']):
+        # A fresh request id on the segment this command just created must not summarize again.
+        # Exact replay of the first request still returns its stored receipt, before this prepare.
+        return {'status': 'noop', 'target_session_id': snapshot['target'],
+                'previous_target_session_id': snapshot['target'],
+                'summary': {'headline': 'This chat was just continued. Send a message before continuing again.',
+                            'aborted': False}}
     history = [m.as_openai_message() for m in store.messages.read_conversation(snapshot['target'])]
     messages = [m for m in history if m.get('role') in {'user', 'assistant', 'tool'}]
     head, tail = messages, []
@@ -136,7 +157,32 @@ async def prepare_compress(authority, live, payload, prepared):
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
-                in_place=is_truthy_value(options.get('in_place'), default=True))
+                in_place=not rollover and is_truthy_value(options.get('in_place'), default=True))
+
+
+_TYPED_BY_USER = frozenset({None, '', 'steer', 'skill_invocation'})
+
+
+def _typed_by_user(message) -> bool:
+    """A person sent this row. Producer cards, hidden scaffolding and checkpoints did not."""
+    return (message.role == 'user' and not message.compressed_summary
+            and message.display_kind in _TYPED_BY_USER)
+
+
+def _rollover_awaits_input(store, target) -> bool:
+    """True when *target* is a compression continuation with no user turn of its own.
+
+    Copied tail rows keep the parent's timestamps. A later row counts only when the person
+    typed it. A process completion, a delegate delivery and a checkpoint do not.
+    """
+    current = store.sessions.get(target)
+    if current is None or not current.parent_session_id:
+        return False
+    parent = store.sessions.get(current.parent_session_id)
+    if parent is None or parent.end_reason != 'compression':
+        return False
+    return not any(_typed_by_user(message) and message.timestamp is not None and message.timestamp > current.started_at
+                   for message in store.messages.read_conversation(target))
 
 
 def _adopt_resident_prepared_summary(resident, compressor, session_id):

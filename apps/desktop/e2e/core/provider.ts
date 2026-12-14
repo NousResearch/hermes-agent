@@ -284,10 +284,14 @@ export function startScriptedProvider(): Promise<ScriptedProvider> {
       }
 
       const messages: any[] = Array.isArray(body.messages) ? body.messages : []
+      const system = textOf(messages.find(message => message?.role === 'system')?.content)
+      // A summarizer request's user slot is prior turns, which contain those turns' markers.
+      // Those markers are data, not this request's turn, so they must not steal the script.
+      const auxiliary = system.includes('You are a summarization agent')
       const { marker, prompt, step: stepIndex } = turnPosition(messages)
-      const byPrompt = marker ? undefined : promptScripts.find(entry => prompt.includes(entry.needle))
-      const key = marker ?? byPrompt?.label ?? null
-      const steps = marker ? scripts.get(marker) : byPrompt?.steps
+      const byPrompt = marker && !auxiliary ? undefined : promptScripts.find(entry => prompt.includes(entry.needle) || system.includes(entry.needle))
+      const key = auxiliary ? (byPrompt?.label ?? null) : (marker ?? byPrompt?.label ?? null)
+      const steps = auxiliary ? byPrompt?.steps : marker ? scripts.get(marker) : byPrompt?.steps
       // Unscripted traffic (auxiliary calls, a marker-less prompt) gets a
       // fixed short answer; it is recorded, never matched to a scenario.
       const step: Step = steps?.[Math.min(stepIndex, steps.length - 1)] ?? { text: ['ok'] }

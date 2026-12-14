@@ -602,6 +602,7 @@ class CompressionSummary(OpenModel):
 
 class SessionCompressParams(SessionParams):
     focus_topic: str | None = None
+    rollover: bool = False
 
 
 class SessionCompressResult(Result):

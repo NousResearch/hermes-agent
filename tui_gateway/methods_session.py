@@ -1979,6 +1979,8 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
 @method("session.compress")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
+    if params.get("rollover"):
+        return _err(rid, 4000, "Chat rollover requires the canonical gateway")
     session, err = _sess_nowait(params, rid)
     if err:
         return err

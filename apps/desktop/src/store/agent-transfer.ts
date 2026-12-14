@@ -40,6 +40,16 @@ interface Operation extends Flow {
 
 export const $agentTransfers = map<Record<string, Operation>>()
 
+function reservationUrl(value?: string | null) {
+  try {
+    const url = new URL(value ?? '')
+    url.pathname = url.pathname.replace(/\/+$/, '')
+    return url.href
+  } catch {
+    return cloudDashboardKey(value)
+  }
+}
+
 // The target has one shared import action. Derive reservations from the current attempts
 // so connection setup counts, and a stale completion has no separate lock to release.
 export const $busyTransferTargets = computed($agentTransfers, transfers => {
@@ -47,12 +57,12 @@ export const $busyTransferTargets = computed($agentTransfers, transfers => {
   const active = Object.values(transfers).filter(({ status }) => status.kind === 'working' || status.kind === 'undoing')
   return {
     activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
-      const url = cloudDashboardKey(agent.dashboardUrl)
+      const url = reservationUrl(agent.dashboardUrl)
       const match = active.find(
         other =>
           other.controller !== self &&
           (other.agent.id === agent.id ||
-            (url && url === cloudDashboardKey(other.agent.dashboardUrl)) ||
+            (url && url === reservationUrl(other.agent.dashboardUrl)) ||
             (target && other.target && transferKey(target) === transferKey(other.target)))
       )
       if (match) {

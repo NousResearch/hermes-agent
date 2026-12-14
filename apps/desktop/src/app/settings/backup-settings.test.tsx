@@ -130,6 +130,27 @@ describe('Transfer to Hermes Cloud', () => {
     expect(mocks.transferAgent.mock.calls.map(call => call[2].connectionId)).toEqual(['other-conn', 'cloud-conn'])
   })
 
+  it.each([
+    ['https://AGENT-1.cloud.example:443/', true],
+    ['http://agent-1.cloud.example', false],
+    ['https://agent-1.cloud.example:8443', false]
+  ] as const)('checks Retry and Undo before %s finishes connecting', async (dashboardUrl, busy) => {
+    mocks.transferAgent.mockImplementationOnce(async (...args: unknown[]) => {
+      ;(args[4] as TransferOptions).onUndoArchive?.('/first.zip')
+      throw new Error('restore failed')
+    })
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    page.unmount()
+    mocks.connectCloudAgent.mockReturnValueOnce(new Promise<string>(() => undefined))
+    runTransfer(other, { ...AGENT, dashboardUrl, id: 'new' })
+    renderPage()
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', busy)
+    expect(screen.getByRole('button', { name: 'Undo' })).toHaveProperty('disabled', busy)
+    expect(Boolean(screen.queryByText('Backing up…'))).toBe(busy)
+  })
+
   it('does not release a newer target reservation when a canceled attempt settles', async () => {
     const old = Promise.withResolvers<AgentTransfer.TransferResult>()
     mocks.transferAgent.mockReturnValueOnce(old.promise).mockReturnValue(new Promise(() => undefined))

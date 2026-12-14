@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
@@ -258,6 +258,10 @@ class Source:
     # The user's plain-http npm registry (pinned_source sets it). Only ``url``
     # under this prefix may use http; fallbacks and other pins stay https.
     http_mirror: str = ""
+    # Leading bytes every valid copy starts with (b"GGUF" for model weights). Unpinned
+    # bytes are otherwise published as-is, so this keeps a sign-in page or an error body
+    # served in place of the file from landing as a ready download.
+    magic: bytes = b""
 
     def plain_http(self) -> bool:
         return bool(self.http_mirror) and self.url.startswith(self.http_mirror) and _pinned(self.sha256)
@@ -298,6 +302,19 @@ def _missing(total: int, covered: _Ranges) -> _Ranges:
     if cursor < total:
         missing.append((cursor, total))
     return missing
+
+
+def _checkpointed_ranges(side: Path, part: Path) -> _Ranges:
+    """The ranges a sidecar records as durable, bounded by the partial actually on disk."""
+    try:
+        data = json.loads(side.read_text(encoding="utf-8"))
+        size = min(part.stat().st_size, int(data["total"]))
+        rows = data["ranges"]
+        return _coalesce([(row[0], row[1]) for row in rows
+                          if isinstance(row, list) and len(row) == 2
+                          and all(type(value) is int for value in row) and 0 <= row[0] < row[1] <= size])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def _sha256_file(path: Path) -> str:
@@ -381,7 +398,7 @@ class Download:
         partials_dir: Optional[Path] = None,
         pause_event: Optional[threading.Event] = None,
     ):
-        self.sources = [Source(s.url, Path(s.dest), s.sha256, tuple(s.fallbacks), s.http_mirror) for s in sources]
+        self.sources = [replace(s, dest=Path(s.dest), fallbacks=tuple(s.fallbacks)) for s in sources]
         self.resume = resume
         self.connections = max(1, int(connections))
         if partials_dir:
@@ -397,6 +414,44 @@ class Download:
     def pause(self) -> None:
         """Request a stop between chunks; run() raises DownloadPaused."""
         self._paused.set()
+
+    def saved_bytes(self) -> int:
+        """Bytes of this plan already safe on disk: finished destinations plus the durable
+        ranges an earlier transfer checkpointed. Reads state only; never touches the network."""
+        saved = 0
+        for source in self.sources:
+            if source.dest.is_file():
+                saved += source.dest.stat().st_size
+                continue
+            key = self._key(source.url)
+            saved += sum(end - start for start, end in _checkpointed_ranges(
+                self.partials_dir / f"{key}.ranges", self.partials_dir / f"{key}.part"))
+        return saved
+
+    def discard(self) -> list[str]:
+        """Remove the resumable partials of every source; return the URLs whose partials remain.
+
+        For a download its caller abandoned. Finished destinations are left alone. Partials are
+        shared machine-wide by URL, so a key whose lock is held belongs to a transfer still running
+        elsewhere and stays for its owner. Call only after ``run`` has returned: this process's own
+        handles must be closed first, or Windows refuses the delete.
+        """
+        from pm.download_state import partial_lock
+
+        kept: list[str] = []
+        for source in self.sources:
+            for url in dict.fromkeys((source.url, *source.fallbacks)):
+                key = self._key(url)
+                with partial_lock(self.partials_dir, key, wait=False) as acquired:
+                    if not acquired:
+                        kept.append(url)
+                        continue
+                    try:
+                        for suffix in (".part", ".ranges"):
+                            (self.partials_dir / f"{key}{suffix}").unlink(missing_ok=True)
+                    except OSError:  # e.g. a scanner holding the file on Windows
+                        kept.append(url)
+        return kept
 
     def run(self, progress: Optional[ProgressFn] = None) -> list[Path]:
         """Fetch every source; return the moved destination paths."""
@@ -476,7 +531,7 @@ class Download:
         urls = tuple(dict.fromkeys((source.url, *source.fallbacks)))
         for index, url in enumerate(urls):
             self._check_pause()
-            candidate = Source(url, source.dest, source.sha256, urls[index + 1:], source.http_mirror)
+            candidate = replace(source, url=url, fallbacks=urls[index + 1:])
             try:
                 return candidate, operation(candidate)
             except DownloadTransportError as exc:
@@ -806,6 +861,17 @@ class Download:
 
     def _finalize(self, source: Source, part: Path, side: Path) -> None:
         self._check_pause()
+        if source.magic:
+            with part.open("rb") as stream:
+                head = stream.read(len(source.magic))
+            if head != source.magic:
+                with suppress(OSError):
+                    part.unlink(missing_ok=True)
+                    side.unlink(missing_ok=True)
+                kind = source.magic.decode("ascii", "replace")
+                raise DownloadError(
+                    f"{source.dest.name} is not a {kind} file (the server sent something else), "
+                    "so it was discarded instead of being installed")
         if source.sha256:
             actual = _sha256_file(part)
             if actual != source.sha256:

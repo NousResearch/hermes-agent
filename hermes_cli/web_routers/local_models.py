@@ -469,11 +469,16 @@ def _download_progress_hook(job: dict[str, Any]):
     return tick
 
 
+def _plan_download(plan, pause_event: threading.Event | None = None) -> Download:
+    """The PM transfer for a plan. Every model file is a GGUF, so a body that is not one never publishes."""
+    return Download([Source(url, dest, magic=b"GGUF" if dest.suffix.lower() == ".gguf" else b"")
+                     for url, dest, _ in plan], pause_event=pause_event)
+
+
 def _download_job(job: dict[str, Any], plan) -> None:
     """Model bytes use the same resumable transfer as pinned PM archives."""
     running = _RUNNING.get(job["job_id"], {})
-    dl = Download([Source(url, dest) for url, dest, _ in plan], pause_event=running.get("pause"))
-    dl.run(progress=_download_progress_hook(job))
+    _plan_download(plan, running.get("pause")).run(progress=_download_progress_hook(job))
 
 
 def _download_optional(job: dict[str, Any], plan) -> bool:
@@ -655,6 +660,12 @@ def _catalog_row(entry, budget, recommended, recommended_reason, staged_ids) -> 
     variant = choice.variant
     decision = entry.launch_plan(variant, budget).decision
     download_total = entry.download_bytes(variant)
+    if dl is None:
+        # Bytes an earlier transfer left verified on disk (finished parts + checkpointed ranges):
+        # after a restart no job remembers them, so the row says how much Resume keeps.
+        saved = _plan_download(_download_plan(entry, variant)).saved_bytes()
+        if saved:
+            row.update(saved_bytes=saved, saved_label=_human_gb(saved))
     row.update({
         "fits": True, "model_id": variant.model_id, "quant": variant.quant,
         "quant_validated": variant.validated, "size_bytes": download_total,
@@ -793,6 +804,22 @@ async def local_models_download_pause(body: JobIdBody):
             return {"ok": True, "paused": False}
         _RUNNING[body.job_id]["pause"].set()
     return {"ok": True, "paused": True}
+
+
+@router.post("/api/local-models/download/discard")
+def local_models_download_discard(body: ModelDownloadBody):
+    """Start a model's download over: drop the unfinished files an earlier transfer left behind.
+
+    Finished files and every other model stay on disk. A job of this process that still owns
+    the transfer keeps it (resume or let it settle first)."""
+    entry, variant = _download_target(body.model_id)
+    with _JOBS_LOCK:
+        busy = any(job["kind"] == "model-download" and job["model_id"] == entry.id
+                   and job["status"] in ("running", "paused") for job in _JOBS.values())
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{entry.display_name} is still downloading")
+    kept = _plan_download(_download_plan(entry, variant)).discard()
+    return {"ok": True, "discarded": not kept}
 
 
 @router.post("/api/local-models/download/resume")

@@ -7,7 +7,6 @@ import { preserveLocalAssistantErrors, reconcileLocalAssistantTimeline } from '@
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
-import { $backgroundStatusBySession } from '@/store/composer-status'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
 import {
   $activeSessionId,
@@ -36,14 +35,11 @@ import {
   $parkedTileStoredIds,
   $sessionStates,
   $sessionTiles,
-  dropSessionState,
   isSessionInForeground,
   publishSessionState,
   rekeySessionTile,
-  releaseSessionTranscript,
-  sessionStateEvictable
+  releaseSessionTranscript
 } from '@/store/session-states'
-import { $subagentsBySession, activeSubagentCount, clearSessionSubagents } from '@/store/subagents'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
 import type { ClientSessionState } from '../../types'
@@ -55,17 +51,6 @@ import {
   transcriptRowContentKey
 } from './use-session-actions/transcript-provenance'
 import { chatMessageArraysEquivalent } from './use-session-actions/utils'
-
-/** A runtime's own work ended: none of the subagent or process rows bound
- *  to it is still queued or running. Roster reads are never used here: a
- *  read from another machine, or one left visible after the owner's route
- *  dropped out, can say idle while this runtime's work still runs. */
-function runtimeWorkEnded(runtimeId: string): boolean {
-  return (
-    activeSubagentCount($subagentsBySession.get()[runtimeId] ?? []) === 0 &&
-    !($backgroundStatusBySession.get()[runtimeId] ?? []).some(item => item.state === 'running')
-  )
-}
 
 // A held transcript gate hides only the unproven CACHED prefix (the ids
 // captured when the hold was armed) — rows that arrive live during the hold
@@ -211,11 +196,6 @@ export function useSessionStateCache({
   }
 
   const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
-  // Runtimes eviction kept only because a subagent or process still ran.
-  const deferredEvictionsRef = useRef(new Set<string>())
-  // The subset whose work ended but whose turn or on-screen presence still
-  // holds the state; only these need rechecking on state/presence writes.
-  const heldByStateRef = useRef(new Set<string>())
   const sessionStateByRuntimeIdRef = useRef<SessionStateCache>(null!)
 
   if (sessionStateByRuntimeIdRef.current === null) {
@@ -249,75 +229,12 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
-        // Blank the transcript (flushing its tail), then forget a cold runtime
-        // entirely: parking every visited runtime in the store made each publish
-        // clone, and each computed scan walk, all of them. Live or on-screen
-        // runtimes keep the lightweight projection. So does a runtime whose
-        // subagent or background process still runs: its stored binding is what
-        // keys that work to the stored chat's sidebar row. No later LRU pass
-        // sees it again, so it is rechecked when that work settles.
         releaseSessionTranscript(runtimeId, state)
-        deferredEvictionsRef.current.add(runtimeId)
-        retireDeferredEvictions()
       }
     })
   }
 
   const sessionStateCache = sessionStateByRuntimeIdRef.current
-
-  // Re-run the eviction decision once the runtime's work provably ended (see
-  // runtimeWorkEnded) against the current binding, presence and turn. A
-  // runtime the cache holds again (reopened) is no longer deferred.
-  function retireDeferredEvictions(runtimeIds: Iterable<string> = deferredEvictionsRef.current) {
-    for (const runtimeId of [...runtimeIds]) {
-      const live = $sessionStates.get()[runtimeId]
-      heldByStateRef.current.delete(runtimeId)
-
-      if (!live || sessionStateByRuntimeIdRef.current.has(runtimeId)) {
-        deferredEvictionsRef.current.delete(runtimeId)
-
-        continue
-      }
-
-      if (!runtimeWorkEnded(runtimeId)) {
-        continue
-      }
-
-      if (live.turnLive || !sessionStateEvictable(runtimeId, live)) {
-        heldByStateRef.current.add(runtimeId)
-
-        continue
-      }
-
-      deferredEvictionsRef.current.delete(runtimeId)
-      // Its terminal rows would otherwise resurface keyed by the bare
-      // runtime id once the binding is gone.
-      clearSessionSubagents(runtimeId)
-
-      if (runtimeId in $backgroundStatusBySession.get()) {
-        const { [runtimeId]: _retired, ...background } = $backgroundStatusBySession.get()
-        $backgroundStatusBySession.set(background)
-      }
-
-      dropSessionState(runtimeId)
-    }
-  }
-
-  // Only the runtime's own rows settling can retire a deferred runtime;
-  // per-token state writes and presence changes only matter to the few
-  // whose work already ended, so they never rescan the whole set.
-  useEffect(() => {
-    const recheckAll = () => deferredEvictionsRef.current.size > 0 && retireDeferredEvictions()
-    const recheckHeld = () => heldByStateRef.current.size > 0 && retireDeferredEvictions(heldByStateRef.current)
-
-    const stops = [
-      ...[$subagentsBySession, $backgroundStatusBySession].map(store => store.listen(recheckAll)),
-      ...[$sessionStates, $sessionTiles, $activeSessionId].map(store => store.listen(recheckHeld))
-    ]
-
-    return () => stops.forEach(stop => stop())
-  }, [])
-
   const pendingViewStateRef = useRef<{ live: boolean; sessionId: string; state: ClientSessionState } | null>(null)
   const viewSyncRafRef = useRef<number | null>(null)
   const transcriptViewGateByRuntimeIdRef = useRef(new Map<string, TranscriptViewGate>())

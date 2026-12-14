@@ -42,6 +42,7 @@
   "/kanban": true,
   "/learn": true,
   "/learning": false,
+  "/leave": false,
   "/login": true,
   "/loop": true,
   "/mcp": false,

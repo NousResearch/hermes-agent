@@ -16,13 +16,15 @@ POWER_DESCRIPTIONS = frozenset({
 # OpenSSH options that take a value (ssh(1) SYNOPSIS); every other letter is a flag.
 _SSH_VALUE_OPTIONS = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
 _POWER_WORD_RE = re.compile(r"(?<![\w.-])(?:reboot|poweroff|shutdown|halt|kexec)(?![\w-])|init\s+[06]\b")
-# Remote commands naming a power word that one command line may send before the scan stops reading
-# and prompts anyway (each one is a full hardline read; thousands of them would stall the gate).
+# Remote commands naming a power word, and their total length, that one command line may send before
+# the scan stops reading and prompts anyway: each one is a read of the power rules over every variant.
 _MAX_REMOTE_CHECKS = 64
+_MAX_REMOTE_CHARS = 16384
+_REDIRECT_RE = re.compile(r"[0-9]*(?:>>|<<|<>|>&|<&|>\||&>|[<>])")
 _WORD_RE = re.compile(r"""\s*+((?:"(?:[^"\\]|\\.)*+"|'[^']*+'|[^\s"']++)++)""")
 _SYSTEM_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
-# `-G` prints the resolved config and `-V` the version; neither connects or runs a command.
-_SSH_NO_COMMAND_OPTIONS = frozenset("GV")
+# `-G` prints the resolved config, `-V` the version, `-N` runs no command, `-O` sends a control request.
+_SSH_NO_COMMAND_OPTIONS = frozenset("GVNO")
 # Commands that only read or print their arguments. A remote command whose every command word is one of
 # these (`last reboot`, `echo rebooting`, `journalctl -b -1 | grep reboot`) is not given the full power
 # read, so a long run of them neither costs a hardline scan each nor counts toward the cap.
@@ -38,6 +40,10 @@ def _remote_command(rest: str) -> str | None:
     pos, value_next, options, host_seen = 0, False, True, False
     while match := _WORD_RE.match(rest, pos):
         word, word_end = match.group(1), match.end()
+        if redirect := _REDIRECT_RE.match(word):  # `2>/dev/null`, `> log`: the shell's, not ssh's argv
+            value_next = redirect.end() == len(word)
+            pos = word_end
+            continue
         if value_next:
             value_next = False
         elif options and word == "--":
@@ -69,6 +75,21 @@ def _only_data_commands(remote: str, word_spans) -> bool:
         word.rpartition("/")[2] in _DATA_COMMANDS and word.rpartition("/")[0] in _SYSTEM_BIN_DIRS for word in words)
 
 
+def _power_verdict(remote: str):
+    """The first local power rule the remote command matches, over the floor's own variants (wrappers
+    peeled, carriers unwrapped), ignoring every other hardline rule so none can mask it."""
+    from approval.detection.patterns import HARDLINE_PATTERNS_COMPILED
+    from approval.detection.wrappers import hardline_detection_variants
+
+    rules = [(rule, description) for rule, description, _ in HARDLINE_PATTERNS_COMPILED if description in POWER_DESCRIPTIONS]
+    for variant in hardline_detection_variants(remote, capped=[]):
+        lowered = variant.lower()
+        for rule, description in rules:
+            if rule.search(lowered):
+                return (True, description)
+    return None
+
+
 class SshRemotePowerMatcher:
     """``ssh <host> <command>`` whose remote command powers off or restarts that host. The ``ssh``
     word may sit behind wrappers or a path; a remote command that is itself ``ssh`` is walked again,
@@ -78,25 +99,28 @@ class SshRemotePowerMatcher:
 
     def search(self, text: str, depth: int = 0, checks: list[int] | None = None):
         from approval.detection.patterns import (
-            _deobfuscate_shell_word_for_detection, _detect_hardline_command, _iter_shell_command_word_spans,
-            _shell_command_segment,
+            _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
         )
 
         if "ssh" not in text or not _POWER_WORD_RE.search(text):
             return None
-        checks = [0] if checks is None else checks  # one cap for the whole command, nested ssh included
+        checks = [0, 0] if checks is None else checks  # [reads, chars] for the whole command, nested ssh too
         for _, end, word in _iter_shell_command_word_spans(text):
             name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower()
             if name.removesuffix(".exe") != "ssh":
                 continue
             remote = _remote_command(_shell_command_segment(text, end))
-            if not remote or not _POWER_WORD_RE.search(remote) or _only_data_commands(remote, _iter_shell_command_word_spans):
+            if not remote or not _POWER_WORD_RE.search(remote):
+                continue
+            checks[1] += len(remote)  # data-only payloads are read too (their command words), so they count here
+            if checks[1] > _MAX_REMOTE_CHARS:
+                return (True, "too many remote commands to read")
+            if _only_data_commands(remote, _iter_shell_command_word_spans):
                 continue
             checks[0] += 1
             if checks[0] > _MAX_REMOTE_CHECKS:
                 return (True, "too many remote commands to read")
-            verdict = _detect_hardline_command(remote)
-            if verdict[0] and verdict[1] in POWER_DESCRIPTIONS:
+            if verdict := _power_verdict(remote):
                 return verdict
             if depth < self._MAX_DEPTH and (nested := self.search(remote, depth + 1, checks)):
                 return nested

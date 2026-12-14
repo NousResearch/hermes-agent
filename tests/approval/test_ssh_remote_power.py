@@ -17,6 +17,8 @@ _DESCRIPTION = "shut down or reboot a remote host (ssh)"
     f"ssh bastion \"ssh pc 'sudo {_R}'\"",
     f"ssh db -tt -- sudo {_R}",  # options again after the host, as OpenSSH reads them
     f"ssh db 'rg --hostname-bin={_R} --pretty root /etc/passwd'",  # rg runs its hostname helper
+    f"ssh 2>/dev/null db 'sudo systemctl {_PO}'",  # a redirect is the shell's, not ssh's host
+    f"ssh db 'kill -0 -1; sudo {_R}'",  # another floor rule matching first does not hide the power one
 ])
 def test_remote_power_command_prompts_without_the_local_floor(command):
     assert detect_hardline_command(command) == (False, None)
@@ -31,6 +33,7 @@ def test_remote_power_command_prompts_without_the_local_floor(command):
     f"ssh {_R}-box uptime",
     "ssh -N -L 8080:localhost:80 pc",
     f"ssh -G db sudo {_R}",  # prints the resolved config, runs nothing
+    f"ssh -O check db sudo {_R}",  # a control request, no remote command
     "; ".join(f"ssh node{n} last {_R}" for n in range(70)),
 ])
 def test_remote_checks_and_mentions_do_not_prompt(command):

@@ -5,7 +5,7 @@ Users map env-var names to ``op://vault/item/field`` references in
 call using whatever auth the user's ``op`` already has (``OP_SERVICE_ACCOUNT_TOKEN``
 headless, ``OP_SESSION_*`` interactive) — Hermes never authenticates on the
 user's behalf, and failures never block startup. Complete pulls are cached
-in-process and under ``<hermes_home>/cache/op_cache.json`` (values only; auth
+in-process and under ``<hermes_home>/op_cache.json`` (values only; auth
 material is fingerprinted, never stored).
 """
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import subprocess  # noqa: F401 — tests monkeypatch ``op.subprocess.run``
+import subprocess  # tests monkeypatch ``op.subprocess.run``; production goes through run_cli
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -22,8 +22,10 @@ from typing import Dict, List, Optional, Tuple
 from agent.secret_sources._cache import CachedFetch, SecretCache, fingerprint as _fingerprint
 from agent.secret_sources.base import (
     ErrorKind, FetchResult, SecretSource, classify_cli_error, coerce_float,
-    get_source_environment, is_valid_env_name, run_cli,
+    build_minimal_provider_env, get_source_environment, is_valid_env_name, run_cli,
 )
+from agent.secret_sources.registry import overrides_existing
+from hermes_constants import is_launch_only_env_key
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +49,8 @@ _OP_ENV_ALLOWLIST = (
 
 # L1 key folds in str(home_path) so a HERMES_HOME switch inside one long-lived
 # process (the gateway) can't return another profile's secrets. The disk key
-# omits home because the file already lives under <home>/cache/.
-_CacheKey = Tuple[str, str, str, str]  # (auth_fp, account, home, refs_fp)
+# omits home because the file already lives in that home.
+_CacheKey = tuple[str, str, str, str]  # (auth_fp, account, home, refs_fp)
 _DISK_CACHE_BASENAME = "op_cache.json"
 
 
@@ -80,10 +82,10 @@ def _classify_op_error(message: str) -> ErrorKind:
     return classify_cli_error(message, _OP_ERROR_RULES)
 
 
-def _validate_references(references: Optional[Dict[str, str]]) -> Tuple[Dict[str, str], List[str]]:
+def _validate_references(references: Optional[dict[str, str]]) -> tuple[dict[str, str], list[str]]:
     """``(valid_refs, warnings)``: keep valid env names bound to stripped ``op://`` strings."""
-    valid: Dict[str, str] = {}
-    warnings: List[str] = []
+    valid: dict[str, str] = {}
+    warnings: list[str] = []
     for name, ref in (references or {}).items():
         if not is_valid_env_name(name):
             warnings.append(f"Skipping {name!r}: not a valid env-var name")
@@ -100,14 +102,14 @@ def _auth_fingerprint(token_env: str) -> str:
     """SHA-256 prefix over everything `op` would authenticate with (token, account,
     Connect host/token, ``OP_SESSION_*``), so a new identity never sees old cached values."""
     source_env = get_source_environment()
-    parts: List[str] = [f"{label}={source_env.get(var, '')}" for label, var in (
+    parts: list[str] = [f"{label}={source_env.get(var, '')}" for label, var in (
         ("token", token_env), ("account", "OP_ACCOUNT"),
         ("connect_host", "OP_CONNECT_HOST"), ("connect_token", "OP_CONNECT_TOKEN"))]
     parts += [f"{key}={source_env[key]}" for key in sorted(source_env) if key.startswith("OP_SESSION_")]
     return _fingerprint("\n".join(parts))
 
 
-def _refs_fingerprint(references: Dict[str, str]) -> str:
+def _refs_fingerprint(references: dict[str, str]) -> str:
     return _fingerprint("\n".join(f"{name}={references[name]}" for name in sorted(references)))
 
 
@@ -122,25 +124,24 @@ def find_op(binary_path: str = "") -> Optional[Path]:
 
 def _scrub(text: str) -> str:
     """Full ECMA-48 ANSI strip (so a control sequence can't hide text after a redaction marker) + trim."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
 
     return strip_ansi(text).replace("\x1b", "").strip()
 
 
-def _op_child_env(token_value: str) -> Dict[str, str]:
+def _op_child_env(token_value: str) -> dict[str, str]:
+    # Shared base keeps proxy / CA-bundle vars so op works behind a corporate proxy.
     source_env = get_source_environment()
-    env = {k: source_env[k] for k in _OP_ENV_ALLOWLIST if k in source_env}
-    env.update((k, v) for k, v in source_env.items() if k.startswith("OP_SESSION_"))
+    extra = {k: v for k, v in source_env.items() if k.startswith("OP_SESSION_")}
     if token_value:
-        env["OP_SERVICE_ACCOUNT_TOKEN"] = token_value
-    env["NO_COLOR"] = "1"
-    return env
+        extra["OP_SERVICE_ACCOUNT_TOKEN"] = token_value
+    return build_minimal_provider_env(source_env, allow_env=_OP_ENV_ALLOWLIST, extra_env=extra)
 
 
 def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: str = "") -> str:
     """Resolve one ``op://`` reference; raises ``RuntimeError`` on any failure, including
     an exit-0 empty value (applying it would clobber a good credential with ``""``)."""
-    cmd: List[str] = [str(op), "read"]
+    cmd: list[str] = [str(op), "read"]
     if account:
         cmd += ["--account", account]
     cmd += ["--", reference]  # `--` so a reference can never parse as an op flag
@@ -162,10 +163,10 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
 
 
 def fetch_onepassword_secrets(
-    *, references: Dict[str, str], account: str = "", token_env: str = _DEFAULT_TOKEN_ENV,
+    *, references: dict[str, str], account: str = "", token_env: str = _DEFAULT_TOKEN_ENV,
     binary: Optional[Path] = None, binary_path: str = "", use_cache: bool = True,
     cache_ttl_seconds: float = 300, home_path: Optional[Path] = None,
-) -> Tuple[Dict[str, str], List[str]]:
+) -> tuple[dict[str, str], list[str]]:
     """Resolve ``references`` (name → ``op://…``) to ``(secrets, warnings)``.
 
     Raises ``RuntimeError`` only when no ``op`` binary is available; per-ref
@@ -191,7 +192,7 @@ def fetch_onepassword_secrets(
                            "(https://developer.1password.com/docs/cli/get-started/) or set "
                            "secrets.onepassword.binary_path to its absolute location.")
 
-    secrets: Dict[str, str] = {}
+    secrets: dict[str, str] = {}
     read_errors = 0
     for name in sorted(valid):
         try:
@@ -214,14 +215,28 @@ def _missing_binary_error(binary_path: str) -> str:
             "(https://developer.1password.com/docs/cli/get-started/) or set secrets.onepassword.binary_path.")
 
 
+def skip_reason(name: str, *, token_env: str, override_existing: bool, preserve: frozenset) -> str:
+    """Why ``name`` is never applied, decided before any ``op`` call; ``""`` when it would be.
+    The one guard ``sync --apply`` and the ``sync`` dry-run share, so both fetch the same refs."""
+    if name == token_env:
+        return "token var"
+    if is_launch_only_env_key(name):
+        return "launch-only"
+    if os.environ.get(name) and not overrides_existing(name, override_existing, preserve):
+        return "already set"
+    return ""
+
+
 def apply_onepassword_secrets(
-    *, enabled: bool, env: Optional[Dict[str, str]] = None, account: str = "",
+    *, enabled: bool, env: Optional[dict[str, str]] = None, account: str = "",
     service_account_token_env: str = _DEFAULT_TOKEN_ENV, binary_path: str = "",
     override_existing: bool = True, cache_ttl_seconds: float = 300, home_path: Optional[Path] = None,
+    preserve: frozenset = frozenset(),
 ) -> FetchResult:
     """Resolve configured ``op://`` references and set them on ``os.environ``
     (``hermes secrets onepassword sync --apply``). Never raises. Refs already
-    satisfied by the env (when ``override_existing`` is false) and the token var
+    satisfied by the env (``override_existing`` false, or the name in ``preserve``,
+    ``secrets.preserve_existing``) and the token var
     are skipped *before* fetching, so ``op`` never runs for a discarded value."""
     result = FetchResult()
     if not enabled:
@@ -231,8 +246,8 @@ def apply_onepassword_secrets(
     result.warnings.extend(warnings)
 
     def _guarded(name: str) -> bool:
-        """True when ``name`` must not be applied (token var or env already set)."""
-        return name == service_account_token_env or (not override_existing and bool(os.environ.get(name)))
+        return bool(skip_reason(name, token_env=service_account_token_env,
+                                override_existing=override_existing, preserve=preserve))
 
     result.skipped.extend(n for n in valid if _guarded(n))
     refs_to_fetch = {n: ref for n, ref in valid.items() if not _guarded(n)}

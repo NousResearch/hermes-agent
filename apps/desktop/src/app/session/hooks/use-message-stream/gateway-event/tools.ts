@@ -1,21 +1,144 @@
+import type { ToolCallMessagePart } from '@assistant-ui/react'
+
 import { isPreviewableTarget, toolPreviewOutcome } from '@/components/assistant-ui/tool/fallback-model'
-import { reportFirstBuildToolComplete } from '@/components/onboarding-chat/first-build'
+import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
+import { connectorText, recordOf } from '@/lib/connector-tools'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
+import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { setupBeatResult } from '@/store/setup-beat'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isTerminalSubagentCompletion, pruneDelegateFallbackSubagents, upsertSubagent } from '@/store/subagents'
-import { reportMcpToolResult } from '@/store/suggestion-providers/repair'
-import { invalidateSkillSuggestionIndex } from '@/store/suggestion-providers/skill'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
+import { clearSessionToolProgress, clearToolProgress, setToolProgress } from '@/store/tool-progress'
 import { notifyWorkspaceChanged, toolChangedPath, toolMayMutateFiles } from '@/store/workspace-events'
 
 import { SUBAGENT_EVENT_TYPES, toTodoPayload } from '../utils'
 
 import type { GatewayEventContext } from './types'
+
+function recordToolPreview(ctx: GatewayEventContext, sessionId: string, cwd: string, pendingProduction: boolean): void {
+  const { event, payload, occurredAt } = ctx
+
+  if (!payload?.name || payload.result === undefined || event.seq === undefined) {
+    return
+  }
+
+  const { previewTarget, status } = toolPreviewOutcome({
+    type: 'tool-call',
+    toolName: payload.name,
+    args: payload.args ?? {},
+    result: payload.result,
+    toolResultMetadata: payload,
+    completedAt: occurredAt
+  })
+
+  if (status === 'success' && previewTarget && isPreviewableTarget(previewTarget)) {
+    const record = pendingProduction ? reofferPreviewArtifact : recordPreviewArtifact
+    record(sessionId, previewTarget, cwd, storedSessionIdForRuntimeId(sessionId) ?? sessionId)
+  }
+}
+
+/** What a completed tool leaves behind outside its row: a preview target or a committed layout. */
+function noteToolOutcome(ctx: GatewayEventContext, sessionId: string, cwd: string, pendingProduction: boolean): void {
+  if (!ctx.deps.sessionInterrupted(sessionId)) {
+    recordToolPreview(ctx, sessionId, cwd, pendingProduction)
+  }
+
+  if (!$setupGuideOnboarding.get() && !ctx.event.replayed && appliedLayout(ctx.payload?.name, ctx.payload?.result)) {
+    leaveIntroOnLayout()
+  }
+}
+
+/** The layout a completed tool applied: the setup_beat layout answer, or a set_theme layout (applied or picked). */
+function appliedLayout(name: string | undefined, result: ToolCallMessagePart['result']): string | undefined {
+  if (name === 'setup_beat') {
+    return setupBeatResult(result).answer?.layout
+  }
+
+  if (name === 'set_theme') {
+    const row = recordOf(result)
+
+    return connectorText(recordOf(row.applied ?? row.picked).layout)
+  }
+
+  return undefined
+}
+
+/** tool.progress (live MCP progress for a running call): a row annotation, never a transcript
+ *  mutation. Retired on tool.complete (which then falls through to handleToolEvent); the dispatcher
+ *  also sweeps a session's leftovers when its turn ends (index.ts). */
+export function handleToolProgressEvent({ deps, event, payload, sessionId }: GatewayEventContext): boolean {
+  const toolId = typeof payload?.tool_id === 'string' ? payload.tool_id : ''
+
+  if (!sessionId) {
+    return event.type === 'tool.progress'
+  }
+
+  if (event.type === 'tool.complete') {
+    clearToolProgress(sessionId, toolId)
+
+    return false
+  }
+
+  if (event.type !== 'tool.progress') {
+    return false
+  }
+
+  if (!deps.sessionInterrupted(sessionId)) {
+    setToolProgress(sessionId, toolId, {
+      message: typeof payload?.message === 'string' && payload.message ? payload.message : null,
+      percent: typeof payload?.percent === 'number' ? payload.percent : null
+    })
+  }
+
+  return true
+}
+
+const BACKGROUND_PROCESS_TOOLS = new Set(['delegate_task', 'process', 'process_manage', 'terminal'])
+
+function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload']): boolean {
+  const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
+
+  // A deferred `tool_call` runs one inner tool; read it as the backend does
+  // (`calls` before the legacy `name`).
+  const ran =
+    name === 'tool_call'
+      ? effectiveToolCall({ args: payload?.args ?? payload?.arguments, toolName: name }).toolName
+      : name
+
+  return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
+}
+
+/** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every
+ *  event (the dispatcher's finally), because message.complete is consumed by an earlier handler. */
+export function retireTurnToolProgress(eventType: string, sessionId: string): void {
+  if (eventType === 'message.complete' || eventType === 'error') {
+    clearSessionToolProgress(sessionId)
+  }
+}
+
+/** The agent just created/deleted/renamed a skill, which adds or removes its `/name` command. Drop
+ *  the composer's cached `/` list so the new skill is offerable now rather than after the hour-long
+ *  TTL, and count a live call that saved Hermes' first skill. */
+function noteSkillManage({ event, fromActiveSource, payload }: GatewayEventContext): void {
+  if (payload?.name !== 'skill_manage') {
+    return
+  }
+
+  invalidateSlashCompletions()
+
+  // The count reads the focused profile's consent and skills: another profile's socket is not it.
+  if (!event.replayed && fromActiveSource()) {
+    void noteSkillManageComplete(payload.args, payload.result)
+  }
+}
 
 /** tool.generating / tool.start / tool.complete / subagent.*. */
 export function handleToolEvent(ctx: GatewayEventContext): boolean {
@@ -73,32 +196,20 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       flushQueuedDeltas(sessionId)
 
       const state = $sessionStates.get()[sessionId]
+
       // Read before the upsert seals the part: only a completion that resolves
       // a still-pending call is a fresh production; a duplicate or replayed
-      // completion may never re-offer a dismissed target.
-      const pendingProduction = !event.replayed && Boolean(toolCallOwnerMessageId(state?.messages ?? [], payload))
+      // completion may never re-offer a dismissed target. This call site only
+      // ever handles `tool.complete`, so the phase is always 'complete' — the
+      // running-phase restriction in `toolCallOwnerMessageId` is never
+      // evaluated here, and the #113035 late completion classification is
+      // unchanged.
+      const pendingProduction =
+        !event.replayed && Boolean(toolCallOwnerMessageId(state?.messages ?? [], payload, 'complete'))
 
       upsertToolCall(sessionId, toTodoPayload(payload) ?? payload, 'complete', event.type, occurredAt)
 
-      if (!sessionInterrupted(sessionId) && payload?.name && payload.result !== undefined && event.seq !== undefined) {
-        const { previewTarget, status } = toolPreviewOutcome({
-          type: 'tool-call',
-          toolName: payload.name,
-          args: payload.args ?? {},
-          result: payload.result,
-          toolResultMetadata: payload,
-          completedAt: occurredAt
-        })
-
-        if (status === 'success' && previewTarget && isPreviewableTarget(previewTarget)) {
-          const record = pendingProduction ? reofferPreviewArtifact : recordPreviewArtifact
-          record(sessionId, previewTarget, state?.cwd ?? '', storedSessionIdForRuntimeId(sessionId) ?? sessionId)
-        }
-      }
-
-      // Onboarding's first build paces its check-ins off real work done
-      // (no-op in every other session).
-      reportFirstBuildToolComplete(sessionId)
+      noteToolOutcome(ctx, sessionId, state?.cwd ?? '', pendingProduction)
 
       if (isActiveEvent) {
         setPetActivity({ toolRunning: false })
@@ -117,35 +228,17 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // message.complete.
       updateSessionState(sessionId, state => (state.needsInput ? { ...state, needsInput: false } : state))
 
-      // terminal/process tool calls are the only things that spawn or reap
-      // background processes — sync the composer status stack right after,
-      // even on an interrupted turn (idempotent re-sync; the 5s poll may be
-      // unarmed when no running row is on screen yet, #81114).
-      if (payload?.name === 'terminal' || payload?.name === 'process') {
+      // Tools that spawn, manage, or hand off background processes (terminal,
+      // process_manage, deferred tool_call wrappers, and delegate_task) — sync
+      // the composer status stack right after, even on an interrupted turn
+      // (idempotent re-sync; the 5s poll may be unarmed when no running row is
+      // on screen yet, #81114).
+      if (toolMayAffectBackgroundProcesses(payload)) {
         void refreshBackgroundProcesses(sessionId)
       }
     }
 
-    // The agent just created/deleted/renamed a skill, which adds or removes
-    // its `/name` command. Drop the composer's cached `/` list so the new
-    // skill is offerable now rather than after the hour-long TTL — and the
-    // skill-suggestion provider's index with it.
-    if (payload?.name === 'skill_manage') {
-      invalidateSlashCompletions()
-      invalidateSkillSuggestionIndex()
-    }
-
-    // MCP tool outcomes feed the connection-repair suggestion provider:
-    // an auth/connection-shaped failure offers a reconnect pill; a later
-    // success against the same server withdraws it.
-    if (sessionId && typeof payload?.name === 'string' && payload.name.startsWith('mcp__')) {
-      reportMcpToolResult(
-        sessionId,
-        payload.name,
-        Boolean(payload.error),
-        [payload.error, payload.result].filter(part => typeof part === 'string').join(' ')
-      )
-    }
+    noteSkillManage(ctx)
 
     // A file-mutating tool just finished — nudge the git-mirroring surfaces
     // (coding rail, review pane, file tree) to refresh. Event-driven, not
@@ -179,6 +272,12 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
         event.type === 'subagent.spawn_requested' || event.type === 'subagent.start',
         event.type
       )
+
+      // A finished subagent may have handed off a running background process
+      // (or had its own background processes reaped at teardown).
+      if (acceptWhileInterrupted) {
+        void refreshBackgroundProcesses(sessionId)
+      }
     }
 
     return true

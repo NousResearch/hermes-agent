@@ -205,7 +205,7 @@ async def test_gateway_startup_applies_limit_before_gateway_initialization(monke
 
 def test_serve_startup_applies_limit_before_web_server(monkeypatch):
     from hermes_cli import main as cli_main
-    import hermes_cli.main_web_build as main_web_build
+    from hermes_cli import main_web_build
     import hermes_cli.plugins
     import hermes_cli.web_server
 
@@ -264,7 +264,7 @@ def test_named_profile_reroute_defers_limit_to_final_process(monkeypatch, tmp_pa
     from hermes_cli import main as cli_main
     import hermes_cli.profiles
     import hermes_constants
-    from tools.environments import local as local_environment
+    from terminal_backends import local as local_environment
 
     calls: list[str] = []
     exec_call: dict[str, object] = {}
@@ -336,7 +336,7 @@ def test_dashboard_lifecycle_flags_skip_limit_adjustment(monkeypatch, lifecycle_
         "apply_nofile_soft_limit",
         lambda: calls.append("limit"),
     )
-    monkeypatch.setattr(dashboard_procs, "_scan_dashboard_processes", lambda: [])
+    monkeypatch.setattr(dashboard_procs, "_scan_dashboard_processes", list)
     monkeypatch.setattr(cli_main, "_find_stale_dashboard_pids", lambda **_: [])
     monkeypatch.setattr(hermes_cli_main_dashboard, "_find_stale_dashboard_pids", lambda **_: [])
 

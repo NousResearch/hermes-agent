@@ -11,7 +11,7 @@ import shutil
 
 import pytest
 
-import agent.i18n as i18n
+from agent import i18n
 from cli import HermesCLI
 from hermes_cli import cli_billing_mixin as bm
 
@@ -80,3 +80,15 @@ def test_logged_out_block_uses_catalog(cli, capsys):
     out = capsys.readouterr().out
     assert i18n.t("cli.billing.not_logged_in") in out
     assert i18n.t("cli.billing.run_portal_then", cmd="/subscription") in out
+
+
+def test_no_locale_names_the_retired_topup_or_subscription_commands():
+    """Billing hints point at ``/billing topup`` / ``/billing upgrade`` in every language, not the old names."""
+    import re
+
+    from agent import i18n_layers
+
+    retired = re.compile(r"(?<!billing )/(topup|subscription)(?![A-Za-z_./-])")
+    stale = {f"{path.name}:{key}": text for path in sorted(i18n._locales_dir().glob("*.yaml"))
+             for key, text in i18n_layers.parse_locale_file(path).items() if retired.search(text)}
+    assert stale == {}

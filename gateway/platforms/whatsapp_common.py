@@ -110,7 +110,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         return {str(part).strip() for part in parts if str(part).strip()}
 
     @staticmethod
-    def _select_allowlist(extra: Dict[str, Any], config_keys, env_keys, read_env) -> tuple[Optional[str], Any]:
+    def _select_allowlist(extra: dict[str, Any], config_keys, env_keys, read_env) -> tuple[Optional[str], Any]:
         """``(source, raw)`` by key *presence*: a config key wins (an explicit empty list stays authoritative),
         then the first truthy env carrier; ``(None, None)`` when neither is set."""
         for key in config_keys:
@@ -122,7 +122,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
                 return env, raw
         return None, None
 
-    def _select_dm_allowlist(self, extra: Dict[str, Any], env_keys, read_env) -> Any:
+    def _select_dm_allowlist(self, extra: dict[str, Any], env_keys, read_env) -> Any:
         """Raw DM allowlist; records the winning source in ``_dm_allowlist_source`` so live DM checks keep
         the same precedence."""
         self._dm_allowlist_source, raw = self._select_allowlist(extra, ("allow_from", "allowFrom"), env_keys, read_env)
@@ -158,27 +158,35 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     # ------------------------------------------------------------------ gating
     @staticmethod
-    def _matches_whatsapp_allowlist(candidate: str, allow_from) -> bool:
+    def _register_lid_mapping_dir(profile_home, session_dir) -> None:
+        """LID aliases (authorization, session keys) resolve against this bridge's session dir,
+        custom ``session_path`` included, never a union with other profiles' stores."""
+        from gateway.whatsapp_identity import register_bridge_session_dir
+        register_bridge_session_dir(profile_home, session_dir)
+
+    @staticmethod
+    def _matches_whatsapp_allowlist(candidate: str, allow_from, bridge_home=None) -> bool:
         """Match a WhatsApp identifier against an allowlist across phone/LID forms. Inbound senders
         arrive as ``<id>@lid`` while allowlists hold phone numbers (or vice versa), so resolve both
-        sides through the bridge's lid-mapping files via ``gateway.whatsapp_identity``."""
+        sides through the lid-mapping files of *bridge_home*'s bridge via ``gateway.whatsapp_identity``."""
         if not allow_from:
             return False
         if candidate in allow_from:
             return True
         from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-        candidate_aliases = expand_whatsapp_aliases(candidate)
+        candidate_aliases = expand_whatsapp_aliases(candidate, bridge_home)
         if not candidate_aliases:
             return False
         return any(
             entry == "*"
             or normalize_whatsapp_identifier(entry) in candidate_aliases
-            or expand_whatsapp_aliases(entry) & candidate_aliases
+            or expand_whatsapp_aliases(entry, bridge_home) & candidate_aliases
             for entry in allow_from
         )
 
     def _entry_matches(self, entries, target: str) -> bool:
-        return self._matches_whatsapp_allowlist(target, entries)
+        # This adapter received the event, so its own bridge's mappings decide (#135139).
+        return self._matches_whatsapp_allowlist(target, entries, getattr(self, "_profile_home", None))
 
     def _compile_mention_patterns(self):
         patterns = self.config.extra.get("mention_patterns")
@@ -210,14 +218,14 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             logger.info("[%s] Loaded %d WhatsApp mention pattern(s)", self.name, len(compiled))
         return compiled
 
-    def _bot_ids_from_message(self, data: Dict[str, Any]) -> set[str]:
+    def _bot_ids_from_message(self, data: dict[str, Any]) -> set[str]:
         return {nid for c in (data.get("botIds") or []) if (nid := self._normalize_whatsapp_id(c))}
 
-    def _message_is_reply_to_bot(self, data: Dict[str, Any]) -> bool:
+    def _message_is_reply_to_bot(self, data: dict[str, Any]) -> bool:
         quoted_participant = self._normalize_whatsapp_id(data.get("quotedParticipant"))
         return bool(quoted_participant) and quoted_participant in self._bot_ids_from_message(data)
 
-    def _message_mentions_bot(self, data: Dict[str, Any]) -> bool:
+    def _message_mentions_bot(self, data: dict[str, Any]) -> bool:
         bot_ids = self._bot_ids_from_message(data)
         if not bot_ids:
             return False
@@ -230,11 +238,11 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             for bare in (bot_id.split("@", 1)[0].lower() for bot_id in bot_ids)
         )
 
-    def _message_matches_mention_patterns(self, data: Dict[str, Any]) -> bool:
+    def _message_matches_mention_patterns(self, data: dict[str, Any]) -> bool:
         body = str(data.get("body") or "")
         return any(pattern.search(body) for pattern in self._mention_patterns or ())
 
-    def _clean_bot_mention_text(self, text: str, data: Dict[str, Any]) -> str:
+    def _clean_bot_mention_text(self, text: str, data: dict[str, Any]) -> str:
         if not text:
             return text
         cleaned = text
@@ -244,7 +252,8 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
                 cleaned = re.sub(rf"@{re.escape(bare_id)}\b[,:\-]*\s*", "", cleaned)
         return cleaned.strip() or text
 
-    def _should_process_message(self, data: Dict[str, Any]) -> bool:
+    def _should_process_message(self, data: dict[str, Any], *, spoken_mention: bool = False) -> bool:
+        """``spoken_mention``: a voice note's transcript matched ``mention_patterns`` (the caller checked)."""
         chat_id = str(data.get("chatId") or "")
         # Broadcast pseudo-chats are filtered even in self-chat mode (fromMe events).
         if self._is_broadcast_chat(chat_id):
@@ -261,6 +270,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             str(data.get("body") or "").strip().startswith("/")
             or self._message_is_reply_to_bot(data)
             or self._message_mentions_bot(data)
+            or spoken_mention
             or self._message_matches_mention_patterns(data)
         )
 
@@ -286,24 +296,116 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         return result
 
 
-def resolve_whatsapp_bridge_dir() -> Path:
-    """Bridge directory for CLI and adapter. A read-only install tree (e.g. Docker
-    /opt/hermes) is mirrored to HERMES_HOME so npm install works."""
-    import shutil
+def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
+    """Read-only bridge lookup for diagnostics: resolve_whatsapp_bridge_dir()'s choice without its write
+    probe or mirror copy. os.access stands in for the probe, so a leftover mirror never outranks a
+    writable install tree the bridge actually runs from."""
+    from hermes_cli._startup_fast import project_root_str
+    from hermes_cli.steward import is_bundled_payload
     from hermes_constants import get_hermes_home
-    install_bridge = Path(__file__).resolve().parents[2] / "scripts" / "whatsapp-bridge"
+
+    root = Path(project_root) if project_root is not None else Path(project_root_str())
+    install_bridge = root / "scripts" / "whatsapp-bridge"
     hermes_home_bridge = get_hermes_home() / "scripts" / "whatsapp-bridge"
-    try:
-        (install_bridge / ".write_test").touch()
-        (install_bridge / ".write_test").unlink()
+    if is_bundled_payload(root):
+        return hermes_home_bridge
+    if os.access(install_bridge, os.W_OK) or not hermes_home_bridge.exists():
         return install_bridge
-    except OSError:
-        pass
+    return hermes_home_bridge
+
+
+# config.yaml ``whatsapp.web_version``: an operator pin for the WhatsApp Web build the Baileys bridge
+# presents, for when automatic resolution keeps getting 405. bridge.js reads it from this env var.
+WEB_VERSION_ENV = "WHATSAPP_WEB_VERSION"
+_WEB_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_WEB_VERSION_PART_MAX = 2**32 - 1  # the login encoder writes each part as uint32 (larger wraps on the wire)
+
+
+def whatsapp_web_version(value: Any) -> str:
+    """Normalized ``whatsapp.web_version`` (``"2.3000.1023456789"``; ``""`` = unset, automatic resolution).
+
+    Accepts the dotted string or Baileys' ``[major, minor, revision]`` list of integers, each part
+    ASCII digits within uint32: the same rule bridge.js enforces, so nothing Python accepts is refused
+    there after pairing already cleared a session. Anything else raises a ``ValueError`` that names the
+    fix: connecting with a guessed build would only loop on 405.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        ints = all(isinstance(part, int) and not isinstance(part, bool) for part in value)
+        text = ".".join(str(part) for part in value) if ints else repr(value)
+    else:
+        text = str(value).strip()
+    if text and (not _WEB_VERSION_RE.fullmatch(text)
+                 or any(int(part) > _WEB_VERSION_PART_MAX for part in text.split("."))):
+        raise ValueError(
+            f"whatsapp.web_version must be three dot-separated numbers such as 2.3000.1023456789; got {text!r}. "
+            "Fix it in config.yaml, or remove it to use automatic version resolution.")
+    return text
+
+
+def web_version_from_config(home: Path) -> Any:
+    """The raw pin for the profile at *home*, from the saved WhatsApp block exactly as the gateway
+    builds the adapter's config (``platform_blocks``: gateway.json, every config.yaml layout, managed
+    overlay, case-blind names), so pairing and the gateway bridge agree."""
+    from gateway.config import PlatformConfig
+    from gateway.config_loader import platform_blocks
+
+    block = platform_blocks(home).get("whatsapp")
+    return PlatformConfig.from_dict(block).extra.get("web_version") if block else None
+
+
+def apply_web_version_env(env: dict, value: Any) -> dict:
+    """Set (or clear) ``WEB_VERSION_ENV`` in a bridge spawn env from a raw pin; ``ValueError`` when malformed.
+    Cleared when unset so a value in the launching process's env never pins another profile's bridge."""
+    pin = whatsapp_web_version(value)
+    if pin:
+        env[WEB_VERSION_ENV] = pin
+    else:
+        env.pop(WEB_VERSION_ENV, None)
+    return env
+
+
+class WhatsAppBridgeUnavailable(RuntimeError):
+    """A sealed desktop bundle's bridge could not be mirrored out of the bundle."""
+
+
+def resolve_whatsapp_bridge_dir() -> Path:
+    """Bridge directory for CLI and adapter. A sealed desktop bundle or read-only
+    install tree (e.g. Docker /opt/hermes) is mirrored to HERMES_HOME so npm install works."""
+    import shutil
+    from hermes_cli._startup_fast import project_root_str
+    from hermes_cli.steward import is_bundled_payload
+    from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+
+    project_root = Path(project_root_str())
+    install_bridge = project_root / "scripts" / "whatsapp-bridge"
+    hermes_home_bridge = get_hermes_home() / "scripts" / "whatsapp-bridge"
+    bundled = is_bundled_payload(project_root)
+    # A macOS .app bundle is user-writable, so probing it would mutate its code seal.
+    if not bundled:
+        try:
+            (install_bridge / ".write_test").touch()
+            (install_bridge / ".write_test").unlink()
+            return install_bridge
+        except OSError:
+            pass
     if hermes_home_bridge.exists():
+        # Refresh the source on every resolve: a mirror frozen at its first copy would keep spawning a pre-update
+        # bridge (one without /auth-proof can never pass the adapter's token proof). node_modules is the mirror's
+        # own install (re-run by the adapter when package.json changes), so it is left alone.
+        try:
+            shutil.copytree(install_bridge, hermes_home_bridge, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("node_modules"))
+        except (OSError, shutil.Error):
+            pass  # unreadable install tree: the mirror as it stands is still the best runnable copy
         return hermes_home_bridge
     try:
-        hermes_home_bridge.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(hermes_home_bridge.parent)
         shutil.copytree(install_bridge, hermes_home_bridge, dirs_exist_ok=False)
         return hermes_home_bridge
-    except Exception:
+    except Exception as exc:
+        if bundled:  # callers npm install into the dir they get, which would break the bundle's code seal
+            raise WhatsAppBridgeUnavailable(
+                f"Cannot copy the WhatsApp bridge out of the desktop app into {hermes_home_bridge}: {exc}") from exc
         return install_bridge

@@ -57,6 +57,21 @@ def is_terminal_compression_provenance(provenance: Optional[ActivityProvenance |
     return normalize_activity_provenance(provenance) in TERMINAL_COMPRESSION_PROVENANCES
 
 
+def compaction_persists_session_activity(agent: Any, trigger: Optional[str]) -> bool:
+    """Whether a compaction attempt may advance durable ``sessions.last_activity_at``.
+
+    Background maintenance compactions (``cache_expiry``, or ``idle`` outside a live turn) keep the
+    in-memory liveness heartbeat alive for watchdogs/reapers, without stamping durable recency or
+    bumping idle conversations unread ahead of active threads.
+    """
+    if trigger == "cache_expiry":
+        return False
+    if trigger == "idle":
+        holder = getattr(agent, "_active_session_turn_lease_holder", None)
+        return isinstance(holder, str) and bool(holder)
+    return True
+
+
 def bound_activity_description(description: Optional[str]) -> str:
     """Clamp free-form activity text to the shared description budget."""
     text = (description or "").strip()
@@ -136,6 +151,11 @@ class AwakeIdleMeter:
         """Return *idle_s* minus the sleep observed since the agent's last activity."""
         wall, mono = time.time(), time.monotonic()
         slept_s = max(0.0, (wall - self._wall) - (mono - self._mono))
+        # Activity since the previous sample (it is younger than the sampling interval) makes all
+        # earlier credit predate it. A rarely sampled meter (stale-agent eviction samples only
+        # when a message arrives) would otherwise keep charging old sleep against new idle time.
+        if idle_s < wall - self._wall:
+            self._asleep_s = 0.0
         self._asleep_s += slept_s
         self._wall, self._mono = wall, mono
         # The idle sample may predate sleep observed by these clock reads. Keep that new

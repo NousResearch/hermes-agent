@@ -10,10 +10,12 @@ decodes captured native stdout with the console OEM code page, mojibaking the
 path (``á`` → ``├í``, ``ł`` → ``┼é``) so the returned command cannot run and the
 legacy identity check never matches.
 
-Both call sites now scope ``[Console]::OutputEncoding`` to UTF-8 around the
-capture and restore it. These tests drive the REAL script against a REAL
-published launcher under non-ASCII paths, across three console code pages, and
-assert the caller's encoding is restored. They never read the script's text.
+Both captures go through ``Invoke-HermesProbe``, which decodes the child's
+stdout as UTF-8 via ``ProcessStartInfo.StandardOutputEncoding`` and never
+touches ``[Console]::OutputEncoding``. These tests drive the REAL script against
+a REAL published launcher under non-ASCII paths, across three console code
+pages, and assert the caller's console encoding is left unchanged. They never
+read the script's text.
 """
 
 from __future__ import annotations
@@ -61,9 +63,14 @@ def _run_helper(script: str, home: Path, env_extra: dict[str, str], out: Path) -
     The answer goes through a file, not stdout: under code page 437 or 936 the console cannot
     represent ``ł``, so stdout would lose the very characters under test.
     """
+    # Give PowerShell its own hidden console so mutating [Console]::OutputEncoding
+    # (SetConsoleOutputCP) cannot leak across the shared runner console to sibling
+    # parallel workers (for example turning schtasks CP437 bytes into CP936 mojibake
+    # in test_gateway_windows.py).
     result = subprocess.run(['powershell', '-NoProfile', '-Command', f"$out = '{out}'; " + script],
                             env={**os.environ, 'HERMES_HOME': str(home), **env_extra},
-                            capture_output=True, timeout=120)
+                            capture_output=True, timeout=120, check=False,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     assert result.returncode == 0, (result.stdout + result.stderr).decode('utf-8', 'replace')
     return out.read_text(encoding='utf-8-sig').splitlines()
 
@@ -79,8 +86,8 @@ def test_runtime_command_survives_a_non_ascii_profile_path(tmp_path: Path, code_
     The launcher JSON is ASCII-escaped today, so this is the round-trip
     contract for the boundary every other consumer (hermes_cli.windows_ssh_
     runtime, the Electron updater, the Rust bootstrap) already decodes as
-    UTF-8: the scoped capture must return the path byte-exact and restore
-    the caller's console encoding, whatever code page the console carries.
+    UTF-8: the capture must return the path byte-exact and leave the caller's
+    console encoding unchanged, whatever code page the console carries.
     """
     profile = tmp_path / PROFILE
     install = profile / 'hermes-agent'
@@ -104,7 +111,7 @@ def test_runtime_command_survives_a_non_ascii_profile_path(tmp_path: Path, code_
     lines = _run_helper(script, home, {'HERMES_RUNTIME_DIR': str(store)}, tmp_path / 'answer.txt')
     assert lines[0] == str(python), (
         f"interpreter path was mojibaked under code page {code_page}: {lines[0]!r}")
-    assert int(lines[1]) == code_page, 'the capture must restore the caller console encoding'
+    assert int(lines[1]) == code_page, 'the capture must leave the caller console encoding unchanged'
 
 
 @pytest.mark.platforms('windows')
@@ -136,3 +143,32 @@ def test_legacy_version_identity_check_matches_a_non_ascii_install(tmp_path: Pat
     lines = _run_helper(script, home, {}, tmp_path / 'answer.txt')
     assert lines[0] == str(external), (
         f"legacy identity check lost the non-ASCII path under code page {code_page}")
+
+
+@pytest.mark.platforms('windows')
+def test_helper_console_code_page_change_does_not_leak_to_parent(tmp_path: Path) -> None:
+    """Mutating [Console]::OutputEncoding inside _run_helper must not change the shared
+    runner console's code page for sibling parallel workers (which otherwise turns
+    schtasks CP437 bytes like Zo\\x89\\\\ into CP936 Zo塡 in test_gateway_windows.py)."""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    before = int(k32.GetConsoleOutputCP())
+    if before == 0:
+        pytest.skip('process has no attached console')
+    target_cp = 936 if before != 936 else 437
+    home = tmp_path / 'home'
+    home.mkdir()
+    script = (
+        f"[Console]::OutputEncoding = [Text.Encoding]::GetEncoding({target_cp}); "
+        + _WRITE.format(lines="[Console]::OutputEncoding.CodePage")
+    )
+    try:
+        lines = _run_helper(script, home, {}, tmp_path / 'answer.txt')
+        after = int(k32.GetConsoleOutputCP())
+    finally:
+        if int(k32.GetConsoleOutputCP()) != before:
+            k32.SetConsoleOutputCP(before)
+    assert int(lines[0]) == target_cp
+    assert after == before, (
+        f"_run_helper leaked console output code page {after} into the parent console (expected {before})")

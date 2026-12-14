@@ -26,6 +26,19 @@ logger = logging.getLogger("hermes_cli.auth")
 # it through the ``read_credential_pool`` root fallback.
 SINGLE_USE_REFRESH_POOL_PROVIDERS = frozenset({"anthropic", "openai-codex", "xai-oauth", "nous"})
 
+
+def uses_single_use_refresh_grants(provider: str) -> bool:
+    """A built-in single-use-refresh provider, or a plugin profile declaring ``single_use_refresh_token``."""
+    if provider in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        from providers import get_provider_profile
+
+        return bool(getattr(get_provider_profile(provider), "single_use_refresh_token", False))
+    except Exception:
+        logger.debug("Could not read provider profile for %s", provider, exc_info=True)
+        return False
+
 # Singleton credential files holding the same single-use grants outside ``auth.json``. Copying one
 # into a profile re-seeds a forked pool row on the profile's next ``load_pool()``.
 SINGLE_USE_OAUTH_SINGLETON_FILES = (".anthropic_oauth.json",)
@@ -36,7 +49,7 @@ SINGLE_USE_OAUTH_SINGLETON_FILES = (".anthropic_oauth.json",)
 _DEVICE_CODE_BLOCK_PROVIDERS = ("openai-codex", "xai-oauth", "nous")
 
 
-def _block_tokens(block: Dict[str, Any]) -> Dict[str, Any]:
+def _block_tokens(block: dict[str, Any]) -> dict[str, Any]:
     # Codex/xAI nest the pair under ``tokens``; Nous stores it flat on the block.
     tokens = block.get("tokens")
     return tokens if isinstance(tokens, dict) else block
@@ -64,8 +77,8 @@ def _is_oauth_pool_payload(entry: Any) -> bool:
 
 
 def merge_snapshot_auth_preserving_live_single_use_grants(
-    snapshot_store: Dict[str, Any], live_store: Dict[str, Any],
-) -> Dict[str, Any]:
+    snapshot_store: dict[str, Any], live_store: dict[str, Any],
+) -> dict[str, Any]:
     """Restore historical auth state without reviving spent single-use OAuth generations.
 
     Snapshot metadata may be restored onto a live grant only when its stable row id proves the
@@ -78,7 +91,10 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
     snapshot_pool = restored.get("credential_pool")
     live_pool = live_store.get("credential_pool")
 
-    for provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    pooled = {*(live_pool if isinstance(live_pool, dict) else ()),
+              *(snapshot_pool if isinstance(snapshot_pool, dict) else ())}
+    plugin_ids = {p for p in pooled if p not in SINGLE_USE_REFRESH_POOL_PROVIDERS and uses_single_use_refresh_grants(p)}
+    for provider_id in (*SINGLE_USE_REFRESH_POOL_PROVIDERS, *sorted(plugin_ids)):
         live_rows = live_pool.get(provider_id) if isinstance(live_pool, dict) else None
         if not isinstance(live_rows, list):
             live_rows = []
@@ -117,7 +133,7 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
             for row in live_grants
             if not (isinstance(row.get("id"), str) and row.get("id"))
         ]
-        merged_snapshot: List[Dict[str, Any]] = []
+        merged_snapshot: list[dict[str, Any]] = []
         consumed_ids: set[str] = set()
 
         for snapshot_row in snapshot_rows:
@@ -204,12 +220,55 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
 
     return restored
 
-def _is_pkce_row(row: Dict[str, Any]) -> bool:
+def _is_pkce_row(row: dict[str, Any]) -> bool:
     return str(row.get("source") or "").endswith("hermes_pkce")
 
 
-def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> Dict[str, Any]:
+def _declared_single_use(provider_id: str) -> Optional[bool]:
+    """The bound home's ``single_use_refresh_token`` declaration for *provider_id*.
+
+    ``None`` when no profile declares the provider and no plugin failed to load: a built-in pool
+    with no provider profile. A failed plugin import may have owned the provider, so a miss then
+    fails closed (``True``).
+    """
+    from providers import get_provider_profile, plugin_load_errors
+
+    profile = get_provider_profile(provider_id)
+    if profile is not None:
+        return bool(getattr(profile, "single_use_refresh_token", False))
+    return True if plugin_load_errors() else None
+
+
+def _single_use_in_source(provider_id: str, source_profile_dir: Optional[Path]) -> bool:
+    """Whether a cloned *provider_id* grant is single-use, read in the active OR clone-source home.
+
+    A plugin installed only in the source profile is invisible to the active home's registry, so
+    its declaration is read with the source home bound as a profile scope: provider plugins load into
+    a per-home layer, so the active home's registry never gains the source's plugins. A lookup that
+    raises, or misses while a plugin failed to load, fails closed (strip): a dropped grant means a
+    fresh sign-in, a forked one is revoked.
+    """
+    if provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        declared = _declared_single_use(provider_id)
+        if declared is None and source_profile_dir is not None:
+            from agent.runtime_scope import bind_profile_scope
+
+            with bind_profile_scope(source_profile_dir, hydrate_secrets=False):
+                declared = _declared_single_use(provider_id)
+    except Exception:
+        logger.debug("Could not read the single-use declaration of %s", provider_id, exc_info=True)
+        return True
+    return bool(declared)
+
+
+def strip_cloned_single_use_oauth_grants(profile_dir: Path,
+                                         source_profile_dir: Optional[Path] = None) -> dict[str, Any]:
     """Remove forked single-use OAuth grants from a freshly cloned profile.
+
+    ``source_profile_dir`` is the home the credentials were copied from; plugins installed only
+    there still decide which providers use single-use refresh tokens.
 
     Called after any path that copies credential files between profiles (``hermes profile create
     --clone-all``, the dashboard/TUI ``mirror_credentials`` flow). API-key pool rows are kept — a
@@ -218,7 +277,7 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> Dict[str, Any]:
     could not run — the caller logs the summary.
     """
     from hermes_cli.auth import _same_path, _save_auth_store
-    stripped: Dict[str, Any] = {"pool": [], "providers": [], "files": []}
+    stripped: dict[str, Any] = {"pool": [], "providers": [], "files": []}
     profile_dir = Path(profile_dir)
     for name in SINGLE_USE_OAUTH_SINGLETON_FILES:
         target = profile_dir / name
@@ -255,8 +314,7 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> Dict[str, Any]:
     if isinstance(pool, dict):
         for provider_id in list(pool):
             entries = pool.get(provider_id)
-            if (provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS
-                    or not isinstance(entries, list)):
+            if not isinstance(entries, list) or not _single_use_in_source(provider_id, source_profile_dir):
                 continue
             kept = [e for e in entries if not _is_forkable_pool_row(provider_id, e)]
             if len(kept) != len(entries):
@@ -290,11 +348,11 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> Dict[str, Any]:
 _OAUTH_TOKEN_FIELDS = (
     "access_token", "refresh_token", "expires_at", "expires_at_ms", "last_refresh")
 
-_oauth_heal_notices: List[str] = []
+_oauth_heal_notices: list[str] = []
 
 # provider -> fingerprint (see ``_heal_forked_single_use_oauth_grants``) of the last store
 # verified fork-free; lets load_pool() skip the locked scan.
-_oauth_heal_clean_marks: Dict[str, Tuple[Any, ...]] = {}
+_oauth_heal_clean_marks: dict[str, tuple[Any, ...]] = {}
 
 # Filename for the ON-DISK twin of ``_oauth_heal_clean_marks``. The in-memory mark only silences
 # the heal for the life of ONE process, so every fresh `hermes` invocation and every new worker
@@ -382,7 +440,7 @@ def _mark_oauth_heal_clean(provider_id: str, fingerprint: tuple) -> None:
     _persist_oauth_heal_clean_mark(provider_id, fingerprint)
 
 
-def consume_oauth_heal_notices() -> List[str]:
+def consume_oauth_heal_notices() -> list[str]:
     """Return (and clear) human-readable notes about heals run in this process.
 
     ``hermes auth list`` / ``hermes auth status`` print them so the user sees the consolidation.
@@ -393,44 +451,52 @@ def consume_oauth_heal_notices() -> List[str]:
     return notes
 
 
-def _oauth_identity(entry: Dict[str, Any]) -> Optional[str]:
-    """Stable account identity for an OAuth row when the token carries one.
+def _oauth_stamps(
+        entry: dict[str, Any]) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """(JWT iat, local issue stamp, expires) epoch seconds of an OAuth pair."""
+    from agent.credential_pool_timestamps import _parse_absolute_timestamp
+    claims = _decode_jwt_claims(entry.get("access_token"))
 
-    Codex / xAI access tokens are JWTs with ``sub`` / ``email`` / ``chatgpt_account_id`` claims;
-    Anthropic ``sk-ant-oat`` tokens carry none (None → lineage rests on id / token material).
+    def first(*values: Any) -> Optional[float]:
+        return next((ts for ts in map(_parse_absolute_timestamp, values) if ts), None)
+    return (first(claims.get("iat")), first(entry.get("last_refresh"), entry.get("obtained_at")),
+            first(claims.get("exp"), entry.get("expires_at_ms"), entry.get("expires_at")))
+
+
+def _sign(x: Optional[float], y: Optional[float]) -> Optional[int]:
+    """Order of two stamps when both are known, else None."""
+    return None if x is None or y is None else (x > y) - (x < y)
+
+
+def oauth_pair_order(a: dict[str, Any], b: dict[str, Any]) -> Optional[int]:
+    """1 when *a* holds the later-issued OAuth pair than *b*, -1 the earlier, 0 tied, None unstamped.
+
+    ISSUE time decides: a rotation always issues later, but not always later-expiring (the Portal
+    sets access TTLs per client and per issue), so expiry only orders pairs lacking an issue stamp
+    on either side. Equal whole-second ``iat`` claims (two rotations in one second) fall to the
+    sub-second local issue stamp, and stay a tie without one. A side with no stamp at all is older.
     """
-    from hermes_cli.auth import _nonempty_str
-    if not isinstance(entry, dict):
+    (ia, la, ea), (ib, lb, eb) = _oauth_stamps(a), _oauth_stamps(b)
+    if ia is not None and ib is not None:
+        return _sign(ia, ib) or _sign(la, lb) or 0
+    issued = _sign(ia or la, ib or lb)
+    if issued is not None:
+        return issued
+    if _sign(ea, eb):
+        return _sign(ea, eb)
+    sa, sb = (ia, la, ea), (ib, lb, eb)
+    a_any, b_any = any(v is not None for v in sa), any(v is not None for v in sb)
+    if not a_any and not b_any:
         return None
-    for token in (entry.get("access_token"), entry.get("id_token")):
-        claims = _decode_jwt_claims(token)
-        if not claims:
-            continue
-        nested = claims.get("https://api.openai.com/auth")
-        account = nested.get("chatgpt_account_id") if isinstance(nested, dict) else None
-        for value in (account, claims.get("sub"), claims.get("email")):
-            if _nonempty_str(value):
-                return value.strip()
-    return None
+    return 0 if a_any == b_any else (1 if a_any else -1)
 
 
-def _oauth_freshness(entry: Dict[str, Any]) -> float:
-    """Best-effort 'how recently was this pair issued' score (epoch seconds).
-
-    A rotation always issues a later-expiring access token, so ``expires_at`` ordering identifies
-    the live copy; ``last_refresh`` and the JWT ``exp`` claim are fallbacks.
-    """
-    from agent.credential_pool import _parse_absolute_timestamp
-    stamps = [entry.get(k) for k in ("expires_at_ms", "expires_at", "last_refresh")]
-    best = max((ts for ts in map(_parse_absolute_timestamp, stamps) if ts), default=0.0)
-    if best == 0.0:
-        exp = _decode_jwt_claims(entry.get("access_token")).get("exp")
-        best = _parse_absolute_timestamp(exp) or 0.0
-    return best
+def _oauth_fresher(candidate: dict[str, Any], target: dict[str, Any]) -> bool:
+    return oauth_pair_order(candidate, target) == 1
 
 
 def _find_root_counterpart(
-    profile_row: Dict[str, Any], root_rows: List[Dict[str, Any]]) -> Optional[int]:
+    profile_row: dict[str, Any], root_rows: list[dict[str, Any]]) -> Optional[int]:
     """Index of the root OAuth row that shares a grant lineage with *profile_row*.
 
     Only a copied row ID or shared token material establishes lineage. The same
@@ -454,7 +520,7 @@ def _find_root_counterpart(
     return None
 
 
-def _adopt_oauth_material(target: Dict[str, Any], winner: Dict[str, Any]) -> Dict[str, Any]:
+def _adopt_oauth_material(target: dict[str, Any], winner: dict[str, Any]) -> dict[str, Any]:
     """Return *target* carrying *winner*'s token pair, status markers cleared."""
     from hermes_cli.auth import _POOL_STATUS_FIELDS
     merged = dict(target)
@@ -467,7 +533,7 @@ def _adopt_oauth_material(target: Dict[str, Any], winner: Dict[str, Any]) -> Dic
     return merged
 
 
-def _singleton_as_row(path: Path) -> Optional[Dict[str, Any]]:
+def _singleton_as_row(path: Path) -> Optional[dict[str, Any]]:
     """Read a ``.anthropic_oauth.json`` as a pool-row-shaped dict, or None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -481,7 +547,7 @@ def _singleton_as_row(path: Path) -> Optional[Dict[str, Any]]:
         "expires_at_ms": data.get("expiresAt")}
 
 
-def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[Dict[str, Any]]:
+def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, Any]]:
     """One-time heal for installs that ALREADY forked a single-use grant into a profile.
 
     Forked copies are one credential with several owners: whichever profile rotated last holds the
@@ -495,7 +561,7 @@ def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[Dict[str, 
     ``{"adopted", "stripped_ids", "files", "providers_block"}`` when something healed, else None.
     Never raises.
     """
-    if provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if not uses_single_use_refresh_grants(provider_id):
         return None
     try:
         return _heal_forked_single_use_oauth_grants(provider_id)
@@ -505,7 +571,7 @@ def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[Dict[str, 
 
 
 def _heal_forked_provider_block(
-    profile_store: Dict[str, Any], root_store: Dict[str, Any], provider_id: str,
+    profile_store: dict[str, Any], root_store: dict[str, Any], provider_id: str,
     lineage_proven: bool = False) -> Optional[bool]:
     """Consolidate a forked ``providers.<id>`` device-code block into root.
 
@@ -525,7 +591,7 @@ def _heal_forked_provider_block(
             and isinstance(r_block, dict) and r_block):
         return None
 
-    def _flat(block: Dict[str, Any]) -> Dict[str, Any]:
+    def _flat(block: dict[str, Any]) -> dict[str, Any]:
         return {**_block_tokens(block), "last_refresh": block.get("last_refresh")}
 
     p_flat, r_flat = _flat(p_block), _flat(r_block)
@@ -537,14 +603,14 @@ def _heal_forked_provider_block(
         for key in ("access_token", "refresh_token")
     ):
         return None
-    adopted = _oauth_freshness(p_flat) > _oauth_freshness(r_flat)
+    adopted = _oauth_fresher(p_flat, r_flat)
     if adopted:
         r_providers[provider_id] = dict(p_block)
     del p_providers[provider_id]
     return adopted
 
 
-def _stat_sig(p: Optional[Path]) -> Optional[Tuple[int, int, int, int]]:
+def _stat_sig(p: Optional[Path]) -> Optional[tuple[int, int, int, int]]:
     """File signature from ONE stat, or None when absent — a torn pair from two stats could
     leave a persisted clean mark matching a store rewritten between them."""
     try:
@@ -554,17 +620,30 @@ def _stat_sig(p: Optional[Path]) -> Optional[Tuple[int, int, int, int]]:
     return file_signature(st) if st is not None else None
 
 
-def _pool_rows(store: Dict[str, Any], provider_id: str) -> Tuple[Any, List[Any]]:
+def _pool_rows(store: dict[str, Any], provider_id: str) -> tuple[Any, list[Any]]:
     """``(store["credential_pool"], its provider_id rows-or-[])`` — pool may be None/non-dict."""
     pool = store.get("credential_pool")
     rows = pool.get(provider_id) if isinstance(pool, dict) else None
     return pool, rows if isinstance(rows, list) else []
 
 
+def owned_profile_reads_root_state(
+        auth_store: dict[str, Any], provider_id: str, source_path: Optional[Path]) -> bool:
+    """True when a profile that owns its own pool rows would seed ``providers.<id>`` from ROOT.
+
+    Seeding that state re-copies root's single-use refresh token into the profile's pool, which
+    is the fork #100339 forbids; the singleton seeders skip it."""
+    from hermes_cli.auth import _global_auth_file_path, _same_path
+    global_root = _global_auth_file_path()
+    return bool(
+        source_path is not None and global_root is not None and _same_path(source_path, global_root)
+        and _pool_rows(auth_store, provider_id)[1])
+
+
 def _adopt_if_fresher(
-    target: Dict[str, Any], candidate: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    target: dict[str, Any], candidate: dict[str, Any]) -> Optional[dict[str, Any]]:
     """*target* carrying *candidate*'s pair when the candidate rotated later, else None."""
-    fresher = _oauth_freshness(candidate) > _oauth_freshness(target)
+    fresher = _oauth_fresher(candidate, target)
     return _adopt_oauth_material(target, candidate) if fresher else None
 
 
@@ -574,7 +653,7 @@ class _HealPass:
     def __init__(self, profile_store, root_store, provider_id, root_singleton: Optional[Path]):
         self.profile_store, self.root_store = profile_store, root_store
         self.provider_id = provider_id
-        self.summary: Dict[str, Any] = {
+        self.summary: dict[str, Any] = {
             "adopted": False, "stripped_ids": [], "files": [], "providers_block": False}
         self.profile_changed = self.root_changed = False
         self.lineage_proven = False  # a profile pool row matched root by copied id / shared tokens
@@ -586,20 +665,20 @@ class _HealPass:
             _singleton_as_row(root_singleton)
             if root_singleton is not None and root_singleton.exists() else None)
 
-    def _adopt_root_row(self, idx: int, row: Dict[str, Any]) -> None:
+    def _adopt_root_row(self, idx: int, row: dict[str, Any]) -> None:
         merged = _adopt_if_fresher(self.r_rows[idx], row)
         if merged is not None:
             self.r_rows[idx] = merged
             self.root_changed = self.summary["adopted"] = True
 
-    def _adopt_root_singleton(self, row: Dict[str, Any]) -> None:
+    def _adopt_root_singleton(self, row: dict[str, Any]) -> None:
         merged = _adopt_if_fresher(self.root_singleton_row, row)
         if merged is not None:
             self.root_singleton_row = merged
             self.summary["adopted"] = True
 
     def heal_pool_rows(self) -> None:
-        kept_rows: List[Any] = []
+        kept_rows: list[Any] = []
         for row in self.p_rows:
             if not _is_forkable_pool_row(self.provider_id, row):
                 # API keys (and agent_key-only nous rows) are safe to duplicate
@@ -610,8 +689,9 @@ class _HealPass:
                 self.lineage_proven = True
                 self._adopt_root_row(match_idx, row)
             # No root pool counterpart. Root's grant may live only in its .anthropic_oauth.json
-            # (the ``hermes auth`` PKCE shape); a profile hermes_pkce-family row is its copy.
-            elif _is_pkce_row(row) and self.root_singleton_row is not None and not self.r_oauth:
+            # (the ``hermes auth`` PKCE shape); a profile ``hermes_pkce`` row is its copy. Not
+            # ``manual:hermes_pkce``: that is an ``auth add`` login the pool owns, never a copy.
+            elif row.get("source") == "hermes_pkce" and self.root_singleton_row is not None and not self.r_oauth:
                 self._adopt_root_singleton(row)
             else:
                 # Root holds no copy of this lineage (independent account, or root never had the
@@ -681,11 +761,10 @@ class _HealPass:
         if pkce_idx is None:
             return
         pkce_row = self.r_rows[pkce_idx]
-        row_fresh = _oauth_freshness(pkce_row)
-        single_fresh = _oauth_freshness(self.root_singleton_row)
-        if row_fresh > single_fresh:
+        order = oauth_pair_order(pkce_row, self.root_singleton_row)
+        if order == 1:
             self.root_singleton_row = _adopt_oauth_material(self.root_singleton_row, pkce_row)
-        elif single_fresh > row_fresh:
+        elif order == -1:
             self.r_rows[pkce_idx] = _adopt_oauth_material(pkce_row, self.root_singleton_row)
             self.root_changed = True
 
@@ -708,7 +787,7 @@ class _HealPass:
             f"this profile now borrows the root grant (#100339)")
 
 
-def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[Dict[str, Any]]:
+def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, Any]]:
     from hermes_cli.auth import (
         _auth_file_path, _auth_store_lock, _global_auth_file_path, _load_auth_store,
         _is_same_auth_store, _oauth_heal_clean_marks, _oauth_heal_notices, _same_path,

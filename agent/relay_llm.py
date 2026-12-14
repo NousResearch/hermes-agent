@@ -35,6 +35,14 @@ _RELAY_PROTOCOL_BY_API_MODE = {
 }
 
 
+def model_call_role(agent: Any) -> str:
+    """``call_role`` metadata of an agent's own model call: ``delegated`` for a subagent
+    (``_delegate_depth > 0``), ``fallback`` on a fallback rung, else ``primary``."""
+    if int(getattr(agent, "_delegate_depth", 0) or 0) > 0:
+        return "delegated"
+    return "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary"
+
+
 def _api_mode(metadata: dict[str, Any] | None) -> str:
     return str((metadata or {}).get("api_mode") or "")
 
@@ -59,7 +67,7 @@ class _ManagedAttempt:
     def resolve(
         cls, session_id: str | None, request: dict[str, Any], metadata: dict[str, Any] | None,
         *, name: str, model_name: str,
-    ) -> "_ManagedAttempt | None":
+    ) -> _ManagedAttempt | None:
         """Return the managed attempt for ``session_id`` (None: the inherited turn's), or None to run unmanaged."""
         if session_id is None:
             session_id = _current_session_id()
@@ -147,16 +155,15 @@ class _ManagedAttempt:
         )
 
     def resolve_failure(self, exc: BaseException, defer_logical_completion: bool) -> Any:
-        """Re-raise the provider's own error, or recover a completed provider result.
-        Must be called from the ``except`` handling ``exc`` (bare ``raise``)."""
+        """Re-raise ``exc`` (the provider's own error), or recover a completed provider result."""
         callback_error = self.raw_response.get("error")
         if callback_error is not None and relay_runtime._is_relay_wrapped_callback_error(exc, callback_error):
             raise callback_error
         if not isinstance(exc, Exception) or callback_error is not None or "value" not in self.raw_response:
-            raise
+            raise exc
         logger.warning(
             "NeMo Relay LLM post-processing failed after provider success; returning the provider response",
-            exc_info=True,
+            exc_info=exc,
         )
         self._complete(defer_logical_completion)
         return self.raw_response["value"]
@@ -429,7 +436,7 @@ class ManagedLlmStream(Iterator[Any]):
                 self._release_runtime_lease()
             raise
 
-    def __iter__(self) -> "ManagedLlmStream":
+    def __iter__(self) -> ManagedLlmStream:
         return self
 
     def _prime_completed_response(self) -> None:
@@ -450,13 +457,13 @@ class ManagedLlmStream(Iterator[Any]):
             logger.warning(
                 "NeMo Relay stream post-processing failed after transformed output; "
                 "propagating rather than replaying provider chunks",
-                exc_info=True,
+                exc_info=exc,
             )
             return False
         if recoverable:
             logger.warning(
                 "NeMo Relay stream post-processing failed after provider success; preserving the provider result",
-                exc_info=True,
+                exc_info=exc,
             )
         return recoverable
 
@@ -648,7 +655,9 @@ class AnthropicStreamAccumulator:
         if "usage" in payload:
             usage, current_usage = payload["usage"], self._message.get("usage")
             if isinstance(current_usage, dict) and isinstance(usage, dict):
-                usage = {**current_usage, **usage}
+                # The SDK's MessageDeltaUsage serializes unset fields as null; they must not
+                # erase message_start's input/cache counts.
+                usage = {**current_usage, **{k: v for k, v in usage.items() if v is not None}}
             self._message["usage"] = usage
 
     _EVENT_HANDLERS = {

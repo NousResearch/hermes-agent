@@ -8,10 +8,11 @@ PR #58421 and extended in the follow-up.
 """
 import hermes_cli.config as config_mod
 import hermes_cli.cli_output as cli_output_mod
-import tools.discord_tool as discord_tool
+from tools import discord_tool
 from plugins.platforms.discord import onboarding
 from plugins.platforms.discord.onboarding import interactive_setup
 from tests.fakes.platforms.discord_standin import APP_ID, TOKEN, DiscordStandin
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 _real_check = onboarding.check_bot_token
 
@@ -24,7 +25,7 @@ def _patch_setup_io(monkeypatch, prompts, saved, removed, existing, infos=None, 
                     writes=None):
     prompt_iter = iter(prompts)
     monkeypatch.setattr(onboarding, "check_bot_token", check)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     def _save(key, value):
         if writes is not None:
             writes.append((key, value))

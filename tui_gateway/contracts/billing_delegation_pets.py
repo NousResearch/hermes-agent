@@ -11,7 +11,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import MessageReaction, OpenModel, ProfileParams, SessionParams
+from .common import MessageReaction, OpenModel, PlanUsage, ProfileParams, SessionParams
 from .registry import method
 
 # ── billing envelope ──────────────────────────────────────────────────────────────────────────
@@ -161,9 +161,14 @@ class BillingStateResult(Result):
     payment_method: BillingPaymentMethod | None = None
     monthly_cap: BillingMonthlyCap | None = None
     auto_reload: BillingAutoReload | None = None
+    # Window plans: "Keep going on credits". None = no control (not admin,
+    # other plan, or an older portal).
+    keep_going_on_credits: bool | None = None
     portal_url: str | None = None
     error: str | None = None
     usage: UsageModel | None = None
+    # Usage-window gauges (today / week / top-tier); None on credit-grant / free / logged-out.
+    plan_usage: PlanUsage | None = None
 
 
 method("billing.state", params=ProfileParams, result=BillingStateResult,
@@ -207,6 +212,7 @@ class SubscriptionStateResult(Result):
 
     ok: bool
     logged_in: bool
+    paid_plan: bool | None = None
     is_admin: bool | None = None
     can_change_plan: bool | None = None
     org_name: str | None = None
@@ -218,6 +224,7 @@ class SubscriptionStateResult(Result):
     portal_url: str | None = None
     error: str | None = None
     usage: UsageModel | None = None
+    plan_usage: PlanUsage | None = None
 
 
 method("subscription.state", params=ProfileParams, result=SubscriptionStateResult,
@@ -341,6 +348,14 @@ method("billing.auto_reload", params=BillingAutoReloadParams, result=BillingMuta
        doc="Enable/disable auto top-up with its threshold and reload amount (billing:manage).")
 
 
+class BillingKeepGoingOnCreditsParams(ProfileParams):
+    enabled: bool = False
+
+
+method("billing.keep_going_on_credits", params=BillingKeepGoingOnCreditsParams, result=BillingMutationResult,
+       doc="Window plans: turn 'Keep going on credits' on/off (billing:manage).")
+
+
 class BillingStepUpParams(ProfileParams):
     session_id: str | None = None
 
@@ -359,7 +374,7 @@ method("billing.step_up", params=BillingStepUpParams, result=BillingStepUpResult
 
 
 class ActiveSubagent(OpenModel):
-    """One live child from ``tools/delegate_tool_registry.py::list_active_subagents`` (the record
+    """One live child from ``agent/subagents/registry.py::list_active_subagents`` (the record
     is extended by the child runner — ``missed_steer`` etc. — so it stays open)."""
 
     subagent_id: str
@@ -527,7 +542,7 @@ class PetGenerateParams(ProfileParams):
     """``prompt`` or a ``referenceImage`` data URL is required (the handler answers 4004 without one)."""
 
     prompt: str | None = None
-    referenceImage: str | None = None  # noqa: N815 - wire key
+    referenceImage: str | None = None
     count: int | None = None
     style: str | None = None
     provider: str | None = None
@@ -535,7 +550,7 @@ class PetGenerateParams(ProfileParams):
 
 class PetDraft(Result):
     index: int
-    dataUri: str  # noqa: N815 - wire key
+    dataUri: str
 
 
 class PetGenerateResult(Result):
@@ -551,7 +566,7 @@ method("pet.generate", params=PetGenerateParams, result=PetGenerateResult,
 class PetHatchParams(ProfileParams):
     token: str
     name: str
-    cancelToken: str | None = None  # noqa: N815 - wire key
+    cancelToken: str | None = None
     index: int | None = None
     description: str | None = None
     prompt: str | None = None
@@ -564,18 +579,18 @@ class PetHatchParams(ProfileParams):
 # emits ``{}`` when the installed pet cannot be reloaded.
 class PetSpritePayload(Result):
     slug: str | None = None
-    displayName: str | None = None  # noqa: N815 - wire key
+    displayName: str | None = None
     mime: str | None = None
-    spritesheetBase64: str | None = None  # noqa: N815 - wire key
-    spritesheetRevision: str | None = None  # noqa: N815 - wire key
-    frameW: int | None = None  # noqa: N815 - wire key
-    frameH: int | None = None  # noqa: N815 - wire key
-    framesPerState: int | None = None  # noqa: N815 - wire key
-    framesByState: dict[str, int] | None = None  # noqa: N815 - wire key
-    framesByRow: dict[str, int] | None = None  # noqa: N815 - wire key
-    loopMs: int | None = None  # noqa: N815 - wire key
+    spritesheetBase64: str | None = None
+    spritesheetRevision: str | None = None
+    frameW: int | None = None
+    frameH: int | None = None
+    framesPerState: int | None = None
+    framesByState: dict[str, int] | None = None
+    framesByRow: dict[str, int] | None = None
+    loopMs: int | None = None
     scale: float | None = None
-    stateRows: list[str] | None = None  # noqa: N815 - wire key
+    stateRows: list[str] | None = None
 
 
 class PetHatchResult(Result):
@@ -583,7 +598,7 @@ class PetHatchResult(Result):
 
     ok: bool
     slug: str
-    displayName: str  # noqa: N815 - wire key
+    displayName: str
     warnings: list[JsonValue] = Field(default_factory=list)
     pet: PetSpritePayload
 
@@ -604,9 +619,9 @@ class ProjectFacts(Result):
 
     root: str
     manifests: list[str]
-    packageManagers: list[str]  # noqa: N815 - wire key
-    verifyCommands: list[str]  # noqa: N815 - wire key
-    contextFiles: list[str]  # noqa: N815 - wire key
+    packageManagers: list[str]
+    verifyCommands: list[str]
+    contextFiles: list[str]
 
 
 class ProjectFactsResult(Result):

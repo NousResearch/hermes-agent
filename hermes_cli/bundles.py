@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from typing import NoReturn
 from typing import List
 
 from rich.console import Console
@@ -19,7 +20,7 @@ def _console() -> Console:
     return Console()
 
 
-def _fail(c: Console, message: str) -> None:
+def _fail(c: Console, message: str) -> NoReturn:
     c.print(message)
     sys.exit(1)
 
@@ -69,7 +70,7 @@ def _cmd_show(args) -> None:
 def _cmd_create(args) -> None:
     c = _console()
     name = args.name
-    skills: List[str] = list(args.skill or [])
+    skills: list[str] = list(args.skill or [])
     if not skills:
         # Interactive prompt for skills if none were passed on the CLI.
         c.print(

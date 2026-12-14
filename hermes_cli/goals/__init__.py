@@ -6,6 +6,8 @@
   finishes its card), judged by ``manager``'s judge.
 - ``portfolio``: tracked goals and ideas kept per profile without running anything
   (``hermes goals``); links chats but never drives their loops. Imported by module path.
+- ``forecast``: projects when a tracked goal's target is reached from the dated values the user
+  recorded (a range plus drift, or an insufficient-trend verdict). Imported by module path.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

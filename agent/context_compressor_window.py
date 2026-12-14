@@ -48,7 +48,7 @@ class CompactionWindowMixin:
 
     # Set by agent_init when compression.prepare_ahead is on; None leaves compress() inline as before.
     prepared_compaction: Optional[PreparedCompaction] = None
-    # Set on delegated children (tools/delegate_tool.py): their first user turn is the whole brief.
+    # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
 
     def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
@@ -124,7 +124,7 @@ class CompactionWindowMixin:
         ``(rows to assemble from, pruned_count)``. *originals* is the unpruned transcript without blank echoes
         (index-aligned with *plan*). The boundaries stay as summarized even when a failed write keeps an
         original whole."""
-        from tools.tool_result_storage import archive_compaction_drops
+        from tools.results import archive_compaction_drops
 
         session_id = getattr(self, "_session_id", "") or ""
         if pruned_count:
@@ -148,11 +148,21 @@ class CompactionWindowMixin:
         """``_assemble_compressed`` with every archive a replaced row named, that neither the kept head and tail
         nor the generated summary still name, listed in the summary row: the summarizer never saw the pointers
         (it read the originals), and the list keeps the model's path back and the reference the retention
-        sweep keeps the file for."""
-        from tools.tool_result_storage import archive_list_for_summary, pruned_archive_refs
+        sweep keeps the file for. An earlier handoff row that is already stored counts only for its unwrapped
+        prior-tail content: its own archive list stays on that stored row, which the sweep still reads, so
+        lists never re-stack. An unstored handoff (no session store) is the list's only copy, so it carries over."""
+        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from tools.results import archive_list_for_summary, pruned_archive_refs
 
-        named = pruned_archive_refs(messages)
-        kept = [*messages[:start], *messages[max(end, scan.tail_start):], {"content": summary}]
+        named = pruned_archive_refs(
+            row for idx, msg in enumerate(messages)
+            if (row := msg if idx not in scan.summary_indices
+                or not (msg.get(_DB_PERSISTED_MARKER) or isinstance(msg.get("_row_id"), int))
+                else self._strip_context_summary_handoff_message(msg)) is not None
+        )
+        # What the committed transcript really keeps: assembly drops standalone handoffs from the head and tail.
+        kept = [*self._assemble_head(messages, start), {"content": summary},
+                *self._assemble_tail(messages, end, scan.tail_start, scan.summary_indices)]
         return self._assemble_compressed(messages, start, end, scan, summary + archive_list_for_summary(named, kept))
 
     def _offload_window_results(
@@ -163,7 +173,7 @@ class CompactionWindowMixin:
         open the exact output. Only where ``read_file`` opens archives (local, or a backend that publishes
         ``cache/pruned``). Returns ``(rows, stubbed, written paths, failed writes)``."""
         from agent.context_compressor import _PRUNE_MIN_CHARS, _rewritten, _tool_calls_by_id
-        from tools.tool_result_storage import _archive_backend, archive_pruned_originals, has_archive_pointer
+        from tools.results import _archive_backend, archive_pruned_originals, has_archive_pointer
 
         if _archive_backend() is None:
             return plan, 0, [], 0
@@ -186,17 +196,32 @@ class CompactionWindowMixin:
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
     ) -> Optional[PreparedSummary]:
-        """The summary prepared in the background for this window, which an automatic compaction splices at
-        ITS boundary; every newer message stays outside the summary, in the tail. ``fresh`` compactions
-        (manual, focus, overflow recovery, memory-provider context) summarize anew, and once a memory
-        provider supplies context no further summaries are prepared (each would be thrown away)."""
+        """The summary prepared in the background for this window, which an automatic compaction or a plain
+        manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
+        tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
+        context) summarize anew, and once a memory provider supplies context no further summaries are
+        prepared (each would be thrown away)."""
         if self.prepared_compaction is None:
             return None
+        self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
         return self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
         )
+
+    def _save_prepared_summary(self) -> None:
+        """The chat leaves this compressor (session end, rebind): keep its completed prepared summary on the
+        session row for the session's next agent."""
+        if self.prepared_compaction is not None:
+            self.prepared_compaction.save(self, "chat closed", "chat_closed")
+
+    def _forget_prepared_summary(self) -> None:
+        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
+        touched here: a /resume or /branch switch also resets, after saving the chat it leaves
+        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        if self.prepared_compaction is not None:
+            self.prepared_compaction.discard("user reset", "user_reset")
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""

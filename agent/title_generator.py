@@ -537,8 +537,11 @@ def _clean_title(text: str, source: str = "") -> Optional[str]:
     title was generated from; it lets byte-spelled characters the user typed be restored."""
     typed = _typed_chars(source) if source else None
     text = _repair_mojibake(text or "", typed)
-    if typed is not None and (text := _repair_spelled_chars(text, typed)) is None:
-        return None
+    if typed is not None:
+        repaired = _repair_spelled_chars(text, typed)
+        if repaired is None:
+            return None
+        text = repaired
     title = _strip_title_prefix(" ".join((text or "").split()).strip("\"'").strip()).rstrip(".!,;:")
     if len(title) > 80:
         title = title[:77].rstrip() + "..."
@@ -667,6 +670,10 @@ def generate_title(
         message = response.choices[0].message
         raw_title = _extract_title_text(message.content or "") or _title_from_reasoning(message)
         title = _clean_title(raw_title, user_snippet)
+        if title is None and getattr(response.choices[0], "finish_reason", None) == "length":
+            # e.g. thinking spent the output budget, or the cut left only text cleanup drops ("...");
+            # without this the derived title just stays, unlogged.
+            logger.warning("Title generation ended with finish_reason=length before returning a usable title")
         # Answer-shaped output guard: titling is a 3-7 word task, so a title with many words is a model that
         # ignored the task and answered the user's message instead ("I don't have context on X — that's not
         # something I recognize..."). Truncating would store half an assistant blob as the session title,
@@ -950,8 +957,8 @@ def maybe_auto_title(
     # profile whose turn this is: a bare Thread starts with an empty context and lands on the launch
     # profile under multiplex, titling X's session with the default profile's model and billing its key.
     from agent.memory_provider import spawn_context_thread
-    upgrade_kwargs = dict(failure_callback=failure_callback, main_runtime=main_runtime, title_callback=title_callback,
-                          runtime_validator=runtime_validator)
+    upgrade_kwargs: dict[str, Any] = dict(failure_callback=failure_callback, main_runtime=main_runtime,
+                                          title_callback=title_callback, runtime_validator=runtime_validator)
     if isinstance(title_preview, str) and title_preview.strip():
         upgrade_kwargs["title_preview"] = title_preview
     target, args = auto_title_session, (session_db, session_id, user_message)

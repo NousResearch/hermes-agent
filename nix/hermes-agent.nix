@@ -3,7 +3,7 @@
 # callPackage auto-wires nixpkgs args; flake inputs are passed explicitly.
 # Users override via:
 #   pkgs.hermes-agent.override { extraPythonPackages = [...]; }
-#   pkgs.hermes-agent.override { extraDependencyGroups = [ "google-meet" ]; }
+#   pkgs.hermes-agent.override { extraDependencyGroups = [ "mistral" ]; }
 # Both extras add to what the package ships. The shipped groups live in
 # defaultDependencyGroups (set by packages.nix for `full`/`messaging`), so a
 # plain override of the extras never drops them.
@@ -88,6 +88,9 @@ let
       source = "nix";
       distribution = "nix";
       pmRuntime = toString pmRuntime;
+      # The site directories the application imports from. PM admits plugins and extras against
+      # exactly this closure (pm/nix_admission.py), whatever PYTHONPATH a process has.
+      pythonPath = [ "${hermesVenv}/${sitePackagesPath}" ];
       updateMechanism = "external";
       payload = "bootstrap";
       tag = null;
@@ -95,16 +98,19 @@ let
   );
 
   mkHermesVenv =
-    groups:
+    groups: extras:
     callPackage ./python.nix {
       inherit uv2nix pyproject-nix pyproject-build-systems;
       pythonSrc = hermesNpmLib.pythonSrc;
       # Deduplicated so naming a group the variant already ships leaves the
       # venv derivation unchanged.
       dependency-groups = lib.unique ([ "all" ] ++ groups);
+      extraPythonPackages = extras;
     };
 
-  hermesVenv = (mkHermesVenv packageDependencyGroups).venv;
+  hermesVenv = (mkHermesVenv packageDependencyGroups extraPythonPackages).venv;
+  # The venv without extraPythonPackages: what an extra may not shadow.
+  coreVenv = (mkHermesVenv packageDependencyGroups [ ]).venv;
 
   pmRuntime = callPackage ./pm-runtime.nix {
     inherit uv2nix pyproject-nix pyproject-build-systems;
@@ -112,7 +118,7 @@ let
 
   # Icons render on the runtime venv: Pillow and resvg-py are core dependencies.
   generatedIcons = callPackage ./icons.nix {
-    inherit (mkHermesVenv [ ]) venv;
+    inherit (mkHermesVenv [ ] [ ]) venv;
   };
 
   hermesNpmLib = callPackage ./lib.nix {
@@ -157,14 +163,6 @@ let
   # at by HERMES_BUNDLED_LOCALES so the wrapped binary always resolves human
   # strings instead of raw i18n keys (#23943 / #27632 / #35374).
   bundledLocales = lib.cleanSource ../locales;
-
-  # Shipped MCP catalog (optional-mcps/<name>/manifest.yaml). Same bare-data-dir
-  # case as locales: not a Python package, so it's symlinked into the store and
-  # exposed via HERMES_OPTIONAL_MCPS.
-  bundledOptionalMcps = lib.cleanSourceWith {
-    src = ../optional-mcps;
-    filter = path: _type: !(lib.hasInfix "/__pycache__/" path);
-  };
 
   # Tools come from pm/lock.json, the same builds `hermes pm install`
   # provisions elsewhere. git and openssh are nixpkgs': the lock pins them for
@@ -224,7 +222,6 @@ let
         optional-skills = toString bundledOptionalSkills;
         plugins = toString bundledPlugins;
         locales = toString bundledLocales;
-        optional-mcps = toString bundledOptionalMcps;
       };
       frontends = {
         tui = "${hermesTui}/lib/hermes-tui";
@@ -242,12 +239,9 @@ let
     }
   );
 
-  # Walk propagatedBuildInputs to include transitive Python deps in PYTHONPATH.
-  # Without this, a plugin listing e.g. requests as a dep would fail at runtime
-  # if requests isn't already in the sealed uv2nix venv.
+  # Transitive Python deps of the extras, for the collision check below (python.nix walks the
+  # same closure into the venv).
   allExtraPythonPackages = python.pkgs.requiredPythonModules extraPythonPackages;
-
-  pythonPath = lib.makeSearchPath sitePackagesPath allExtraPythonPackages;
 
   checkPackageCollisions = ''
     import pathlib, sys, re
@@ -257,7 +251,7 @@ let
 
     # Collect core venv package names
     core = set()
-    venv_sp = pathlib.Path('${hermesVenv}/${sitePackagesPath}')
+    venv_sp = pathlib.Path('${coreVenv}/${sitePackagesPath}')
     for di in venv_sp.glob('*.dist-info'):
         meta = di / 'METADATA'
         if meta.exists():
@@ -305,18 +299,14 @@ stdenv.mkDerivation (finalAttrs: {
     PYTHONPATH=${agentBuilderSrc} ${python}/bin/python3 -m scripts.build.agent \
       --inputs ${agentInputsFile} --out "$out"
 
-    # Native wrappers retain Nix's PATH/PYTHONPATH policies. Names, executable
+    # Native wrappers retain Nix's PATH policy. Names, executable
     # sources and resource bindings come from the builder, not another table.
     makeAgentWrapper() {
       local source="$1" destination="$2"
       shift 2
       makeWrapper "$source" "$out/$destination" "$@" \
         --suffix PATH : "${runtimePath}" \
-        --set-default HERMES_BIN "$out/bin/hermes"${
-          lib.optionalString (
-            extraPythonPackages != [ ]
-          ) " \\\n        --suffix PYTHONPATH : \"${pythonPath}\""
-        }
+        --set-default HERMES_BIN "$out/bin/hermes"
     }
     ${python}/bin/python3 - "$out/command-map.json" > "$TMPDIR/agent-wrappers.sh" <<'PY'
     import json, shlex, sys
@@ -344,7 +334,7 @@ stdenv.mkDerivation (finalAttrs: {
       # uv2nix builds the editable venv against the nixpkgs interpreter (it
       # cannot build against a tarball one); devVenv re-homes it onto the
       # interpreter pm/lock.json pins.
-      devPython = (mkHermesVenv (packageDependencyGroups ++ [ "dev" ])).editableVenv;
+      devPython = (mkHermesVenv (packageDependencyGroups ++ [ "dev" ]) extraPythonPackages).editableVenv;
       pmPython = pmPackages.python;
 
       # A real venv: pyvenv.cfg's `home` is the pinned interpreter and its

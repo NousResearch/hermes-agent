@@ -125,3 +125,49 @@ test('a stop with no explanation keeps the generic failure dialog', () => {
   assert.equal(explainUpdateStop('git_timeout'), null)
   assert.equal(explainUpdateStop('toString'), null)
 })
+
+test('an intervening pm sync in latest.json does not hide the stopped update in latest-update.json', () => {
+  const root = home()
+  const dir = path.join(root, 'logs', 'update_receipts')
+
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'latest-update.json'), JSON.stringify(REFUSED))
+  fs.writeFileSync(
+    path.join(dir, 'latest.json'),
+    JSON.stringify({
+      schema: 1,
+      kind: 'sync',
+      outcome: 'ok',
+      update_id: null,
+      finished_at: '2026-10-19T10:01:00+00:00'
+    })
+  )
+
+  assert.deepEqual(readStoppedRun(root, 'posix-1-2-3'), { stopClass: 'downgrade_refused', outcome: 'failed' })
+})
+
+function writePointers(root: string, latestUpdate: string, latest: Record<string, unknown>): void {
+  const dir: string = path.join(root, 'logs', 'update_receipts')
+
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'latest-update.json'), latestUpdate)
+  fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(latest))
+}
+
+test('an unreadable latest-update.json falls to the stop latest.json recorded', () => {
+  const root = home()
+
+  writePointers(root, '{"correlation_id": "posix-1-2-3", ', REFUSED)
+
+  assert.deepEqual(readStoppedRun(root, 'posix-1-2-3'), { stopClass: 'downgrade_refused', outcome: 'failed' })
+})
+
+// Updating FROM a pre-PMF-01 release: the new completion child's open copy stays in
+// latest-update.json when the old parent closes the run in latest.json only.
+test('a run latest-update.json still shows open is explained by latest.json closing it', () => {
+  const root = home()
+
+  writePointers(root, JSON.stringify({ ...REFUSED, outcome: 'running', finished_at: null, stop_class: null }), REFUSED)
+
+  assert.deepEqual(readStoppedRun(root, 'posix-1-2-3'), { stopClass: 'downgrade_refused', outcome: 'failed' })
+})

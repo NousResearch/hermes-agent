@@ -36,5 +36,9 @@ export const jaApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'このサイトを常に許可しますか？',
     alwaysDescription:
       'サイトがこのプロファイルの許可済みサイトに追加されます。Hermes はどのチャットでも再度尋ねません。'
+  },
+  device: {
+    badge: 'あなたのコンピューター',
+    badgeHint: 'エージェントのマシンではなく、あなたのコンピューターで実行されました。'
   }
 }

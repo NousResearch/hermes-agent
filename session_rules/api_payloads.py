@@ -36,7 +36,7 @@ def _compacted(content, media):
         url = (part.get('image_url') or {}).get('url', '') if isinstance(part, dict) and part.get('type') == 'image_url' else ''
         decoded = data_url_bytes(url) if url else None
         digest = next(digests, None) if decoded is not None else None
-        if digest is not None and hashlib.sha256(decoded[1]).hexdigest() == digest:
+        if decoded is not None and digest is not None and hashlib.sha256(decoded[1]).hexdigest() == digest:
             part = {**part, 'image_url': {**part['image_url'], 'url': RETAINED + digest}}
             changed = True
         parts.append(part)

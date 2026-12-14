@@ -3,7 +3,6 @@
 Only explicit local compute registrations are enabled here. A delegated child is reserved by
 the owner on its parent's receipt stream (gateway/session_worker_child.py), never registered.
 """
-import asyncio
 import os
 from dataclasses import asdict
 
@@ -64,9 +63,10 @@ async def worker_request(connection, ref, params, *, operation):
     extra = {'register': {'kind'}, 'adopt': set(), 'persist': {'epoch', 'sequence', 'operation', 'payload'}}[operation]
     if set(params) != _SCOPE | extra:
         raise AuthorityRefusal('invalid_params')
-    claim = _claim(connection, ref, params)
     authority = connection.authority
+    claim = await authority_persistence(authority).aio.call(_claim, connection, ref, params)
     if operation == 'register':
+        require_serving(authority)
         authority._require_admission_open()
     scope = {key: params[key] for key in ('execution_id', 'session_id', 'generation')}
     if operation == 'register':
@@ -79,11 +79,12 @@ async def worker_request(connection, ref, params, *, operation):
             epoch=authority.epoch, **scope, kind='compute', adoption_secret=claim, require_idle=True))
     if 'worker:adopt' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    _verify(connection, ref, params, claim)
+    await authority_persistence(authority).aio.call(_verify, connection, ref, params, claim)
+    require_serving(authority)
     if operation == 'adopt':
         return asdict(await authority_persistence(authority).aio.worker_executions.adopt(
             epoch=authority.epoch, **scope, adoption_secret=claim))
-    result = await asyncio.to_thread(authority_persistence(authority).worker_executions.persist_operation,
+    result = await authority_persistence(authority).aio.worker_executions.persist_operation(
         epoch=params['epoch'], **scope, sequence=params['sequence'], operation=params['operation'],
         payload=params['payload'])
     if params['operation'] == 'execution.finish':

@@ -31,6 +31,7 @@ import {
   toChatMessages
 } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
+import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { latestSessionTodoSnapshot } from '@/lib/todos'
@@ -3141,8 +3142,8 @@ export function useSessionActions({
 
       const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
       const previousPinned = $pinnedSessionIds.get()
-      // Pins are keyed on the durable lineage-root id; the stored id may be the
-      // live tip after compression. Drop both so the pin can't linger.
+      const pinScope = connectionScopeSuffix($connection.get(), false)
+      // Drop both the durable pin root and the live tip after compression.
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
       const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
 
@@ -3157,8 +3158,9 @@ export function useSessionActions({
       }
 
       try {
-        const owner = sessionOwnerRouteFromRow(archived) ?? profile
-        await setSessionArchived(storedSessionId, true, owner)
+        const route = sessionOwnerRouteFromRow(archived)
+        const owner = route ?? resolveActiveSourceOwnerRoute(profile || 'default') ?? profile
+        await setSessionArchived(storedSessionId, true, route ?? profile)
         reloadOpenArchivedView()
         // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
         forgetSessionUnread(archivedIds, profile)
@@ -3174,11 +3176,9 @@ export function useSessionActions({
 
         if (archiveEnabled('undo')) {
           const pinIndex = previousPinned.findIndex(id => id === archivedPinId || id === storedSessionId)
+          const restore = { owner, pinId: archivedPinId, pinIndex, pinScope }
           notify({
-            action: {
-              label: undo,
-              onClick: () => void unarchiveSession(storedSessionId, archived, { owner, pinId: archivedPinId, pinIndex })
-            },
+            action: { label: undo, onClick: () => void unarchiveSession(storedSessionId, archived, restore) },
             kind: 'success',
             message: copy.archived,
             meta: archived?.title ?? undefined,

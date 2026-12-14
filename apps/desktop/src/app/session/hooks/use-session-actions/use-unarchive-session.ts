@@ -1,9 +1,13 @@
 import { useCallback } from 'react'
 
+import { mutateSessionHttp } from '@/api/sessions'
 import { type SessionInfo, setSessionArchived } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { pinSession } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { restoreInactivePin } from '@/store/pinned-sessions'
+import { $connection } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow, type SessionOwnerScope } from '@/store/session-request-router'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -14,6 +18,7 @@ interface ArchiveUndo {
   owner: SessionOwnerScope
   pinId: string
   pinIndex: number
+  pinScope: string
 }
 
 /** Undo and the Archived view share the same restore. Undo knows the exact route even
@@ -34,19 +39,37 @@ export function useUnarchiveSession() {
       const owner = undo ? undo.owner : (sessionOwnerRouteFromRow(archived) ?? profile)
 
       try {
-        await setSessionArchived(storedSessionId, false, owner)
-        $archivedSessions.set(
-          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
-        )
+        const repin = undo && (undo.pinIndex >= 0 || archived?.pinned)
+        // One fenced write: the pin mirror treats a published row as server truth.
+        if (repin) {
+          await mutateSessionHttp(storedSessionId, 'PATCH', { archived: false, pinned: true }, owner)
+        } else {
+          await setSessionArchived(storedSessionId, false, owner)
+        }
+        const active = !undo || undo.pinScope === connectionScopeSuffix($connection.get(), false)
+        if (active) {
+          $archivedSessions.set(
+            $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
+          )
+        }
         if (undo || archived) {
           untombstoneSessions([storedSessionId, archived?.id, archived?._lineage_root_id])
         }
-        if (archived) {
+        if (active && archived) {
           // The slice router puts messaging and cron rows back in their own lists.
-          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
+          restoreListedSession({
+            ...archived,
+            archived: false,
+            ...(repin ? { pinned: true } : {}),
+            ...(profile ? { profile } : {})
+          })
         }
         if (undo && undo.pinIndex >= 0) {
-          pinSession(undo.pinId, undo.pinIndex)
+          if (active) {
+            pinSession(undo.pinId, undo.pinIndex)
+          } else {
+            restoreInactivePin(undo.pinScope, undo.pinId, undo.pinIndex)
+          }
         }
 
         notify({ durationMs: 2_000, kind: 'success', message: copy.restored })

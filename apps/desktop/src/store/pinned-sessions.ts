@@ -1,5 +1,6 @@
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { Codecs } from '@/lib/persisted'
+import { insertUniqueId, persistStringArray, storedStringArray } from '@/lib/storage'
 
 const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 
@@ -19,3 +20,9 @@ export const $pinnedSessionIds = connectionScopedAtom(
   Codecs.stringArray,
   { includeProfile: false }
 )
+
+/** Undo can finish after a switch. Merge into that gateway's latest order without rescoping the window. */
+export function restoreInactivePin(suffix: string, id: string, index: number) {
+  const key = SIDEBAR_PINNED_STORAGE_KEY + suffix
+  persistStringArray(key, insertUniqueId(storedStringArray(key), id, index))
+}

@@ -12,7 +12,7 @@ from gateway.session_producer_lifecycle import (
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
-from agent.stream_diag import TURN_TRACE, claim_turn_trace
+from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import is_process_home
@@ -316,11 +316,8 @@ async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
     # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
     # leaves the drain task's context when the row ends, however it ends.
-    trace_token = claim_turn_trace(row['admission_id'], ref.session_id)
-    try:
+    with claimed_turn_trace(row['admission_id'], ref.session_id):
         return await _execute_claimed(authority, ref, row)
-    finally:
-        TURN_TRACE.reset(trace_token)
 
 
 async def _execute_claimed(authority, ref, row):

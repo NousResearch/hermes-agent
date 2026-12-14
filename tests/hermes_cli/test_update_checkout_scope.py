@@ -149,8 +149,9 @@ def test_ancestor_gateway_of_another_checkout_is_never_signalled(tmp_path, monke
             incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
             failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set())
         fleet._restart_manual_gateways(out, 5.0)
-        assert (armed, signalled, killed, out.killed_pids) == (
-            ([gateway.pid], [gateway.pid], [], {gateway.pid}) if own else ([], [], [], set()))
+        # The ancestor is still running and restarts itself later: pending, never recorded as killed.
+        assert (armed, signalled, killed, out.killed_pids, out.self_restart_pending_pids) == (
+            ([gateway.pid], [gateway.pid], [], set(), {gateway.pid}) if own else ([], [], [], set(), set()))
     finally:
         real_kill(gateway.pid, signal.SIGKILL)
         gateway.wait()

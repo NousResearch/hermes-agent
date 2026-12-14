@@ -710,10 +710,44 @@ def test_published_copy_names_only_authorized_inputs(sources_mod, tmp_path: Path
     assert "https://api.example/?token=REDACTED[3] too.[3]" in shared
 
 
+def test_publication_keeps_public_links_whole_and_masks_their_secrets(sources_mod, tmp_path: Path, capsys) -> None:
+    report = str(tmp_path / "r")
+    _cli(sources_mod, capsys, "--report", report, "add", "https://example.com/report", "--state", "retrieved")
+    draft = tmp_path / "d.md"
+    draft.write_text(
+        "Path:/home/alice/private.md and (see /home/alice/notes.md) and `/home/alice/x.md` hold it.[1]\n"
+        "Rows at https://api.example/a(b)?token=TEST and //cdn.example.com/f?sig=abc match.[1]\n"
+        "The [report](//example.com/report) and [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) agree.[1]\n"
+        "Search https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=abc.[1]\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "shared.md"
+    code, _ = _cli(sources_mod, capsys, "--report", report, "publish", str(draft), "--out", str(out))
+    shared = out.read_text(encoding="utf-8")
+    assert code == 0
+    for leak in ("/home/alice", "private.md", "notes.md", "TEST", "abc"):
+        assert leak not in shared, leak
+    assert "Path:[local path] and (see [local path]) and `[local path]` hold it.[1]" in shared
+    assert "https://api.example/a(b)?token=REDACTED and //cdn.example.com/f?sig=REDACTED match.[1]" in shared
+    assert "[report](//example.com/report) and [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) agree.[1]" in shared
+    assert "https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=REDACTED.[1]" in shared
+
+
 _PATHS = st.sampled_from([
     "/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b",
     "file:///home/a/b.md", "FILE:/srv/x", "https://h.example/?token=sec", "HTTP://h.example/p?key=k",
+    "Path:/home/a/b", "https://h.example/a(b)?token=sec", "//cdn.example.com/f?sig=sec", "//srv/share/f.txt",
 ])
+_PUBLIC = st.sampled_from([
+    "https://example.com/search?q=file:report.pdf", "//example.com/report", "[r](//example.com/r)",
+    "https://en.wikipedia.org/wiki/Foo_(bar)", "[w](https://en.wikipedia.org/wiki/A_(b))", "HTTPS://h.example/a/b",
+])
+
+
+@given(st.lists(st.tuples(_PUBLIC, st.sampled_from(["", ".", ",", " ", ") ", "; "]), st.integers(1, 99)), min_size=1, max_size=5))
+def test_redaction_keeps_public_links_verbatim(sources_mod, parts) -> None:
+    text = " ".join(f"(at {u}{g}[{n}]" for u, g, n in parts)
+    assert sources_mod.provenance.redact_text(text) == text
 _GLUE = st.sampled_from(["", ".", ",", " ", ") ", "/"])
 
 

@@ -108,10 +108,14 @@ python "$S" --report "$R" publish draft.md --out report.md --limitations --recei
   first. If verification fails, nothing is written and an existing `--out`
   stays exactly as it was. Otherwise the reader-safe copy replaces `--out` in
   one atomic step. One text policy covers every section (prose, titles,
-  aliases, quotes, notes, claims and URLs): any absolute local path (`~/x`,
-  `/any/root/x`, `C:\x`, `C:/x`, `\\server\share`) or `file:` URI becomes
-  `[local path]`, a markdown link or image with a local target keeps only its
-  label, URL credentials are dropped, and query values whose key looks secret
-  (`token`, `key`, `sig`, `auth`, `session`, `code`, ...) become `REDACTED` in
-  any scheme case. A citation marker glued to a URL (`?token=x[2]`) stays a
-  citation. The ledger and manifest stay in `.citations/`.
+  aliases, quotes, notes, claims and URLs). Public URLs (`http(s)://` in any
+  case, or `//host.tld`) are read first and kept whole, parentheses included,
+  so `?q=file:x.pdf` or `/wiki/A_(b)` survive and their public links keep
+  working; only credentials are dropped and query or fragment values whose key
+  looks secret (`token`, `key`, `sig`, `auth`, `session`, `code`, ...) become
+  `REDACTED`. A markdown link or image keeps a public target and drops a local
+  one to its label. Everywhere else any absolute local path (`~/x`,
+  `/any/root/x`, `C:\x`, `C:/x`, `\\server\share`, `//server/share`) or
+  `file:` URI becomes `[local path]`, also right after a delimiter such as
+  `Path:`, `(` or a backtick. A citation marker glued to a URL (`?token=x[2]`)
+  stays a citation. The ledger and manifest stay in `.citations/`.

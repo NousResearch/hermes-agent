@@ -4,6 +4,7 @@ Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
@@ -223,10 +224,11 @@ class GatewayGoalCommandsMixin:
         """Handle /execute — propose, accept, reject or check a plan handoff to a named executor
         (``agent/plan_execution.py``). Accept spawns the executor like /review spawns its reviewer."""
         args = (event.get_command_args() or "").strip()
-        quick_key = (self._session_key_for_source(event.source) if event.source else None) or ""
-        if quick_key in self._running_agents:
+        runner: Any = self  # the GatewayRunner this mixin is part of
+        quick_key = (runner._session_key_for_source(event.source) if event.source else None) or ""
+        if quick_key in runner._running_agents:
             return t("gateway.shared.agent_running_retry_later", command="execute")
-        agent = self._cached_agent_for(quick_key) if quick_key else None
+        agent = runner._cached_agent_for(quick_key) if quick_key else None
         from approval.context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
@@ -238,7 +240,7 @@ class GatewayGoalCommandsMixin:
                 reset_current_session_key(token)
 
         # With context: the executor subagent must spawn under this session's profile scope.
-        return await self._run_in_executor_with_context(_dispatch)
+        return await runner._run_in_executor_with_context(_dispatch)
 
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""

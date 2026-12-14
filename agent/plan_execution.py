@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -27,6 +28,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from hermes_constants import get_hermes_home
+
+logger = logging.getLogger(__name__)
 
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?P<text>\S.*?)\s*$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -108,7 +111,7 @@ def _store_path(session_id: str) -> Path:
 def load_record(session_id: str) -> Optional[ExecutionRecord]:
     path = _store_path(session_id)
     try:
-        return ExecutionRecord(**json.loads(path.read_text(encoding="utf-8")))
+        return ExecutionRecord(**json.loads(path.read_text(encoding="utf-8-sig")))
     except (OSError, ValueError, TypeError):
         return None
 
@@ -183,7 +186,7 @@ def _propose(ctx: ExecuteContext, arg: str) -> str:
     if executor not in presets:
         raise ValueError(f"Unknown executor '{executor}'. Configured: {', '.join(sorted(presets))}")
     plan = find_plan(ctx.cwd, plan_arg)
-    text = plan.read_text(encoding="utf-8")
+    text = plan.read_text(encoding="utf-8-sig")
     requirements = parse_requirements(text)
     if not requirements:
         raise ValueError(f"{plan} has no list items to check off, so nothing could be verified. "
@@ -244,7 +247,7 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
     if record.state not in ("proposed", "failed"):
         raise ValueError(f"Nothing to accept: the handoff is {record.state}.")
     plan = Path(record.plan_path)
-    text = plan.read_text(encoding="utf-8")
+    text = plan.read_text(encoding="utf-8-sig")
     if _digest(text) != record.plan_digest:
         raise ValueError(f"{plan.name} changed after it was proposed. Review it and propose again with "
                          f"/execute {plan.name} --with {record.executor}.")
@@ -253,11 +256,9 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
         raise ValueError(f"Executor '{record.executor}' is no longer configured. Propose again with another one.")
     # fallback_providers=[]: the chosen route or nothing. A failure is reported, never re-run elsewhere.
     credentials = {**route, "fallback_providers": []}
-    try:
-        result = ctx.spawn(goal=f"Execute plan {plan.name}", context=build_executor_context(record, text),
-                           output_schema=CLAIM_SCHEMA, credentials_cfg=credentials)
-    except Exception as exc:
-        return _mark_failed(ctx, record, str(exc))
+    # delegate_task reports an unusable route as a tool error, never by raising.
+    result = ctx.spawn(goal=f"Execute plan {plan.name}", context=build_executor_context(record, text),
+                       output_schema=CLAIM_SCHEMA, credentials_cfg=credentials)
     if result.get("error"):
         return _mark_failed(ctx, record, str(result["error"]))
     record.state, record.error = "running", ""
@@ -287,10 +288,12 @@ def _failure_prompt(record: ExecutionRecord) -> str:
 
 def _absorb_result(record: ExecutionRecord, result: Mapping[str, Any]) -> None:
     """Fold a finished delegate_task result into the record: per-requirement claims, cost, or the failure."""
-    entries = result.get("results") if isinstance(result.get("results"), list) else [result]
-    entry = next((e for e in entries if isinstance(e, Mapping)), {})
+    results = result.get("results")
+    entries: list[Any] = results if isinstance(results, list) else [result]
+    entry: Mapping[str, Any] = next((e for e in entries if isinstance(e, Mapping)), {})
     status = str(entry.get("status") or "")
-    tokens = entry.get("tokens") if isinstance(entry.get("tokens"), Mapping) else {}
+    raw_tokens = entry.get("tokens")
+    tokens: Mapping[str, Any] = raw_tokens if isinstance(raw_tokens, Mapping) else {}
     record.executor_cost = {"cost_usd": entry.get("cost_usd"), "cost_status": entry.get("cost_status"),
                             "input_tokens": tokens.get("input"), "output_tokens": tokens.get("output"),
                             "model": entry.get("model")}
@@ -372,7 +375,7 @@ def _status(ctx: ExecuteContext, _arg: str) -> str:
     if record.state in ("proposed", "rejected"):
         return "\n".join(head)
     try:
-        plan_text: Optional[str] = plan.read_text(encoding="utf-8")
+        plan_text: Optional[str] = plan.read_text(encoding="utf-8-sig")
     except OSError:
         plan_text = None
     return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_usage()))
@@ -443,6 +446,7 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
             with open_persistence_reader(get_hermes_home()) as reader:
                 record = reader.sessions.get(session_id)
         except Exception:  # no store yet, or held by a writer: the chat scope is just not reported
+            logger.debug("chat usage unavailable for /execute status", exc_info=True)
             return {}
         row = record.as_session_row() if record is not None else {}
         return {"cost_usd": row.get("estimated_cost_usd"), "input_tokens": row.get("input_tokens"),

@@ -1,0 +1,9 @@
+{
+  "name": "kanban-mission-control",
+  "label": "Kanban Mission Control",
+  "description": "Read-only backend for the Kanban Mission Control desktop pane: board lanes, filters and per-card detail over the canonical kanban read paths.",
+  "icon": "Puzzle",
+  "version": "1.0.0",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}

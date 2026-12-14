@@ -26,6 +26,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   menuRename: 'Rename…',
   menuAppearance: 'Appearance',
   noColor: 'No color',
+  defaultIcon: 'Default icon',
   menuAddFolder: 'Add folder',
   menuSetActive: 'Set active',
   menuClearActive: 'Clear active',

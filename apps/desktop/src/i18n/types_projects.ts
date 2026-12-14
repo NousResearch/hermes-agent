@@ -25,6 +25,7 @@ export interface SidebarProjectsTranslations {
   menuRename: string
   menuAppearance: string
   noColor: string
+  defaultIcon: string
   menuAddFolder: string
   menuSetActive: string
   /** The active project's menu: clears the active pointer again. */

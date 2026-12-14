@@ -752,6 +752,8 @@ def _action_create(a: dict[str, Any]) -> str:
             no_agent=_no_agent, attach_to_session=a["attach_to_session"],
             monitor_script=_normalize_optional_job_value(a["monitor_script"]),
             monitor_url=_normalize_optional_job_value(a["monitor_url"]),
+            # CLI-only lane like reasoning_effort: create_job validates both.
+            monitor_baseline=a["monitor_baseline"], monitor_select=a["monitor_select"],
             # CLI-only lane: absent from CRONJOB_SCHEMA and the model dispatch (models don't pick models).
             reasoning_effort=a["reasoning_effort"], interpreter=a["interpreter"],
             timezone=_normalize_optional_job_value(a["timezone"]),
@@ -953,6 +955,9 @@ def _update_script_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[
             updates[field] = _normalize_optional_job_value(value) if value else None
     if monitor_url is not None:
         updates["monitor_url"] = _normalize_optional_job_value(monitor_url) if monitor_url else None
+    for field in ("monitor_baseline", "monitor_select"):
+        if a[field] is not None:  # CLI-only lane; update_job validates, "" clears.
+            updates[field] = a[field]
     if (monitor_script is not None or monitor_url is not None) and (
         _pick(updates, job, "monitor_script") and _pick(updates, job, "monitor_url")):
         return("monitor_script and monitor_url are mutually exclusive — clear one before setting the other.")
@@ -1120,6 +1125,8 @@ def cronjob(
     attach_to_session: Optional[bool] = None,
     monitor_script: Optional[str] = None,
     monitor_url: Optional[str] = None,
+    monitor_baseline: Optional[str] = None,
+    monitor_select: Optional[str | dict[str, Any]] = None,
     reasoning_effort: Optional[str] = None,
     failure_deliver: Optional[str | list[str]] = None,
     catch_up: Optional[bool] = None,

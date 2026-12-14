@@ -1516,9 +1516,11 @@ def _apply_monitor_gate(
         ), extra_prompt, None
     if not _mon.changed:
         # Unchanged: silent no_change tick (ledger doc kept; SILENT_MARKER blocks delivery).
-        logger.info("Job '%s': monitor output unchanged — suppressing agent run", job_id)
+        logger.info("Job '%s': monitor quiet (%s) — suppressing agent run", job_id,
+                    _mon.quiet_reason or "output unchanged")
         return (
-            True, f"{header}**Status:** no_change (agent run suppressed)\n", SILENT_MARKER, None,
+            True, f"{header}**Status:** no_change ({_mon.quiet_reason or 'agent run suppressed'})\n",
+            SILENT_MARKER, None,
         ), extra_prompt, None
     # Changed (or first run): pass monitor output through the runtime-data seam. Keep any manual
     # per-run prompt separate: it remains user input and is therefore still strict-scanned.

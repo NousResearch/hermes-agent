@@ -313,6 +313,7 @@ hermes cron pause <job_id_or_name>
 hermes cron resume <job_id_or_name>
 hermes cron run <job_id_or_name>
 hermes cron cancel <job_id_or_name>
+hermes cron preview <job_id_or_name> [--seed]
 hermes cron remove <job_id_or_name>
 hermes cron edit <job_id_or_name> [...flags]
 hermes cron status
@@ -325,6 +326,7 @@ What they do:
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
 - `run` — trigger the job on the next scheduler tick. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight-hermes-cron-cancel))
+- `preview` — run a monitor job's source once without saving anything; `--seed` saves that snapshot as the baseline (see [Monitor jobs](#monitor-jobs-run-the-agent-only-when-something-changed))
 - `remove` — delete it entirely
 - `edit` — modify schedule, prompt, delivery, etc.
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
@@ -1168,6 +1170,46 @@ cronjob(action="create", schedule="every 5m",
 It picks `no_agent=True` automatically when the message content is fully determined by the script (watchdogs, threshold alerts, heartbeats). The same tool also lets the agent pause, resume, edit, and remove jobs — so the whole lifecycle is chat-driven without anyone touching the CLI.
 
 See the [Script-Only Cron Jobs guide](../../guides/cron-script-only.md) for worked examples.
+
+## Monitor jobs (run the agent only when something changed)
+
+A monitor job attaches a cheap source to an agent job: a script under `~/.hermes/scripts/` (`--monitor-script`) or a page fetched with a bounded GET (`--monitor-url`). Every tick runs the source first and compares its output with the saved baseline. Unchanged output skips the agent entirely (a silent `no_change` run); changed output runs the agent with a diff; a failing source is reported as an error and never moves the baseline.
+
+### Start from what the source shows today
+
+By default the first check wakes the agent with everything the source shows, so a feed that already has items reports all of them once. Pass `--monitor-baseline future` to record the first check silently instead, so only items that appear later wake the agent:
+
+```bash
+hermes cron create "every monday 9am" "Tell me what is new on this page" \
+  --monitor-url https://example.com/changelog --monitor-baseline future
+```
+
+To look before committing, run the source once without saving anything:
+
+```bash
+hermes cron preview <job_id>          # read-only: shows the output and what the next check would do
+hermes cron preview <job_id> --seed   # also saves this snapshot as the baseline
+```
+
+`--seed` saves only a successful preview, and only while the job still has the source that was previewed; a failed preview leaves the last good baseline untouched. The baseline remembers which source (and field selector) produced it: after `hermes cron edit <id> --monitor-url <new>` the job starts a new baseline instead of diffing two unrelated pages. With `future` that new baseline is silent; with the default it wakes the agent once, like a new job.
+
+### Watch selected JSON fields
+
+Exact-bytes comparison fires on any change, including fetch timestamps and reordered lists. For a JSON source, `--monitor-select` compares only the fields you name, per item:
+
+```bash
+hermes cron create "every 1h" "Tell me which prices moved" \
+  --monitor-script listings.py \
+  --monitor-select "items=data.items; key=id; fields=price,status; on=new,changed"
+```
+
+- `items` is a dotted path to the list (omit it when the output is the list or a single object).
+- `key` identifies an item across checks; `fields` are the values compared (dotted paths work).
+- `on` picks which events wake the agent: `new`, `changed` (needs `key`), `removed`. Default: all of them (`new,removed` without a key).
+
+Item order and unlisted fields never fire. A change the job does not watch (for example a removal with `on=new,changed`) moves the baseline quietly. An item missing a required field is a source error, so a broken feed is reported instead of looking like every item was deleted. `hermes cron edit <id> --monitor-select ""` returns to raw-output comparison.
+
+Both options are set from the CLI (`hermes cron create` / `hermes cron edit`); the agent's `cronjob_manage` tool does not set them.
 
 ## Chaining jobs with `context_from`
 

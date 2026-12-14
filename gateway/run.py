@@ -953,7 +953,10 @@ def _warm_turn_machinery_sync() -> int:
     metadata (#105986) — a catalog HTTP probe that must not sit between the first inbound turn and its
     inference request. Context files remain lazy because they need the active turn's agent."""
     import run_agent  # heavy import graph, cached in sys.modules
+    from agent.process_bootstrap import warm_openai_sdk
     from tools import schemas as tool_schemas
+
+    warm_openai_sdk()  # SDK import + resources + platform headers: else the first chat's request pays ~2 s
 
     # Warm the schemas the turn will actually build: the profile's own toolsets (`video`, `image_gen`
     # and friends rebuild their schema from a vendor catalog over the network; ``None`` = every

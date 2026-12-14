@@ -384,6 +384,22 @@ def prewarm_openai_resource_modules() -> None:
         logger.debug("OpenAI resource prewarm failed; resources will import lazily", exc_info=True)
 
 
+def warm_openai_sdk() -> None:
+    """Pay the SDK's once-per-process costs before the first chat does (gateway boot warm-up).
+
+    The first client imports the SDK and its ``chat``/``responses`` resources (~1.5 s), and the first
+    request computes the process-wide platform headers, which shells out to ``uname -p`` through
+    ``platform.platform()``. Both are cached for the process afterwards. Never raises."""
+    try:
+        _load_openai_cls()
+        from openai import __version__
+        from openai._base_client import platform_headers
+
+        platform_headers(__version__, platform=None)
+    except Exception:
+        logger.debug("OpenAI SDK warm-up failed; the first request pays it", exc_info=True)
+
+
 # Drop-in for ``openai.OpenAI``.
 OpenAI = _OpenAIProxy()
 

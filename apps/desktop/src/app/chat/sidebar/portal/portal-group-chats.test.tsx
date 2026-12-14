@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
-import { $hostWideGatewayRoomConnections, useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
+import { $hostWideGatewayRoomReads, useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
@@ -164,18 +164,29 @@ describe('rooms seen under an agent that was active earlier', () => {
   afterEach(() => {
     $activeGatewayProfile.set('default')
     $connection.set(null)
-    $hostWideGatewayRoomConnections.set(new Set())
+    $hostWideGatewayRoomReads.set(new Map())
   })
 
   it("drop another agent's room once a host-wide read stops listing it (HADESK-777)", () => {
     $connection.set({ connectionId: 'local' } as never)
-    act(() => $hostWideGatewayRoomConnections.set(new Set(['local'])))
+    act(() => $hostWideGatewayRoomReads.set(new Map([['local', []]])))
     const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
     expect(listed()).toBe('Launch crew@default, Desk notes@writer')
 
     // Disbanded from another window: the next host-wide read leaves it out.
     show('default', [roomOf('default', 'r1', 'Launch crew')], view)
     expect(listed()).toBe('Launch crew@default')
+  })
+
+  it("keep another agent's room while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    act(() => $hostWideGatewayRoomReads.set(new Map([['local', []]])))
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // writer's store failed this time: its rooms are unread, not gone.
+    act(() => $hostWideGatewayRoomReads.set(new Map([['local', ['writer']]])))
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
   })
 
   it('stay listed when another agent becomes the active one', () => {

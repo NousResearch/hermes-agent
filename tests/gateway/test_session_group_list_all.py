@@ -91,6 +91,8 @@ def test_keeps_other_profiles_when_one_store_fails(group_host, caplog):
     sibling.persistence = SimpleNamespace(hosted_rooms=SimpleNamespace(list_rooms=unavailable))
     reply = _list_all(primary)
     assert [room['room_id'] for room in reply['result']['rooms']] == ['first']
+    # Named, so a client keeps the rooms it saw there rather than treating them as gone.
+    assert reply['result']['unread_profiles'] == ['writer']
     assert any(record.levelname == 'WARNING' and 'writer' in record.message for record in caplog.records)
 
 
@@ -99,7 +101,7 @@ def test_disbanded_rooms_are_opt_in(group_host):
     room = _room(sibling, 'ended')
     hosted_rooms.disband_room(sibling.persistence, placement='profile', room_id='ended',
                               expected_gateway_id='gw', expected_epoch=room['authority_epoch'], now=2000.0)
-    assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None}
+    assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None, 'unread_profiles': []}
     ended, = _list_all(primary, include_disbanded=True)['result']['rooms']
     assert (ended['room_id'], ended['profile'], ended['disbanded_at']) == ('ended', 'writer', 2000.0)
 
@@ -150,4 +152,4 @@ def test_retiring_profile_rooms_are_not_listed(group_host):
     primary, sibling = group_host
     _room(sibling, 'second')
     sibling.retiring = True
-    assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None}
+    assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None, 'unread_profiles': []}

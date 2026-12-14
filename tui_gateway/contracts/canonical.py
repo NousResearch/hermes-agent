@@ -738,6 +738,8 @@ class ListedProfileRoom(Room):
 class GroupsListAllResult(Result):
     rooms: list[ListedProfileRoom]
     next_offset: int | None
+    # Served profiles whose rooms could not be read this time: absent from ``rooms``, not gone.
+    unread_profiles: list[str] | None = None
 
 
 canonical_method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,

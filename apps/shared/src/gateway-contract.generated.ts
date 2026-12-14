@@ -5046,6 +5046,7 @@ export interface GroupsDiscardResult {
 export interface GroupsListAllResult {
   rooms: ListedProfileRoom[]
   next_offset: number | null
+  unread_profiles?: string[] | null
 }
 export interface ListedProfileRoom {
   room_id: string

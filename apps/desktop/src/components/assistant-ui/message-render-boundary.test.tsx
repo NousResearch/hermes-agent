@@ -327,6 +327,50 @@ describe('MessageRenderBoundary', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1)
   })
 
+  it('reports a row that first throws during a structural change once, and recovers on the next one', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const reportRendererError = vi.fn()
+    vi.stubGlobal('hermesDesktop', { reportRendererError })
+
+    let failing = false
+
+    function MaybeBoom() {
+      if (failing) {
+        throw new Error('malformed tool card')
+      }
+
+      return <div>turn content</div>
+    }
+
+    const { rerender } = render(
+      <MessageRenderBoundary resetKey="a">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    failing = true
+    rerender(
+      <MessageRenderBoundary resetKey="b">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    // The reset is for an error caught BEFORE the key changed; a fresh catch
+    // in the same update must not be cleared and re-thrown (double report).
+    expect(reportRendererError).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+    failing = false
+    rerender(
+      <MessageRenderBoundary resetKey="c">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    expect(screen.getByText('turn content')).toBeTruthy()
+    vi.unstubAllGlobals()
+  })
+
   it('keeps sibling rows and the composer mounted when one message throws', () => {
     // Production shape: the chat pane's ContribBoundary wraps every TurnRow
     // (each in its own MessageRenderBoundary) plus the composer. One bad

@@ -35,6 +35,7 @@ import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
+import { classifySoloGroupGate } from './solo_group_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
@@ -124,7 +125,7 @@ try {
   // bridge_auth.js is in the hash: an adapter must never adopt a bridge whose auth code is stale.
   const entryPath = fileURLToPath(import.meta.url);
   const digest = createHash('sha256');
-  for (const sourcePath of [entryPath, path.join(path.dirname(entryPath), 'bridge_auth.js')]) {
+  for (const sourcePath of [entryPath, path.join(path.dirname(entryPath), 'bridge_auth.js'), path.join(path.dirname(entryPath), 'solo_group_gate.js')]) {
     digest.update(path.basename(sourcePath));
     digest.update('\0');
     digest.update(readFileSync(sourcePath));
@@ -698,7 +699,55 @@ async function startSocket() {
       // Handle fromMe messages based on mode
       let fromOwner = false;
       if (msg.key.fromMe) {
-        if (isGroup || chatId.includes('status')) {
+        // Solo group: self-chat mode + group allowlist re-pins Hermes to
+        // the listed groups (typically a group with only the owner in
+        // it) and ignores self-chat DMs, so another assistant sharing
+        // this number's self-chat no longer collides with Hermes. See
+        // `solo_group_gate.js`. Inert unless both settings are present.
+        const soloGroup = classifySoloGroupGate({
+          fromMe: true,
+          mode: WHATSAPP_MODE,
+          groupPolicy: WHATSAPP_GROUP_POLICY,
+          isGroup,
+          chatId,
+          groupAllowlistMatches: (id) => matchesAllowedUser(id, GROUP_ALLOWED_USERS, SESSION_DIR),
+          groupAllowlistHasWildcard: GROUP_ALLOWED_USERS.has('*'),
+        });
+        if (soloGroup.action === 'forward') {
+          // Echo of our own send (media/poll replies carry no reply
+          // prefix): drop before media extraction downloads anything.
+          if (recentlySentIds.has(msg.key.id)) continue;
+          // Not fromOwner: that flag prefixes "[owner reply] " in the
+          // Python adapter and would break slash commands. The owner
+          // is simply the sender here, as in the self-chat DM.
+        } else if (soloGroup.action !== 'pass') {
+          if (soloGroup.action === 'drop_group' && GROUP_ALLOWED_USERS.size === 0) {
+            // Discovery phase only: the full JID is how the operator
+            // learns what to allowlist. Once a group is configured,
+            // drops stay debug-only and redacted like other self-chat
+            // rejections (#149860).
+            try {
+              writeJsonLine({
+                event: 'ignored',
+                reason: 'solo_group_not_allowlisted',
+                chatId,
+              });
+            } catch {}
+          } else if (soloGroup.action === 'drop_group') {
+            emitDebugEvent({
+              stage: 'ignored',
+              reason: 'solo_group_not_allowlisted',
+              chatId: redactWhatsAppId(chatId),
+            });
+          } else {
+            emitDebugEvent({
+              stage: 'ignored',
+              reason: 'solo_group_dm',
+              chatId: redactWhatsAppId(chatId),
+            });
+          }
+          continue;
+        } else if (isGroup || chatId.includes('status')) {
           emitDebugEvent({
             stage: 'ignored',
             reason: isGroup ? 'from_me_group' : 'from_me_status',
@@ -707,7 +756,7 @@ async function startSocket() {
           continue;
         }
 
-        if (WHATSAPP_MODE === 'bot') {
+        else if (WHATSAPP_MODE === 'bot') {
           // Bot mode: separate bot number. fromMe inbound is either
           //   (a) an echo of our own /send (recentlySentIds will catch it), or
           //   (b) a message the owner typed from their own phone using the
@@ -1336,6 +1385,11 @@ if (PAIR_ONLY) {
     console.log(`📁 Session stored in: ${SESSION_DIR}`);
     if (ALLOWED_USERS.size > 0) {
       console.log(`🔒 Allowed users: ${Array.from(ALLOWED_USERS).join(', ')}`);
+    } else if (WHATSAPP_MODE === 'self-chat' && WHATSAPP_GROUP_POLICY === 'allowlist') {
+      console.log(`🔒 Solo-group mode — only your own messages in allowlisted groups are processed; self-chat DMs are ignored.`);
+      if (GROUP_ALLOWED_USERS.size === 0) {
+        console.log(`   No group allowlisted yet: send a message in your solo group and read its JID from the solo_group_not_allowlisted line in bridge.log, then set WHATSAPP_GROUP_ALLOWED_USERS and restart.`);
+      }
     } else if (WHATSAPP_MODE === 'self-chat') {
       console.log(`🔒 Self-chat mode — only your own messages to yourself are processed.`);
     } else if (WHATSAPP_MODE === 'bot' && WHATSAPP_DM_POLICY === 'pairing') {

@@ -248,9 +248,14 @@ def check(data: dict, files: list[Path]) -> list[str]:
 
 def _run_helper(script: str, spec: dict, spec_path: Path, output: Path) -> None:
     spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
-    proc = subprocess.run([sys.executable, str(HERE / script), str(spec_path), str(output)],
-                          capture_output=True, text=True, encoding="utf-8", check=False)
-    spec_path.unlink()
+    try:
+        proc = subprocess.run([sys.executable, str(HERE / script), str(spec_path), str(output)],
+                              capture_output=True, text=True, encoding="utf-8", check=False,
+                              timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        raise ManifestError(f"{script} did not finish within 300 s") from exc
+    finally:
+        spec_path.unlink()
     if proc.returncode != 0:
         raise ManifestError(f"{script} failed: {proc.stderr.strip()[-400:]}")
 

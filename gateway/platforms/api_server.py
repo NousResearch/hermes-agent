@@ -2146,39 +2146,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         ``route`` / ``session_model`` are mutually exclusive; ``confirmed_runtime_lock`` beats the
         session ``/model`` override, disables the fallback chain and fails closed."""
         from run_agent import AIAgent
-        from gateway.run import (
-            _checkpoint_agent_kwargs, _current_max_iterations, _resolve_runtime_agent_kwargs,
-            _resolve_gateway_model, _load_gateway_config, GatewayRunner)
+        from gateway.run import _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config, GatewayRunner
         from tools.toolsets import _get_platform_tools
-        # Choose the credential source before resolving auth: an unrelated default may be unavailable.
-        session_override = (None if confirmed_runtime_lock else
-                            self._session_model_override_for(gateway_session_key or session_id))
-        route_cfg = route if isinstance(route, dict) else {}
-        selected_provider = (
-            _clean_request_string(session_override.get("provider")) if session_override else
-            None if session_model and not confirmed_runtime_lock else
-            _clean_request_string(requested_provider) or _clean_request_string(route_cfg.get("provider")))
-        # RuntimeError is caught ONLY here (sole provider-auth raiser); the typed subclass keeps run_conversation() errors distinct.
-        try:
-            if selected_provider:
-                from hermes_cli.runtime_provider import _get_model_config
-                runtime_kwargs = {"provider": _get_model_config().get("provider")}
-            else:
-                runtime_kwargs = _resolve_runtime_agent_kwargs()
-        except RuntimeError as exc:
-            raise _ProviderAuthResolutionError(str(exc)) from exc
-        # A fallback runtime's own ``model`` overrides config and must not collide with the spread.
-        model = runtime_kwargs.pop("model", None) or _resolve_gateway_model()
-        runtime_kwargs.pop("_fallback_notice", None)  # raw API surface: the switch is already logged
-        from agent.primary_auth_fallback import RUNTIME_KEY, attach_primary_auth_failure, failure_for_route, route_snapshot
-        _primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
+        from agent.primary_auth_fallback import attach_primary_auth_failure, failure_for_route
+        from gateway.platforms.api_server_request_options import resolve_agent_runtime
+        (model, runtime_kwargs, session_override, request_model, request_provider, _primary_auth_failure,
+         resolved_route) = resolve_agent_runtime(
+            self, session_id=session_id, gateway_session_key=gateway_session_key, requested_model=requested_model,
+            requested_provider=requested_provider, route=route, session_model=session_model,
+            confirmed_runtime_lock=confirmed_runtime_lock)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
-        model, session_override, request_model, request_provider = self._select_agent_runtime(
-            runtime_kwargs, model,
-            requested_model=requested_model, requested_provider=requested_provider, route=route,
-            session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
-            gateway_session_key=gateway_session_key, session_id=session_id,
-            require_selected_provider=bool(selected_provider))
         user_config = _load_gateway_config()
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``

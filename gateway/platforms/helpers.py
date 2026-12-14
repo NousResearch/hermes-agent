@@ -391,6 +391,18 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     return _NEWLINE_SQUEEZE_RE.sub("\n\n", text).strip()
 
 
+class ThreadLeaveMixin:
+    """``/leave`` for adapters whose un-mentioned thread follow-up is ``self._threads``: forgetting
+    the thread means only an explicit @mention reaches the agent there, and that mention re-marks it."""
+
+    async def leave_thread(self, source: Any) -> bool:
+        thread_id = getattr(source, "thread_id", None)
+        if not thread_id or getattr(source, "chat_type", "") == "dm":
+            return False
+        await self._threads.discard_async(thread_id)  # ty: ignore[unresolved-attribute]
+        return True
+
+
 class ThreadParticipationTracker:
     """Persistent set of threads the bot has participated in (``<platform>_threads.json``);
     ``thread_id in tracker`` checks membership, ``tracker.mark(thread_id)`` persists."""
@@ -469,6 +481,16 @@ class ThreadParticipationTracker:
         """
         if self._remember(thread_id):
             await _to_thread(self._save)
+
+    async def discard_async(self, thread_id: str) -> bool:
+        """Forget *thread_id* and persist off-loop; ``True`` when it was tracked (``/leave``)."""
+        thread_id = str(thread_id)
+        with self._lock:
+            if thread_id not in self._threads:
+                return False
+            del self._threads[thread_id]
+        await _to_thread(self._save)
+        return True
 
     def __contains__(self, thread_id: str) -> bool:
         with self._lock:

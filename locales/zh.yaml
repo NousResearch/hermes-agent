@@ -391,6 +391,10 @@ gateway:
     usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
     muted_timed: "🔇 已静音 {remaining}。在此之前我会忽略此聊天中的消息 — 斜杠命令仍然可用，`/mute` 可提前解除。"
     muted_indefinite: "🔇 已静音。在你发送 `/mute` 之前，我会忽略此聊天中的消息 — 斜杠命令仍然可用。"
+  leave:
+    left: "👋 我已不再跟随这个话题串。需要我回来时，在这里 @提及我即可。"
+    not_thread: "`/leave` 只能在话题串内使用（在频道中，而不是私信）。"
+    unsupported: "此平台不支持 `/leave` —— 可以用 `/mute` 让这个聊天静音。"
   set_home:
     save_failed: "无法保存主频道：{error}"
     success: "✅ 主频道已设置为 **{name}**（ID：{chat_id}）。\n定时任务和跨平台消息将发送到此处。"

@@ -819,6 +819,15 @@ class GatewaySlashCommandsMixin(
             return t("gateway.mute.muted_timed", remaining=format_remaining(entry))
         return t("gateway.mute.muted_indefinite")
 
+    async def _handle_leave_command(self, event: MessageEvent) -> str:
+        """Handle /leave: the receiving bot stops following this thread (no un-mentioned
+        follow-ups reach the agent) until someone @mentions it there again."""
+        adapter = self._intake_adapter_for(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        leave = getattr(adapter, "leave_thread", None)
+        if leave is None:
+            return t("gateway.leave.unsupported")
+        return t("gateway.leave.left") if await leave(event.source) else t("gateway.leave.not_thread")
+
     def _flush_chat_text_batch(self, event: MessageEvent, mute_key: str) -> None:
         """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
         period (Telegram runs a command at once) is dispatched now, on its own, and judged by when

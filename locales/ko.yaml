@@ -391,6 +391,10 @@ gateway:
     usage: "사용법: `/mute [duration]` — 예: `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 {remaining} 동안 음소거했습니다. 그때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동하며, `/mute`로 일찍 해제할 수 있습니다."
     muted_indefinite: "🔇 음소거했습니다. `/mute`를 보낼 때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동합니다."
+  leave:
+    left: "👋 이 스레드를 더 이상 따라가지 않습니다. 다시 필요하면 여기서 @멘션해 주세요."
+    not_thread: "`/leave`는 스레드 안에서만 작동합니다(DM이 아닌 채널)."
+    unsupported: "이 플랫폼에서는 `/leave`를 사용할 수 없습니다. 이 채팅을 조용히 하려면 `/mute`를 사용하세요."
   set_home:
     save_failed: "홈 채널 저장에 실패했습니다: {error}"
     success: "✅ 홈 채널이 **{name}**(ID: {chat_id})(으)로 설정되었습니다.\n크론 작업과 플랫폼 간 메시지가 여기로 전달됩니다."

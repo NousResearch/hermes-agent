@@ -391,6 +391,10 @@ gateway:
     usage: "Uso: `/mute [duration]` — ex.: `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 Silenciado por {remaining}. Vou ignorar as mensagens deste chat até lá — os comandos com barra continuam funcionando, `/mute` retira antes."
     muted_indefinite: "🔇 Silenciado. Vou ignorar as mensagens deste chat até você enviar `/mute` — os comandos com barra continuam funcionando."
+  leave:
+    left: "👋 Deixei de seguir esta conversa. @mencione-me aqui quando quiser que eu volte."
+    not_thread: "`/leave` só funciona dentro de uma conversa (num canal, não numa DM)."
+    unsupported: "`/leave` não está disponível nesta plataforma — use `/mute` para silenciar este chat."
   set_home:
     save_failed: "Falha ao guardar o canal principal: {error}"
     success: "✅ Canal principal definido como **{name}** (ID: {chat_id}).\nAs tarefas cron e mensagens entre plataformas serão entregues aqui."

@@ -391,6 +391,10 @@ gateway:
     usage: "Gebruik: `/mute [duration]` — bv. `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 Gedemp vir {remaining}. Ek ignoreer boodskappe in hierdie klets tot dan — skuinsstreep-opdragte werk steeds, `/mute` hef dit vroeër op."
     muted_indefinite: "🔇 Gedemp. Ek ignoreer boodskappe in hierdie klets totdat jy `/mute` stuur — skuinsstreep-opdragte werk steeds."
+  leave:
+    left: "👋 Ek volg nie meer hierdie draad nie. @noem my hier as jy my terug wil hê."
+    not_thread: "`/leave` werk net binne 'n draad (in 'n kanaal, nie 'n DM nie)."
+    unsupported: "`/leave` is nie op hierdie platform beskikbaar nie — gebruik `/mute` om hierdie klets stil te maak."
   set_home:
     save_failed: "Kon nie tuiste-kanaal stoor nie: {error}"
     success: "✅ Tuiste-kanaal gestel op **{name}** (ID: {chat_id}).\nKron-take en kruisplatform-boodskappe sal hier afgelewer word."

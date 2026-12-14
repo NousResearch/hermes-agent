@@ -1287,7 +1287,7 @@ class GatewayBusySessionMixin:
     # Ordinary slash handlers shared by idle and busy dispatch.
     _PLAIN_COMMANDS = (
         "status", "context", "restart", "approve", "deny", "pause", "discard", "agents", "bg", "btw",
-        "kanban", "busy", "yolo", "verbose", "footer", "mute", "help",
+        "kanban", "busy", "yolo", "verbose", "footer", "mute", "leave", "help",
         "profile", "login", "update", "version", "autoprune",
     )
     # Dispatched only on the idle path (busy dispatch has its own allowlist).

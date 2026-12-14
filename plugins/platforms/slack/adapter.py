@@ -66,10 +66,11 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_slash_reply import (
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
-    from .adapter_slash_payload import slash_command_text, slash_thread_id
+    from .adapter_slash_payload import _rewrite_known_bang_command, slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
+    from .adapter_thread_leave import SlackThreadLeaveMixin
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
@@ -88,10 +89,11 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_slash_reply import (  # type: ignore
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
-    from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
+    from adapter_slash_payload import _rewrite_known_bang_command, slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
+    from adapter_thread_leave import SlackThreadLeaveMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
@@ -411,21 +413,6 @@ def _slack_mention_detection_text(event: dict) -> str:
     blocks = event.get("blocks")
     extra = [m for m in _collect_slack_block_mentions(blocks) if m not in flat] if blocks else []
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
-
-
-def _rewrite_known_bang_command(text: str) -> str:
-    """Rewrite a known leading ``!cmd`` to the gateway ``/cmd`` form."""
-    if not text.startswith("!"):
-        return text
-    try:
-        from hermes_cli.commands import is_command_on_input
-        first_token = text[1:].split(maxsplit=1)[0]
-        cmd_name = first_token.split("@", 1)[0].lower()
-        if cmd_name and "/" not in cmd_name and is_command_on_input(cmd_name):
-            return "/" + text[1:]
-    except Exception:  # pragma: no cover - defensive
-        pass
-    return text
 
 
 def _slack_permalink_path(channel_id: str | None, message_ts: str | None) -> str:
@@ -995,7 +982,7 @@ def _is_transient_transport_error(e: BaseException) -> bool:
         and not is_permanent_tls_error)
 
 
-class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformAdapter):
+class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackThreadLeaveMixin, BasePlatformAdapter):
     """Slack bot adapter (Socket Mode).
     Needs SLACK_BOT_TOKEN (xoxb-, API calls) and SLACK_APP_TOKEN (xapp-, Socket Mode). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
@@ -4149,7 +4136,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         direct chat.postMessage, outside the gateway send() path — derived from the Slack API, so it also
         survives restarts).
         """
-        if not event_thread_ts:
+        if not event_thread_ts or self._thread_left(team_id, event_thread_ts):
             return False
         thread_marker = self._workspace_message_marker(team_id, event_thread_ts)
         # Check scoped marker AND bare ts: entries recorded before team_id was
@@ -4265,6 +4252,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 event_thread_ts=event_thread_ts, channel_id=channel_id, user_id=user_id,
                 team_id=team_id, is_thread_reply=is_thread_reply,
                 chat_type="dm" if is_dm else "group")
+        await self._rejoin_left_thread(team_id, event_thread_ts)
         return True
 
     def _normalize_changed_message(self, event: dict) -> Optional[dict]:

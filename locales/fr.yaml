@@ -431,6 +431,10 @@ gateway:
     usage: "Utilisation : `/mute [duration]` — p. ex. `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 En sourdine pendant {remaining}. J'ignorerai les messages de ce chat jusque-là — les commandes slash fonctionnent toujours, `/mute` la lève plus tôt."
     muted_indefinite: "🔇 En sourdine. J'ignorerai les messages de ce chat jusqu'à ce que vous envoyiez `/mute` — les commandes slash fonctionnent toujours."
+  leave:
+    left: "👋 Je ne suis plus ce fil. @mentionne-moi ici quand tu veux que je revienne."
+    not_thread: "`/leave` ne fonctionne que dans un fil (dans un salon, pas en message privé)."
+    unsupported: "`/leave` n'est pas disponible sur cette plateforme — utilise `/mute` pour mettre ce chat en sourdine."
   set_home:
     save_failed: "Impossible d'enregistrer le canal principal : {error}"
     success: "✅ Canal principal défini sur **{name}** (ID : {chat_id}).\nLes tâches cron et les messages multi-plateformes seront livrés ici."

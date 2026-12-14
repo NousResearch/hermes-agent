@@ -391,6 +391,10 @@ gateway:
     usage: "Kullanım: `/mute [duration]` — ör. `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 {remaining} boyunca sessize alındı. O zamana kadar bu sohbetteki mesajları yok sayacağım — eğik çizgi komutları çalışmaya devam eder, `/mute` erken kaldırır."
     muted_indefinite: "🔇 Sessize alındı. `/mute` gönderene kadar bu sohbetteki mesajları yok sayacağım — eğik çizgi komutları çalışmaya devam eder."
+  leave:
+    left: "👋 Bu konuyu artık takip etmiyorum. Geri dönmemi istediğinde burada beni @an."
+    not_thread: "`/leave` yalnızca bir konu içinde çalışır (DM'de değil, bir kanalda)."
+    unsupported: "`/leave` bu platformda kullanılamıyor — bu sohbeti susturmak için `/mute` kullan."
   set_home:
     save_failed: "Ana kanal kaydedilemedi: {error}"
     success: "✅ Ana kanal **{name}** (ID: {chat_id}) olarak ayarlandı.\nCron işleri ve platformlar arası mesajlar buraya iletilecek."

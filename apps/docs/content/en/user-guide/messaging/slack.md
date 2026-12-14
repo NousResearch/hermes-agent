@@ -732,6 +732,8 @@ The gating options compose — each answers a different question:
 | `strict_mention` | Does **every** channel message (top-level and thread) need a fresh @mention? Disables all auto-follow: mentioned-thread memory, bot-reply follow-ups, active-session resume. | `false` | All channels + threads |
 | `ignore_other_user_mentions` | Should a message that **opens by @mentioning someone else** (`@rasha can you take this?`) be skipped? Overrides free-response and thread auto-follow; mid-sentence references still reach the bot. | `false` | Channels + group DMs |
 
+To step the bot out of **one** thread without changing any config, send `!leave` in that thread (Slack runs no slash commands in threads): later replies there need an @mention again, and that mention brings the bot back. See [`/leave`](../../reference/slash-commands.md).
+
 Rules of thumb: `strict_mention` is the broadest hammer; `thread_require_mention` quiets busy threads without touching top-level gating; `require_mention_channels` re-tightens individual channels on an otherwise free-response bot; `ignore_other_user_mentions` only skips messages explicitly addressed to another person. 1:1 DMs always respond and are unaffected by all of these.
 
 ### Accepting messages from other bots (`allow_bots`)

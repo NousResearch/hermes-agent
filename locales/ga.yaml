@@ -391,6 +391,10 @@ gateway:
     usage: "Úsáid: `/mute [duration]` — m.sh. `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 Balbhaithe ar feadh {remaining}. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí sin — oibríonn orduithe slaise fós, baineann `/mute` é go luath."
     muted_indefinite: "🔇 Balbhaithe. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí go seolfaidh tú `/mute` — oibríonn orduithe slaise fós."
+  leave:
+    left: "👋 Níl mé ag leanúint an snáithe seo a thuilleadh. @luaigh mé anseo nuair a theastaíonn uait mé ar ais."
+    not_thread: "Ní oibríonn `/leave` ach taobh istigh de shnáithe (i gcainéal, ní i DM)."
+    unsupported: "Níl `/leave` ar fáil ar an ardán seo — úsáid `/mute` chun an comhrá seo a chiúnú."
   set_home:
     save_failed: "Theip ar shábháil chainéil bhaile: {error}"
     success: "✅ Cainéal baile socraithe go **{name}** (ID: {chat_id}).\nSeachadfar tascanna cron agus teachtaireachtaí trasardáin anseo."

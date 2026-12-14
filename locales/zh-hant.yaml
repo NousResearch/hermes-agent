@@ -391,6 +391,10 @@ gateway:
     usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
     muted_timed: "🔇 已靜音 {remaining}。在此之前我會忽略此聊天中的訊息 — 斜線指令仍可使用，`/mute` 可提前解除。"
     muted_indefinite: "🔇 已靜音。在你傳送 `/mute` 之前，我會忽略此聊天中的訊息 — 斜線指令仍可使用。"
+  leave:
+    left: "👋 我已不再跟隨這個討論串。需要我回來時，在這裡 @提及我即可。"
+    not_thread: "`/leave` 只能在討論串內使用（在頻道中，而不是私訊）。"
+    unsupported: "此平台不支援 `/leave` —— 可以用 `/mute` 讓這個聊天靜音。"
   set_home:
     save_failed: "無法儲存主頻道：{error}"
     success: "✅ 主頻道已設定為 **{name}**（ID：{chat_id}）。\n排程任務和跨平台訊息將傳送至此處。"

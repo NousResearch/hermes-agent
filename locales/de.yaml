@@ -391,6 +391,10 @@ gateway:
     usage: "Verwendung: `/mute [duration]` — z. B. `/mute`, `/mute 30m`, `/mute 2h`."
     muted_timed: "🔇 Stummgeschaltet für {remaining}. Bis dahin ignoriere ich Nachrichten in diesem Chat — Slash-Befehle funktionieren weiter, `/mute` hebt es vorzeitig auf."
     muted_indefinite: "🔇 Stummgeschaltet. Ich ignoriere Nachrichten in diesem Chat, bis du `/mute` sendest — Slash-Befehle funktionieren weiter."
+  leave:
+    left: "👋 Ich folge diesem Thread nicht mehr. @Erwähne mich hier, wenn du mich zurück willst."
+    not_thread: "`/leave` funktioniert nur in einem Thread (in einem Kanal, nicht in einer DM)."
+    unsupported: "`/leave` ist auf dieser Plattform nicht verfügbar — nutze `/mute`, um diesen Chat stummzuschalten."
   set_home:
     save_failed: "Home-Kanal konnte nicht gespeichert werden: {error}"
     success: "✅ Home-Kanal auf **{name}** (ID: {chat_id}) gesetzt.\nCron-Jobs und plattformübergreifende Nachrichten werden hierher geliefert."

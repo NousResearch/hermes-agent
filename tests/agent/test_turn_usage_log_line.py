@@ -171,3 +171,18 @@ def test_a_malformed_timing_record_never_breaks_usage_accounting(tmp_path, monke
     finally:
         a.close()
     assert line.endswith(" id=r1")
+
+
+def test_a_retired_attempt_returning_late_stamps_only_its_own_clock():
+    """Attempt A's headers arrive after retry B was already sent: they land on A's clock, never on
+    B's, so B's own headers stamp is still the first one."""
+    from agent.stream_diag import api_timed_open, api_timing_start
+    agent = SimpleNamespace()
+    clocks = {}
+
+    def open_a():
+        clocks["b"] = api_timing_start(agent)  # retry B is sent while A still waits for headers
+        return "a-stream"
+
+    assert api_timed_open(agent, open_a) == "a-stream"
+    assert agent._api_timing is clocks["b"] and "headers" not in clocks["b"]

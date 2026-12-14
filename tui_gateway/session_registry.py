@@ -273,9 +273,9 @@ def _start_agent_build(sid: str, session: dict) -> None:
                 try:
                     from agent.workspace_prefetch import start_workspace_snapshot_prefetch
                     prefetch = start_workspace_snapshot_prefetch(
-                        platform=_resolve_agent_platform(_session_source(current)))
+                        platform=_resolve_agent_platform(_session_source(current)))  # ty: ignore[unresolved-reference]
                 except Exception:  # health: allow BLE001 -- speculative prefetch must never fail the agent build
-                    logger.debug("Workspace snapshot prefetch startup failed", exc_info=True)
+                    logger.debug("Workspace snapshot prefetch startup failed", exc_info=True)  # ty: ignore[unresolved-reference]
             try:
                 from tui_gateway.entry import ensure_mcp_discovery_started
                 ensure_mcp_discovery_started()

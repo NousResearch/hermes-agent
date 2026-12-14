@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli._subprocess_compat import bounded_git_probe
+from agent.daemon_pool import DaemonThreadPoolExecutor
+from hermes_cli._subprocess_compat import bounded_git_probe, workspace_git
 
 logger = logging.getLogger("hermes.coding_context")
 
@@ -535,6 +536,45 @@ def project_facts_for(cwd: Optional[str | Path] = None) -> Optional[dict[str, An
 WORKSPACE_BLOCK_HEADER = "Workspace (snapshot at session start — re-check with `git` before acting on it):"
 
 
+def _is_linked_worktree(root: Path, rev_parse_output: str) -> bool:
+    """Whether ``git rev-parse --git-dir --git-common-dir`` resolved two distinct git dirs."""
+    parts = rev_parse_output.splitlines()
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return False
+    return (root / parts[0]).resolve() != (root / parts[1]).resolve()
+
+
+def _probe_git_workspace(root: Path) -> tuple[str, str, str]:
+    """Run the session-start git probes for *root*: ``(status, rev_parse, recent_log)``.
+
+    Merges the two ``rev-parse`` lookups into one subprocess and overlaps ``rev-parse`` and
+    ``log`` with ``status`` on daemon workers so inline (>5 s TUI, gateway, CLI) turns benefit too.
+    """
+    # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it (and
+    # ``log``) when the filter overrides cannot be discovered rather than run half-hardened.
+    guarded = workspace_git(root)
+    if guarded is None:
+        return "", _git(root, "rev-parse", "--git-dir", "--git-common-dir"), ""
+    git_bin, git_env = guarded
+    root_str = str(root)
+    with DaemonThreadPoolExecutor(max_workers=2, thread_name_prefix="hermes-git-probe") as pool:
+        rev_fut = pool.submit(
+            bounded_git_probe,
+            [git_bin, "-C", root_str, "rev-parse", "--git-dir", "--git-common-dir"],
+            timeout=_GIT_TIMEOUT, env=git_env,
+        )
+        recent_fut = pool.submit(
+            bounded_git_probe,
+            [git_bin, "-C", root_str, "log", "--no-show-signature", "-3", "--pretty=%h %s"],
+            timeout=_GIT_TIMEOUT, env=git_env,
+        )
+        status = bounded_git_probe(
+            [git_bin, "-C", root_str, "status", "--porcelain=2", "--branch"],
+            timeout=_GIT_TIMEOUT, env=git_env,
+        )
+        return status, rev_fut.result(), recent_fut.result()
+
+
 def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     """Workspace snapshot for the system prompt (empty outside a workspace): git state when
     in a repo, plus project facts — so marker-only (non-git) projects still get one."""
@@ -549,12 +589,7 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         f"- Root: {root}",
     ]
     if git_root is not None:
-        # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
-        # the filter overrides cannot be discovered rather than run it half-hardened.
-        from hermes_cli._subprocess_compat import workspace_git
-        guarded = workspace_git(root)
-        status = "" if guarded is None else bounded_git_probe(
-            [guarded[0], "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=guarded[1])
+        status, rev_parse_output, recent = _probe_git_workspace(root)
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
@@ -569,8 +604,7 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # the primary tree path — a second absolute path makes the model run commands
         # in the wrong directory. Derived from the session's own cwd, so every surface
         # opened in a worktree (``hermes -w``, Ink, Desktop, ACP) gets the same guidance.
-        git_dir, common_dir = _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
-        if git_dir and common_dir and Path(git_dir).resolve() != Path(common_dir).resolve():
+        if _is_linked_worktree(root, rev_parse_output):
             on_branch = f" on branch {head}" if head and head != "(detached)" else ""
             lines.append(
                 f"- Worktree: linked, isolated{on_branch} (git state shared with primary tree). Changes here do"
@@ -581,9 +615,6 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # No porcelain output at all (refused, failed or timed out) is not a clean tree.
         lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}" if status else "- Status: unavailable")
 
-        recent = "" if guarded is None else bounded_git_probe(
-            [guarded[0], "-C", str(root), "log", "--no-show-signature", "-3", "--pretty=%h %s"], timeout=_GIT_TIMEOUT,
-            env=guarded[1])
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 

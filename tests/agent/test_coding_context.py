@@ -113,6 +113,41 @@ class TestWorkspaceBlock:
         assert "untracked" in block
         assert "clean" not in block.split("Status:")[1].splitlines()[0]
 
+    def test_probes_merge_rev_parse_and_overlap_status_and_log(self, tmp_path, monkeypatch):
+        import threading
+
+        _git_init(tmp_path)
+        real_probe = cc.bounded_git_probe
+        seen: list[tuple[str, ...]] = []
+        seen_lock = threading.Lock()
+        barrier = threading.Barrier(3, timeout=5)
+
+        def recording_probe(argv, *, timeout, env=None):
+            with seen_lock:
+                seen.append(tuple(argv))
+            barrier.wait()
+            return real_probe(argv, timeout=timeout, env=env)
+
+        monkeypatch.setattr(cc, "bounded_git_probe", recording_probe)
+        block = cc.build_coding_workspace_block(tmp_path)
+        assert "Branch: main" in block
+        assert "Status: clean" in block
+        assert "init commit" in block
+        rev_calls = [args for args in seen if "rev-parse" in args]
+        assert len(rev_calls) == 1
+        assert "--git-dir" in rev_calls[0] and "--git-common-dir" in rev_calls[0]
+
+    def test_is_linked_worktree_handles_relative_and_malformed_output(self, tmp_path):
+        root = tmp_path / "repo"
+        (root / ".git").mkdir(parents=True)
+        other = tmp_path / "main" / ".git"
+        other.mkdir(parents=True)
+        assert cc._is_linked_worktree(root, ".git\n.git") is False
+        assert cc._is_linked_worktree(root, f".git\n{root / '.git'}") is False
+        assert cc._is_linked_worktree(root, f"{other / 'worktrees' / 'wt'}\n{other}") is True
+        assert cc._is_linked_worktree(root, "") is False
+        assert cc._is_linked_worktree(root, ".git") is False
+
 
 # ── project facts (verify-loop detection) ───────────────────────────────────
 

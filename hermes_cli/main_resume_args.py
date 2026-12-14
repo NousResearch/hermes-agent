@@ -176,6 +176,35 @@ def resolve_pull_request_resume(store, value: str, *, pick=None) -> Optional[Pul
                                     *(f"  {label}" for label in labels)))
 
 
+def pull_request_resume(value: str, pick=None) -> Optional[PullRequestResume]:
+    """:func:`resolve_pull_request_resume` over the current profile's store, the chosen session
+    projected to its live compression tip; None when ``value`` is no PR reference."""
+    if parse_pull_request_ref(value) is None:
+        return None
+    from hermes_cli.main import _session_db
+    with _session_db() as db:
+        store = db.persistence
+        found = resolve_pull_request_resume(store, value, pick=pick)
+        if found is not None and found.session_id:
+            return PullRequestResume(store.lineage.tip(found.session_id) or found.session_id)
+        return found
+    return None
+
+
+def resolve_pull_request_arg(value: str) -> Optional[str]:
+    """``--resume <pull request>`` → that chat's session id. Several repositories with that PR number
+    ask which one on a terminal; a miss or an unanswered ambiguity exits 1."""
+    pick = None
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from hermes_cli.curses_ui import curses_single_select as pick
+    found = pull_request_resume(value, pick)
+    if found is None or found.session_id:
+        return None if found is None else found.session_id
+    for line in found.lines:
+        print(line, file=sys.stderr)
+    sys.exit(1)
+
+
 def recreate_resumed_tui_worktree(args) -> None:
     """A resumed session whose frozen cwd is a ``-w`` / ``--tui -w`` tree that quit removed gets that
     tree back before attaching, or the owner refuses every turn ``workspace_unavailable`` (N8)."""

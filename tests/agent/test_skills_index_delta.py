@@ -159,3 +159,17 @@ def test_a_failed_skill_file_read_is_retried_on_the_next_scan(tmp_path, monkeypa
     assert pb._build_skills_manifest(skills)["devops/ops-a/SKILL.md"][-1] == "<OSError>"
     assert pb._build_skills_manifest(skills)["devops/ops-a/SKILL.md"][-1] == real_digest(
         skills / "devops" / "ops-a" / "SKILL.md")
+
+
+def test_skill_digest_memory_is_bounded_across_many_roots(tmp_path, monkeypatch):
+    """A long-lived gateway scans many roots (profiles, projects, external dirs): the digest memo keeps
+    at most the prompt cache's number of roots and nothing for a root without skill files."""
+    import utils.files as uf
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)
+    for i in range(pb._SKILLS_PROMPT_CACHE_MAX + 8):
+        _write_skill(tmp_path / f"root-{i}", "ops-a", "Alpha.")
+        pb._build_skills_manifest(tmp_path / f"root-{i}")
+        pb._build_skills_manifest(tmp_path / f"absent-{i}")
+    assert len(pb._MANIFEST_DIGESTS) == pb._SKILLS_PROMPT_CACHE_MAX
+    assert not any("absent-" in root for root in pb._MANIFEST_DIGESTS)

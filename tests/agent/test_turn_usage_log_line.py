@@ -245,3 +245,24 @@ def test_a_refusal_only_codex_call_still_times_its_first_output(caplog):
             agent.close()
     first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
     assert re.search(r" ttft=\d+\.\d+s first=refusal$", first), first
+
+
+def test_a_refusal_only_chat_completions_call_still_times_its_first_output(fake_llm, caplog):
+    """A Chat Completions stream that only declines (``delta.refusal``, no content) ends the turn on the
+    refusal path; the turn's timing line still records when that answer started, as a refusal."""
+    from agent.stream_diag import TURN_TRACE, TurnTrace
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text=None, refusal="I can't help with that."))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    token = TURN_TRACE.set(TurnTrace(session_id="refusal"))
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            agent.run_conversation("do the bad thing")
+    finally:
+        TURN_TRACE.reset(token)
+        agent.close()
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    assert len(lines) == 1 and " http_send=" in lines[0] and " first_output=refusal" in lines[0], lines

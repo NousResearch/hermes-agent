@@ -86,6 +86,10 @@ def _route_inputs(runner, source, session_key, user_config):
     from gateway.session_authorities import active_authority
     try:
         policy = policy_for_source(runner, source) if source is not None else None
+        if policy is not None and getattr(policy, "source", None) == "bot_room":
+            # A room reads its member profile only inside the worker's policy scope; the hygiene
+            # check, outside it, resolved the room's frozen route. Never pair the two.
+            return None
         if policy is not None:
             return ("policy", policy.effective(active_authority(runner), secrets=False))
         skey = runner._resolve_session_key_or_none(source, session_key)

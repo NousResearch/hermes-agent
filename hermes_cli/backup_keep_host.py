@@ -363,7 +363,7 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def create_undo_point(root: Path, external_targets: Mapping[str, Path], incoming: set[str]) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path], before: set[str]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
     the home included), plus the existing files at ``external_targets``, the paths the archive's
     ``_external/`` members are written to, each under the name it maps from (one that restores to it).
@@ -385,8 +385,7 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path], incoming
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = backups / _PROFILES_MANIFEST
-    before = _profile_names(root)
-    atomic_write_text(manifest, _profile_manifest(before, incoming - before), mode=0o600)
+    atomic_write_text(manifest, _profile_manifest(before, set()), mode=0o600)
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
     return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
@@ -469,6 +468,7 @@ class KeepHostImport:
         self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
         self.profiles: set[str] = set()
+        self.published_identities: set[str] = set()
         self.external = dict(external)  # undo name -> where an ``_external/`` member is written
         self.undo: Optional[Path] = None
         # The restore's error list (shared with ``run_import``) and the profiles to remove after it.
@@ -546,8 +546,9 @@ class KeepHostImport:
                                       "nothing was restored. Finish that delete, then try again")
         reused = self._unfinished_undo()
         try:
-            self.undo = (_extend_undo_point(reused, self.external, self.profiles - _profile_names(self.root)) if reused
-                         else create_undo_point(self.root, self.external, self.profiles))
+            self.before = _profile_names(self.root)
+            self.undo = (_extend_undo_point(reused, self.external, set()) if reused
+                         else create_undo_point(self.root, self.external, self.before))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:
@@ -648,6 +649,21 @@ class KeepHostImport:
                 problems.append(f"  {label} scheduled jobs: {exc}")
         return problems
 
+    def record_published(self, parts: tuple[str, ...]) -> None:
+        from hermes_constants import _PROFILE_IDENTITY_MARKERS
+        if len(parts) == 3 and parts[0] == "profiles" and parts[2] in _PROFILE_IDENTITY_MARKERS:
+            self.published_identities.add(parts[1])
+
+    def _record_ownership(self, problems: list[str]) -> None:
+        # Even a failed attempt can have published some identities. Never claim planned writes.
+        introduced = self.published_identities - self.before
+        if not introduced or self.undo is None:
+            return
+        try:
+            _extend_undo_point(self.undo, {}, introduced & _profile_names(self.root))
+        except (OSError, zipfile.BadZipFile, KeepHostRefused) as exc:
+            problems.append(f"  Could not record new profiles; Undo will leave them in place: {exc}")
+
     def finish(self, errors: list[str]) -> list[str]:
         """After a restore with no errors, clear what the archive lacks; return problems."""
         problems = [] if errors else self._clear_absent_host_files()
@@ -663,6 +679,7 @@ class KeepHostImport:
             problems = self._profiles_without_config_bots_off()
         if not errors and not problems and self.routines_paused:
             problems = self._pause_routines()
+        self._record_ownership(problems)
         self.report_messaging_off()
         self.report_routines_paused()
         if not errors and not problems and self.created:
@@ -696,6 +713,7 @@ class KeepHostImport:
             try:
                 if cfg:
                     atomic_config_replace(home / "config.yaml", cfg)
+                    self.record_published(("profiles", name, "config.yaml"))
             except OSError as exc:
                 problems.append(f"  profiles/{name}/config.yaml: {exc}")
         return problems
@@ -986,7 +1004,7 @@ def gateway_paused(home: Path):
 
 
 def _profile_manifest(before: set[str], created: set[str]) -> str:
-    return json.dumps({"before": sorted(before), "created": sorted(created)})
+    return json.dumps({"before": sorted(before), "published": sorted(created)})
 
 
 def _replace_profile_manifest(undo: Path, out, manifest: str) -> None:
@@ -1008,8 +1026,10 @@ def _undo_profiles(zf: zipfile.ZipFile, prefix: str) -> tuple[set[str], set[str]
         raise KeepHostRefused(f"the undo point's profile list is unreadable ({exc}); nothing was restored") from exc
     if isinstance(names, list):  # Older undo points recorded only the original names.
         return set(map(str, names)), set()
-    if isinstance(names, dict) and all(isinstance(names.get(k), list) for k in ("before", "created")):
-        return set(map(str, names["before"])), set(map(str, names["created"]))
+    if isinstance(names, dict) and isinstance(names.get("before"), list):
+        # The older `created` field recorded intent, not successful publication.
+        published = names.get("published")
+        return set(map(str, names["before"])), set(map(str, published)) if isinstance(published, list) else set()
     return set(), set()
 
 

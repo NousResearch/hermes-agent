@@ -979,12 +979,49 @@ def test_plain_import_of_an_older_archive_leaves_the_hosts_portal_recovery_alone
     assert not (dst / "lost+found").exists()
     assert (dst / "profiles/work/portal-recovery/notes.md").read_text() == "user content\n"
 
-def test_old_undo_keeps_and_reports_profiles_without_ownership(homes, monkeypatch, capsys):
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+def test_undo_owns_only_published_profile_identities(tmp_path, monkeypatch, nested, failed):
+    from hermes_cli import backup
+    from hermes_constants import named_profile_has_identity, named_profile_is_deleted
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".hermes"
+    dst = root / "profiles/coder" if nested else root
+    _write(root, "config.yaml", "display: {skin: mono}\n")
+    _write(dst, "config.yaml", "display: {skin: mono}\n")
+    archive = tmp_path / "transfer.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("config.yaml", "display: {skin: ares}\n")
+        zf.writestr("profiles/real/SOUL.md", "from transfer")
+        zf.writestr("profiles/first/SOUL.md" if failed else "profiles/first/skills/test/SKILL.md", "incoming")
+    extract = backup._extract_member_atomically
+
+    def fail_identity(zf, member, target, mode=None):
+        if member == "profiles/first/SOUL.md":
+            raise OSError("disk full")
+        return extract(zf, member, target, mode)
+
+    with monkeypatch.context() as transfer:
+        transfer.setattr(backup, "_extract_member_atomically", fail_identity)
+        assert _run(transfer, dst, archive, keep_host=True) == (1 if failed else None)
+    first = dst / "profiles/first"
+    assert not named_profile_has_identity(first)
+    assert (dst / "profiles/real/SOUL.md").read_text() == "from transfer"
+    _write(first, "SOUL.md", "independent")
+    _import(monkeypatch, dst, _undo_point(dst), keep_host=True)
+    assert (first / "SOUL.md").read_bytes() == b"independent"
+    assert not named_profile_is_deleted(first)
+    assert not (dst / "profiles/real").exists()
+
+
+@pytest.mark.parametrize("manifest", [[], {"before": [], "created": ["later"]}])
+def test_old_undo_keeps_and_reports_profiles_without_ownership(homes, monkeypatch, capsys, manifest):
     _, dst, tmp = homes
     _write(dst, "profiles/later/SOUL.md", "independent\n")
     with zipfile.ZipFile(tmp / "old.zip", "w") as archive:
         archive.writestr("config.yaml", "display: {skin: mono}\n")
-        archive.writestr(".keep-host-profiles.json", "[]")
+        archive.writestr(".keep-host-profiles.json", json.dumps(manifest))
         archive.writestr("SOUL.md", "original\n")
     _import(monkeypatch, dst, tmp / "old.zip", keep_host=True)
     assert (dst / "SOUL.md").read_text() == "original\n"
@@ -1280,8 +1317,8 @@ def test_a_delete_that_starts_while_the_undo_point_is_taken_refuses_the_transfer
     _write(writer, "config.yaml", "display:\n  skin: old\n")
     undo_point = keep_host.create_undo_point
 
-    def delete_begins(root, external, incoming):
-        made = undo_point(root, external, incoming)
+    def delete_begins(root, external, before):
+        made = undo_point(root, external, before)
         mark_named_profile_deleted(writer, incomplete=True)
         return made
 

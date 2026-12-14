@@ -1,0 +1,58 @@
+/**
+ * The X11 provider must report each window's own X id (what desktopCapturer
+ * matches), not the app's WM_CLIENT_LEADER, so two windows of one GTK app stay
+ * two capturable windows.
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import { readX11Windows } from './x11-windows'
+
+// What xprop/xwininfo print for an Evince and a gedit window, plus a legacy Xt
+// window with no _NET_WM_PID. Both GTK windows name their client leader, which
+// is the id get-windows would have reported for them.
+const XPROP: Record<string, string> = {
+  '-root': '_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0x1200008, 0x1400049, 0x1600004\n',
+  '0x1200008':
+    '_NET_WM_PID(CARDINAL) = 4100\nWM_CLASS(STRING) = "evince", "Evince"\n_NET_WM_NAME(UTF8_STRING) = "Invoice 2041.pdf"\n',
+  '0x1400049': '_NET_WM_PID:  not found.\nWM_CLASS(STRING) = "xedit", "Xedit"\nWM_NAME(STRING) = "notes \\"q1\\""\n',
+  '0x1600004':
+    '_NET_WM_PID(CARDINAL) = 4200\nWM_CLASS(STRING) = "gedit", "Gedit"\n_NET_WM_NAME(UTF8_STRING) = "Caf\\303\\251 r\\303\\251sum\\303\\251"\n'
+}
+
+const geometry = (x: number) =>
+  `  Absolute upper-left X:  ${x}\n  Absolute upper-left Y:  20\n  Width: 400\n  Height: 300\n`
+
+function fakeExec(closed: Set<string> = new Set()) {
+  return async (command: string, args: string[]) => {
+    const key = args[0] === '-root' ? '-root' : args[1]
+
+    if (closed.has(key)) {
+      return null
+    }
+
+    return command === 'xwininfo' ? geometry(Number.parseInt(key, 16) % 1000) : (XPROP[key] ?? null)
+  }
+}
+
+describe('readX11Windows', () => {
+  it('lists managed windows front-to-back under their own X ids', async () => {
+    const windows = await readX11Windows({ DISPLAY: ':0' }, 'linux', fakeExec())
+
+    expect(windows?.map(w => [w.id, w.app, w.title, w.pid])).toEqual([
+      [0x1600004, 'Gedit', 'Café résumé', 4200],
+      [0x1400049, 'Xedit', 'notes "q1"', 0],
+      [0x1200008, 'Evince', 'Invoice 2041.pdf', 4100]
+    ])
+    expect(windows?.[0].bounds).toEqual({ height: 300, width: 400, x: 0x1600004 % 1000, y: 20 })
+  })
+
+  it('drops a window closed between the list and its read, and stays out of non-X11 sessions', async () => {
+    const windows = await readX11Windows({ DISPLAY: ':0' }, 'linux', fakeExec(new Set(['0x1400049'])))
+
+    expect(windows?.map(w => w.id)).toEqual([0x1600004, 0x1200008])
+    expect(await readX11Windows({}, 'linux', fakeExec())).toBeNull()
+    expect(await readX11Windows({ DISPLAY: ':0' }, 'darwin', fakeExec())).toBeNull()
+    expect(await readX11Windows({ DISPLAY: ':0' }, 'linux', fakeExec(new Set(['-root'])))).toBeNull()
+  })
+})

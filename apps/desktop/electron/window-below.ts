@@ -3,7 +3,8 @@
 // Backs the desktop-gated `read_window_below` tool: the renderer receives
 // `window.read.request` from the gateway, asks main over IPC, and answers
 // with this module's serialized result. Enumeration uses `get-windows`
-// (front-to-back z-order on macOS/Windows/Linux-X11); the picking logic is a
+// (front-to-back z-order on macOS/Windows), Hyprland's IPC, or, on X11,
+// x11-windows.ts, which keeps each window's real X id; the picking logic is a
 // pure function so the OS-specific part stays a thin provider. Where that
 // provider can't run at all, the answer is why — see `enumerationFailureNote`.
 //
@@ -19,6 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { app } from 'electron'
 
 import { readHyprlandWindows } from './hyprland'
+import { readX11Windows } from './x11-windows'
 
 export interface EnumeratedWindow {
   app: string
@@ -296,7 +298,8 @@ export async function enumerateWindowsFrontToBack(
   selfPid: number,
   titlesAvailable: boolean
 ): Promise<EnumeratedWindow[] | EnumerationFailure> {
-  const result = (await readHyprlandWindows(selfPid)) ?? (await enumerateViaGetWindows(titlesAvailable))
+  const result =
+    (await readHyprlandWindows(selfPid)) ?? (await readX11Windows()) ?? (await enumerateViaGetWindows(titlesAvailable))
 
   return enumerationFailed(result)
     ? { reason: getWindowsFailureReason(result.reason, process.platform, process.arch) }

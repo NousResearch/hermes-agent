@@ -226,7 +226,7 @@ class CronScheduler(ABC):
             return None
 
         execution = create_execution(job_id, source=self.name)
-        claim_kwargs = {"return_job": True}
+        claim_kwargs: dict[str, Any] = {"return_job": True}
         if force:
             claim_kwargs["force"] = True
         if manual:

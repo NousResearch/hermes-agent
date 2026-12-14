@@ -9,14 +9,14 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/abundantbeing/aether#readme
-image: https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/catalog-cover.jpg
+image: https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/hero-agent-theme.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/redesign-side-by-side.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/gallery.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/customise.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/pointer-well.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/presets.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/winter-collection.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/living-reactions.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/chatbox-snow.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/theme-schedule.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/hero-agent-theme.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/c1b865c2902a4e5539336f4f31ec350c56e40896/docs/screenshots/gallery.png
 readme: true
 platforms: []
 capabilities:

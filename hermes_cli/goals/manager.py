@@ -576,6 +576,9 @@ class GoalState:
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
     blocker_verify_pending: bool = False
+    # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
+    # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
+    round: int = 0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -584,7 +587,7 @@ class GoalState:
     def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks")}
+        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
         return cls(
             goal=data.get("goal", ""),
@@ -1214,6 +1217,11 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
+def _identity(state: GoalState) -> tuple:
+    """What a slow judge's save must still match: the same goal, in the same round."""
+    return (state.created_at, state.goal, state.round)
+
+
 class GoalManager:
     """Per-session goal state + continuation decisions.
 
@@ -1233,7 +1241,7 @@ class GoalManager:
     def unless_replaced(self):
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
         local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
-        self._judged = (self._state.created_at, self._state.goal) if self._state is not None else None
+        self._judged = _identity(self._state) if self._state is not None else None
         try:
             yield
         finally:
@@ -1312,7 +1320,7 @@ class GoalManager:
             db, key = _get_session_db(), _meta_key(self.session_id)
             raw = db.state_meta.get(key) if db is not None else None
             current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or (current.created_at, current.goal) != self._judged:
+            if db is None or current is None or _identity(current) != self._judged:
                 self.superseded = True
                 return state
             self.superseded = not db.state_meta.replace(key, raw, state.to_json())
@@ -1380,6 +1388,7 @@ class GoalManager:
         self._state.blocker_verify_pending = False
         if reset_budget:
             self._state.turns_used = 0
+            self._state.round += 1
         return self._save()
 
     def clear(self) -> None:

@@ -156,10 +156,24 @@ def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
     assert (state.status, state.turns_used, state.max_turns) == ('active', 0, 2)
     assert result.prompt and '2 more turns' in result.output
     mgr.pause(reason='user-paused')
-    assert _dispatch(mgr, 'continue 0').error and goals.load_goal(mgr.session_id).status == 'paused'
+    for bad in ('continue 0', 'continue -1', 'resume +5000'):
+        assert _dispatch(mgr, bad).error and goals.load_goal(mgr.session_id).status == 'paused'
     _dispatch(mgr, 'continue 30')
     state = goals.load_goal(mgr.session_id)
     assert (state.goal, state.status, state.max_turns) == ('ship the feature', 'active', 30)
+
+
+def test_a_judge_that_read_the_previous_round_never_saves_over_a_continue(monkeypatch):
+    """A slow post-turn judge must not undo a /goal continue N sent while it ran (same goal, new round)."""
+    goals._DB_CACHE.clear()
+    judging = goals.GoalManager(session_id='continue-race')
+    judging.set('ship the feature')
+    with judging.unless_replaced():
+        _dispatch(goals.GoalManager(session_id='continue-race'), 'continue 5')
+        judging.state.turns_used += 1
+        judging._save()
+    assert judging.superseded
+    assert goals.load_goal('continue-race').max_turns == 5
 
 
 def test_double_dash_sets_control_word_goal_and_announces_the_replace():

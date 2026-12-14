@@ -115,7 +115,7 @@ def test_outcome_plan_previews_missing_reviewer_creates_nothing_and_retry_is_ide
     path = _plan_file(tmp_path)
 
     missing = kc.run_slash(f"swarm --plan {path}")
-    assert "verifier      MISSING" in missing
+    assert "verifier: MISSING" in missing
     assert "Missing reviewer" in missing
     ready = kc.run_slash(f"swarm --plan {path} --verifier reviewer")
     assert "Ready to dispatch." in ready and "7 cards" not in ready and "5 cards" in ready

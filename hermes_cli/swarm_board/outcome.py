@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import re
+import textwrap
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -272,12 +273,24 @@ def load_plan(path: Path) -> SwarmPlan:
     return parse_plan(data)
 
 
-def _role_line(label: str, r: RoleCheck) -> str:
+def _role_lines(label: str, r: RoleCheck, indent: str) -> list[str]:
     if not r.profile:
-        return f"  {label:<13} MISSING"
+        return [f"{indent}{label}: MISSING"]
     state = "installed" if r.installed else "NOT INSTALLED"
-    tools = f"  tools: {', '.join(r.toolsets)}" if r.toolsets else ""
-    return f"  {label:<13} {r.profile}  [{state}]{tools}"
+    lines = [f"{indent}{label}: {r.profile}  [{state}]"]
+    if r.toolsets:
+        lines += textwrap.wrap(
+            ", ".join(r.toolsets), width=100, initial_indent=f"{indent}  tools: ",
+            subsequent_indent=f"{indent}         ",
+        )
+    return lines
+
+
+def _display_path(path: Path) -> str:
+    try:
+        return "~/" + path.resolve().relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def render_preview(preview: PlanPreview, plan_path: Optional[Path]) -> str:
@@ -293,7 +306,7 @@ def render_preview(preview: PlanPreview, plan_path: Optional[Path]) -> str:
     ]
     for i, (w, r) in enumerate(zip(plan.workers, preview.roles), start=1):
         lines.append(f"  {i}. {w.title}")
-        lines.append(_role_line("profile", r))
+        lines += _role_lines("profile", r, "     ")
         if w.owns:
             lines.append(f"     owns:  {', '.join(w.owns)}")
         if w.reads:
@@ -302,8 +315,9 @@ def render_preview(preview: PlanPreview, plan_path: Optional[Path]) -> str:
             lines.append(f"     after: {', '.join(w.after)}")
         if w.done_when:
             lines.append(f"     done when: {w.done_when}")
-    lines += ["", "Review and synthesis:", _role_line("verifier", preview.roles[-2]),
-              _role_line("synthesizer", preview.roles[-1])]
+    lines += ["", "Review and synthesis:"]
+    lines += _role_lines("verifier", preview.roles[-2], "  ")
+    lines += _role_lines("synthesizer", preview.roles[-1], "  ")
     if plan.shared_writes:
         lines.append(f"Shared writes: {', '.join(plan.shared_writes)}")
     if preview.blockers:
@@ -311,6 +325,7 @@ def render_preview(preview: PlanPreview, plan_path: Optional[Path]) -> str:
     else:
         lines += ["", "Ready to dispatch."]
     if plan_path is not None:
-        lines += ["", f"Plan file: {plan_path}",
-                  f"Edit it, then preview again with: hermes kanban swarm --plan {plan_path}"]
+        shown = _display_path(plan_path)
+        lines += ["", f"Plan file: {shown}",
+                  f"Edit it, then preview again with: hermes kanban swarm --plan {shown}"]
     return "\n".join(lines)

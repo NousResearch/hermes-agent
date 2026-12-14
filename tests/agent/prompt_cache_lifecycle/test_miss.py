@@ -2,6 +2,7 @@
 
 import json
 import time
+import uuid
 from types import SimpleNamespace
 
 from agent.prompt_cache_clock import PROVEN, CacheEvent, _display_route
@@ -11,8 +12,8 @@ from agent.usage_pricing import normalize_usage
 SECRET = "the user's private prompt text"
 
 
-def _agent():
-    return SimpleNamespace(session_id="s1", provider="anthropic", base_url="https://api.anthropic.com",
+def _agent(session_id=None):
+    return SimpleNamespace(session_id=session_id or uuid.uuid4().hex, provider="anthropic", base_url="https://api.anthropic.com",
                            model="claude-test", context_compressor=SimpleNamespace(compression_count=0),
                            _session_db=None, _delegate_depth=0)
 
@@ -90,9 +91,11 @@ def test_each_miss_names_the_change_that_caused_it_and_counts_expected_apart():
     state = _turn(agent, same, read=1_000, write=8_000)
     assert (state["written_tokens"], state["recached_tokens"]) == (78_000, 79_000)
 
-    # A controlled compaction is expected and counted apart from the surprises.
+    # A controlled compaction is expected and counted apart from the surprises, even though the session's
+    # agent was rebuilt for it: the rebuilt agent picks up the conversation's ledger.
     agent._prompt_cache_clock = None
     _turn(agent, same, read=10_000, write=0)
+    agent = _agent(agent.session_id)
     agent.context_compressor.compression_count = 1
     state = _turn(agent, _request(turns=1), read=0, write=4_000, prompt=4_000)
     assert (state["last"]["kind"], state["last"]["cause"], state["expected"], state["surprises"]) == (

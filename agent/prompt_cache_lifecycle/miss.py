@@ -20,7 +20,8 @@ the previous answered request and the result is folded into a :class:`MissLedger
 
 Expiry is never blamed without the clock's own proof, and an unreported cache is never counted as a
 miss. A subagent keeps its own ledger and also folds its misses into its root chat's ``children``
-tally. Keep-alive replies do not come through here: they move the clock's deadline, not this ledger.
+tally. An agent rebuilt for the same session id (compaction, model switch) picks up its predecessor's
+ledger. Keep-alive replies do not come through here: they move the clock's deadline, not this ledger.
 Nothing here reads or stores prompt text, and it runs whether or not telemetry is enabled.
 """
 
@@ -28,7 +29,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
@@ -117,13 +120,29 @@ class MissLedger:
 
 
 _ATTR = "_prompt_cache_miss_ledger"
+#: Ledgers by session id, so an agent rebuilt for the same conversation (a compaction or model switch
+#: evicts the old one) keeps the history and can still see the miss its rewrite causes.
+_BY_SESSION: OrderedDict[str, MissLedger] = OrderedDict()
+_BY_SESSION_CAP = 512
+_BY_SESSION_LOCK = threading.Lock()
 
 
 def _ledger(agent: Any) -> MissLedger:
     ledger = getattr(agent, _ATTR, None)
-    if not isinstance(ledger, MissLedger):
-        ledger = MissLedger(scope=_scope(agent))
-        setattr(agent, _ATTR, ledger)
+    if isinstance(ledger, MissLedger):
+        return ledger
+    session_id = str(getattr(agent, "session_id", "") or "")
+    with _BY_SESSION_LOCK:
+        ledger = _BY_SESSION.get(session_id) if session_id else None
+        if ledger is None:
+            ledger = MissLedger(scope=_scope(agent))
+            if session_id:
+                _BY_SESSION[session_id] = ledger
+                while len(_BY_SESSION) > _BY_SESSION_CAP:
+                    _BY_SESSION.popitem(last=False)
+        elif session_id:
+            _BY_SESSION.move_to_end(session_id)
+    setattr(agent, _ATTR, ledger)
     return ledger
 
 
@@ -312,7 +331,12 @@ def observe_response(agent: Any, usage: Any, *, upstream: Optional[str] = None) 
 
 def miss_payload(agent: Any) -> Optional[dict[str, Any]]:
     """The ``prompt_cache_miss`` shape surfaces carry; None before any reply was observed."""
-    ledger = getattr(agent, _ATTR, None) if agent is not None else None
+    if agent is None:
+        return None
+    ledger = getattr(agent, _ATTR, None)
+    if not isinstance(ledger, MissLedger):
+        with _BY_SESSION_LOCK:
+            ledger = _BY_SESSION.get(str(getattr(agent, "session_id", "") or ""))
     return ledger.payload() if isinstance(ledger, MissLedger) else None
 
 

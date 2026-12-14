@@ -8,6 +8,7 @@ _mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -123,7 +124,6 @@ def test_store_payload_carries_only_the_fingerprint(server_spec):
     parse_mutation('branch', branch)
 
 
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('committed', [False, True], ids=['before-commit', 'resume-failed'])
 async def test_a_create_that_fails_before_its_viewer_attaches_closes_its_editor_servers(
@@ -138,7 +138,8 @@ async def test_a_create_that_fails_before_its_viewer_attaches_closes_its_editor_
     actor = SimpleNamespace(subject='principal')
 
     async def bind_then_fail(params, title):
-        sid = local_session_id(authority.profile_id, actor.subject, params['request_id'])
+        # As ``stage_local_session`` mints one: the cleanup must name this same session.
+        sid = local_session_id(authority.profile_id, actor.subject, params.get('request_id', uuid.uuid4().hex))
         policy(authority, sid, server_spec, tmp_path)
         assert _editor_servers(), 'the creation holds its servers for its viewer'
         if committed:

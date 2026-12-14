@@ -8,7 +8,7 @@ import pytest
 from agent import media_input as mi
 from agent.model_metadata import estimate_messages_tokens_rough
 
-pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
 
 
 def _ffmpeg(*args):
@@ -25,6 +25,7 @@ def clips(tmp_path, monkeypatch):
     return audio, video
 
 
+@needs_ffmpeg
 def test_turn_carries_audio_and_a_labelled_video_group(clips):
     audio, video = clips
     parts, skipped = mi.build_native_media_parts("what is this?", audio_paths=[str(audio)], video_paths=[str(video)])
@@ -42,6 +43,7 @@ def test_turn_carries_audio_and_a_labelled_video_group(clips):
     assert [p["type"] for p in rest] == ["image_url"] * 8 + ["input_audio"]
 
 
+@needs_ffmpeg
 def test_audio_is_priced_by_duration_not_base64(clips):
     audio, _ = clips
     parts, _ = mi.build_native_media_parts("", audio_paths=[str(audio)])
@@ -51,3 +53,25 @@ def test_audio_is_priced_by_duration_not_base64(clips):
 
     # A 3 s clip is ~30 context tokens; counting its base64 as text would be payload/4.
     assert estimate < 200 < payload // 4
+
+
+@needs_ffmpeg
+def test_audio_file_with_cover_art_is_audio_not_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(mi, "_resolve_ffmpeg_tool", shutil.which)
+    song, cover, tagged = tmp_path / "song.m4a", tmp_path / "cover.png", tmp_path / "tagged.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "sine=f=440:d=2", "-c:a", "aac", str(song))
+    _ffmpeg("-f", "lavfi", "-i", "color=c=red:s=64x64:d=1", "-frames:v", "1", str(cover))
+    _ffmpeg("-i", str(song), "-i", str(cover), "-map", "0", "-map", "1", "-c", "copy",
+            "-disposition:v:0", "attached_pic", str(tagged))
+
+    # Embedded cover art is a one-frame "video" stream flagged attached_pic: still an audio file.
+    assert mi.media_kind(tagged) == "audio"
+
+
+def test_main_model_supports_audio_override_stays_on_the_main_model(monkeypatch):
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda *a, **k: None)
+    cfg = {"model": {"default": "gpt-6.3-astra", "provider": "openai-codex", "supports_audio": True}}
+
+    # The ``model:`` block describes the main model; a fallback or switched route keeps its own verdict.
+    assert mi.decide_media_input_mode("audio", "openrouter", "anthropic/claude-sonnet-4", cfg) == "text"
+    assert mi.decide_media_input_mode("audio", "openai-codex", "gpt-6.3-astra", cfg) == "native"

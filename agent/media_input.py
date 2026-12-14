@@ -25,10 +25,12 @@ Limits come from OpenAI's audio guide: 20 minutes per recording and 50 MiB per i
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import subprocess
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -87,6 +89,27 @@ def _coerce_mode(raw: Any) -> str:
     return mode if mode in _VALID_MODES else "auto"
 
 
+def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: str) -> Any:
+    """``cfg`` without ``model.supports_audio`` when (provider, model) is not the configured main model.
+
+    The ``model:`` block describes the main model, so its capability flag must not leak onto a
+    fallback, a ``/model`` switch or an auxiliary route; ``providers.<p>.models.<m>`` stays per-model.
+    An unset ``model.default`` / ``model.provider`` matches anything (the legacy shortcut).
+    """
+    from agent.image_routing import _canonical_provider
+
+    model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+    if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in ("supports_audio", "audio")):
+        return cfg
+    main_model = str(model_cfg.get("default") or "").strip().lower()
+    main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
+    same_model = not main_model or main_model == (model or "").strip().lower()
+    same_provider = not main_provider or main_provider in {_canonical_provider(p) for p in (provider, requested_provider) if p}
+    if same_model and same_provider:
+        return cfg
+    return {**cfg, "model": {k: v for k, v in model_cfg.items() if k not in ("supports_audio", "audio")}}
+
+
 def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
     """True/False when audio-input capability is known for the route, None when unknown.
 
@@ -95,8 +118,8 @@ def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any
     """
     from agent import image_routing as ir
 
-    override = ir._supports_vision_override(cfg, provider, model, requested_provider=requested_provider,
-                                            keys=("supports_audio", "audio"))
+    override = ir._supports_vision_override(_main_scoped_cfg(cfg, provider, model, requested_provider), provider, model,
+                                            requested_provider=requested_provider, keys=("supports_audio", "audio"))
     if override is not None:
         return override
     canonical = ir._canonical_provider(provider)
@@ -163,7 +186,9 @@ def _probe(path: Path) -> _Probe:
     if not ffprobe:
         return guess
     try:
-        proc = _run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,disposition",
+        # ``stream=disposition`` prints nothing; the flag must be named in its own section.
+        proc = _run([ffprobe, "-v", "error", "-show_entries",
+                     "format=duration:stream=codec_type:stream_disposition=attached_pic",
                      "-of", "json", str(path)], timeout=20.0)
         data = json.loads(proc.stdout.decode("utf-8", "replace") or "{}") if proc.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -243,10 +268,13 @@ def _encode_audio(ffmpeg: str, src: Path, out_dir: Path, *, seek: Optional[float
     raise MediaUnavailable("ffmpeg could not decode the audio")
 
 
-def _audio_part(raw: bytes, fmt: str) -> dict[str, Any]:
+def _audio_part(raw: bytes, fmt: str, seconds: Optional[float] = None) -> dict[str, Any]:
+    """One ``input_audio`` part; the probed ``seconds`` is recorded off-wire for the audio budget."""
     if len(raw) > _MAX_INLINE_AUDIO_BYTES:
         raise MediaUnavailable("the audio is over the 50 MiB inline limit")
-    return {"type": "input_audio", "input_audio": {"data": base64.b64encode(raw).decode("ascii"), "format": fmt}}
+    part = {"type": "input_audio", "input_audio": {"data": base64.b64encode(raw).decode("ascii"), "format": fmt}}
+    _remember_duration(part, seconds)
+    return part
 
 
 def prepare_audio(path: str | Path) -> PreparedMedia:
@@ -259,10 +287,10 @@ def prepare_audio(path: str | Path) -> PreparedMedia:
         raise MediaUnavailable(f"the clip is {_fmt_duration(probe.duration)}, over the model's 20-minute limit")
     fmt = _PASSTHROUGH_FORMATS.get(p.suffix.lower())
     if fmt and p.stat().st_size <= _MAX_INLINE_AUDIO_BYTES:
-        part = _audio_part(p.read_bytes(), fmt)
+        part = _audio_part(p.read_bytes(), fmt, probe.duration)
     else:
         with tempfile.TemporaryDirectory(prefix="hermes_audio_") as td:
-            part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)))
+            part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)), probe.duration)
     return PreparedMedia("audio", str(path), [part], f"[Audio attached at: {path} | {_fmt_duration(probe.duration)}]")
 
 
@@ -312,7 +340,7 @@ def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
             sound = "soundtrack not sent (over the model's 20-minute audio limit)"
         elif probe.has_audio:
             try:
-                audio = [_audio_part(*_encode_audio(ffmpeg, p, Path(td)))]
+                audio = [_audio_part(*_encode_audio(ffmpeg, p, Path(td)), probe.duration)]
                 sound = "soundtrack attached as audio"
             except MediaUnavailable as exc:
                 sound = f"soundtrack not sent ({exc})"
@@ -377,23 +405,103 @@ def audio_context_tokens(msg: Any) -> int:
     return sum(audio_part_context_tokens(p) for p in content if isinstance(p, dict) and p.get("type") in AUDIO_PART_TYPES)
 
 
-def audio_part_context_tokens(part: Any) -> int:
-    """Rough context cost of one audio part from its payload size (OpenAI: ~600 tokens per minute).
-    WAV is priced as 16 kHz mono and everything else as 64 kbps, so higher-rate files overcount,
-    the safe direction for a compaction trigger. Never prices the base64 text itself."""
+def _audio_payload(part: Any) -> tuple[str, str]:
+    """``(base64 data, format)`` of an audio part in either wire shape; ``("", "")`` otherwise."""
     if not isinstance(part, dict):
-        return 0
+        return "", ""
     payload = part.get("input_audio")
-    data, fmt = "", ""
     if isinstance(payload, dict):
-        data, fmt = str(payload.get("data") or ""), str(payload.get("format") or "")
-    elif isinstance(part.get("audio_url"), str):
-        url = part["audio_url"]
-        fmt = "wav" if url.startswith("data:audio/wav") else "mp3"
-        data = url.split(",", 1)[-1]
-    raw_bytes = len(data) * 3 // 4
-    bytes_per_second = 32_000 if fmt == "wav" else 8_000
-    return max(1, raw_bytes // bytes_per_second) * _AUDIO_CONTEXT_TOKENS_PER_SECOND if data else 0
+        return str(payload.get("data") or ""), str(payload.get("format") or "")
+    url = part.get("audio_url")
+    if isinstance(url, str):
+        return url.split(",", 1)[-1], "wav" if url.startswith("data:audio/wav") else "mp3"
+    return "", ""
+
+
+# Probed durations of the clips this process built, keyed by payload digest. Kept off the part
+# itself: every converter forwards part dicts, and providers reject unknown keys.
+_KNOWN_DURATIONS: OrderedDict[str, float] = OrderedDict()
+_CACHE_SIZE = 256
+
+
+def audio_payload_digest(part: Any) -> str:
+    """sha256 of the whole base64 payload (``file_id`` for an uploaded clip; "" for a non-audio
+    part). Whole-payload, never sampled: two recordings with equal length and silent ends differ."""
+    data, _ = _audio_payload(part)
+    if not data:
+        data = str(part.get("file_id") or "") if isinstance(part, dict) else ""
+    return hashlib.sha256(data.encode("utf-8", "replace")).hexdigest() if data else ""
+
+
+def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
+    if seconds and seconds > 0:
+        _KNOWN_DURATIONS[audio_payload_digest(part)] = float(seconds)
+        while len(_KNOWN_DURATIONS) > _CACHE_SIZE:
+            _KNOWN_DURATIONS.popitem(last=False)
+
+
+def known_audio_part_seconds(part: Any) -> Optional[float]:
+    """The probed duration of a clip this process prepared, None when it was not recorded."""
+    digest = audio_payload_digest(part)
+    return _KNOWN_DURATIONS.get(digest) if digest else None
+
+
+# MPEG audio bitrates (kbps) by [version is MPEG-1][layer index 1..3][bitrate index].
+_MP3_BITRATES = {
+    (True, 1): (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),   # Layer III
+    (True, 2): (0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384),  # Layer II
+    (True, 3): (0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448),  # Layer I
+    (False, 1): (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+    (False, 2): (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+    (False, 3): (0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256),
+}
+
+
+def _estimated_bytes_per_second(data: str, fmt: str) -> int:
+    """Raw bytes per second from the payload's own header (WAV byte rate, first MP3 frame's
+    bitrate), else 16 kHz mono WAV / 64 kbps."""
+    fallback = 32_000 if fmt == "wav" else 8_000
+    try:
+        head = base64.b64decode(data[:16384][: len(data[:16384]) // 4 * 4])
+    except (ValueError, TypeError):
+        return fallback
+    if fmt == "wav":
+        if head[:4] == b"RIFF" and head[8:12] == b"WAVE" and len(head) >= 32:
+            rate = int.from_bytes(head[28:32], "little")
+            return rate if rate > 0 else fallback
+        return fallback
+    pos = 0
+    if head[:3] == b"ID3" and len(head) >= 10:  # skip an ID3v2 tag (syncsafe size)
+        pos = 10 + sum((b & 0x7F) << (7 * (3 - i)) for i, b in enumerate(head[6:10]))
+    for i in range(pos, len(head) - 3):
+        b1, b2 = head[i + 1], head[i + 2]
+        if head[i] != 0xFF or (b1 & 0xE0) != 0xE0:
+            continue
+        version, layer, index = (b1 >> 3) & 3, (b1 >> 1) & 3, b2 >> 4
+        if version == 1 or layer == 0 or index in (0, 15):
+            continue
+        kbps = _MP3_BITRATES[(version == 3, layer)][index]
+        return kbps * 125
+    return fallback
+
+
+def audio_part_seconds_estimate(part: Any) -> float:
+    """Clip length from its payload alone: recorded probe duration, else a header-aware size estimate."""
+    known = known_audio_part_seconds(part)
+    if known is not None:
+        return known
+    data, fmt = _audio_payload(part)
+    if not data:
+        return 0.0
+    return max(1.0, (len(data) * 3 // 4) / _estimated_bytes_per_second(data, fmt))
+
+
+def audio_part_context_tokens(part: Any) -> int:
+    """Context cost of one audio part (OpenAI: ~600 tokens per minute), from the probed duration
+    when this process prepared the clip, else from the payload's header bitrate. Never prices the
+    base64 text itself."""
+    seconds = audio_part_seconds_estimate(part)
+    return int(seconds) * _AUDIO_CONTEXT_TOKENS_PER_SECOND if seconds else 0
 
 
 __all__ = [
@@ -406,8 +514,11 @@ __all__ = [
     "PreparedMedia",
     "audio_context_tokens",
     "audio_part_context_tokens",
+    "audio_part_seconds_estimate",
+    "audio_payload_digest",
     "build_native_media_parts",
     "decide_media_input_mode",
+    "known_audio_part_seconds",
     "lookup_supports_audio",
     "media_duration_label",
     "media_kind",

@@ -102,6 +102,15 @@ def usage_warm_until(usage):
     return True, float(end) if isinstance(end, (int, float)) and not isinstance(end, bool) else None
 
 
+class ViewerEventFrame(dict):
+    """A received lifecycle frame with local delivery metadata outside the wire envelope."""
+
+    def __init__(self, frame, epoch):
+        super().__init__(frame)
+        self.connection_epoch = epoch
+        self.observed_at = time.time()
+
+
 class SessionState:
     """What the gateway last told this viewer about one session (plain attributes, GIL-atomic
     reads from the prompt_toolkit render thread; never an RPC per paint)."""
@@ -155,6 +164,7 @@ class SessionState:
         # ``session.replay_gap``s seen, and how many a re-attach covered: the owner retired this viewer's
         # subscription on overflow, so its frames stop until ``GatewayConnection.reattach``.
         self.gaps = self.attached_gaps = 0
+        self.resume_serial = 0
 
     def adopt_snapshot(self, snapshot):
         self.info = dict(snapshot.get("info") or {})
@@ -254,6 +264,7 @@ class GatewayConnection:
         # dial again. Each connect bumps ``epoch``, and its loss is tagged with it (``lost_before``).
         self._detached = False
         self.epoch = 0
+        self.viewer_usage_callback = None
         # /bg and /btw answers by task id (hermes_cli/gateway_side.py); created by whichever of the
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
@@ -380,6 +391,7 @@ class GatewayConnection:
             if state.subscription_id is None:
                 continue
             try:
+                state.resume_serial += 1
                 state.adopt_snapshot(await self._resume(client, session_id))
             except GatewayClientError as exc:
                 if str(exc) not in RESUME_GONE:
@@ -417,6 +429,10 @@ class GatewayConnection:
                 self._put_loss(frame)
                 return
             params = frame.get("params") if isinstance(frame, dict) else None
+            if self.viewer_usage_callback is not None and isinstance(params, dict) and frame.get("method") == "event" and (
+                params.get("type") in {"message.start", "message.complete"}
+            ):
+                frame = ViewerEventFrame(frame, self.epoch)
             if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
             if await self._decline_window_request(client, frame):
@@ -425,7 +441,11 @@ class GatewayConnection:
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:
-                        self.states[sid].apply_event(params.get("type"), params.get("payload"))
+                        state = self.states[sid]
+                        kind = params.get("type")
+                        state.apply_event(kind, params.get("payload"))
+                        if kind == "session.usage" and self.viewer_usage_callback is not None:
+                            self.viewer_usage_callback(sid, state.usage)
                     except Exception:  # pragma: no cover - a cache update must never stop the pump
                         logger.debug("session state update failed", exc_info=True)
             self.events.put(frame)
@@ -537,6 +557,12 @@ class GatewayConnection:
         if live is None or loop is None:
             raise GatewayClientError(NOT_SENT)
         client, epoch = live
+        if method == "session.resume":
+            # Count before dispatch: catch-up frames may arrive before the RPC answer. A lookup
+            # by title or shortened ID can resume any attached canonical session.
+            state = self.states.get(params.get("session_id"))
+            for resumed in (state,) if state is not None else tuple(self.states.values()):
+                resumed.resume_serial += 1
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):

@@ -23,6 +23,7 @@ from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from hermes_cli.terminal_viewer_observer import OwnViewerTurn, session_usage_metadata, viewer_state_usage
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class _Turn:
 
     def __init__(self, session_id):
         self.session_id, self.admission = session_id, None
+        self.observation = None
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
         self.seen, self.answered, self.gapped = set(), set(), False
@@ -101,6 +103,10 @@ class _Turn:
         self.seen |= {self.shown.strip(), self.spoken.strip()}
         self._shown, self._spoken = [], []
         self.reasoned = False
+
+    def notify_finished(self, agent, result):
+        if self.observation is not None:
+            self.observation.finish(agent, result)
 
 
 class GatewayAgent:
@@ -128,6 +134,8 @@ class GatewayAgent:
         self.connection = conn
         self._session_db = session_db
         self.persistence = persistence
+        self.viewer_observer = None
+        self.viewer_attachment = object()
         self.session_id = session_id
         self.model = model or ""
         self.provider = provider or ""
@@ -414,7 +422,12 @@ class GatewayAgent:
         """Main repoints ``agent.session_id`` on /new, /resume and /branch: attach this viewer to that
         gateway session (idempotent) and read its state from then on."""
         previous = getattr(self, "_session_id", None)
+        turn = getattr(self, "_turn", None)
+        if previous != value:
+            self.viewer_attachment = object()
         self._session_id = value
+        if previous != value and turn is not None:
+            turn.notify_finished(self, None)
         if previous is None or value == previous or not value:
             return
         # The session left behind keeps its own figures: a later frame of its must not repaint this one.
@@ -530,6 +543,23 @@ class GatewayAgent:
         """The usage this viewer already heard: the latest frame, else the attach snapshot's reading
         (``session.resume``'s ``info.usage``: a reopen after a background compaction shows its size)."""
         self.apply_session_usage(state.usage or _stats_from_snapshot_usage(state.info.get("usage")))
+        if self.viewer_observer is not None:
+            self.report_viewer_usage(state.session_id, viewer_state_usage(state))
+
+    def bind_viewer_observer(self, observer):
+        """Attach the terminal's opt-in observer after the CLI adopts this agent."""
+        self.viewer_observer = observer
+        self.connection.viewer_usage_callback = self.report_viewer_usage
+        state = self._state()
+        self.report_viewer_usage(state.session_id, viewer_state_usage(state))
+
+    def report_viewer_usage(self, session_id, usage):
+        observer, attachment = self.viewer_observer, self.viewer_attachment
+        if observer is None or not isinstance(usage, dict) or session_id != self.session_id:
+            return
+        metadata = session_usage_metadata(usage, _COUNTER_FROM_USAGE.values())
+        if metadata:
+            observer.emit(self, attachment, session_id, "usage", scope="session", **metadata)
 
     def apply_session_usage(self, usage):
         """Install one session-cumulative usage dict (the ``session.usage`` event / ``session.stats``
@@ -805,7 +835,7 @@ class GatewayAgent:
 
     def run_conversation(self, user_message, conversation_history=None, stream_callback=None,
                          task_id=None, persist_user_message=None, turn_author=None, **_kw):
-        turn = self._turn = _Turn(self.session_id)  # first: a turn main gave up on stops consuming
+        turn = self._begin_turn()
         history = list(conversation_history or [])
         self._turn_ask_index = len(history)  # the staged ask's row in this turn's transcript
         self._turn_api_calls = None
@@ -834,7 +864,7 @@ class GatewayAgent:
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])
-                receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
+                receipt = self._submit_prompt(turn, params)
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
                 return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
@@ -857,6 +887,8 @@ class GatewayAgent:
         turn.admission = self._admission = (receipt or {}).get("admission_id")
         if receipt and receipt.get("execution_generation") is not None:
             self._generation = receipt["execution_generation"]
+        if turn.observation is not None and self._owns(turn):
+            turn.observation.accept(self)
         starts: dict = {}
         try:
             settled = (adopted or {}).get("receipt")
@@ -865,6 +897,7 @@ class GatewayAgent:
             if self._owns(turn):
                 self._generation_done()
         if isinstance(outcome, Exception) and self._owns(turn):
+            turn.notify_finished(self, None)
             return self._failed(history, user_message, str(outcome) or DISCONNECTED,
                                 failure_reason="gateway_connection")
         result = self._result(history, user_message, outcome, turn) if self._owns(turn) else None
@@ -872,7 +905,24 @@ class GatewayAgent:
             return self._failed(history, user_message, "A later turn took over this terminal.")
         if turn.gapped:
             self._paint_owed(turn, result, outcome, stream_callback)
+        turn.notify_finished(self, result)
         return result
+
+    def _begin_turn(self):
+        previous = self._turn
+        turn = self._turn = _Turn(self.session_id)  # a turn main gave up on stops consuming
+        if previous is not None:
+            previous.notify_finished(self, None)
+        return turn
+
+    def _submit_prompt(self, turn, params):
+        params["session_id"] = turn.session_id
+        if self.viewer_observer is None:
+            return self.connection.call("prompt.submit", **params)
+        turn.observation = OwnViewerTurn(self, turn.session_id)
+        receipt, epoch = self.connection.call_tagged("prompt.submit", **params)
+        turn.observation.acknowledged(receipt, epoch, time.time())
+        return receipt
 
     def _drain_stale(self):
         """Frames left from an earlier turn of this viewer (a late settlement) are not this turn's. A
@@ -960,6 +1010,8 @@ class GatewayAgent:
             params = frame.get("params") if isinstance(frame, dict) else None
             if not isinstance(params, dict) or params.get("session_id") != self.session_id:
                 continue
+            if turn.observation is not None:
+                turn.observation.read_frame(self, frame, params)
             if frame.get("method") in _SERVER_REQUESTS and "id" in frame:
                 self._answer_request(frame)
                 continue

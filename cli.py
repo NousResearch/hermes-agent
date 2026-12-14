@@ -1442,6 +1442,11 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         """Run the interactive CLI loop with persistent input at bottom."""
         if not self._claim_active_session("cli"):
             return
+        if not getattr(self, "_skip_terminal_viewer_observer", False):
+            from hermes_cli.terminal_viewer_observer import load_terminal_viewer_observer
+            self._viewer_observer = load_terminal_viewer_observer(
+                self.config, lambda agent: self.agent is agent and self.session_id == agent.session_id,
+            )
 
         self._tui_print_startup()
         self._tui_init_run_state()
@@ -1818,6 +1823,7 @@ def main(
 
     atexit.register(_run_cleanup)  # interactive mode registers again in run() (idempotent)
     _install_single_query_signal_handlers(cli)
+    cli._skip_terminal_viewer_observer = ignore_user_config
 
     if query or image:
         _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json=output_format == "stream-json")

@@ -1670,6 +1670,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # running). Bundled plugins stay in-process; `hermes plugins validate` says whether a
         # plugin can run in the host.
         "isolation": "in_process",
+        # An explicitly enabled local plugin and SHA-256 pin for this terminal's observer.
+        "terminal_viewer": None,
         "host": {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.
             "launcher": [],

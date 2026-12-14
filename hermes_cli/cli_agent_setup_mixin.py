@@ -757,6 +757,8 @@ class CLIAgentSetupMixin:
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
+            if not single_query_mode and (observer := getattr(self, "_viewer_observer", None)) is not None:
+                self.agent.bind_viewer_observer(observer)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload

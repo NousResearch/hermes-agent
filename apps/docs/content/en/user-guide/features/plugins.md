@@ -175,6 +175,17 @@ User plugins at `~/.hermes/plugins/model-providers/<name>/` override bundled mod
 
 **General plugins and user-installed backends are disabled by default** — discovery finds them (so they show up in `hermes plugins` and `/plugins`), but nothing with hooks or tools loads until you add the plugin's name to `plugins.enabled` in `~/.hermes/config.yaml`. This stops third-party code from running without your explicit consent.
 
+An installed plugin can also provide a standalone `terminal_viewer.py` in its directory under the
+selected profile's `plugins/` directory. To enable its `observe(event)` function in the
+classic interactive terminal, set `plugins.terminal_viewer.plugin` to the explicitly enabled
+plugin ID and `plugins.terminal_viewer.sha256` to the SHA-256 of that file. The terminal runs
+only matching bytes. Safe mode, hosted plugin isolation, and explicit plugin disable take precedence.
+This listener runs in the terminal process and receives only viewer lifecycle and session usage
+metadata. Its `accepted` event identifies an owned admission, and `settled` closes it without
+a verified live reply. Only `reply` has `reply_observed_at`, the viewer's Unix timestamp for
+a verified live reply. The session-scoped
+`usage` event can include a native cache deadline independently of either turn event.
+
 :::note[`plugins.enabled` governs plugins only]
 [Gateway event hooks](./hooks.md#gateway-event-hooks) under `~/.hermes/hooks/<name>/` are not plugins and are **not** gated by `plugins.enabled` or `plugins.disabled`. That directory is trusted by placement: any subdirectory holding a valid `HOOK.yaml` + `handler.py` is imported by the gateway at startup, and placing the files there is the opt-in. See the [gateway hook trust model](./hooks.md#gateway-hook-trust).
 :::

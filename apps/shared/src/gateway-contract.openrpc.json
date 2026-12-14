@@ -2653,6 +2653,78 @@
       }
     },
     {
+      "name": "preview.servers.list",
+      "summary": "The folder's checkout, its lane name, the launch commands its project files name and the servers started there. Reads only; nothing runs.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewServersParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PreviewServersResult"
+        }
+      }
+    },
+    {
+      "name": "preview.servers.restart",
+      "summary": "Stop and relaunch one server this checkout started.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewServersRestartParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PreviewServersRestartResult"
+        }
+      }
+    },
+    {
+      "name": "preview.servers.start",
+      "summary": "Start an approved launch command in the folder's checkout on that lane's own port.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewServersStartParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PreviewServersStartResult"
+        }
+      }
+    },
+    {
+      "name": "preview.servers.stop",
+      "summary": "Stop one server, or every server started for this checkout; never another lane's or chat's process.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewServersStopParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PreviewServersStopResult"
+        }
+      }
+    },
+    {
       "name": "process.kill",
       "summary": "Kill one background process the caller's session owns and return its output snapshot.",
       "params": [
@@ -32528,6 +32600,41 @@
         "title": "PreviewOpenPayload",
         "type": "object"
       },
+      "PreviewRecipe": {
+        "additionalProperties": false,
+        "description": "A launch command found in the checkout's project files; ``approved`` = the user ran it before.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "command",
+          "cwd",
+          "source",
+          "approved"
+        ],
+        "title": "PreviewRecipe",
+        "type": "object"
+      },
       "PreviewRestartParams": {
         "additionalProperties": false,
         "properties": {
@@ -32613,6 +32720,317 @@
           "text"
         ],
         "title": "PreviewRestartProgressPayload",
+        "type": "object"
+      },
+      "PreviewServer": {
+        "additionalProperties": false,
+        "description": "``tools/preview_servers/servers.py::_row``.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "lane": {
+            "title": "Lane",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PreviewServerState"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "process_id": {
+            "title": "Process Id",
+            "type": "string"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exit Code"
+          },
+          "log_tail": {
+            "default": "",
+            "title": "Log Tail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recipe_id",
+          "command",
+          "cwd",
+          "url",
+          "port",
+          "lane",
+          "state",
+          "process_id"
+        ],
+        "title": "PreviewServer",
+        "type": "object"
+      },
+      "PreviewServerState": {
+        "enum": [
+          "starting",
+          "ready",
+          "failed"
+        ],
+        "title": "PreviewServerState",
+        "type": "string"
+      },
+      "PreviewServersParams": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "cwd"
+        ],
+        "title": "PreviewServersParams",
+        "type": "object"
+      },
+      "PreviewServersRestartParams": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "server_id": {
+            "title": "Server Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "cwd",
+          "server_id"
+        ],
+        "title": "PreviewServersRestartParams",
+        "type": "object"
+      },
+      "PreviewServersRestartResult": {
+        "additionalProperties": false,
+        "properties": {
+          "server": {
+            "$ref": "#/components/schemas/PreviewServer"
+          }
+        },
+        "required": [
+          "server"
+        ],
+        "title": "PreviewServersRestartResult",
+        "type": "object"
+      },
+      "PreviewServersResult": {
+        "additionalProperties": false,
+        "properties": {
+          "checkout": {
+            "title": "Checkout",
+            "type": "string"
+          },
+          "lane": {
+            "title": "Lane",
+            "type": "string"
+          },
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewRecipe"
+            },
+            "title": "Recipes",
+            "type": "array"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewServer"
+            },
+            "title": "Servers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkout",
+          "lane"
+        ],
+        "title": "PreviewServersResult",
+        "type": "object"
+      },
+      "PreviewServersStartParams": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "recipe_id": {
+            "title": "Recipe Id",
+            "type": "string"
+          },
+          "approve": {
+            "default": false,
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "cwd",
+          "recipe_id"
+        ],
+        "title": "PreviewServersStartParams",
+        "type": "object"
+      },
+      "PreviewServersStartResult": {
+        "additionalProperties": false,
+        "description": "``approval_required`` = the command was never approved here: show ``recipe`` and resend with\n``approve: true``. Otherwise ``server`` is the started (or already running) server.",
+        "properties": {
+          "approval_required": {
+            "default": false,
+            "title": "Approval Required",
+            "type": "boolean"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewRecipe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewServer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "PreviewServersStartResult",
+        "type": "object"
+      },
+      "PreviewServersStopParams": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "server_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Server Id"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "cwd"
+        ],
+        "title": "PreviewServersStopParams",
+        "type": "object"
+      },
+      "PreviewServersStopResult": {
+        "additionalProperties": false,
+        "properties": {
+          "stopped": {
+            "title": "Stopped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stopped"
+        ],
+        "title": "PreviewServersStopResult",
         "type": "object"
       },
       "PreviewVaultOperation": {

@@ -83,3 +83,19 @@ def test_cached_per_process(machine, monkeypatch):
     monkeypatch.setattr(facts, "os_family", lambda: "darwin")
 
     assert summary.summary() is first
+
+
+@pytest.mark.platforms("linux")
+def test_os_label_names_this_linux_host_and_its_release():
+    import platform
+
+    from hermes_platform.host.summary import os_label
+    assert os_label() == f"Linux {platform.release()}"
+
+
+@pytest.mark.platforms("macos")
+def test_os_label_names_the_macos_version_not_the_darwin_kernel():
+    import platform
+
+    from hermes_platform.host.summary import os_label
+    assert os_label() == f"macOS {platform.mac_ver()[0]}"

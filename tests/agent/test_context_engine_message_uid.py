@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import logging
 import os
-from contextlib import closing
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from agent.context_engine import ContextEngine
-from hermes_state import SessionDB
+from persistence.conversation.messages import ConversationRequest
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 UID_LEN = 32
 
@@ -63,7 +65,7 @@ def _make_agent(session_db, session_id):
 
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            session_db=session_db, session_id=session_id, skip_context_files=True, skip_memory=True,
+            persistence=session_db, session_id=session_id, skip_context_files=True, skip_memory=True,
         )
     agent.compression_in_place = True
     agent.context_compressor = _CapturingEngine()
@@ -71,17 +73,18 @@ def _make_agent(session_db, session_id):
 
 
 def _seed(db, sid, n=6):
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     for i in range(n):
-        db.append_message(session_id=sid, role="user" if i % 2 == 0 else "assistant", content=f"seed msg {i}")
-    return [dict(r) for r in db._conn.execute(
-        "SELECT id, content, message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id",
-        (sid,)).fetchall()]
+        seed_messages(db, sid, {"role": "user" if i % 2 == 0 else "assistant", "content": f"seed msg {i}"})
+    with raw_holder(db)._read_ctx() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, content, message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id",
+            (sid,)).fetchall()]
 
 
 @pytest.fixture()
 def db(tmp_path):
-    with closing(SessionDB(db_path=Path(tmp_path) / "state.db")) as handle:
+    with open_persistence(profile_scope(home=tmp_path)) as handle:
         yield handle
 
 
@@ -91,7 +94,7 @@ def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
 
     sid = "20260928_120000_uid"
     stored = _seed(db, sid)
-    restored = db.get_messages_as_conversation(sid, repair_alternation=True)
+    restored = conversation(db, sid, ConversationRequest(repair_alternation=True))
     assert all("_row_id" not in m for m in restored)
     agent = _make_agent(db, sid)
     agent._session_db_created = True
@@ -102,8 +105,9 @@ def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
     engine = agent.context_compressor
     assert [m.get("message_uid") for m in engine.compress_input] == [r["message_uid"] for r in stored]
     # The committed generation: the copied tail keeps its uids, the summary got a fresh one.
-    active = [dict(r) for r in db._conn.execute(
-        "SELECT content, message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (sid,))]
+    with raw_holder(db)._read_ctx() as conn:
+        active = [dict(r) for r in conn.execute(
+            "SELECT content, message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (sid,))]
     assert [r["content"] for r in active] == [
         "[CONTEXT COMPACTION] summary of prior turns", "seed msg 4", "seed msg 5"]
     assert [r["message_uid"] for r in active[1:]] == [stored[4]["message_uid"], stored[5]["message_uid"]]
@@ -126,7 +130,7 @@ def test_an_engine_authored_uid_survives_the_commit(db, in_place):
 
     sid = f"20260928_120050_{'inplace' if in_place else 'rotate'}"
     stored = _seed(db, sid)
-    restored = db.get_messages_as_conversation(sid)
+    restored = conversation(db, sid)
     agent = _make_agent(db, sid)
     agent.context_compressor = _PreStamping()
     agent.compression_in_place = in_place
@@ -138,7 +142,7 @@ def test_an_engine_authored_uid_survives_the_commit(db, in_place):
     committed_sid = agent.session_id
     if not in_place:
         assert committed_sid != sid  # rotation published a child session
-    active = db.get_messages_as_conversation(committed_sid)
+    active = conversation(db, committed_sid)
     assert [m["content"] for m in active][:1] == ["[CONTEXT COMPACTION] summary of prior turns"]
     assert active[0]["message_uid"] == "e" * UID_LEN
     assert [m["message_uid"] for m in active[1:3]] == [stored[4]["message_uid"], stored[5]["message_uid"]]
@@ -149,7 +153,7 @@ def test_turn_flush_stamps_uids_on_the_live_dicts_post_llm_call_hands_over(db):
     """``post_llm_call(conversation_history=list(messages))`` passes the live dicts; after the turn flush
     every one of them carries the durable uid, including the current-turn user row."""
     sid = "20260928_120100_flush"
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     messages = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
@@ -158,15 +162,16 @@ def test_turn_flush_stamps_uids_on_the_live_dicts_post_llm_call_hands_over(db):
     agent._persist_session(messages, conversation_history=None)
 
     assert all(len(m.get("message_uid", "")) == UID_LEN for m in messages)
-    stored = [r[0] for r in db._conn.execute(
-        "SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (sid,))]
+    with raw_holder(db)._read_ctx() as conn:
+        stored = [r[0] for r in conn.execute(
+            "SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (sid,))]
     assert [m["message_uid"] for m in messages] == stored
 
 
 def test_persist_override_keeps_the_uid(db):
     """The ACP/gateway persist override rewrites the current-turn user CONTENT in place; the id is the row's."""
     sid = "20260928_120200_override"
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     messages = [{"role": "user", "content": "api-only variant with injected context"}]
@@ -179,13 +184,14 @@ def test_persist_override_keeps_the_uid(db):
 
     assert messages[0]["content"] == "what the user typed"
     assert messages[0]["message_uid"] == uid
-    row = db._conn.execute(
-        "SELECT content, message_uid FROM messages WHERE session_id = ? AND active = 1", (sid,)).fetchone()
+    with raw_holder(db)._read_ctx() as conn:
+        row = conn.execute(
+            "SELECT content, message_uid FROM messages WHERE session_id = ? AND active = 1", (sid,)).fetchone()
     assert (row[0], row[1]) == ("what the user typed", uid)
 
 
 def test_consecutive_user_merge_keeps_the_first_uid_and_records_the_absorbed_ones():
-    from agent.agent_runtime_helpers import _merge_consecutive_users
+    from session_rules.turns import _merge_consecutive_users
 
     a = {"role": "user", "content": "first", "message_uid": "a" * UID_LEN}
     b = {"role": "user", "content": "second", "message_uid": "b" * UID_LEN}
@@ -205,25 +211,25 @@ def test_restart_after_a_merge_still_sees_the_composites_constituents(db):
     """A dangling user row, a restart, the next prompt merged into it, a turn flush, another restart: the
     restored survivor names the absorbed row by uid instead of leaving the engine to parse ``\\n\\n``."""
     sid = "20260928_120300_witness"
-    db.create_session(sid, "cli", model="test/model")
-    db.append_message(session_id=sid, role="user", content="unanswered before the crash")
-    dangling_uid = db.get_messages_as_conversation(sid)[0]["message_uid"]
+    seed_session(db, sid, "cli", model="test/model")
+    seed_messages(db, sid, {"role": "user", "content": "unanswered before the crash"})
+    dangling_uid = conversation(db, sid)[0]["message_uid"]
     # Restart: the ACP/gateway restore shape, then the next prompt lands and the pre-request repair merges.
-    history = db.get_messages_as_conversation(sid, repair_alternation=True, include_row_ids=True)
+    history = conversation(db, sid, ConversationRequest(repair_alternation=True, include_row_ids=True))
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     prompt = {"role": "user", "content": "next prompt"}
     messages = history + [prompt]
     agent._persist_user_message_idx = 1
     agent._persist_session(messages, conversation_history=history)  # the turn-start flush of the prompt
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
     repair_message_sequence(agent, messages)
     assert len(messages) == 1 and messages[0]["message_uid"] == dangling_uid
     assert messages[0]["_absorbed_message_uids"] == [prompt["message_uid"]]
     messages.append({"role": "assistant", "content": "reply"})
     agent._persist_session(messages, conversation_history=None)
     # Second restart.
-    again = db.get_messages_as_conversation(sid, repair_alternation=True)
+    again = conversation(db, sid, ConversationRequest(repair_alternation=True))
     survivor = next(m for m in again if m["message_uid"] == dangling_uid)
     assert survivor["content"].startswith("unanswered before the crash")
     assert prompt["message_uid"] in survivor["_absorbed_message_uids"]
@@ -232,7 +238,7 @@ def test_restart_after_a_merge_still_sees_the_composites_constituents(db):
 def test_tool_result_flushed_after_its_call_pairs_through_the_live_list(db):
     """Tool round shape: the assistant(tool_calls) row is flushed first, the result in a later flush."""
     sid = "20260928_120400_tool"
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     assistant = {"role": "assistant", "content": "",
@@ -245,8 +251,9 @@ def test_tool_result_flushed_after_its_call_pairs_through_the_live_list(db):
     messages.append(result)
     agent._persist_session(messages, conversation_history=None)
     assert result["_tool_call_uid"] == uid
-    stored = db._conn.execute(
-        "SELECT tool_call_uid FROM messages WHERE session_id = ? AND role = 'tool'", (sid,)).fetchone()[0]
+    with raw_holder(db)._read_ctx() as conn:
+        stored = conn.execute(
+            "SELECT tool_call_uid FROM messages WHERE session_id = ? AND role = 'tool'", (sid,)).fetchone()[0]
     assert stored == uid
 
 
@@ -298,7 +305,7 @@ def test_a_mixed_era_fold_keeps_one_slot_per_occurrence(mapped_first):
     """Folding a turn this build wrote (uid map) with one an older build wrote (none) that reuse a provider
     id: the survivor's map spells out every occurrence, ``None`` for the unmapped one, so a following result
     pairs with its nearest occurrence's uid, or with nothing, never with the other occurrence's."""
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
+    from session_rules.turns import _merge_consecutive_assistants
     from agent.message_metadata import tool_call_uid_from_history
 
     uid = "1" * UID_LEN
@@ -317,7 +324,7 @@ def test_a_stale_key_on_the_absorbed_turn_never_overwrites_the_real_occurrences_
     """Repair can prune a call and leave its ``_tool_call_uids`` key behind. When the absorbed turn carries a
     stale key for an id only the survivor still calls, the fold keeps the survivor's uid for that id: the
     stale key names no call, so it pairs nothing and is dropped."""
-    from agent.agent_runtime_helpers import _merge_assistant_into
+    from session_rules.turns import _merge_assistant_into
     from agent.message_metadata import tool_call_uid_from_history
 
     def turn(call_id, uids):
@@ -334,7 +341,7 @@ def test_a_stale_key_on_the_absorbed_turn_never_overwrites_the_real_occurrences_
 
 
 def test_a_fold_that_maps_nothing_leaves_no_map():
-    from agent.agent_runtime_helpers import _merge_assistant_into
+    from session_rules.turns import _merge_assistant_into
 
     prev, new = _reused_call(""), _reused_call("")
     prev["_tool_call_uids"] = {}
@@ -351,43 +358,44 @@ def test_a_mixed_era_store_flushes_the_pairing_restore_derives(db, mapped_first)
     import json
 
     sid = "20260929_120000_mixed"
-    db.create_session(sid, "cli", model="test/model")
+    holder = raw_holder(db)
+    seed_session(db, sid, "cli", model="test/model")
     calls = _reused_call("")["tool_calls"]
-    db.append_message(session_id=sid, role="user", content="q")
+    seed_messages(db, sid, {"role": "user", "content": "q"})
 
     def older_build(role, **cols):
         cols = {"session_id": sid, "role": role, "content": "", "timestamp": 1.0, **cols}
-        db._conn.execute(f"INSERT INTO messages ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                         tuple(cols.values()))
-        db._conn.commit()
+        holder._conn.execute(f"INSERT INTO messages ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                             tuple(cols.values()))
+        holder._conn.commit()
 
     for mapped in ((True, False) if mapped_first else (False, True)):
         if mapped:
-            db.append_message(session_id=sid, role="assistant", content="", tool_calls=calls)
+            seed_messages(db, sid, {"role": "assistant", "content": "", "tool_calls": calls})
         else:
             older_build("assistant", tool_calls=json.dumps(calls))
     older_build("tool", content="r-old", tool_call_id="call_x", tool_name="t")
-    uid = json.loads(db._conn.execute(
+    uid = json.loads(holder._conn.execute(
         "SELECT tool_call_uids FROM messages WHERE tool_call_uids IS NOT NULL").fetchone()[0])["call_x"]
-    assert db._conn.execute("SELECT COUNT(*) FROM messages WHERE tool_call_uid IS NOT NULL").fetchone()[0] == 0
+    assert holder._conn.execute("SELECT COUNT(*) FROM messages WHERE tool_call_uid IS NOT NULL").fetchone()[0] == 0
 
     agent = _make_agent(db, sid)
     agent._session_db_created = True
-    live = db.get_messages_as_conversation(sid, repair_alternation=True, include_row_ids=True)
+    live = conversation(db, sid, ConversationRequest(repair_alternation=True, include_row_ids=True))
     survivor = next(m for m in live if m.get("tool_calls"))
     live.append({"role": "tool", "content": "r-new", "tool_call_id": "call_x", "tool_name": "t"})
     agent._persist_session(live, conversation_history=None)  # the real _db_flush_collect + _db_flush_write
 
     expected = None if mapped_first else uid
-    stored = dict(db._conn.execute(
+    stored = dict(holder._conn.execute(
         "SELECT content, tool_call_uid FROM messages WHERE session_id = ? AND role = 'tool' AND active = 1",
         (sid,)).fetchall())
     assert stored == {"r-old": None, "r-new": expected}
     # Every stored result row (unfolded, so none is dropped as a repeat) restores with the flushed pairing.
-    again = db.get_messages_as_conversation(sid, repair_alternation=False)
+    again = conversation(db, sid, ConversationRequest(repair_alternation=False))
     assert {m["content"]: m.get("_tool_call_uid") for m in again if m["role"] == "tool"} == {
         "r-old": expected, "r-new": expected}
-    refolded = db.get_messages_as_conversation(sid, repair_alternation=True)
+    refolded = conversation(db, sid, ConversationRequest(repair_alternation=True))
     slots = [uid, None] if mapped_first else [None, uid]
     assert survivor["_tool_call_uids"] == next(m for m in refolded if m.get("tool_calls"))["_tool_call_uids"] == {
         "call_x": slots}
@@ -396,7 +404,7 @@ def test_a_mixed_era_store_flushes_the_pairing_restore_derives(db, mapped_first)
 def test_a_superseded_verification_candidate_is_not_a_witness_constituent():
     """Alternation repair DISCARDS a provisional verification candidate in favour of the final answer; its
     row is retired like an absorbed row, but its uid is not a constituent of anything."""
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
+    from session_rules.turns import _merge_consecutive_assistants
 
     candidate = {"role": "assistant", "content": "provisional", "finish_reason": "verification_required",
                  "message_uid": "p" * UID_LEN, "_row_id": 7}
@@ -411,7 +419,7 @@ def test_a_superseded_verification_candidate_is_not_a_witness_constituent():
 
 
 def test_assistant_merge_keeps_the_absorbed_turns_tool_call_uids():
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
+    from session_rules.turns import _merge_consecutive_assistants
 
     first = {"role": "assistant", "content": "a",
              "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "t", "arguments": "{}"}}],
@@ -435,8 +443,7 @@ def _reused_call(content, occurrence_uid=None):
 def test_assistant_merge_keeps_every_occurrence_of_a_reused_provider_id():
     """Two folded turns that reuse a provider id (llama.cpp) both keep their call AND their occurrence uid;
     the ids on the wire are untouched, and a following result pairs with the nearest (later) call."""
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
-    from agent.message_metadata import index_tool_call_uids, resolve_tool_call_uid
+    from session_rules.turns import _merge_consecutive_assistants, index_tool_call_uids, resolve_tool_call_uid
 
     first, second = _reused_call("", "1" * UID_LEN), _reused_call("", "2" * UID_LEN)
     merged, repairs = _merge_consecutive_assistants([first, second])
@@ -451,10 +458,10 @@ def test_assistant_merge_keeps_every_occurrence_of_a_reused_provider_id():
 def test_a_reused_id_merge_survives_rewrite_and_restore(db):
     """The per-occurrence map a fold produces is what the survivor's rewrite persists and a restore returns;
     the result keeps the uid of the call it answered."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     sid = "20260928_120600_reused"
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     first, second = _reused_call("checking"), _reused_call("")
@@ -469,7 +476,7 @@ def test_a_reused_id_merge_survives_rewrite_and_restore(db):
     assert first["_tool_call_uids"] == {"call_x": occurrences}
     agent._persist_session(messages, conversation_history=None)
 
-    again = db.get_messages_as_conversation(sid, repair_alternation=False)
+    again = conversation(db, sid, ConversationRequest(repair_alternation=False))
     stored = next(m for m in again if m["role"] == "assistant" and m.get("tool_calls"))
     assert stored["_tool_call_uids"] == {"call_x": occurrences}
     assert next(m for m in again if m["role"] == "tool")["_tool_call_uid"] == occurrences[1]
@@ -483,7 +490,7 @@ def test_a_reused_id_merge_survives_rewrite_and_restore(db):
 def test_an_assistant_fold_that_discards_the_later_text_is_no_witness(kept, dropped):
     """Multimodal content is never joined: the later turn's row is retired, but its uid must not be
     claimed as a constituent of text it does not contain."""
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
+    from session_rules.turns import _merge_consecutive_assistants
 
     survivor = {"role": "assistant", "content": kept, "message_uid": "a" * UID_LEN}
     later = {"role": "assistant", "content": dropped, "message_uid": "b" * UID_LEN, "_row_id": 9}
@@ -495,7 +502,7 @@ def test_an_assistant_fold_that_discards_the_later_text_is_no_witness(kept, drop
 
 def test_a_fold_ignores_a_non_dict_uid_map_on_either_turn():
     """A plugin-built dict can carry a malformed map; the fold keeps the well-formed side instead of raising."""
-    from agent.agent_runtime_helpers import _merge_assistant_into
+    from session_rules.turns import _merge_assistant_into
 
     def turn(call_id, uids):
         return {"role": "assistant", "content": "",
@@ -599,10 +606,10 @@ def test_micro_compactions_adjacent_user_merge_records_the_witness():
 def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):
     """Alternation repair unions two flushed assistant turns' tool calls; the survivor's row-addressed
     rewrite must carry the unioned uid map (it follows ``tool_calls``), and a restore must return it."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     sid = "20260928_120500_union"
-    db.create_session(sid, "cli", model="test/model")
+    seed_session(db, sid, "cli", model="test/model")
     agent = _make_agent(db, sid)
     agent._session_db_created = True
     survivor = {"role": "assistant", "content": "let me check"}
@@ -620,7 +627,7 @@ def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):
     agent._persist_session(messages, conversation_history=None)
 
     assert survivor["_tool_call_uids"] == uids
-    again = db.get_messages_as_conversation(sid, repair_alternation=False)
+    again = conversation(db, sid, ConversationRequest(repair_alternation=False))
     stored = next(m for m in again if m["role"] == "assistant" and m["content"].startswith("let me check"))
     assert [tc["id"] for tc in stored["tool_calls"]] == ["call_2"]
     assert stored["_tool_call_uids"] == uids
@@ -631,20 +638,22 @@ def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):
 @pytest.mark.parametrize("result_id", ["fc_1", "fc_2", "call_x"])
 def test_pruned_fold_keeps_the_surviving_occurrence_uid(db, mapped_first, result_id):
     from agent.message_metadata import tool_call_uid_from_history
+    from persistence.sqlite.conversation._store.messages import append_messages_batch
 
-    db.create_session("prune", "cli", model="test/model")
+    holder = raw_holder(db)
+    seed_session(db, "prune", "cli", model="test/model")
     turns = [_reused_call("", "1" * UID_LEN), _reused_call("")]
     if not mapped_first:
         turns.reverse()
     for n, turn in enumerate(turns, 1):
         turn["tool_calls"][0]["id"] = f"call_x|fc_{n}"
     result = {"role": "tool", "content": "old", "tool_call_id": result_id}
-    db.append_messages_batch("prune", [{"role": "user", "content": "q"}, *turns, result])
+    append_messages_batch(holder, "prune", [{"role": "user", "content": "q"}, *turns, result])
     legacy = turns[1 if mapped_first else 0]
-    db._conn.execute("UPDATE messages SET tool_call_uids = NULL WHERE message_uid = ?", (legacy["message_uid"],))
-    db._conn.execute("UPDATE messages SET tool_call_uid = NULL WHERE role = 'tool'")
-    db._conn.commit()
-    live = db.get_messages_as_conversation("prune", repair_alternation=True, include_row_ids=True)
+    holder._conn.execute("UPDATE messages SET tool_call_uids = NULL WHERE message_uid = ?", (legacy["message_uid"],))
+    holder._conn.execute("UPDATE messages SET tool_call_uid = NULL WHERE role = 'tool'")
+    holder._conn.commit()
+    live = conversation(db, "prune", ConversationRequest(repair_alternation=True, include_row_ids=True))
     survivor = next(m for m in live if m.get("tool_calls"))
     kept = [f"call_x|{result_id}"] if result_id != "call_x" else ["call_x|fc_1", "call_x|fc_2"]
     assert [tc["id"] for tc in survivor["tool_calls"]] == kept
@@ -655,17 +664,19 @@ def test_pruned_fold_keeps_the_surviving_occurrence_uid(db, mapped_first, result
     agent = _make_agent(db, "prune")
     agent._session_db_created = True
     agent._persist_session(live, conversation_history=None)
-    assert db._conn.execute("SELECT tool_call_uid FROM messages WHERE content = 'new'").fetchone()[0] == expected
-    restored = db.get_messages_as_conversation("prune", repair_alternation=False)
+    assert holder._conn.execute("SELECT tool_call_uid FROM messages WHERE content = 'new'").fetchone()[0] == expected
+    restored = conversation(db, "prune", ConversationRequest(repair_alternation=False))
     assert next(m for m in restored if m.get("content") == "new").get("_tool_call_uid") == expected
 
 
 @pytest.mark.parametrize("mapped_first", [True, False])
 @pytest.mark.parametrize("result_id", ["call_x|fc_1", "fc_1", "call_x|fc_2", "fc_2", "call_x"])
 def test_unmapped_composite_stays_unmapped_live_and_durable(db, mapped_first, result_id):
-    from agent.agent_runtime_helpers import _merge_consecutive_assistants
     from agent.message_metadata import tool_call_uid_from_history
+    from persistence.sqlite.conversation._store.messages import append_messages_batch
+    from session_rules.turns import _merge_consecutive_assistants
 
+    holder = raw_holder(db)
     turns = [_reused_call("", "1" * UID_LEN), _reused_call("")]
     if not mapped_first:
         turns.reverse()
@@ -676,8 +687,8 @@ def test_unmapped_composite_stays_unmapped_live_and_durable(db, mapped_first, re
     first = result_id.endswith("fc_1")
     expected = "1" * UID_LEN if first == mapped_first else None
     assert tool_call_uid_from_history([*folded, result], 1, {}) == expected
-    db.create_session("alias", "cli")
-    db.append_messages_batch("alias", [{"role": "user", "content": "q"}, *folded, result])
-    assert db._conn.execute("SELECT tool_call_uid FROM messages WHERE role = 'tool'").fetchone()[0] == expected
-    restored = db.get_messages_as_conversation("alias", repair_alternation=False)
+    seed_session(db, "alias", "cli")
+    append_messages_batch(holder, "alias", [{"role": "user", "content": "q"}, *folded, result])
+    assert holder._conn.execute("SELECT tool_call_uid FROM messages WHERE role = 'tool'").fetchone()[0] == expected
+    restored = conversation(db, "alias", ConversationRequest(repair_alternation=False))
     assert next(m for m in restored if m["role"] == "tool").get("_tool_call_uid") == expected

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterAll, expect, it, vi } from 'vitest'
 
 import { activeGatewayProfileKey } from '@/store/gateway'

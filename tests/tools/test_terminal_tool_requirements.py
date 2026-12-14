@@ -2,6 +2,7 @@
 
 import importlib
 import logging
+import time
 
 import pytest
 
@@ -90,10 +91,17 @@ class TestCheckFnTransientFailureSuppression:
         monkeypatch.setattr(reg.time, "monotonic", lambda: t["now"])
 
         assert reg._check_fn_cached(flaky) is True  # records last-good
-        t["now"] += reg._CHECK_FN_TTL_SECONDS + 1  # expire the TTL cache
-        # Within grace window of the success → flake suppressed, stays True.
+        t["now"] += reg._CHECK_FN_TTL_SECONDS + 1  # expire the fresh window
+        # Within grace of the success the expired True answers at once (stale serving,
+        # 6831a1f90e4) and the re-probe rides the background refresher, not this thread.
         assert reg._check_fn_cached(flaky) is True
-        assert calls["n"] == 2  # the probe actually ran (not just cached)
+        # The pinned clock makes wait_until's own timeout useless, so bound the poll
+        # by iteration count: 200 x 50 ms of real sleep.
+        waits = 0
+        while calls["n"] < 2 and waits < 200:
+            time.sleep(0.05)
+            waits += 1
+        assert calls["n"] == 2  # the background refresh actually ran the flake probe
 
     def test_persistent_failure_after_grace_is_honored(self, monkeypatch):
         import tools.registry as reg
@@ -152,7 +160,11 @@ class TestCheckFnTransientFailureSuppression:
                 clock["now"] += reg._CHECK_FN_FAILURE_GRACE_SECONDS + reg._CHECK_FN_TTL_SECONDS + 1
                 assert reg._check_fn_cached(core_gate) is False
                 assert reg._check_fn_cached(never_gate) is False
-                clock["now"] += reg._CHECK_FN_TTL_SECONDS + 1
+                # A stale False always answers inside the STALE window (stale serving,
+                # 6831a1f90e4); only past STALE_MAX is the entry evicted and the caller
+                # re-probes synchronously — that re-probe is where the once-gated INFO
+                # verdict line for core_gate appears (the WARNING fired once already).
+                clock["now"] += reg._CHECK_FN_STALE_MAX_SECONDS + 1
                 assert reg._check_fn_cached(core_gate) is False
         finally:
             reg.registry.deregister("core_probe_tool")

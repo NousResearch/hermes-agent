@@ -23,6 +23,7 @@ from tools.builtin.files import (
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.guards import _check_sensitive_path
 from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
+from tools.registry import registry
 from tools.terminal_tool import set_approval_callback
 
 
@@ -396,6 +397,25 @@ def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_p
     quoting = tmp_path / "quoting.md"
     quoted = "# Notes\n\n" + "> " + file_tools_write_guards._READ_DEDUP_STATUS_MESSAGE + "\n\n" + "body line\n" * 40
     assert not _j(write_file_tool(str(quoting), quoted, task_id="tval")).get("error")
+
+
+@pytest.mark.platforms("windows")
+def test_failed_write_cleans_up_temp_file_in_path_with_spaces(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    folder = tmp_path / "work notes"
+    folder.mkdir()
+    target = folder / "report.txt"
+    target.write_text("original", encoding="utf-8")
+    args = {"path": str(target)}
+    assert not _j(registry.dispatch("read_file", args)).get("error")
+
+    # Windows disallows replacing the destination while this handle is open.
+    with target.open("rb"):
+        result = _j(registry.dispatch("write_file", {**args, "content": "replacement"}))
+
+    assert "Failed to write file:" in result.get("error", ""), result
+    assert target.read_text(encoding="utf-8") == "original"
+    assert list(folder.iterdir()) == [target]
 
 
 def test_op_layer_refuses_denied_paths_and_verifies_patches_persisted(tmp_path, monkeypatch):

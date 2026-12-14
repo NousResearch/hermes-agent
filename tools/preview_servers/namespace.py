@@ -71,6 +71,11 @@ def preferred_port(checkout: str, key: str = "") -> int:
 def port_free(port: int) -> bool:
     """True when nothing listens on loopback *port* (a bind probe; the server binds it next)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name != "nt":
+            # Bind the way dev servers do: closed connections still in TIME_WAIT (a restarted server's
+            # last browser requests) leave the port usable. On Windows this flag would allow stealing
+            # a live listener's port, and TIME_WAIT does not block a bind there anyway.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((LOOPBACK_HOST, port))
         except OSError:

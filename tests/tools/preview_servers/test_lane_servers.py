@@ -160,9 +160,10 @@ def test_each_profile_owns_its_servers_and_restart_rechecks_approval(stack, tmp_
 
     # Back in A: Restart relaunches the same server; once the approval is withdrawn it refuses.
     monkeypatch.setenv("HERMES_HOME", str(home_a))
+    _get(mine["url"])  # a client connection leaves the port in TIME_WAIT, as a browser does
     again = _settled(main, restart_server(main, mine["id"])["id"])
     assert again["state"] == "ready" and again["process_id"] != mine["process_id"]
-    assert _get(again["url"]) == "app"
+    assert again["url"] == mine["url"] and _get(again["url"]) == "app"  # the lane keeps its address
     (home_a / "preview" / "trusted_recipes.json").unlink()
     with pytest.raises(ApprovalRequired):
         restart_server(main, mine["id"])

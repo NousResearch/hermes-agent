@@ -90,10 +90,13 @@ def native_media_run_content(turn, message: Any, image_paths: list[str], media: 
         parts, skipped = build_native_media_parts(
             message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)))
     except Exception as exc:  # never drop the attachments: fall back to the path notes
-        logger.warning("Native media attachment failed, falling back to path notes: %s", exc, exc_info=True)
+        # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).
+        logger.warning("Native media attachment failed (%s), falling back to path notes", type(exc).__name__)
+        logger.debug("Native media attachment failure detail", exc_info=True)
         parts, skipped = [], [(p, "it could not be prepared") for p in (*audio, *video)]
     if skipped:
-        logger.warning("Native media attachment: skipped %d path(s): %s", len(skipped), skipped)
+        logger.warning("Native media attachment: skipped %d path(s)", len(skipped))
+        logger.debug("Native media attachment skipped: %s", skipped)
     clips = [(p, r) for p, r in skipped if p in audio or p in video]
     if clips:
         note = turn._runner._prepend_inbound_media_file_notes(

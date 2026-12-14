@@ -88,3 +88,24 @@ def test_turn_content_carries_audio_and_notes_skipped_clip(tmp_path):
     assert "[The user sent a video attachment" in parts[0]["text"] and "gone.mp4: the file is missing" in parts[0]["text"]
     assert [p["input_audio"]["format"] for p in parts if p["type"] == "input_audio"] == ["wav"]
     assert len(sent) == 1 and "gone.mp4" in sent[0]
+
+
+def test_skipped_clip_paths_stay_out_of_warning_logs(tmp_path, caplog):
+    """Gateway logs at INFO+ are shared in debug uploads: a skipped clip is counted there, its path only at DEBUG."""
+    import logging
+
+    from gateway.run_inbound_native_media import native_media_run_content
+
+    turn = SimpleNamespace(
+        _ctx=SimpleNamespace(source=_source("chat-a"), _status_thread_metadata=None),
+        _runner=SimpleNamespace(_delivery_adapter_for=lambda _s: None,
+                                _prepend_inbound_media_file_notes=GatewayRunner._prepend_inbound_media_file_notes),
+        _schedule=lambda coro, _msg: None,
+    )
+    missing = str(tmp_path / "private-name.mp4")
+    with caplog.at_level(logging.DEBUG, logger="gateway.run"):
+        native_media_run_content(turn, "look", [], {"audio": [], "video": [missing], "video_audio": True})
+    loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    assert any("skipped 1 path" in m for m in loud)
+    assert not any("private-name" in m for m in loud), loud
+    assert any("private-name" in r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)

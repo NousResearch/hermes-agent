@@ -1133,7 +1133,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             if pending_steer and stopped and conn:
                 # Stopped by the user: no new turn starts on its own, but the steer comes back visibly.
                 try:
-                    await conn.session_update(session_id, acp.update_agent_message_text(
+                    await conn.session_update(session_id, acp_wire.update_agent_message_text(
                         f"Your /steer was not sent because the turn was stopped: {pending_steer}"))
                 except Exception:
                     logger.warning("Could not return a stopped turn's /steer to %s: %s", session_id, pending_steer,

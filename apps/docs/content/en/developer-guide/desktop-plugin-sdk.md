@@ -109,7 +109,7 @@ moves is the place it lands:
 | `workspace.pageHeader` | The workspace page header. | The same. |
 | `statusBar.left` / `.right` | The status bar (Advanced; Simple shows the bar only when it carries something that must stay reachable). | **Currently limited**: no status bar. Items are listed in the rail's **System** popover, under its collapsed System disclosure, in Advanced mode only. |
 | `themes` | Listed and painted. | Listed; the redesign paints its own layout tokens over a theme, and **theme CSS written against classic markup is currently limited** there. |
-| Composer areas, `modelMenu.row`, `palette`, `keybinds`, `chat.empty`, `transcript.*`, `kanban.card.badges`, `appearance.extra`, Settings ▸ Plugins pages, `layouts`, `host.openWorkspace` | Their surface. | The same surface in the redesign's frame. |
+| Composer areas, `modelMenu.row`, `palette`, `keybinds`, `chat.empty`, `chat.overlay`, `transcript.*`, `kanban.card.badges`, `appearance.extra`, Settings ▸ Plugins pages, `layouts`, `host.openWorkspace` | Their surface. | The same surface in the redesign's frame. |
 
 Contracts that do not change with the shell:
 
@@ -527,6 +527,57 @@ listener plus a `requestAnimationFrame` loop that polled the transcript's rows
 and scroll position, then toggled its own root attribute): the CSS above is the
 whole migration.
 
+### Chat overlays
+
+Use `CHAT_OVERLAY_AREA` (`chat.overlay`) for a visual that follows a chat, rather
+than a row inside the composer. Desktop supplies a clipped, click-through layer
+for each visible chat with a docked composer. The layer unmounts when the tab
+hides, the composer floats, or the session changes. A tile gets its own instance.
+
+```javascript
+import { CHAT_OVERLAY_AREA, useChatOverlay } from '@hermes/plugin-sdk'
+import { jsx } from 'react/jsx-runtime'
+
+function Marker() {
+  const { composer, busy } = useChatOverlay(16)
+  return jsx('span', {
+    'aria-hidden': true,
+    style: {
+      position: 'absolute', top: composer.top - 12, left: composer.left + 20,
+      width: 8, height: 8, borderRadius: '50%', background: 'currentColor',
+      opacity: busy ? 1 : 0.4
+    }
+  })
+}
+
+export default {
+  id: 'chat-marker',
+  name: 'Chat marker',
+  register(ctx) {
+    ctx.register({ id: 'marker', area: CHAT_OVERLAY_AREA, render: Marker })
+  }
+}
+```
+
+Call `useChatOverlay(clearance)` inside the contribution. `clearance` requests
+extra space after the last message in CSS pixels. It defaults to zero. The
+largest active request wins, capped at 120. Pass zero when not drawing. Only
+opt individual controls into hit testing with `pointerEvents: 'auto'`.
+
+- `width`, `height` and `composer: { left, top, width }` use CSS pixels from
+  the layer's top left. The composer edge follows the visible status drawer
+  and strips as they open or close.
+- `sessionId` is the runtime ID or `null` for a fresh draft. `busy`, `focused`,
+  `landing` and `scrolledUp` describe this chat, not the whole window.
+- `onActivity(listener)` returns an unsubscribe function. The listener receives
+  `{ type: 'pointer', x, y }`, `{ type: 'leave' }` or `{ type: 'input' }`,
+  never a draft or a DOM event. `focusComposer()` returns focus to this input.
+- `playTextEffect({ x, y, radius, durationMs })` briefly accents nearby prose
+  or the landing title. The optional radius defaults to 160 (maximum 480) and
+  duration to 900 ms (maximum 2000). It returns a cancel function, not text or
+  DOM ranges. A new call replaces this contribution's effect. Reduced motion
+  gets a static accent. Without CSS Custom Highlights this is a no-op.
+
 ### Composer extensions
 
 `COMPOSER_AREAS` (`top`, `bottom`, `underside`, `leading`, `actions`,
@@ -704,6 +755,47 @@ and its siblings; the pet-wallet row uses the [pet bubble](#pet-bubble) door):
 
 `sessionId` in the table is the id the plugin's UI is bound to; for a composer
 slot render it is `host.state.focusedSessionId.get()`.
+
+**A surface of your own that takes typing.** A plugin pane with its own input (the group rooms
+are one) holds the app's active-composer key while the user works in it. Requests aimed at "the
+active composer" then reach that input instead of the chat beside it in a split: Escape-to-stop,
+type-to-focus, the focus and dictation keys, `host.composer` verbs addressed to `null`, and
+unfocused image pastes.
+
+```tsx
+import { DictationStrip, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+
+// owner: the connection and profile your surface belongs to (recording, STT settings, transcription)
+const dictation = useSurfaceDictation({ focusInput, onTranscript: text => append(text), owner })
+
+const { holds } = useActiveComposerClaim(surfaceRef, {
+  target: 'my-plugin:room-1',
+  focus: typeChar => { input.focus(); if (typeChar) append(typeChar) },
+  insert: (text, mode) => { append(text); return true },
+  draft: { read: () => draft, write: text => { setDraft(text); return true } },
+  dictate: dictation.dictate,
+  escape: true, // your own Escape handler stops or dismisses
+  available: feature => !locked // withdraw a feature for a moment
+})
+
+{dictation.status !== 'idle' && (
+  <DictationStrip activity={dictation.activity} cancel={dictation.cancel}
+    onStop={dictation.dictate} onStopAndSend={dictation.stopAndSend} />
+)}
+```
+
+A click or focus inside `surfaceRef` claims the key, and one anywhere else hands it back. A dialog, menu, popover or the command palette opened over the surface does not count as leaving it. It also
+lapses while the element is unmounted or in a hidden pane. Each handler you pass is a feature the
+key covers. A feature you leave out, or that `available` withdraws, goes on to the chat that held
+the key before the claim, so nothing aimed at the active composer lands nowhere. Voice
+conversations, submits, ref chips, the model menu, screenshots, approval keys and the HUD always go
+to that chat.
+`holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
+whenever its `status` is not `idle` so the open mic stays visible.
+
+For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
+while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
+other targets, and `isImeComposing` flags a key that belongs to an IME composition.
 
 ### Session rows — decorations + the session list API
 
@@ -2363,8 +2455,9 @@ is never overwritten.
 #### Developing a unified package
 
 The app loads the **copy** in `desktop-plugins/<id>/`, not your package. An
-installed package (catalog, Git URL, `file://` path) is refreshed only when its
-source `plugin.js` is newer than the copy and something asks — **Rescan** in
+installed package (catalog, Git URL, `file://` path) is refreshed only when any
+file of its desktop half differs from the copy, or its `plugin.yaml` version
+changed, and something asks — **Rescan** in
 **Capabilities → Plugins**, an install/update through the app, or a restart —
 so editing `~/.hermes/plugins/<id>/desktop/plugin.js` in place does nothing
 on screen until then. Develop from a checkout linked into `plugins/` instead:
@@ -2376,7 +2469,8 @@ ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin
 A linked package's copy is marked `"linked": true`. The app watches the
 checkout's `desktop/plugin.js`; every save re-syncs the copy (by content, not
 mtime, so `git stash pop` counts) and hot-reloads the plugin. Catalog and Git
-installs keep the mtime rule.
+installs compare the whole half the same way whenever a pass runs; only the
+live file watch stays linked-only.
 
 `hermes plugins doctor <path-or-id>` warns when the copy differs from your
 source and names the copy it found:
@@ -2726,7 +2820,7 @@ pipeline as a trust boundary.
 | React / state | `useValue`, `atom`, `computed`, `useQuery`, `useMutation`, `useQueryClient`, `queryClient`, `Contribute`, `WorkspacePageHeaderControl` |
 | Theming | `useTheme`, `requestTheme`, `setAccentOverride`, `$accentOverride`, `retintTheme`, `themeHue`, `DesktopTheme`, `DesktopThemeColors`, plus OKLCH math (`hexToOklch`, `oklchToHex`, `oklchToSrgb255`, `mixOklab`, `maxChroma`, `hueDelta`, `normalizeHex`) and sRGB measures (`contrastRatio` — `number | null`, null for unparseable input — `readableOn`) |
 | UI kit | `Button`, `Input`, `Textarea`, `Select*`, `Switch`, `Checkbox`, `SegmentedControl`, `Tabs*`, `Dialog*`, `ConfirmDialog`, `DropdownMenu*`, `ContextMenu*`, `Popover*`, `Tip`/`Tooltip*`, `Badge`, `Kbd`/`KbdGroup`, `SearchField`, `ScrollArea`, `Separator`, `Skeleton`, `GlyphSpinner`, `Loader`, `EmptyState`, `ErrorState`, `CopyButton`, `StatusDot`, `LogView`, `Codicon`, `DecodeText`, `SandboxedFrame` |
-| Helpers | `cn`, `icons`, `haptic`, `useI18n`, `profileColor`, `profileColorSoft`, `relativeTime`, `fmtDateTime`, `fmtDayTime`, `coarseElapsed`, `evaluateRuntimeReadiness`, `catalogProviderMatches`, `PROFILE_ID_ARG_RE` (the profile-id grammar) |
+| Helpers | `cn`, `icons`, `haptic`, `useActiveComposerClaim` (with the `ComposerFeature` / `ComposerInsertMode` types), `useSurfaceDictation`, `DictationStrip`, `OVERLAY_SURFACE_SELECTOR`, `isEditableTarget`, `isImeComposing`, `useI18n` (strings plus language-config `isLoadingConfig` / `configLoadError`), `useI18nConfigStatus` (just those two status fields), `profileColor`, `profileColorSoft`, `relativeTime`, `fmtDateTime`, `fmtDayTime`, `coarseElapsed`, `evaluateRuntimeReadiness`, `catalogProviderMatches`, `PROFILE_ID_ARG_RE` (the profile-id grammar) |
 
 The canonical, always-current export list is `apps/desktop/src/sdk/index.ts`.
 

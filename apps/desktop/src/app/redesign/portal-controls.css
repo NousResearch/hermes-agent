@@ -795,18 +795,53 @@
   font-size: var(--portal-type-micro-size);
 }
 
-/* Give overflowing page surfaces (Agent Overview/Settings, Settings, Capabilities, Routines,
-   Library) a quiet resting scrollbar cue; sidebar keeps its fade indicator. */
+/* Give overflowing page surfaces (Settings, Agent Overview/Settings, Capabilities, Routines,
+   Library) a generous 14px hit lane with an 8px visual pill, always-visible resting contrast,
+   and track end-margins that stay clear of the 15px rounded frame corners, Electron's Linux
+   frameless resize corners, and the self-drawn window caption cluster. */
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar {
+  width: var(--portal-page-scrollbar-size);
+  height: var(--portal-page-scrollbar-size);
+}
+
 :root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-divider);
+  border: 0.1875rem solid transparent;
+  background-color: var(--portal-stroke-control);
+  background-clip: content-box;
 }
 
 :root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) :hover::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-control);
+  background-color: var(--ui-text-quaternary);
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-tertiary);
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb:is(:hover, :active) {
+  background-color: var(--ui-text-secondary);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  > [data-slot='settings-content']
+  > div::-webkit-scrollbar-track {
+  margin-block-end: var(--portal-radius-frame);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
+  margin-block: var(--portal-radius-frame);
+}
+
+/* Under self-drawn caption controls (Windows/Linux/WSLg), full-height desktop page scrollers start
+   their track below the fixed 48px - □ × cluster so the thumb at scroll-top never sits behind the
+   Close button or Electron's top-right frameless resize corner. Compact (<640px) surfaces are
+   already offset below the 34px caption bar by portal-shell.css. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-page-surface]
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
+    margin-block-start: var(--portal-chat-bar-height);
+  }
 }
 
 /* ── Touch (DESIGN.md › Responsive) ───────────────────────────────────────────

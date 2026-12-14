@@ -9,7 +9,7 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.session import SessionStore, SessionSource
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from hermes_cli.heartbeat import HeartbeatManager, HeartbeatState
 from persistence_assembly import open_persistence, profile_scope
 

@@ -107,10 +107,12 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
         return None
     key = file_cache_version(path, st)
     path_key = str(path)
+    from hermes_cli.config_backend import versioned_cache_value
+
     with _CACHE_LOCK:
-        hit = cache.get(path_key)
-        if hit is not None and hit[:len(key)] == key:
-            return copy.deepcopy(hit[len(key)])
+        cached = versioned_cache_value(cache, path_key, key)
+        if cached is not None:
+            return copy.deepcopy(cached)
     try:
         parsed = parse(path)
     except Exception as exc:

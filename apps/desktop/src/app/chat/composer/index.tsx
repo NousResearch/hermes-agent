@@ -7,8 +7,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
-  useState
+  useRef
 } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
@@ -70,9 +69,11 @@ import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-aff
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
+import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
+import { useComposerComposing } from './hooks/use-composer-composing'
 import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
@@ -219,7 +220,7 @@ function ComposerAboveStrip({
   statusSessionId: string | null
 }) {
   return (
-    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -292,7 +293,7 @@ function useEditorBlurComposition({
   activeQueueSessionKey,
   clearComposing,
   closeTrigger,
-  composingRef,
+  endComposition,
   flushEditorToDraft,
   inputDisabled,
   setComposing,
@@ -301,7 +302,7 @@ function useEditorBlurComposition({
   activeQueueSessionKey: string | null
   clearComposing: () => void
   closeTrigger: () => void
-  composingRef: { current: boolean }
+  endComposition: (editor: HTMLElement) => void
   flushEditorToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
@@ -354,7 +355,7 @@ function useEditorBlurComposition({
       }, 80)
     },
     onCompositionEnd: (event: FormEvent<HTMLDivElement>) => {
-      clearComposing()
+      endComposition(event.currentTarget)
 
       // The input events fired *during* composition were skipped (they
       // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -366,7 +367,6 @@ function useEditorBlurComposition({
       flushEditorToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
-      composingRef.current = true
       setComposing(true)
 
       // Input events are skipped for the rest of the composition, so
@@ -424,7 +424,6 @@ export function ChatBar({
   freshDraftKey,
   gateway,
   landing,
-  maxRecordingSeconds = 120,
   profile,
   queueSessionKey,
   sessionId,
@@ -444,6 +443,7 @@ export function ChatBar({
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
@@ -533,14 +533,8 @@ export function ChatBar({
   // this ref (to suppress its stash while editing a queued prompt) and the queue
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
-  const composingRef = useRef(false) // true during IME composition (CJK input)
-  // Reactive mirror of `composingRef`: the Portal placeholder is a React
-  // overlay, so only a state update can take it down.
-  const [composing, setComposing] = useState(false)
-  const clearComposing = useCallback(() => {
-    composingRef.current = false
-    setComposing(false)
-  }, [])
+  // IME composition (CJK input): a ref for the sync guards, a reactive flag for the Portal hint.
+  const { clearComposing, composing, composingRef, endComposition, setComposing } = useComposerComposing()
 
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
@@ -554,6 +548,7 @@ export function ChatBar({
   })
 
   const emoji = useEmojiCompletions()
+  const historySuggest = useHistorySuggestion({ gateway, profile, sessionId })
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
@@ -567,6 +562,7 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,
@@ -730,6 +726,7 @@ export function ChatBar({
     onSteer,
     onSteerHidden,
     onSessionCreated: sessionCreated,
+    onPromptSent: historySuggest.remember,
     onSubmit,
     queueCurrentDraft,
     queueEdit,
@@ -1406,9 +1403,11 @@ export function ChatBar({
     disabled: composerControlsDisabled,
     focusInput,
     insertText,
-    maxRecordingSeconds,
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
+    onSteer,
+    onSteerHidden,
+    onStartVoiceChat,
     onSubmit,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
@@ -1510,7 +1509,7 @@ export function ChatBar({
     activeQueueSessionKey,
     clearComposing,
     closeTrigger,
-    composingRef,
+    endComposition,
     flushEditorToDraft,
     inputDisabled,
     setComposing,
@@ -1550,9 +1549,16 @@ export function ChatBar({
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={editorRef}
+        ref={attachEditor}
         role="textbox"
         suppressContentEditableWarning
+      />
+      <HistoryGhost
+        candidates={historySuggest.candidates}
+        disabled={inputDisabled}
+        editorRef={editorRef}
+        onBeforeAccept={recordUndoPoint}
+        trigger={trigger}
       />
       <ComposerDirectiveActions editorRef={editorRef} />
       <ComposerStateInput />

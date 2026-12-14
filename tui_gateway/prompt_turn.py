@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 
 from tui_gateway import user_device_sidecar
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -91,16 +92,17 @@ def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
     return result.get("completed") is not False or is_max_iteration_handoff(result)
 
 
-def _active_goal_manager(session: dict):
-    """The session's GoalManager when a goal is active, else None."""
+def _active_goal_manager(session: dict, *, judging: bool = False):
+    """The session's GoalManager when a goal is active (``judging``: or paused waiting on the user,
+    whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
     except Exception:
-        max_turns = 20
+        max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
-    return goal_mgr if goal_mgr.is_active() else None
+    return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
 
 
 def _plan_goal_compression_recovery(
@@ -388,7 +390,7 @@ def _goal_followup_after_turn(
     if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session)) is not None:
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
             _active_deleg = 0
             try:
                 from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
@@ -776,7 +778,11 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    agent._voice_turn_pending = bool(session.pop("voice_turn", False))  # auxiliary.voice_chat route
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    agent._voice_aside_pending = session.pop("voice_aside", None)
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 
@@ -933,6 +939,14 @@ def _absorb_turn_result(
     return status_note
 
 
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
+
+
 def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     """Committed row addresses of this turn (``agent.persisted_turn_receipt``); the pre-turn
     prefix is unchanged when every history row kept its committed row id."""
@@ -1008,6 +1022,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
+    payload.update(_unsaved_marks(result))
     # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
     # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)

@@ -9,6 +9,7 @@ import logging
 from contextlib import nullcontext
 from functools import partial
 
+from gateway.session_messaging_compress import is_chat_compress
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
@@ -100,15 +101,16 @@ def _owner_ref(authority, ref, params):
     Gating only ``delete`` answered rename/archive of a compressed conversation with
     ``storage_unavailable`` (#134889 LC-22, as LC-12 on resume).
 
-    A transcript- or policy-changing operation (rewind, reset, compress, a policy pick) keeps the
-    listed id: its busy gate, generation fence and eviction are keyed by the session it writes, so
-    authorizing it on the owner while writing the segment would bypass the owner's FIFO. A segment
-    of a live owner therefore stays a named refusal for those, as on main. A delete of a messaging
-    conversation's later compression segment, or a model/reasoning pick on it, resolves to its
-    lineage root, where its lane's session lives (``messaging_owner_ref``, as resume does)."""
-    if params.get('operation') in CHAT_PICKS:
-        # A messaging chat's picks are its lane's (route-keyed) overrides: a compression segment names
-        # the lineage root its lane is mounted on. Any other row keeps its id.
+    A transcript- or policy-changing operation on a LOCAL session (rewind, reset, compress, a
+    policy pick) keeps the listed id: its busy gate, generation fence and eviction are keyed by
+    the session it writes, so authorizing it on the owner while writing the segment would bypass
+    the owner's FIFO. A segment of a live local owner therefore stays a named refusal for those,
+    as on main. A delete of a messaging conversation's later compression segment, or a viewer
+    model/reasoning pick or ``/compress`` on it, resolves to its lineage root, where its lane's
+    session lives (``messaging_owner_ref``, as resume does)."""
+    if params.get('operation') in CHAT_PICKS or params.get('operation') == 'compress':
+        # A messaging chat's picks and /compress target its lane's mount (its lineage root): a
+        # compression segment names that root. Any other row (e.g. LOCAL) keeps its id.
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)
     if params.get('operation') not in _OWNER_AUTHORIZED:
@@ -141,9 +143,10 @@ async def _owned_mutation(authority, actor, ref, params):
     # Prepared policy/route publication is inseparable from its durable commit
     # for admission and claim: neither may observe a half-published policy.
     if params.get('operation') == 'compress':
-        # The summarization (an LLM call) runs outside the session gate, so a submit or metadata
-        # edit is not parked behind it; the commit is revision/generation-fenced against anything
-        # that lands meanwhile. Claims wait on ``claim_gate``, so no turn runs under it.
+        # LOCAL summarization (an LLM call) runs outside the session gate, so a submit or metadata
+        # edit is not parked behind it; the commit is revision/generation-fenced under ``commit_lock``.
+        # Messaging /compress holds ``commit_lock`` across its write because its transcript rewrite
+        # cannot be rolled back before ``commit_chat_pick``. Claims wait on ``claim_gate`` either way.
         async with live.claim_gate:
             result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
     else:
@@ -158,7 +161,9 @@ async def _owned_mutation(authority, actor, ref, params):
                 from gateway.session_deferred_pick import defer_pick
                 # Its own BEGIN IMMEDIATE: off the loop, like the receipt commit.
                 return await asyncio.to_thread(defer_pick, authority, actor, ref, params)
-    if params.get('operation') in {*_POLICY, 'compress', 'reset'} and not is_chat_pick(live, params['operation']):
+    if (params.get('operation') in {*_POLICY, 'compress', 'reset'}
+            and not is_chat_pick(live, params['operation'])
+            and not is_chat_compress(live, params['operation'])):
         authority._schedule(ref)
     return result
 
@@ -198,6 +203,11 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         # No frozen policy to commit into: the chat's own /model and /reasoning override (#141152).
         from gateway.session_messaging_picks import apply_chat_pick
         return await apply_chat_pick(authority, ref, owner or ref, live, params, principal_id=actor.subject)
+    if is_chat_compress(live, operation):
+        # No frozen policy to prepare against: run the chat's own /compress on its lane (#144422).
+        from gateway.session_messaging_compress import apply_chat_compress
+        return await apply_chat_compress(
+            authority, ref, owner or ref, live, params, principal_id=actor.subject, commit_lock=commit_lock)
 
     history = None
     if cold_history or operation == 'import':
@@ -410,9 +420,19 @@ def _project_committed(authority, ref, operation, result):
     if operation in {'reset', 'compress'}:
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, ref.session_id)
+        route = authority.sessions[ref.session_id].route
+        if operation == 'reset':
+            # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
+            from agent.prepared_compaction import forget_for_agent, forget_saved
+            from gateway.run import _cached_agent_for_hygiene
+            forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
+            # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran
+            # on, the reset's previous target, not on the logical session id.
+            for saved_on in dict.fromkeys((result.get('previous_target_session_id'), ref.session_id)):
+                forget_saved(authority_persistence(authority), saved_on)
         # A session boundary, not a resource evict: memory providers get on_session_end first.
         evict = getattr(authority.runner, '_evict_cached_agent_at_boundary', None) or authority.runner._evict_cached_agent
-        evict(authority.sessions[ref.session_id].route)
+        evict(route)
         # Publish the prepared entry, not just its target ID, so fresh-reset and
         # per-session counters match cold recovery in this process too.
         from gateway.session import SessionEntry

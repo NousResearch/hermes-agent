@@ -395,7 +395,8 @@ the end), separated by whitespace only, on a 32px text inset with row fills blee
 Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
 (empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
 the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
-uppercase. A machine is one radius-12
+uppercase. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
+1px inset brand rule (HADESK-834), so it outranks the agent card that contains it. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
 header sticks to the top of the list while its agents scroll under it. Agents are cards inside it (16292:15592): radius 9, the agent's 32px colour tile (in its
@@ -403,8 +404,9 @@ snapped Figma primary, `lib/portal-profile-color.ts`; Figma's character avatars 
 the name and a mono second line (roster description, else the chat count), the caret at the end and the
 CRT texture dodged into the fill. The open agent is the brand slab (white .10 / black .40 / blue), the
 others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
-one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
-open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
+one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; the open chat takes
+the brand-selection fill and full ink (no dot when settled) while the agent's other chats sit at the
+ladder's floor.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the
@@ -514,7 +516,13 @@ turn. The button also shows at any width while prompts are unpinned, so the way 
 at 640px and wider a pinned prompt shows no pin. Retain the current branded
 body font, timestamp preference, and working message actions; enabled timestamps
 use caption ink and sit above the bubble. Collapsed tool runs, including
-single-tool runs, use the dashed [2,4] summary frame with a status dot. The stage is a
+single-tool runs, use the dashed [2,4] summary frame with a status dot. What Voice Chat said aloud that is not
+the answer (its acknowledgement, progress lines, a live engine's own words) is a quiet scaffold row
+under the prompt, or after the answer when it was said then: the wave glyph, italic scaffold label
+ink, the scaffold fade (`VoiceSpokenLines`, display-only lines from `store/voice-spoken-lines.ts`).
+Words the user said to a live voice that answered them itself (no Hermes turn, so no prompt
+bubble) take the same row with the mic glyph and an upright "You said:" lead, right above that
+reply. The stage is a
 veil over the launch's artwork, lighter behind a new chat than behind a conversation. The composer has no ring: its static 2px spectrum edge
 is full strength while it holds focus and dims when focus leaves; its native base
 text is 14px before the
@@ -1055,7 +1063,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-panel-reveal-glyph` | `1.125rem` | ″ |  |
 | `--portal-sheet-width` | `min(var(--sessions-pane-width), calc((100vw - 3.5rem) / var(--browser-ui-scale, 1)))` | ″ | Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving a 56px strip of scrim to tap. Divide (100vw - 3.5rem) by --browser-ui-scale so Webapp zoom > 100% keeps the dismiss scrim at 56 screen px instead of clipping past the viewport edge or bloating it. |
 | `--portal-sheet-panel-width` | `calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve))` | ″ | The sheet's panel past the rail: the whole sheet on medium (the rail stays in the layout), the sheet less the rail on compact (the rail rides the sheet). |
-| `--portal-sheet-panel-max-width` | `calc(100vw - 3.5rem - var(--portal-rail-width))` | ″ | The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet keeps the width the pane declares, up to this. |
+| `--portal-sheet-panel-max-width` | `calc((100vw - 3.5rem) / var(--browser-ui-scale, 1) - var(--portal-rail-width))` | ″ | The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet keeps the width the pane declares, up to this. Divided by --browser-ui-scale like the sheet width, so Webapp zoom > 100% keeps the plugin sheet and its scrim on screen. |
 | `--portal-touch-target` | `2.75rem` | ″ | The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. |
 | `--portal-target-min` | `1.5rem` | ″ | The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at least 24px square, however small its glyph; a dense row keeps its rhythm with negative block margins rather than a shrunken target. |
 | `--portal-space-compact` | `0.75rem` | ″ | A phone's tighter rhythm (compact and short windows): the composer's padding and gaps, its dock's floor, and on touch its control rows, whose 44px targets overlap the padding. |
@@ -1091,8 +1099,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
 | `--portal-directory-column-gap` | `clamp(1.5rem, calc(10cqw - 2.5rem), 4rem)` | ″ | Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and 64px from 1040px up (HADESK-605). |
-| `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
-| `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
+| `--portal-scrollbar-size` | `0.5rem` | ″ | The app's compact scrollbar (rail, inline code/thinking blocks) vs page-surface scrollbar (Settings, Agent Settings, Routines, Library): page scrollers carry a 14px hit lane with a transparent 3px border so the visual pill stays 8px while staying easy to grab on Wayland. |
+| `--portal-page-scrollbar-size` | `0.875rem` | ″ |  |
+| `--portal-page-scrollbar-gutter` | `var(--portal-page-scrollbar-size)` | ″ | What `scrollbar-gutter: stable` really reserves beside a page scroller: the size above where the browser draws the styled scrollbar, 0 under overlay scrollbars. Measured at boot onto <html> (page-scrollbar-gutter.ts); a page stage gives this back, never the size (portal-pages.css). |
+| `--portal-page-end-space` | `2rem` | ″ |  |
 | `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |
@@ -1175,6 +1185,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-slow` | `240ms` | ″ |  |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
 | `--portal-motion-type-in-step` | `32ms` | ″ |  |
@@ -1290,12 +1302,13 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |
-| `--portal-sidebar-row-radius` | `var(--portal-radius-control)` | ″ | Chat rows (1252:38769): the open chat takes light/5, a row under the pointer a 1.5px light/20 rule; ink is full for those, unread chats and the flat rows, the floor for an agent's other chats (Figma's .4 fails AA). |
+| `--portal-sidebar-row-radius` | `var(--portal-radius-control)` | ″ | Chat rows (1252:38769): the open chat takes the brand selection inside a 1px brand rule (HADESK-834), a row under the pointer a 1.5px light/20 rule; ink is full for those, unread chats and the flat rows, the floor for an agent's other chats (Figma's .4 fails AA). |
 | `--portal-sidebar-row-ink` | `var(--ui-text-primary)` | ″ |  |
 | `--portal-sidebar-chat-ink` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-row-selected-ink` | `var(--ui-text-primary)` | ″ |  |
 | `--portal-sidebar-chat-radius` | `var(--portal-radius-surface)` | ″ |  |
-| `--portal-sidebar-row-selected` | `var(--portal-raw-ink-5)` | ″ |  |
+| `--portal-sidebar-row-selected` | `var(--portal-surface-brand-selected)` | ″ | HADESK-834: the open chat (pinned or an agent's) takes the pages' AA brand-selection surface, so it reads above the agent card, which is only the active container. The inset rule traces the pill inside its rounded edge rather than drawing a second box around it. |
+| `--portal-sidebar-row-selected-rule` | `color-mix(in srgb, var(--portal-text-brand) 45%, transparent)` | `color-mix(in srgb, var(--portal-text-brand) 38%, transparent)` |  |
 | `--portal-sidebar-row-hover-rule` | `var(--portal-raw-ink-20)` | ″ |  |
 | `--portal-sidebar-row-hover-rule-width` | `1.5px` | ″ |  |
 | `--portal-sidebar-card` | `var(--portal-raw-ink-5)` | ″ |  |
@@ -1312,7 +1325,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-machine-radius` | `12px` | ″ |  |
 | `--portal-sidebar-machine-pad` | `0.3125rem` | ″ |  |
 | `--portal-sidebar-machine-head` | `2.5rem` | ″ |  |
-| `--portal-sidebar-agent-inset` | `0.375rem` | ″ | Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total leading, matching 16px trailing), 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
+| `--portal-sidebar-agent-inset` | `0.375rem` | ″ | Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total leading, matching 16px trailing), 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .52 / blue (#2E2EA8; HADESK-834 quieted the .40 so the card stays the container under the open row); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one brand .35, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
 | `--portal-sidebar-agent-pad-start` | `0.625rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
@@ -1323,9 +1336,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
 | `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
-| `--portal-sidebar-agent-fill-open` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue)) )` | `var(--portal-sidebar-agent-fill)` |  |
+| `--portal-sidebar-agent-fill-open` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 52%, var(--portal-raw-blue)) )` | `var(--portal-sidebar-agent-fill)` |  |
 | `--portal-sidebar-agent-rule` | `transparent` | `color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)` |  |
-| `--portal-sidebar-agent-rule-open` | `transparent` | `var(--portal-raw-blue)` |  |
+| `--portal-sidebar-agent-rule-open` | `transparent` | `color-mix(in srgb, var(--portal-raw-blue) 35%, transparent)` |  |
 | `--portal-sidebar-agent-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-agent-texture-opacity` | `0.05` | `0.9` |  |
 | `--portal-sidebar-agent-subtitle` | `var(--ui-text-quaternary)` | ″ |  |

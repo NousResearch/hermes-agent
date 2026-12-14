@@ -1,5 +1,4 @@
 export const SITE_URL = 'https://hermesagent.com';
-/** The pre-cutover host, which 301s to SITE_URL. The search index still holds its URLs until the next crawl. */
 export const LEGACY_SITE_URL = 'https://hermes-agent.nousresearch.com';
 export const DOCS_BASE_PATH = '/docs';
 export const LOCALES = ['en', 'zh-Hans'] as const;
@@ -30,23 +29,22 @@ export function splitLocalePath(href: string): { locale: Locale; path: string } 
   return { locale, path: (path || '/') + suffix };
 }
 
-/** Next links own basePath; only the language belongs in their href. */
-export function localizedHref(href: string, locale: Locale = 'en'): string {
-  if (isOutsidePath(href)) return href;
+function localePath(href: string, locale: Locale): string {
   const { path } = splitLocalePath(href.startsWith('/') ? href : `/${href}`);
-  return locale === 'en' ? path : `/zh-Hans${path === '/' ? '' : path}`;
+  return locale === 'en' ? path : `/${locale}${path === '/' ? '' : path}`;
 }
 
-/** Native anchors, images and fetch do not receive Next's automatic basePath. */
+export function localizedHref(href: string, locale: Locale = 'en'): string {
+  if (isOutsidePath(href)) return href;
+  return DOCS_BASE_PATH + localePath(href, locale).replace(/^([^?#]*?)\/+(?=[?#]|$)/, '$1');
+}
+
 export function publicHref(href: string): string {
   if (isOutsidePath(href)) return href;
   const path = href.startsWith('/') ? href : `/${href}`;
   return hasPrefix(path.split(/[?#]/, 1)[0], DOCS_BASE_PATH) ? path : `${DOCS_BASE_PATH}${path}`;
 }
 
-/** The public URL for a page: slashless, like every link the site renders
- * (trailingSlash is off). The production edge answers `/docs/x/` with a 308
- * to `/docs/x` and serves `/docs/x` from the export's `x/index.html`. */
 export function canonicalUrl(href: string): string {
   const url = new URL(publicHref(href), SITE_URL);
   url.pathname = url.pathname.replace(/\/+$/, '');

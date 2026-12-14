@@ -27,10 +27,13 @@ export type {
   UserDeviceOff
 }
 
-/** One agent's setting. `ask` is the default: an action waits for the user's Allow on a consent card. */
-export type UserDeviceMode = 'always' | 'ask' | 'off'
+/**
+ * One agent's setting. `on` is the default: its actions on this computer go through the same command
+ * approvals as anything else it runs (and skip them only when the user turned approvals off).
+ */
+export type UserDeviceMode = 'off' | 'on'
 
-export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'ask'
+export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'on'
 
 /**
  * What a connection to another machine is told: the full descriptor (with the agents there the setting
@@ -39,7 +42,7 @@ export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'ask'
  */
 export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
-export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
+export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
 
 /**
  * The agent a setting is for: its machine (connection registry id, `local` for this one) and profile.
@@ -71,6 +74,15 @@ export const requestUserDeviceAgent = (connectionId: null | string | undefined, 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
+/** A saved setting, older builds' `ask` / `always` included (both are On now); null when unreadable. */
+export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
+  if (value === 'ask' || value === 'always') {
+    return 'on'
+  }
+
+  return isUserDeviceMode(value) ? value : null
+}
+
 /** JSON-RPC error codes the device.* requests answer with (tui_gateway/contracts/server_requests.py). */
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
@@ -81,8 +93,7 @@ export type DeviceGrantScope = 'once' | 'session'
 /** A main-process answer: the result, or the JSON-RPC error the renderer relays. */
 export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } | { ok: true; result: T }
 
-/** `device.authorize` as main sees it: `ask` means the renderer must show the consent card. */
-export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult | { ask: true }>
+export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
 /** Everything the settings row and the declaration need, in one read. */
 export interface UserDeviceState {
@@ -97,14 +108,14 @@ export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agen
     return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
   }
 
-  // Owner unknown: Off when any agent on that machine is Off, else Ask (Always never applies to a guess).
+  // Owner unknown: Off when any agent on that machine is Off (its strictest setting), else On.
   const machine = agentMachine(agent)
 
   const anyOff = Object.entries(state.agents).some(
     ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
   )
 
-  return anyOff ? 'off' : 'ask'
+  return anyOff ? 'off' : 'on'
 }
 
 /** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
@@ -145,5 +156,6 @@ export function userDeviceDeclaration(state: UserDeviceState, connectionId: null
     return mode === 'off' && owner === machine ? [profile] : []
   })
 
-  return { ...state.descriptor, connection_id: machine, mode: DEFAULT_USER_DEVICE_MODE, off_profiles: off.sort() }
+  // `always` on the wire: no consent card, the backend's own command approvals decide (an older backend reads it).
+  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off.sort() }
 }

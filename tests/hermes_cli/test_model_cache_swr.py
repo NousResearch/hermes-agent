@@ -247,7 +247,7 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(manifest, time.time() - 7200)), \
+             patch.object(mc, "_read_disk_cache", return_value=mc._DiskCopy(manifest, time.time() - 7200, None)), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_fetch_manifest_with_fallback") as fetch:
             out = mc.get_catalog()
@@ -264,10 +264,11 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(None, 0.0)), \
+             patch.object(mc, "_read_disk_cache", return_value=None), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_write_disk_cache"), \
-             patch.object(mc, "_fetch_manifest_with_fallback", return_value=manifest) as fetch:
+             patch.object(mc, "_fetch_manifest_with_fallback",
+                          return_value=mc.Changed(body=manifest, etag="", url="https://example/cat.json")) as fetch:
             out = mc.get_catalog()
         assert out == manifest
         fetch.assert_called_once()

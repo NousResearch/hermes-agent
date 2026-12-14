@@ -53,6 +53,7 @@ import { CatalogDiscovery } from './catalog-discovery'
 import { type CatalogDrilldown, CatalogDrilldownHead, useCatalogDrilldown } from './catalog-drilldown'
 import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
 import { CatalogListRow } from './catalog-list-row'
+import { CatalogMoreButton } from './catalog-more-button'
 import { CATALOG_POINTER_ENABLED, trackCatalogPointer } from './catalog-pointer'
 import {
   catalogCategories,
@@ -611,16 +612,6 @@ function CatalogControlRows({
         />
       </PageStickySecondaryControls>
     </>
-  )
-}
-
-function CatalogMoreButton({ onMore }: { onMore: () => void }) {
-  const { t } = useI18n()
-
-  return (
-    <Button onClick={onMore} size="sm" variant="text">
-      {t.catalog.more}
-    </Button>
   )
 }
 

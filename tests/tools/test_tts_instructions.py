@@ -43,6 +43,40 @@ class TestOpenaiBackendInstructions:
         create = self._run(tmp_path, monkeypatch, instructions="")
         assert "instructions" not in create.call_args[1]
 
+    def test_stock_config_speaks_marin_with_the_warm_delivery_instructions(self, tmp_path, monkeypatch):
+        """A fresh install's tts.openai says how to speak (gpt-4o-mini-tts reads it) in a warmer
+        voice than alloy; a per-call instruction still wins."""
+        import copy
+
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        stock = copy.deepcopy(DEFAULT_CONFIG["tts"])
+
+        sent = self._run(tmp_path, monkeypatch, tts_config=stock).call_args[1]
+        assert sent["voice"] == "marin"
+        assert sent["instructions"].startswith("Speak warmly and conversationally")
+
+        override = self._run(tmp_path, monkeypatch, tts_config=stock, instructions="Whisper.").call_args[1]
+        assert override["instructions"] == "Whisper."
+
+    @pytest.mark.parametrize("openai_section", [
+        {"model": "tts-1"},
+        {"model": "tts-1-hd"},
+        {"base_url": "http://localhost:8880/v1"},
+    ])
+    def test_unset_voice_falls_back_to_one_every_openai_voice_set_has(self, tmp_path, monkeypatch, openai_section):
+        """marin exists only on gpt-*-tts at OpenAI (or the Nous gateway): tts-1/tts-1-hd and
+        compatible servers get alloy when the user never chose a voice; a chosen voice is kept."""
+        import copy
+
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        stock = copy.deepcopy(DEFAULT_CONFIG["tts"])
+        stock["openai"].update(openai_section)
+
+        assert self._run(tmp_path, monkeypatch, tts_config=stock).call_args[1]["voice"] == "alloy"
+
+        stock["openai"]["voice"] = "nova"
+        assert self._run(tmp_path, monkeypatch, tts_config=stock).call_args[1]["voice"] == "nova"
+
 # ---------------------------------------------------------------------------
 # Tool-level plumbing (text_to_speech_tool -> _generate_openai_tts)
 # ---------------------------------------------------------------------------

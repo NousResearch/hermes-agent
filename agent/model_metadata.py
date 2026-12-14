@@ -307,7 +307,7 @@ DEFAULT_CONTEXT_LENGTHS = {
     "claude": 200000,  # catch-all for older Claude models (Haiku 4.5 too; Haiku 5.5 is 1M)
     # OpenAI direct-API windows (Codex OAuth has its own caps). 5.4-nano/-mini are 400k, not 1.05M;
     # gpt-5.3-codex-spark is OAuth-only and listed so "gpt-5" (400k) doesn't win; bare gpt-5.6 aliases Sol (1.05M, OpenAI docs).
-    "gpt-6.2-astra": 1050000, "gpt-6.2-sol": 1050000,
+    "gpt-6.3-astra": 1050000, "gpt-6.2-astra": 1050000, "gpt-6.2-sol": 1050000,  # 6.3: OpenRouter + Nous Portal live 2026-12-11
     "gpt-6-astra": 1050000,  # also matches -pro (verified live on OpenRouter)
     "gpt-6.1-sol": 1050000, "gpt-6.1-terra": 1050000,  # Sol -pro too; both live on OpenRouter (Terra also Nous Portal, 2026-10-26)
     "gpt-6-sol": 1050000, "gpt-6-luna": 1050000,  # -pro too (OpenRouter live 2026-09-22)
@@ -2360,8 +2360,8 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
 
 # Per-message token-estimate memo keyed by an exact value fingerprint: strings by ``id()`` AND
 # pinned (strong ref in the entry, so the id can't be reused and immutability makes id-equality
-# value-equality); numbers/bools/None by value; dicts/lists structurally in key order (``str(shadow)``
-# depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
+# value-equality); numbers/bools/None by value (floats by repr); dicts/lists structurally in key order
+# (``str(shadow)`` depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
 # ``estimate_messages_tokens_rough`` is called on the full history every loop iteration (conversation_loop
 # preflight), repeatedly during compaction telemetry, and inside an O(n^2) shrink loop in moa_loop. The
 # per-message helpers are pure functions of the message's value, so a memo keyed on a fingerprint that
@@ -2381,8 +2381,8 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     if t is str:
         pins.append(value)
         return ("s", id(value))
-    if t is int or t is float:
-        return ("n", t.__name__, value)
+    if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
+        return ("n", t.__name__, repr(value) if t is float else value)
     if t is dict:
         return ("d", tuple((_msg_fingerprint(k, pins), _msg_fingerprint(v, pins)) for k, v in value.items()))
     if t is list or t is tuple:

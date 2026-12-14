@@ -1457,9 +1457,7 @@ def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str
 def _published_value(name: str, staged: dict) -> str | None:
     """The value this pass published for *name*, in the form ``_sanitize_loaded_credentials`` leaves it."""
     value = staged.get(name)
-    if value is None or value.isascii() or not name.endswith(_CREDENTIAL_SUFFIXES):
-        return value
-    return value.encode("ascii", errors="ignore").decode("ascii")
+    return None if value is None else cleaned_credential(name, value)
 
 
 def _launch_policy():

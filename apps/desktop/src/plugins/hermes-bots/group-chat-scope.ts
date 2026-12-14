@@ -3,31 +3,38 @@
  *
  * The `hermes-bots-groups` ui_meta mirror is a display copy for gateway
  * clients (mobile, other Desktops). A room belongs on a gateway only when
- * that gateway hosts one of the room's members: copying it anywhere else
+ * that gateway runs one of the room's members: copying it anywhere else
  * hands a private room to whoever else connects there (a team's shared
- * agent reached through Portal auto-connect, a colleague's remote gateway).
+ * agent reached through Portal auto-connect, a colleague's gateway).
  *
- * Identity is the gateway's install_id, the one token every Desktop agrees
- * on (connection ids and labels are each Desktop's own names). Members
- * mirrored by older builds carry no install_id; for those, a profile with
- * the member's name on that gateway is the evidence, except `default`,
- * which every gateway has and so proves nothing.
+ * Evidence that gateway G runs member M, strongest first:
+ *  1. install_id: the gateway's own identity, the same on every Desktop.
+ *  2. connection id: only for a room driven on THIS Desktop, whose members
+ *     carry this Desktop's names for its connections. A mirrored room's
+ *     members carry another Desktop's names (every Desktop calls its own
+ *     machine `local`), so they never count there.
+ *  3. a served profile with M's name on G, except `default`, which every
+ *     gateway has and so proves nothing.
  */
 
-import type { GroupMember, RosterRow } from './types'
+import type { GroupChat, GroupMember, RosterRow } from './types'
 
 export interface GatewayHosting {
+  /** This Desktop's id for the gateway. */
+  connectionId: string
   installId: string
   profiles: ReadonlySet<string>
 }
 
 type ProfilesListResult = { install_id?: unknown; profiles?: Partial<RosterRow>[] } | null | undefined
+type Seated = { members?: Partial<GroupMember>[] } & Partial<Pick<GroupChat, 'sessionOwners' | 'sessions' | 'watermarks'>>
 
 /** Hosting facts from one gateway's `profiles.list` answer. */
-export function gatewayHosting(result: ProfilesListResult): GatewayHosting {
+export function gatewayHosting(result: ProfilesListResult, connectionId: string): GatewayHosting {
   const profiles = new Set<string>()
 
-  for (const row of Array.isArray(result?.profiles) ? result.profiles : []) {
+  // The Webapp's gateway lists installed profiles it does not serve.
+  for (const row of (Array.isArray(result?.profiles) ? result.profiles : []).filter(row => !row?.unserved)) {
     for (const name of [row?.name, ...(Array.isArray(row?.previous_names) ? row.previous_names : [])]) {
       if (typeof name === 'string' && name) {
         profiles.add(name)
@@ -35,35 +42,68 @@ export function gatewayHosting(result: ProfilesListResult): GatewayHosting {
     }
   }
 
-  return { installId: typeof result?.install_id === 'string' ? result.install_id : '', profiles }
+  return { connectionId, installId: typeof result?.install_id === 'string' ? result.install_id : '', profiles }
 }
 
-export function memberHostedOn(member: Partial<GroupMember> | null | undefined, gateway: GatewayHosting): boolean {
-  const name = String(member?.name || '')
+/** Driven on this Desktop: a member has run a turn here. */
+export function drivenHere(room: Seated | null | undefined) {
+  return [room?.sessions, room?.watermarks, room?.sessionOwners].some(map => Object.keys(map || {}).length > 0)
+}
 
+function servesName(gateway: GatewayHosting, name: string) {
+  return Boolean(name) && name !== 'default' && gateway.profiles.has(name)
+}
+
+export function memberHostedOn(member: Partial<GroupMember>, gateway: GatewayHosting, ownNames = false): boolean {
   if (member?.installId && gateway.installId) {
     return member.installId === gateway.installId
   }
 
-  return Boolean(name) && name !== 'default' && gateway.profiles.has(name)
+  return (ownNames && Boolean(member?.connectionId) && member.connectionId === gateway.connectionId) ||
+    servesName(gateway, String(member?.name || ''))
 }
 
-export function roomHostedOn(room: { members?: Partial<GroupMember>[] } | null | undefined, gateway: GatewayHosting) {
-  return (Array.isArray(room?.members) ? room.members : []).some(member => memberHostedOn(member, gateway))
+export function roomHostedOn(room: Seated | null | undefined, gateway: GatewayHosting) {
+  const own = drivenHere(room)
+
+  return (Array.isArray(room?.members) ? room.members : []).some(member => memberHostedOn(member, gateway, own))
 }
 
-/** A room this Desktop only ever received from a mirror (no member seated
- *  here) whose members live on none of the gateways it reaches: a copy that
- *  leaked to a shared gateway, not a room the user is part of. */
-export function isForeignMirroredRoom(
-  room: { members?: Partial<GroupMember>[] } | null | undefined,
-  gateways: readonly GatewayHosting[]
-) {
+/** The room as the mirror on `gateway` should carry it: a member this
+ *  Desktop places there by connection gets that gateway's install_id, so
+ *  other Desktops can tell where the room belongs. */
+export function stampMemberHosts<T extends Seated>(room: T, gateway: GatewayHosting): T {
+  if (!gateway.installId || !drivenHere(room)) {
+    return room
+  }
+
+  return {
+    ...room,
+    members: (room.members || []).map(member =>
+      !member?.installId && member?.connectionId && member.connectionId === gateway.connectionId
+        ? { ...member, installId: gateway.installId }
+        : member
+    )
+  }
+}
+
+/** Provably on none of `gateways`: an install_id none of them has, or a
+ *  non-`default` name none of them serves. */
+function elsewhere(member: Partial<GroupMember>, gateways: readonly GatewayHosting[]) {
+  const name = String(member?.name || '')
+
+  return gateways.every(gateway =>
+    member?.installId && gateway.installId
+      ? member.installId !== gateway.installId
+      : Boolean(name) && name !== 'default' && !gateway.profiles.has(name)
+  )
+}
+
+/** A room this Desktop only ever displayed (never drove) whose every member
+ *  provably runs on none of the gateways it reaches: a copy that leaked to a
+ *  shared gateway, not a room the user is part of. */
+export function isForeignMirroredRoom(room: Seated | null | undefined, gateways: readonly GatewayHosting[]) {
   const members = Array.isArray(room?.members) ? room.members : []
 
-  return (
-    members.length > 0 &&
-    members.every(member => member?.remoteSource) &&
-    !gateways.some(gateway => roomHostedOn(room, gateway))
-  )
+  return !drivenHere(room) && members.length > 0 && members.every(member => elsewhere(member, gateways))
 }

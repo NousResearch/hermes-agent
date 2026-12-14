@@ -64,10 +64,12 @@ def run(leg):
     leg.eval(f"""(async () => {{
       const chat = await import('/src/plugins/hermes-bots/group-chat.ts')
       chat.$groupChats.set({{ ...chat.$groupChats.get(), {json.dumps(private)}: {{ roomId: {json.dumps('p-' + tag)}, engine: 'desktop',
-        members: [{{ name: 'default', connectionId: {json.dumps(local['connectionId'])}, installId: {json.dumps(local['installId'])} }},
-                  {{ name: 'default', connectionId: 'laptop', connectionLabel: 'Laptop', installId: 'i-laptop' }}],
+        // Stored the way older builds seat members: this Desktop's connection
+        // ids, remoteSource, no install_id; driven here (a watermark).
+        members: [{{ name: 'default', connectionId: {json.dumps(local['connectionId'])}, remoteSource: true, sourceScoped: true }},
+                  {{ name: 'default', connectionId: 'laptop', connectionLabel: 'Laptop', remoteSource: true, sourceScoped: true }}],
         log: [{{ id: {json.dumps('p:' + tag)}, at: Date.now(), from: {{ kind: 'user', name: 'You' }}, text: 'budget for next quarter' }}],
-        sessions: {{}}, watermarks: {{}}, syncRevision: 0 }} }})
+        sessions: {{}}, watermarks: {{ default: 1 }}, syncRevision: 0 }} }})
       chat.scheduleGroupChatServerSync(chat.$groupChats.get(), {{ changedRooms: [{json.dumps(private)}] }})
       return true
     }})()""")

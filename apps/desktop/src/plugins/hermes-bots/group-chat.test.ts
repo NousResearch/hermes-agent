@@ -1263,18 +1263,26 @@ describe('sync worker', () => {
     const gateways = scopedGateways()
     host.state = { ...host.state as object, connectionId: { get: () => 'mine', listen: () => () => undefined } }
 
+    // Seated the way durableGroupChatMembers stores members from older
+    // builds: this Desktop's connection ids, no install_id, all remoteSource.
+    const seat = (name: string, connectionId = 'mine') => ({ name, connectionId, remoteSource: true, sourceScoped: true })
+    const driven = (roomId: string, members: object[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
+      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
+
     room.chat.$groupChats.set({
-      Private: { roomId: 'p1', log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: 'p1:1', text: 'budget' }],
-        members: [{ name: 'raul-finance', installId: 'i-mine' }, { name: 'raul-ops', installId: 'i-mine' }],
-        sessions: {}, syncRevision: 0, watermarks: {} }
+      Private: driven('p1', [seat('raul-finance'), seat('raul-ops')]),
+      Solo: driven('solo', [seat('default')]),
+      Mixed: driven('mixed', [seat('default'), seat('coder', 'laptop')])
     } as unknown as Record<string, GroupChat>)
-    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private'] })
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private', 'Solo', 'Mixed'] })
     await drain(() => gateways.mine.revision < 1 || gateways.team.revision < 2, 80)
 
-    expect(roomKeys(gateways.mine.meta)).toEqual(['id:p1'])
+    expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
     expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
+    // The mirror names the machine, so other Desktops can check the room.
+    expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.
-    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Private', 'Support'])
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mixed', 'Private', 'Solo', 'Support'])
   })
 
   it('stops holding a leaked room it adopted, only with every gateway answering', async () => {
@@ -1283,12 +1291,15 @@ describe('sync worker', () => {
     const adopted = (members: object[]) => ({ log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'x' }],
       members: members.map(member => ({ ...member, remoteSource: true })), sessions: {}, watermarks: {} })
 
+    host.state = { ...host.state as object, connectionId: { get: () => 'team', listen: () => () => undefined } }
     room.chat.$groupChats.set({
-      'Raul private': adopted([{ name: 'raul-finance' }, { name: 'default' }]),
+      'Raul private': adopted([{ name: 'raul-finance' }, { name: 'raul-ops' }]),
       Support: adopted([{ name: 'support' }]),
       Theirs: adopted([{ name: 'default', installId: 'i-mine' }]),
-      // Seated on this Desktop: the user's own room, whatever is reachable.
-      Mine: { ...adopted([]), members: [{ name: 'offline-bot' }] }
+      // A bare `default` could be on any machine: never provably foreign.
+      Unprovable: adopted([{ name: 'default' }]),
+      // Driven on this Desktop: the user's own room, whatever is reachable.
+      Mine: { ...adopted([{ name: 'offline-bot', connectionId: 'laptop' }]), watermarks: { 'offline-bot': 1 } }
     } as unknown as Record<string, GroupChat>)
     delete (gateways as Record<string, unknown>).mine
     const before = room.chat.$groupChats.get()
@@ -1300,8 +1311,8 @@ describe('sync worker', () => {
 
     host.requestProfile = list
     expect(await room.chat.dropForeignGroupChats()).toBe(true)
-    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support'])
-    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support'])
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
+    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
   })
 
   it('a remembered disband re-tombstones a mirror that still projects the room (#105275)', async () => {

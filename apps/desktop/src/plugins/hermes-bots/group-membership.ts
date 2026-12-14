@@ -454,6 +454,13 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
       connectionId: bot.connectionId,
       connectionKind: bot.connectionKind,
       connectionLabel: bot.connectionLabel,
+      // The gateway's own identity: the one member token other Desktops can
+      // check, which keeps the mirror on the machines a member runs on.
+      ...(bot.installId
+        ? {
+            installId: bot.installId
+          }
+        : {}),
       ...(route
         ? {
             route,

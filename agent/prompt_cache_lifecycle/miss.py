@@ -254,10 +254,11 @@ def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str
         return "surprise", "scope_changed", point
     if point in _DIVERGED_CAUSES:
         return "surprise", _DIVERGED_CAUSES[point], point
-    if current.effort != previous.effort:
-        return "surprise", "effort_changed", point
+    # Thinking first: switching it off also drops the effort it was asked with (Anthropic's output_config).
     if current.thinking != previous.thinking:
         return "surprise", "thinking_changed", point
+    if current.effort != previous.effort:
+        return "surprise", "effort_changed", point
     if current.clock_expired:
         return "surprise", "expired", point
     return "surprise", UNEXPLAINED, point

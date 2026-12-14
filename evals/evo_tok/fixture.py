@@ -58,6 +58,20 @@ def build_tools(n: int = 40, seed: int = 1) -> list[dict]:
         for i in range(n)]
 
 
+def build_ordinary(n: int = 50) -> list[dict]:
+    """An ordinary chat: ``n`` short user/assistant rows with five read_file calls and their results."""
+    msgs: list[dict] = [{"role": "user" if i % 2 == 0 else "assistant",
+                         "content": f"{i} " + ("Can you check the date on that file?" if i % 2 == 0
+                                               else "The file was updated earlier this week. " * 5)}
+                        for i in range(n)]
+    for i in range(1, n - 1, 10):
+        msgs[i:i + 2] = [{"role": "assistant", "content": None, "tool_calls": [{
+            "id": str(i), "type": "function",
+            "function": {"name": "read_file", "arguments": json.dumps({"path": f"file{i}.py"})}}]},
+            {"role": "tool", "tool_call_id": str(i), "content": "def helper(): return 1\n" * 36 + str(i)}]
+    return msgs
+
+
 def api_copy(messages: list[dict]) -> list[dict]:
     """What the conversation loop does each iteration: shallow-copy every history dict and pop
     persistence fields, sharing the content strings."""

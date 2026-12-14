@@ -775,7 +775,9 @@ def source_completions(cwd: str, query: str = "") -> list[tuple[str, str]]:
         return []
     with connect_closing() as conn:
         project = project_for_path(conn, cwd)
-        sources = list_sources(conn, project.id) if project is not None else []
+        if project is None:
+            return []
+        sources = list_sources(conn, project.id)
     want = str(query or "").lower()
     out = []
     for src in sources:

@@ -49,3 +49,32 @@ def test_decode_reads_optional_columns_once():
     )
     assert result[0]["reasoning"] == "why"
     assert counts["reasoning"] == counts["timestamp"] == counts["role"] == 1
+
+def test_replay_indexes_one_sqlite_row_at_a_time(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from typing import Any, cast
+
+    from persistence.sqlite.conversation._store import messages
+
+    original = messages._restore_identity_columns
+    seen = []
+
+    def inspect(row, msg):
+        seen.append(type(row))
+        original(row, msg)
+
+    monkeypatch.setattr(messages, "_restore_identity_columns", inspect)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        columns = messages._CONVERSATION_ROW_COLUMNS.split(", ")
+        projections = []
+        for order in (columns, columns[::-1]):
+            values = {"role": "assistant", "content": "answer", "message_uid": "uid", "reasoning_content": ""}
+            sql = "SELECT " + ", ".join(f"? AS {col}" for col in order)
+            projections.append(db.execute(sql, [values.get(col) for col in order]).fetchone())
+        result = messages._rows_to_conversation(
+            cast(Any, None), iter(projections), session_id="s", include_ancestors=False, repair_alternation=False
+        )
+    assert result[0] == result[1] and result[0]["reasoning_content"] == ""
+    assert seen == [dict, dict]

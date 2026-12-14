@@ -49,8 +49,7 @@ _FIRST_CONTACT_CLAIM = threading.Lock()
 @dataclasses.dataclass(frozen=True)
 class _TurnRuntime:
     session_key: Optional[str]
-    user_config: Any
-    policy_bound: bool  # a launch-policy route ignores user_config
+    route_inputs: Any  # what the resolver read to pick the route (``_route_inputs``)
     at: float
     model: str
     runtime: dict
@@ -63,16 +62,35 @@ _TURN_RUNTIME: ContextVar[Optional[_TurnRuntime]] = ContextVar("gateway_turn_run
 _TURN_RUNTIME_MAX_AGE_S = 30.0
 
 
+def _route_inputs(runner, source, session_key, user_config):
+    """What ``_resolve_session_agent_runtime`` reads to choose the route, read the same way it does.
+
+    A launch-policy session resolves ``policy.effective`` (its frozen config, or the owning profile's
+    current one when following; a bot room reads the live profile only inside the turn's policy
+    scope, which the worker holds and the hygiene check does not). Any other session resolves the
+    gateway config plus the session's ``/model`` override. ``None`` = unknown, never reused."""
+    from gateway.session_policy import policy_for_source
+    from gateway.session_authorities import active_authority
+    try:
+        policy = policy_for_source(runner, source) if source is not None else None
+        if policy is not None:
+            return ("policy", policy.effective(active_authority(runner), secrets=False))
+        skey = runner._resolve_session_key_or_none(source, session_key)
+        state = runner._peek_session_state(skey) if skey else None
+        override = state.conversation.model_override if state else None
+        return ("config", user_config, dict(override) if override else None)
+    except Exception:  # an unreadable route is never reused; the worker then resolves afresh
+        logger.debug("turn runtime: route inputs unreadable; not reusing the hygiene resolution", exc_info=True)
+        return None
+
+
 def _resolve_and_capture(runner, source, session_key, user_config) -> _TurnRuntime:
     """Resolve in a worker thread, capturing the one-shot fallback notices the resolution records."""
     from agent.primary_auth_fallback import take_pending_fallback, take_pending_primary_auth_failure
-    from gateway.session_policy import policy_for_source
+    inputs = _route_inputs(runner, source, session_key, user_config)
     model, runtime = runner._resolve_session_agent_runtime(
         source=source, session_key=session_key, user_config=user_config)
-    policy_bound = False
-    with suppress(Exception):
-        policy_bound = source is not None and policy_for_source(runner, source) is not None
-    return _TurnRuntime(session_key, user_config, policy_bound, time.monotonic(), model, dict(runtime),
+    return _TurnRuntime(session_key, inputs, time.monotonic(), model, dict(runtime),
                         take_pending_fallback(), take_pending_primary_auth_failure())
 
 
@@ -85,13 +103,14 @@ async def resolve_turn_runtime_off_loop(runner, *, source, session_key, user_con
 
 
 def resolve_turn_runtime(runner, *, source, session_key, user_config) -> tuple[str, dict]:
-    """The turn worker's resolution: reuse the one the hygiene check made for this same session and
-    config (restoring its one-shot fallback notices), else resolve afresh."""
+    """The turn worker's resolution: reuse the one the hygiene check made for this same session when
+    the resolver's inputs, read again here, still pick the same route (restoring its one-shot
+    fallback notices); else resolve afresh. A profile or ``/model`` switch in between re-resolves."""
     memo = _TURN_RUNTIME.get()
     _TURN_RUNTIME.set(None)
-    if (memo is not None and memo.session_key == session_key
-            and (memo.policy_bound or memo.user_config == user_config)
-            and time.monotonic() - memo.at < _TURN_RUNTIME_MAX_AGE_S):
+    if (memo is not None and memo.session_key == session_key and memo.route_inputs is not None
+            and time.monotonic() - memo.at < _TURN_RUNTIME_MAX_AGE_S
+            and _route_inputs(runner, source, session_key, user_config) == memo.route_inputs):
         from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
         set_pending_fallback(*memo.fallback)
         set_pending_primary_auth_failure(memo.primary_auth_failure)

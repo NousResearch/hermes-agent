@@ -48,6 +48,24 @@ export const $liveWorkRoster = atom<LiveWorkRoster>({})
  *  colliding id's count or task label from another source. */
 export const $liveWorkRosterRoutes = atom<LiveWorkRosterRoutes>({})
 
+// Newest event-fed / held timestamp seen by any live-work consumer. While
+// `prev.at > lastLiveWorkEventAt`, no stale event-fed row can be waiting for a
+// newer roster `at` watermark to prove idle, so identical idle polls can skip
+// mutating `$liveWorkRoster`.
+let lastLiveWorkEventAt = -Infinity
+
+$liveWorkRoster.listen(roster => {
+  if (Object.keys(roster).length === 0) {
+    lastLiveWorkEventAt = -Infinity
+  }
+})
+
+export function noteLiveWorkEvent(at: number) {
+  if (Number.isFinite(at) && at > lastLiveWorkEventAt) {
+    lastLiveWorkEventAt = at
+  }
+}
+
 function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) {
     return false
@@ -60,6 +78,50 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   }
 
   return true
+}
+
+function sameRosterTasks(
+  a: readonly RosterSubagentTask[] | undefined,
+  b: readonly RosterSubagentTask[] | undefined
+): boolean {
+  if (a === b) {
+    return true
+  }
+
+  if (!a || !b || a.length !== b.length) {
+    return false
+  }
+
+  return a.every((left, i) => {
+    const right = b[i]!
+
+    return (
+      left.id === right.id &&
+      left.goal === right.goal &&
+      left.status === right.status &&
+      left.startedAt === right.startedAt
+    )
+  })
+}
+
+function sameRosterSessions(a: Record<string, LiveWorkCounts>, b: Record<string, LiveWorkCounts>): boolean {
+  const keys = Object.keys(b)
+
+  if (keys.length !== Object.keys(a).length) {
+    return false
+  }
+
+  return keys.every(key => {
+    const prev = a[key]
+    const next = b[key]!
+
+    return (
+      prev !== undefined &&
+      prev.background === next.background &&
+      prev.subagents === next.subagents &&
+      sameRosterTasks(prev.tasks, next.tasks)
+    )
+  })
 }
 
 export function setLiveWorkRosterRoutes(routes: Record<string, readonly string[]>) {
@@ -157,7 +219,19 @@ export function setLiveWorkRosterSource(
     }
   }
 
-  $liveWorkRoster.set({ ...current, [source]: { at, covers: new Set(covers), sessions: bucket } })
+  const prev = current[source]
+  const nextCovers = new Set(covers)
+
+  if (
+    prev !== undefined &&
+    sameStringSet(prev.covers, nextCovers) &&
+    sameRosterSessions(prev.sessions, bucket) &&
+    prev.at > lastLiveWorkEventAt
+  ) {
+    return
+  }
+
+  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, sessions: bucket } })
 }
 
 export interface RosterLiveEntry {
@@ -374,6 +448,8 @@ export function rosterSaysIdle(
 
 /** Record `at` for every alias, keeping the freshest stamp per alias. */
 export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly string[], at: number) {
+  noteLiveWorkEvent(at)
+
   for (const alias of aliases) {
     eventFedAt.set(alias, Math.max(at, eventFedAt.get(alias) ?? -Infinity))
   }

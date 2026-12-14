@@ -38,8 +38,9 @@ export function normalizeReasoningStepLevel(
  *  ladder: stepping down rejoins it at `xhigh`; stepping up has nowhere to go,
  *  so the current value is returned unchanged (callers treat that as a no-op).
  *  `levels` (the model's declared `reasoning_efforts`, #164122) narrows the
- *  ladder to those levels plus `none`; a current level outside it steps to the
- *  nearest declared one in that direction. */
+ *  ladder to exactly those levels; undefined keeps the generic ladder, while
+ *  an empty declaration makes stepping a no-op. A current level outside the
+ *  declaration steps to the nearest declared one in that direction. */
 export function stepReasoningEffort(
   effort: string,
   direction: ReasoningStepDirection,
@@ -48,12 +49,10 @@ export function stepReasoningEffort(
 ): ReasoningStepLevel | 'max' | 'ultra' {
   const value = normalize(effort || fallback)
 
-  const ladder = levels?.length
-    ? REASONING_STEP_LEVELS.filter(level => level === 'none' || levels.includes(level))
-    : REASONING_STEP_LEVELS
+  const ladder = levels == null ? REASONING_STEP_LEVELS : REASONING_STEP_LEVELS.filter(level => levels.includes(level))
 
   if (value === 'max' || value === 'ultra') {
-    return direction === -1 ? (ladder.at(-1) ?? 'xhigh') : value
+    return direction === -1 ? (ladder.at(-1) ?? value) : value
   }
 
   const current = normalizeReasoningStepLevel(value)

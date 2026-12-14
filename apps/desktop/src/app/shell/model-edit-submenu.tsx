@@ -18,10 +18,13 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
 
-/** The radio's levels: only the model's declared ones when it declares any
- *  (#164122: a template that rejects `medium` never offers it), else all. */
-export function declaredEffortChoices(levels?: readonly string[] | null): readonly ReasoningEffort[] {
-  return levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+/** Undefined = no declaration (full ladder); an empty array is an explicit
+ *  declaration that the route has no graded effort control. */
+export function declaredEffortChoices(levels?: readonly string[] | null, reasoning = true): readonly ReasoningEffort[] {
+  if (!reasoning) {
+    return []
+  }
+  return levels == null ? REASONING_EFFORTS : REASONING_EFFORTS.filter(value => levels.includes(value))
 }
 
 /** The radio row to mark: a level the model does not offer (the unset `medium` default on a
@@ -127,8 +130,8 @@ interface ModelEditSubmenuProps {
   /** Gateway-reported level the route actually sends for `effort` (active row
    *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
   effortWire?: string
-  /** The levels this model declares it accepts (`capabilities.reasoning_efforts`,
-   *  the same list the request builder clamps to). Absent/empty = the full ladder. */
+  /** The levels this model declares it accepts. Absent = unknown/full ladder;
+   *  empty = no graded effort control. */
   effortLevels?: readonly string[] | null
   /** How fast mode is offered for this model (param toggle vs. variant swap). */
   fastControl: FastControl
@@ -189,7 +192,8 @@ export function ModelOptionsContent({
   const clamp = reasoningEffortClamp(effortValue, effortWire)
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
   const showThinkingToggle = reasoning && canDisableReasoning !== false
-  const effortChoices = declaredEffortChoices(effortLevels)
+  const effortChoices = declaredEffortChoices(effortLevels, reasoning)
+  const hasReasoningControls = showThinkingToggle || effortChoices.length > 0
   const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
   const setFast = (enabled: boolean) => {
@@ -222,7 +226,7 @@ export function ModelOptionsContent({
         ? fastControl.on
         : fastControl.on && serviceTier !== 'ultrafast'
 
-  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !reasoning ? (
+  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !hasReasoningControls ? (
     <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
   ) : (
     <>
@@ -294,7 +298,7 @@ export function ModelOptionsContent({
           />
         </DropdownMenuItem>
       ) : null}
-      {reasoning ? (
+      {effortChoices.length > 0 ? (
         <>
           <DropdownMenuSeparator className="mx-0" />
           <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">

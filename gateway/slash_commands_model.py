@@ -1074,9 +1074,10 @@ class GatewayModelCommandsMixin:
             session_key,
             title=t("gateway.reasoning.picker_title", level=level, scope=scope, display=display_state),
             choices=[
-                {"value": "none", "label": t("gateway.reasoning.choice_none"), "is_current": current_effort == "none"},
+                *([{"value": "none", "label": t("gateway.reasoning.choice_none"),
+                    "is_current": current_effort == "none"}] if "none" in _levels else []),
                 *({"value": lv, "label": effort_display_label(lv, *_route), "is_current": lv == current_effort}
-                  for lv in _levels[1:]),
+                  for lv in _levels if lv != "none"),
                 *({"value": v, "label": t(f"gateway.reasoning.choice_{v}"), "is_current": False}
                   # `reset` clears the session override, which --global refuses as unsupported.
                   for v in (("show", "hide") if persist_global else ("reset", "show", "hide"))),

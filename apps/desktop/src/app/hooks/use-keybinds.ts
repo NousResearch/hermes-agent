@@ -313,6 +313,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       $currentProvider.get(),
       $currentModel.get()
     )
+    if (levels?.length === 0) {
+      return
+    }
     const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {
@@ -387,7 +390,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
       // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) { return }
+      if (requestSimplifiedNewSession()) {
+        return
+      }
       // Match the sidebar New Session button. A plain keyboard new chat should
       // target the current live profile, not a stale per-profile quick-create
       // selection from a prior action.
@@ -427,9 +432,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       toggleDeveloperToolPanel() || (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
-      $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
-        : toggleStatusbarVisible(),
+      $portalShell.get() ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen() : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),

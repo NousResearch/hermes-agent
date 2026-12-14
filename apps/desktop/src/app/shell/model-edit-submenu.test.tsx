@@ -24,6 +24,7 @@ afterEach(() => {
 
 // Render the submenu inside an open menu/sub so its content (switches) mounts.
 function renderSubmenu(opts: {
+  canDisableReasoning?: boolean
   daybreak?: DaybreakControl
   defaultEffort?: string
   effort?: string
@@ -43,6 +44,7 @@ function renderSubmenu(opts: {
         <DropdownMenuSub open>
           <DropdownMenuSubTrigger>edit</DropdownMenuSubTrigger>
           <ModelEditSubmenu
+            canDisableReasoning={opts.canDisableReasoning}
             daybreak={opts.daybreak}
             defaultEffort={opts.defaultEffort ?? 'medium'}
             effort={opts.effort ?? 'medium'}
@@ -221,5 +223,46 @@ describe('the effort radio', () => {
     })
     const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
     expect(checked.map(row => row.textContent)).toEqual(['Low'])
+  })
+
+  it('keeps only the Thinking toggle for a toggle-only route', () => {
+    renderSubmenu({
+      canDisableReasoning: true,
+      effortLevels: ['none'],
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+
+    expect(screen.getByRole('switch')).toBeTruthy()
+    expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0)
+    expect(screen.queryByText('Effort')).toBeNull()
+  })
+
+  it('shows no reasoning controls for a budget-only route', () => {
+    renderSubmenu({
+      canDisableReasoning: false,
+      effortLevels: [],
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0)
+    expect(screen.getByText('No options for this model')).toBeTruthy()
+  })
+
+  it('does not invent a Thinking toggle when declared efforts have no off value', () => {
+    renderSubmenu({
+      canDisableReasoning: false,
+      effortLevels: ['low', 'high'],
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(offered()).toEqual(['Low', 'High'])
   })
 })

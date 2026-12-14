@@ -282,7 +282,7 @@ def save_packet(packet: FrozenPacket) -> Path:
 def load_packet(packet_id: str) -> FrozenPacket:
     path = _packet_dir() / f"{packet_id}.json"
     try:
-        packet = _with_id(_packet_from_dict(json.loads(path.read_text(encoding="utf-8"))))
+        packet = _with_id(_packet_from_dict(json.loads(path.read_text(encoding="utf-8-sig"))))
     except (OSError, ValueError, KeyError, TypeError):
         raise _refuse("packet_missing", packet_id=packet_id) from None
     if packet.packet_id != packet_id:
@@ -305,13 +305,10 @@ def estimate(request: SecondOpinionRequest, packet: FrozenPacket) -> Estimate:
     from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
 
     tokens = estimate_tokens_rough(_SYSTEM_PROMPT) + estimate_tokens_rough(packet.render())
-    try:
-        cost = estimate_usage_cost(request.model, CanonicalUsage(input_tokens=tokens, output_tokens=_MAX_OUTPUT_TOKENS),
-                                   provider=request.provider)
-        amount, label = cost.amount_usd, cost.label
-    except Exception:
-        amount, label = None, "n/a"
-    return Estimate(tokens, _MAX_OUTPUT_TOKENS, amount, _t("cost_unknown") if amount is None else _t("cost_up_to", cost=label))
+    cost = estimate_usage_cost(request.model, CanonicalUsage(input_tokens=tokens, output_tokens=_MAX_OUTPUT_TOKENS),
+                               provider=request.provider)
+    amount = cost.amount_usd
+    return Estimate(tokens, _MAX_OUTPUT_TOKENS, amount, _t("cost_unknown") if amount is None else _t("cost_up_to", cost=cost.label))
 
 
 def consent_refusal(request: SecondOpinionRequest, est: Estimate) -> str:

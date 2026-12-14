@@ -1,7 +1,7 @@
 name: aether
 title: Aether
 repo: https://github.com/abundantbeing/aether
-sha: b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314
+sha: bc4fe0232a649dca7064d6b89d3c730c47c9b130
 version: "0.3.0"
 description: "Living themes for Hermes Desktop, in both its classic look and the redesign: ask Hermes for any look and it paints a full palette plus an animated WebGL scene behind your chats, with the sidebar on glass over it, or pick one of twenty-six scenes, including the real Earth under your own sun and a winter collection with snow piled on the chat box, frost, icicles and a garland. Opt-in living scenes answer what Hermes is doing (send, thinking, tool calls, the reply landing) and follow your clock and the weather, and a theme schedule changes the theme through the day. Put any of ten finishes on a scene, recolour it in an editor that keeps text readable, let it react to the pointer, and switch to or recolour the theme plugins you already have from other creators. Disclosure: no network calls of its own, no telemetry, no credentials or API keys; themes Hermes makes are stored in the profile's plugin-data; living scenes and the schedule read the computer's clock and time zone and whether a chat is busy, inside the app only; Earthrise's map is public domain Natural Earth data shipped in the plugin; picking Inter, IBM Plex Sans, Space Grotesk or Courier Prime as a theme font loads it from Google Fonts through Hermes Desktop's own theme typography; with pointer reaction on, the Desktop half listens to pointer movement and clicks inside the Hermes window, records nothing and sends nothing; to credit other creators' themes, the agent half reads the installed plugins' plugin.yaml, Desktop script and one picture from their own folders, read only and local only."
 maintainer: abundantbeing
@@ -9,14 +9,14 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/abundantbeing/aether#readme
-image: https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/catalog-cover.jpg
+image: https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/winter-collection.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/living-reactions.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/chatbox-snow.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/theme-schedule.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/hero-agent-theme.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/b8d4f3b8aab9a641bbc201bdfbcbc76aa9b99314/docs/screenshots/gallery.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/winter-collection.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/living-reactions.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/chatbox-snow.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/theme-schedule.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/hero-agent-theme.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/bc4fe0232a649dca7064d6b89d3c730c47c9b130/docs/screenshots/gallery.png
 readme: true
 platforms: []
 capabilities:

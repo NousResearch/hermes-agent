@@ -5,7 +5,7 @@ import pytest
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.conversation_loop import _EMPTY_TOOL_RESPONSE_NUDGE, _get_continuation_prompt
 from agent.native_compaction import RETAINED_USER_MESSAGE_TOKEN_BUDGET, _approx_tokens, prune_pre_checkpoint_items
-from tools.process_registry_notifications import ProcessNotificationBatch, format_process_notification
+from agent.completion_notices.rendering import ProcessNotificationBatch, format_process_notification
 from tools.todo_tool import TodoStore
 
 _CHECKPOINT = {"type": "compaction", "encrypted_content": "synthetic_checkpoint"}

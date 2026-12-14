@@ -8,9 +8,9 @@ prefix, since SessionDB projection drops the flags."""
 import re
 from typing import Any
 
-# Background-notice formats rendered by tools/process_registry_notifications.py that the shared
+# Background-notice formats rendered by agent/completion_notices/rendering.py that the shared
 # "[IMPORTANT: Background process " prefix does not cover: the batched-completion header, heartbeat
-# rows, watch-disabled/overflow messages (from tools/process_registry.py) and async-delegation results.
+# rows, watch-disabled/overflow messages (from terminal_backends/process_registry.py) and async-delegation results.
 _NOTICE_PREFIX_RE = re.compile(
     r"\[(?:IMPORTANT: (?:\d+ background processes completed\. |Watch patterns disabled for process "
     r"|Watch-pattern overflow: |Watch-pattern notifications resumed\. )"
@@ -26,7 +26,7 @@ def is_synthetic_user_row(flags: dict[str, Any], text: str) -> bool:
     if not stripped:
         return False
     from agent.context_compressor import ContextCompressor
-    from agent.conversation_compression import _SYNTHETIC_USER_FLAGS, _SYNTHETIC_USER_PREFIXES
+    from agent.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS, _SYNTHETIC_USER_PREFIXES
     from agent.prompt_builder import STEER_DISPLAY_KIND
 
     display_kind = flags.get("display_kind")

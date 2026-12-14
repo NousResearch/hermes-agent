@@ -11,6 +11,7 @@ export interface PrimaryGatewayRoute {
 }
 
 const ROUTE_KEY = Symbol.for('hermes.desktop.primaryGatewayRoute')
+const GENERATION_KEY = Symbol.for('hermes.desktop.primaryGatewayGeneration')
 
 // Same dev-HMR rule as the gateway registry state: a re-evaluated module must
 // hand back the SAME atom, or existing subscribers are orphaned. Production has
@@ -27,8 +28,21 @@ function routeAtom() {
   return atom<PrimaryGatewayRoute>(initial)
 }
 
+function generationAtom() {
+  if (import.meta.hot) {
+    const store = globalThis as unknown as { [GENERATION_KEY]?: ReturnType<typeof atom<number>> }
+
+    return (store[GENERATION_KEY] ??= atom<number>(0))
+  }
+
+  return atom<number>(0)
+}
+
 /** store/gateway.ts's setPrimaryGateway / setPrimaryGatewayConnectionId are its only writers.
  *  Unlike $connection, which follows the gateway in front (a foregrounded local secondary
  *  reports `local` beside a remote primary) and goes null on a reconnect blip, this keeps
  *  the last recorded primary until a new primary socket replaces it. */
 export const $primaryGatewayRoute = routeAtom()
+
+/** Monotonic generation incremented whenever setPrimaryGateway swaps the primary socket or profile. */
+export const $primaryGatewayGeneration = generationAtom()

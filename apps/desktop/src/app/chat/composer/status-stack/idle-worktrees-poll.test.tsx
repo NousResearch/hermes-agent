@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import * as gateway from '@/store/gateway'
-import { $gatewayState, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $gatewayState, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $sessionWorktreesBySession } from '@/store/session-worktrees'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
@@ -52,6 +52,7 @@ describe('F5: idle session.worktrees 10s polling', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     $gatewayState.set('idle')
+    $sessions.set([])
     $sessionStates.set({})
     $sessionTiles.set([])
     $subagentsBySession.set({})
@@ -375,5 +376,70 @@ describe('F5: idle session.worktrees 10s polling', () => {
 
     expect(worktreeCalls()).toBe(callsBeforeSettle + 1)
     expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/after-reconnect', path: '/repo' }])
+  })
+
+  it('does not collide bare profile owners across a local primary and a remote primary serving the same profile', async () => {
+    vi.restoreAllMocks()
+    const sid = 'sess-bare-profile-primary-swap'
+    $sessions.set([{ id: sid, profile: 'default' } as never])
+
+    let resolveLocal!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    const calls: string[] = []
+
+    const routePrimary = (id: 'local' | 'remote') => {
+      gateway.setPrimaryGateway(
+        {
+          request: async (method: string) => {
+            if (method !== 'session.worktrees') {
+              return {}
+            }
+
+            calls.push(id)
+
+            if (id === 'local') {
+              return new Promise(resolve => {
+                resolveLocal = resolve as typeof resolveLocal
+              })
+            }
+
+            return { worktrees: [{ branch: 'remote', path: '/remote' }] }
+          }
+        } as never,
+        'default'
+      )
+      gateway.setPrimaryGatewayConnectionId(id, id)
+    }
+
+    try {
+      routePrimary('local')
+      const localView = render(
+        <PaneVisibleContext.Provider value>
+          <Harness sessionId={sid} />
+        </PaneVisibleContext.Provider>
+      )
+      await act(async () => {})
+      expect(calls).toEqual(['local'])
+
+      localView.unmount()
+      routePrimary('remote')
+
+      const remoteView = render(
+        <PaneVisibleContext.Provider value>
+          <Harness sessionId={sid} />
+        </PaneVisibleContext.Provider>
+      )
+      await act(async () => {})
+
+      await act(async () => {
+        resolveLocal({ worktrees: [{ branch: 'local', path: '/local' }] })
+        await Promise.resolve()
+      })
+
+      expect(calls).toEqual(['local', 'remote'])
+      expect($sessionWorktreesBySession.get()[sid]).toEqual([{ branch: 'remote', path: '/remote' }])
+      remoteView.unmount()
+    } finally {
+      gateway.setPrimaryGateway(null, 'default')
+    }
   })
 })

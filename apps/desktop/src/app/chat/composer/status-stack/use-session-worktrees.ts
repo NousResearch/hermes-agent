@@ -1,16 +1,20 @@
-import type { SessionWorktreesResult } from '@hermes/shared'
+import type { SessionWorktree, SessionWorktreesResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { refreshPullRequests } from '@/store/pull-requests'
 import { $gatewayState } from '@/store/session'
-import { $sessionStates, $sessionTiles, knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, requestForOwnedSession } from '@/store/session-states'
 import {
+  $sessionWorktreesBySession,
   clearSessionWorktrees,
+  readSessionWorktrees,
   sessionBranchLookups,
   sessionGitOwner,
+  sessionWorktreeOwnerKey,
+  sessionWorktreesOwnerOf,
   setSessionWorktrees
 } from '@/store/session-worktrees'
 import { $subagentsBySession } from '@/store/subagents'
@@ -22,21 +26,6 @@ const POLL_MS = 10_000
 // mounted callers cost one. Keyed by owner + session so two machines never share a read.
 const inFlight = new Map<string, Promise<SessionWorktreesResult>>()
 const fetchedAt = new Map<string, number>()
-const publishedOwnerBySession = new Map<string, string>()
-
-function sessionOwnerKey(sessionId: null | string | undefined): string {
-  const owner = knownOwnerForSession(sessionId)
-
-  if (!owner) {
-    return ''
-  }
-
-  if (typeof owner === 'string') {
-    return `profile:${owner}`
-  }
-
-  return `${owner.connectionId}\0${owner.profile}\0${owner.targetProfile ?? ''}`
-}
 
 const rejectUnowned = async <T>(): Promise<T> => {
   throw new Error('Session owner unavailable')
@@ -46,11 +35,13 @@ const rejectUnowned = async <T>(): Promise<T> => {
  *  shows it: on mount, on focus, and every 10 s while the session has active work (turn busy or
  *  live subagents). Idle panes stop periodic polling. The PR store keeps its own per-branch TTL,
  *  so a lane's PR that opens or merges shows within it. A backend without `session.worktrees`
- *  fails three times and stops asking; the row then stays the folder's single branch. */
-export function useSessionWorktrees(sessionId: null | string | undefined) {
+ *  fails three times and stops asking; the row then stays the folder's single branch.
+ *  Returns the current session's rows fenced to the active owner identity. */
+export function useSessionWorktrees(sessionId: null | string | undefined): SessionWorktree[] {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
-  const ownerKey = useStoreSelector($sessionTiles, () => sessionOwnerKey(sessionId))
+  const ownerKey = useStoreSelector($sessionTiles, () => sessionWorktreeOwnerKey(sessionId))
+  const rawRows = useSessionSlice($sessionWorktreesBySession, sessionId ?? null)
   const busy = useStoreSelector($sessionStates, map => Boolean(sessionId && map[sessionId]?.busy))
   const hasLiveSubagents = useStoreSelector($subagentsBySession, map =>
     Boolean(sessionId && map[sessionId]?.some(item => item.status === 'running' || item.status === 'queued'))
@@ -65,7 +56,7 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       }
 
       const state = stateRef.current
-      const dispatchOwnerKey = sessionOwnerKey(sessionId)
+      const dispatchOwnerKey = sessionWorktreeOwnerKey(sessionId)
       const cacheKey = `${dispatchOwnerKey}\0${sessionId}`
       const recent = Date.now() - (fetchedAt.get(cacheKey) ?? 0) < POLL_MS / 2
 
@@ -98,10 +89,9 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       try {
         const result = await promise
 
-        if (state.gen === gen && sessionOwnerKey(sessionId) === dispatchOwnerKey) {
+        if (state.gen === gen && sessionWorktreeOwnerKey(sessionId) === dispatchOwnerKey) {
           if (Array.isArray(result.worktrees)) {
-            setSessionWorktrees(sessionId, result.worktrees)
-            publishedOwnerBySession.set(sessionId, dispatchOwnerKey)
+            setSessionWorktrees(sessionId, result.worktrees, dispatchOwnerKey)
             // Their PRs are asked on the machine that answered, not the window's.
             void refreshPullRequests(sessionBranchLookups(result.worktrees), false, gitOwner)
             fetchedAt.set(cacheKey, Date.now())
@@ -139,10 +129,9 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
     state.queued = false
 
     if (sessionId) {
-      const prevOwner = publishedOwnerBySession.get(sessionId)
+      const prevOwner = sessionWorktreesOwnerOf($sessionWorktreesBySession.get()[sessionId])
 
       if (prevOwner !== undefined && prevOwner !== ownerKey) {
-        publishedOwnerBySession.delete(sessionId)
         clearSessionWorktrees(sessionId)
       }
     }
@@ -190,4 +179,6 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       }
     }
   }, [active, gatewayState, ownerKey, paneVisible, refresh, sessionId])
+
+  return readSessionWorktrees(sessionId, sessionId ? { [sessionId]: rawRows } : {}, ownerKey)
 }

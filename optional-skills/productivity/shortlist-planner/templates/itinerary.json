@@ -1,0 +1,58 @@
+{
+  "currency": "USD",
+  "items": [
+    {
+      "id": "out",
+      "kind": "flight",
+      "title": "SFO to JFK",
+      "status": "confirmed",
+      "start": "2027-03-05T22:30",
+      "start_tz": "America/Los_Angeles",
+      "end": "2027-03-06T06:55",
+      "end_tz": "America/New_York",
+      "price": {
+        "amount": 310,
+        "fees": 42,
+        "currency": "USD"
+      },
+      "receipt": {
+        "reference": "ZX81Q",
+        "source": "airline confirmation email"
+      },
+      "verify_url": "https://example.com/trips/ZX81Q"
+    },
+    {
+      "id": "hotel",
+      "kind": "stay",
+      "title": "Midtown hotel",
+      "status": "quoted",
+      "start": "2027-03-06T15:00",
+      "start_tz": "America/New_York",
+      "end": "2027-03-08T11:00",
+      "end_tz": "America/New_York",
+      "price": {
+        "amount": 420,
+        "fees": 61,
+        "currency": "USD"
+      },
+      "quote_expires": "2027-03-01T12:00:00+00:00",
+      "refund_deadline": "2027-03-04T23:59:00-05:00",
+      "verify_url": "https://example.com/hotel/quote"
+    },
+    {
+      "id": "show",
+      "kind": "event",
+      "title": "Theatre",
+      "status": "confirmed",
+      "start": "2027-03-06T19:30",
+      "start_tz": "America/New_York",
+      "end": "2027-03-06T22:00",
+      "end_tz": "America/New_York",
+      "price": {
+        "amount": 120,
+        "fees": 0,
+        "currency": "USD"
+      }
+    }
+  ]
+}

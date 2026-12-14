@@ -1,0 +1,71 @@
+"""Example tasks asked for while the Welcome screen is off (Settings > Appearance).
+
+Turns the Welcome screen off through its Settings row, asks for the examples from the Notifications
+tray, and records whether the new chat shows them (head) or nothing at all while the tray stops
+offering them (main). Turns the Welcome screen back on at the end. Run after example_tasks.py:
+
+    just desktop-rig shoot scripts/desktop_rig/scenarios/example_tasks_welcome_off.py \\
+        --expect "head.welcome_off=True" --expect "head.examples_with_welcome_off=2"
+"""
+
+import time
+
+EXAMPLES = '[data-slot="example-tasks"] [data-example]'
+SWITCH = """(() => {
+  const label = [...document.querySelectorAll('[id^="setting-field-"]')]
+    .find(row => row.innerText.includes('Welcome screen'));
+  return label ? (label.querySelector('[role="switch"]') ?? label.closest('div')?.querySelector('[role="switch"]')) : null;
+})()"""
+
+
+def _welcome(leg, on: bool) -> str:
+    """Flip the Welcome screen row in Settings; returns how it was flipped."""
+    leg.goto("/settings#appearance")
+    try:
+        leg.wait_for(f"!!{SWITCH}", 20, "the Welcome screen row")
+    except Exception:
+        leg.eval(f"""(async () => {{ const s = await import('/src/store/intro-splash.ts');
+            s.setIntroSplash({str(on).lower()}); return true }})()""")
+        return "store"
+    if leg.eval(f"{SWITCH}.getAttribute('aria-checked') === 'true'") != on:
+        leg.eval(f"{SWITCH}.click()")
+    time.sleep(0.8)
+    leg.shot("welcome-" + ("on" if on else "off"))
+    return "settings-row"
+
+
+def _intro_splash(leg) -> bool:
+    return leg.eval("(async () => (await import('/src/store/intro-splash.ts')).$introSplash.get())()")
+
+
+def run(leg):
+    leg.record("flipped_by", _welcome(leg, False))
+    leg.record("welcome_off", _intro_splash(leg) is False)
+    leg.eval("""(async () => { const g = await import('/src/store/guidance-ledger.ts');
+        const { exampleTasks, ...rest } = g.$guidanceLedger.get(); g.$guidanceLedger.set(rest); return true })()""")
+    leg.goto("/")
+    time.sleep(1.5)
+    leg.record("greeting_shown", leg.eval("!!document.querySelector('.discovery-landing-greeting')"))
+
+    leg.click(selector='[data-nav-spot="notifications"]')
+    leg.wait_for("!!document.querySelector('[data-slot=\"notification-tray\"]')", 15, "the tray")
+    time.sleep(0.8)
+    offers = leg.eval("document.querySelector('[data-slot=\"notification-tray\"]').innerText.includes('Show example tasks')")
+    leg.record("tray_offers", offers)
+    if offers:
+        leg.click("Show example tasks")
+    time.sleep(1.5)
+    shown = leg.eval(f"[...document.querySelectorAll('{EXAMPLES}')].map(e => e.dataset.example)")
+    leg.record("examples_with_welcome_off", len(shown))
+    leg.record("shown", shown)
+    leg.record("tray_offers_after", leg.eval(
+        "!!document.querySelector('[data-slot=\"notification-tray\"]')?.innerText.includes('Show example tasks')"))
+    leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    leg.cdp("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    time.sleep(0.8)
+    leg.shot("welcome-off-examples")
+
+    _welcome(leg, True)
+    leg.record("welcome_restored", _intro_splash(leg) is True)
+    leg.goto("/")
+    time.sleep(1.0)

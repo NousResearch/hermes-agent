@@ -25,7 +25,9 @@ Playwright suites in `apps/desktop` stay cheaper.
   (`HERMES_DESKTOP_DEV_SERVER`), and because one leg's update checks or chats must not leak into
   the other leg's evidence.
 - **Fake model**: a loopback OpenAI-compatible server every home is configured for; every turn
-  answers `done` and is logged to `<run>/requests.jsonl`. Nothing is billed.
+  answers `done` and is logged to `<run>/requests.jsonl`. Nothing is billed. A streamed turn whose
+  message contains `[slow]` answers one word a second for 40 seconds instead, so a scenario can
+  stop a turn while it is still running.
 
 ## Commands
 
@@ -44,6 +46,7 @@ just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
 # older attempt left behind
 just desktop-rig publish --legs main,head
 
+just desktop-rig restart --run <id>   # quit and relaunch each leg's Electron on the same userData
 just desktop-rig down          # stop the newest run (or --run <id>)
 just desktop-rig status        # live runs; --all includes stopped ones
 just desktop-rig gc --days 7   # drop cached trees and run dirs unused for 7 days

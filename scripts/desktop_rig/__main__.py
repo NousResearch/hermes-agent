@@ -40,6 +40,10 @@ def _publish(args) -> dict:
     return publish(rig.Run.load(args.run), args.gist, args.legs.split(","), args.pr)
 
 
+def _restart(args) -> dict:
+    return rig.restart(rig.Run.load(args.run), args.only)
+
+
 def _status(args) -> dict:
     return {"runs": [rig.summary(run) for run in rig.all_runs()
                      if args.all or any(rig.procs.is_alive(r) for r in run.records())]}
@@ -49,7 +53,8 @@ def _gc(args) -> dict:
     return rig.gc(args.days)
 
 
-COMMANDS = {"up": _up, "shoot": _shoot, "down": _down, "publish": _publish, "status": _status, "gc": _gc}
+COMMANDS = {"up": _up, "shoot": _shoot, "restart": _restart, "down": _down, "publish": _publish, "status": _status,
+            "gc": _gc}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -70,12 +75,14 @@ def parser() -> argparse.ArgumentParser:
     publish.add_argument("--gist", help="existing gist id to add to (default: create a public one)")
     publish.add_argument("--legs", default="main,head", help="table columns, in order")
     publish.add_argument("--pr", help="also put the table into this PR's body")
+    restart = sub.add_parser("restart", help="quit and relaunch each leg's Electron on the same userData and home")
+    restart.add_argument("--only", action="append", default=[], metavar="LEG")
     sub.add_parser("down", help="stop exactly what this run started")
     status = sub.add_parser("status", help="list live runs")
     status.add_argument("--all", action="store_true", help="include stopped runs")
     gc = sub.add_parser("gc", help="drop cached trees and run dirs unused for --days")
     gc.add_argument("--days", type=float, default=7)
-    for name in ("shoot", "publish", "down"):
+    for name in ("shoot", "restart", "publish", "down"):
         sub.choices[name].add_argument("--run", help="run id (default: the newest)")
     return p
 

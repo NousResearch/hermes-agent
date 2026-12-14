@@ -224,18 +224,44 @@ def _electron_env(run: Run, leg: dict, node_env: dict) -> dict:
             "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"], "HERMES_DESKTOP_CDP_PORT": str(leg["cdp_port"])}
 
 
+def _electron_argv(run: Run, leg: dict) -> list[str]:
+    width, height = WINDOW
+    return [leg["electron"], ".", "--no-sandbox", f"--user-data-dir={run.dir / 'legs' / leg['name'] / 'ud'}",
+            "--ozone-platform=headless", f"--ozone-override-screen-size={width},{height}", "--disable-gpu"]
+
+
 def _start_leg(run: Run, leg: dict, node_env: dict) -> None:
     desktop = Path(leg["tree"]) / "apps" / "desktop"
     vite = run.spawn(f"{leg['name']}-vite", ["node", "node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port",
                                              str(leg["vite_port"]), "--strictPort", "--clearScreen", "false"],
                      env={**node_env, "CHOKIDAR_USEPOLLING": "1"}, cwd=desktop)
     _wait_listening(leg["vite_port"], vite, 60)
-    width, height = WINDOW
-    electron = run.spawn(f"{leg['name']}-electron", [
-        leg["electron"], ".", "--no-sandbox", f"--user-data-dir={run.dir / 'legs' / leg['name'] / 'ud'}",
-        "--ozone-platform=headless", f"--ozone-override-screen-size={width},{height}", "--disable-gpu",
-    ], env=_electron_env(run, leg, node_env), cwd=desktop)
+    electron = run.spawn(f"{leg['name']}-electron", _electron_argv(run, leg),
+                         env=_electron_env(run, leg, node_env), cwd=desktop)
     leg["page_ws"] = _wait_page(leg["cdp_port"], leg["dev_server"], electron)
+
+
+def restart(run: Run, only: list[str]) -> dict:
+    """Quit each leg's Electron the way closing the app does and start it again on the same
+    userData and home, so a scenario can check what survives a real relaunch (a renderer
+    reload keeps the main process and its in-memory state). The app's own environment is
+    reused as it was, without seeding the home again."""
+    restarted = {}
+    for leg in run.state["legs"]:
+        if only and leg["name"] not in only:
+            continue
+        name = f"{leg['name']}-electron"
+        old = next(r for r in reversed(run.records()) if r.name == name)
+        if not procs.is_alive(old):
+            raise SystemExit(f"{name} is not running")
+        raw = Path(f"/proc/{old.pid}/environ").read_bytes().split(b"\0")
+        env = dict(item.decode().split("=", 1) for item in raw if b"=" in item)
+        procs.stop_root_first(old, run.id)
+        record = run.spawn(name, _electron_argv(run, leg), env=env, cwd=Path(leg["tree"]) / "apps" / "desktop")
+        leg["page_ws"] = _wait_page(leg["cdp_port"], leg["dev_server"], record)
+        run.save()
+        restarted[leg["name"]] = {"old_pid": old.pid, "new_pid": record.pid}
+    return {"run": run.id, "restarted": restarted}
 
 
 def _assign_ports(run: Run) -> None:

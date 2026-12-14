@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# MIT License. Part of the Hermes microsoft-office skill.
+"""Parse a cited Markdown report into blocks the Office writers share.
+
+Understands the subset research reports use: ATX headings, paragraphs,
+bullet and numbered lists, pipe tables, **bold**, *italic*, [text](url)
+links, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
+Sources block the grounded-citations ledger renders (``[n] URL — title``)
+or footnote definitions (``[^n]: URL — title``). Stdlib only.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
+_NUMBERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_SOURCES_HEAD = re.compile(r"^(?:#{1,6}\s+)?(sources|references)\s*:?\s*$", re.IGNORECASE)
+_SOURCE_LINE = re.compile(
+    r"^\s*(?:\[\^?(\d+)\]:?|(\d+)[.)])\s+<?(https?://[^\s>]+)>?\s*(?:[—–-]\s*(.*))?$")
+_INLINE = re.compile(
+    r"\*\*(?P<bold>.+?)\*\*"
+    r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
+    r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
+    r"|\[(?P<ltext>[^\]]+)\]\((?P<lurl>[^)\s]+)\)"
+    r"|\[\^?(?P<cite>\d+)\](?!\()")
+
+
+@dataclass
+class Run:
+    text: str
+    bold: bool = False
+    italic: bool = False
+    link: str | None = None
+    cite: int | None = None
+
+
+@dataclass
+class Block:
+    kind: str  # heading | paragraph | bullet | numbered | table
+    runs: list = field(default_factory=list)
+    level: int = 0
+    rows: list = field(default_factory=list)  # table: list of rows of run-lists
+
+
+@dataclass
+class Report:
+    blocks: list
+    sources: dict  # id -> {"url": str, "title": str}
+
+    def cited_ids(self) -> list:
+        seen = []
+        for block in self.blocks:
+            for run in _block_runs(block):
+                if run.cite is not None and run.cite not in seen:
+                    seen.append(run.cite)
+        return seen
+
+    def citation_count(self) -> int:
+        return sum(1 for b in self.blocks for r in _block_runs(b) if r.cite is not None)
+
+    def link_urls(self) -> list:
+        urls = []
+        for block in self.blocks:
+            urls += [r.link for r in _block_runs(block) if r.link and r.link not in urls]
+        return urls
+
+
+def _block_runs(block):
+    yield from block.runs
+    for row in block.rows:
+        for cell in row:
+            yield from cell
+
+
+def parse_inline(text: str) -> list:
+    runs, pos = [], 0
+    for m in _INLINE.finditer(text):
+        if m.start() > pos:
+            runs.append(Run(text[pos:m.start()]))
+        if m.group("bold") is not None:
+            runs += [Run(r.text, True, r.italic, r.link, r.cite) for r in parse_inline(m.group("bold"))]
+        elif m.group("ital") is not None or m.group("ital2") is not None:
+            runs.append(Run(m.group("ital") or m.group("ital2"), italic=True))
+        elif m.group("lurl") is not None:
+            runs.append(Run(m.group("ltext"), link=m.group("lurl")))
+        else:
+            cid = int(m.group("cite"))
+            runs.append(Run(f"[{cid}]", cite=cid))
+        pos = m.end()
+    if pos < len(text):
+        runs.append(Run(text[pos:]))
+    return runs
+
+
+def _split_row(line: str) -> list:
+    cells = line.strip().strip("|").split("|")
+    return [parse_inline(c.strip()) for c in cells]
+
+
+def _source_entry(line: str):
+    m = _SOURCE_LINE.match(line)
+    if not m:
+        return None
+    sid = int(m.group(1) or m.group(2))
+    return sid, {"url": m.group(3), "title": (m.group(4) or "").strip()}
+
+
+def _flush(blocks, para):
+    if para:
+        blocks.append(Block("paragraph", parse_inline(" ".join(para))))
+        para.clear()
+
+
+def _take_table(lines, i, blocks):
+    rows = [_split_row(lines[i])]
+    i += 2  # header + rule
+    while i < len(lines) and lines[i].strip().startswith("|"):
+        rows.append(_split_row(lines[i]))
+        i += 1
+    blocks.append(Block("table", rows=rows))
+    return i
+
+
+def _list_or_heading(line):
+    m = _HEADING.match(line)
+    if m:
+        return Block("heading", parse_inline(m.group(2)), level=len(m.group(1)))
+    m = _BULLET.match(line)
+    if m:
+        return Block("bullet", parse_inline(m.group(1)))
+    m = _NUMBERED.match(line)
+    if m:
+        return Block("numbered", parse_inline(m.group(1)))
+    return None
+
+
+def parse_report(text: str) -> Report:
+    """Split a Markdown report into blocks plus its Sources mapping."""
+    lines = text.splitlines()
+    blocks, sources, para = [], {}, []
+    in_sources, i = False, 0
+    while i < len(lines):
+        line = lines[i]
+        entry = _source_entry(line)
+        if entry and (in_sources or line.lstrip().startswith("[^")):
+            _flush(blocks, para)
+            sources[entry[0]] = entry[1]
+        elif _SOURCES_HEAD.match(line.strip()):
+            _flush(blocks, para)
+            in_sources = True
+        elif not line.strip() or (in_sources and not line.startswith("#")):
+            _flush(blocks, para)
+        elif line.strip().startswith("|") and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
+            _flush(blocks, para)
+            i = _take_table(lines, i, blocks)
+            continue
+        else:
+            block = _list_or_heading(line)
+            if block is None:
+                para.append(line.strip())
+            else:
+                _flush(blocks, para)
+                in_sources = False
+                blocks.append(block)
+        i += 1
+    _flush(blocks, para)
+    return Report(blocks, sources)
+
+
+def missing_sources(report: Report) -> list:
+    """Citation ids used in the prose that the Sources block never defines."""
+    return [cid for cid in report.cited_ids() if cid not in report.sources]

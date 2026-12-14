@@ -1,0 +1,89 @@
+"""Contract tests for report_export.py: one cited report, several formats.
+
+Runs offline. The PDF leg needs LibreOffice and is skipped without it; the
+missing-converter leg hides LibreOffice by running with an empty PATH.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(SKILL, "scripts", "report_export.py")
+sys.path.insert(0, os.path.join(SKILL, "scripts"))
+
+REPORT = """# Support automation review
+
+Ticket handling time fell 32% during the six-week pilot.[1] The same pilot
+reported higher first-contact resolution.[1][2]
+
+| Metric | Value | Source |
+| --- | --- | --- |
+| Handling time | -32% | [1] |
+| First-contact resolution | +9 pts | [2] |
+
+Production rollout has **not** started; see the [rollout plan](https://example.org/rollout).
+
+## Sources
+
+[1] https://example.com/pilot-results — Pilot results
+[2] https://example.net/fcr-study — FCR study
+"""
+SOURCES = {"https://example.com/pilot-results", "https://example.net/fcr-study"}
+LINK = "https://example.org/rollout"
+
+
+def run(tmp_path, report_text, *args, path_env=None):
+    src = tmp_path / "report.md"
+    src.write_text(report_text, encoding="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    if path_env is not None:
+        env["PATH"] = path_env
+    proc = subprocess.run([sys.executable, SCRIPT, str(src), "--out-dir", str(tmp_path / "out"), *args],
+                          capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def test_word_keeps_table_links_and_repeated_citation(tmp_path):
+    from report_export import read_docx_links
+    code, result = run(tmp_path, REPORT, "--formats", "md,docx")
+    assert code == 0, result
+    links = read_docx_links(result["outputs"]["docx"]["path"])
+    assert links["external"] == SOURCES | {LINK}
+    assert links["anchors"] == {"source_1", "source_2"} <= links["bookmarks"]
+    assert links["tables"] == 1
+    md = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+    assert md == REPORT
+
+
+@pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("libreoffice")),
+                    reason="LibreOffice not installed")
+def test_pdf_reopens_with_every_link_target(tmp_path):
+    from report_export import read_pdf_links
+    code, result = run(tmp_path, REPORT)
+    assert code == 0, result
+    uris, internal = read_pdf_links(result["outputs"]["pdf"]["path"])
+    assert uris == SOURCES | {LINK}
+    assert internal >= 5  # [1] twice, [2] twice, [1] in the table: each jumps to Sources
+
+
+def test_missing_converter_keeps_markdown_and_explains(tmp_path):
+    code, result = run(tmp_path, REPORT, path_env="")
+    assert code == 0, result
+    assert "LibreOffice" in result["unavailable"]["pdf"]
+    assert set(result["outputs"]) == {"md", "docx"}
+    assert (tmp_path / "out" / "report.md").exists()
+
+    (tmp_path / "strict").mkdir()
+    code, result = run(tmp_path / "strict", REPORT, "--require-all", path_env="")
+    assert code == 3 and "pdf" in result["unavailable"]
+    assert not (tmp_path / "strict" / "out").exists()
+
+
+def test_citation_without_source_stops_before_writing(tmp_path):
+    code, result = run(tmp_path, REPORT.replace("[1][2]", "[1][3]"))
+    assert code == 2 and "[3]" in result["error"]
+    assert not (tmp_path / "out").exists()

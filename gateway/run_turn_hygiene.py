@@ -27,7 +27,6 @@ from gateway.session import (
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
-from gateway.turn_runtime_memo import discard_turn_runtime, resolve_turn_runtime_off_loop
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -111,7 +110,7 @@ class GatewayTurnHygieneMixin:
             self._hmwa_hygiene_read_config(hs, data)
         return hs.max_turn_hold_seconds
 
-    async def _hmwa_hygiene_settings(self, source, session_key, run_generation=None):
+    async def _hmwa_hygiene_settings(self, source, session_key):
         """Resolve model/provider/context-length + hygiene knobs (fail-soft: errors keep defaults).
 
         The 0.85 threshold is deliberately HIGHER than the agent's compressor (0.50): a safety net
@@ -126,9 +125,9 @@ class GatewayTurnHygieneMixin:
             configured_model, configured_provider, configured_base_url = hs.model, hs.provider, hs.base_url
 
             with suppress(Exception):
-                # Off the event loop, and the turn's worker reuses it (one resolution per turn).
-                hs.model, _hyg_runtime = await resolve_turn_runtime_off_loop(
-                    self, source=source, session_key=session_key, turn=run_generation,
+                # Off the event loop: the auth-store lock and config/pool reads would stall every session.
+                hs.model, _hyg_runtime = await asyncio.to_thread(
+                    self._resolve_session_agent_runtime, source=source, session_key=session_key,
                     user_config=hs.data if isinstance(hs.data, dict) else None,
                 )
                 hs.provider = _hyg_runtime.get("provider") or hs.provider
@@ -800,7 +799,7 @@ class GatewayTurnHygieneMixin:
         if not history or len(history) < 4:
             return history
 
-        hs = await self._hmwa_hygiene_settings(source, session_key, run_generation)
+        hs = await self._hmwa_hygiene_settings(source, session_key)
         # Hygiene can never land with compression disabled; a sub-limit transcript is the identity (#111988).
         if not hs.compression_enabled:
             return self._bound_hygiene_payload(history, hs, session_entry)
@@ -812,8 +811,6 @@ class GatewayTurnHygieneMixin:
 
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
-            # Compression resolves on its own: the parked resolution must not outlive it.
-            discard_turn_runtime()
             _hyg_model, _hyg_runtime = await asyncio.to_thread(
                 self._resolve_session_agent_runtime, source=source, session_key=session_key,
                 user_config=hs.data if isinstance(hs.data, dict) else None,

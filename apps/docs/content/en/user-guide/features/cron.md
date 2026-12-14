@@ -561,15 +561,21 @@ shows both sides of that:
   routine makes no model calls. Once the routine has run, it adds the recent
   model calls and spend per run and the day's spend at that pace. A route that
   reports no price says "Cost unknown"; nothing is priced on your machine and
-  the model is never changed for you.
+  the model is never changed for you. A routine that runs the agent more than
+  24 times a day also offers **Set up a script gate in chat**: it opens a chat
+  with that routine's agent, the message box started on a request to put a
+  check script in front of the model call (nothing is sent until you send it).
 - **After it runs.** Each routine's run history has a Usage column (tokens,
   model calls and spend per run, "No model call" for a script fire, retries
-  marked) and a line with its last 30 days and its share of its agent's tokens.
+  marked) and a line with its last 30 days, its spend (with "+ cost unknown for
+  N runs" when some runs had no price) and its share of its agent's tokens
+  (input, output and cache reads, the same tokens the agent's totals count).
   **Settings ▸ Usage ▸ Routines** ranks every routine of the picked agents for
   the period: checks (with how many made no model call, retried or failed),
   tokens, per-run figures, spend and last run, with a Pause button that asks
-  first. Two routines with the same name stay two rows. The chat totals at the
-  top of the page are unchanged.
+  first. It ranks by spend only when every run was priced, otherwise by tokens,
+  and says which. Two routines with the same name stay two rows. The chat
+  totals at the top of the page are unchanged.
 
 Spend is the USD figure Hermes already records per model call (the provider's
 reported cost, or its estimate). A run's usage includes its compression

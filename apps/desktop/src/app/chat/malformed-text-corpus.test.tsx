@@ -1,23 +1,40 @@
-import { act, cleanup } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from '@/app/chat/composer/hooks/use-auto-speak-replies'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
 import {
   type ChatMessage,
   type ChatMessagePart,
+  chatMessageText,
+  lastTextPartText,
   mergeFinalAssistantText,
+  partsText,
+  textFromUnknown,
   toChatMessages,
   withStringText
 } from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { createClientSessionState, toRuntimeMessage } from '@/lib/chat-runtime'
+import { clearSpokenRepliesForTests } from '@/lib/spoken-reply'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 import type { SessionMessage } from '@/types/hermes'
+
+vi.mock('@/lib/voice-playback', async original => ({
+  ...(await original<object>()),
+  playSpeechText: vi.fn(async () => true)
+}))
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   window.localStorage.clear()
+  $autoSpeakReplies.set(false)
+  clearSpokenRepliesForTests()
+  clearOwnedSpeechTurnsForTests()
 })
 
 // `text` is typed string. These are the shapes a stale or corrupt payload can put there instead:
@@ -107,6 +124,46 @@ describe('malformed text is made text once, where it enters the chat', () => {
 
     expect(allText(stream.state().messages)).toBe(true)
     expect(stream.state().messages.some(message => message.pending)).toBe(false)
+  })
+
+  // A row put in the store some other way is still raw. Its plain text is read by listeners that run
+  // inside the store write itself, so a throw there fails the write, not one message's render.
+  it.each(SHAPES)('a stored row holding %s reads as plain text, also from the auto-speak listener', (_name, shape) => {
+    const shown = textFromUnknown(shape)
+    const reply = row('reply', 'assistant', part('reasoning', 'private'), part('text', 'said'), part('text', shape))
+
+    $autoSpeakReplies.set(true)
+    const $messages = atom<ChatMessage[]>([])
+
+    // The selector use-composer-voice.ts hands this hook.
+    const pendingReply = () => {
+      const last = $messages.get().findLast(message => message.role === 'assistant' && !message.hidden)
+      const text = last ? chatMessageText(last).trim() : ''
+
+      return last && text ? { id: last.id, pending: false, segmentText: lastTextPartText(last), text } : null
+    }
+
+    renderHook(
+      () =>
+        useAutoSpeakReplies({
+          conversationActive: false,
+          failureLabel: 'read-aloud failed',
+          markSpoken: () => {},
+          pendingReply,
+          sessionId: SID
+        }),
+      {
+        wrapper: ({ children }) => (
+          <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, $messages }}>{children}</ComposerScopeProvider>
+        )
+      }
+    )
+
+    expect(() => act(() => $messages.set([reply]))).not.toThrow()
+
+    // The text parts only, each as text: never the reasoning, `[object Object]` or a comma-joined list.
+    expect(partsText(reply.parts)).toBe(`said${shown}`)
+    expect(lastTextPartText(reply)).toBe(shown.trim() || 'said')
   })
 
   it('well-formed parts keep their array, and a healthy part beside a malformed one keeps its object', () => {

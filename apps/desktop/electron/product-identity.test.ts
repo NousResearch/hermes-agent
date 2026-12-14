@@ -212,8 +212,12 @@ test('packaging isolates boot metadata and executable names without renaming rel
   assert.equal(stable.extraMetadata.productName || pkg.productName, pkg.productName)
 
   process.env.HERMES_PAYLOAD_TAG = 'v0.28.0'
+  process.env.HERMES_PAYLOAD_VERSION = '0.28.0+canary.20260818T000000Z'
   process.env.HERMES_BUILD_COMMIT = ''
-  assert.equal(load().msix.customManifestPath, 'build/msix-manifest.xml')
+  const stableTagConfig: PackagingConfiguration = load()
+  assert.equal(stableTagConfig.msix.customManifestPath, 'build/msix-manifest.xml')
+  assert.equal(stableTagConfig.artifactName, stable.artifactName)
+  delete process.env.HERMES_PAYLOAD_VERSION
 
   for (const build of ['canary', 'abcdef1234567890abcdef1234567890abcdef12']) {
     process.env.HERMES_PAYLOAD_TAG = build === 'canary' ? 'canary.20260818T000000Z-v0.28.0' : ''
@@ -241,7 +245,12 @@ test('packaging isolates boot metadata and executable names without renaming rel
     // all consume this resolved name, not the display name.
     assert.equal(appInfo.productFilename, identity.windowsExecutableName)
     assert.equal(config.mac.extendInfo.CFBundleExecutable, config.executableName)
-    assert.equal(config.artifactName, stable.artifactName)
+    assert.equal(
+      config.artifactName,
+      build === 'canary'
+        ? 'HermesBundled-0.28.0_canary.20260818T000000Z-${os}-${arch}.${ext}'
+        : stable.artifactName
+    )
     assert.equal(config.msix.customManifestPath, 'build/msix-manifest.xml')
 
     const {
@@ -261,6 +270,12 @@ test('packaging isolates boot metadata and executable names without renaming rel
       assert.equal(config.mac.publish, null)
     }
   }
+
+  // Claimed commit tags keep the product prefix while replacing `+` with `_` in filenames.
+  process.env.HERMES_PAYLOAD_TAG = 'commit.20260818T000000Z-v0.28.0'
+  process.env.HERMES_BUILD_COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
+  process.env.HERMES_PAYLOAD_VERSION = '0.28.0+commit.20260818T000000Z'
+  assert.equal(load().artifactName, 'HermesBundled-0.28.0_commit.20260818T000000Z-${os}-${arch}.${ext}')
 })
 
 test('store inherits the bundled app identity (shared userData) but swaps the MSIX packaging identity', async (): Promise<void> => {

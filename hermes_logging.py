@@ -9,6 +9,7 @@ with ``RedactingFormatter`` so secrets never reach disk.
 import atexit
 import contextlib
 import copy
+import errno
 import io
 import logging
 import os
@@ -229,9 +230,10 @@ def _warn_windows_lock_timeout_once() -> None:
 
 
 def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
-    """True when a file handler lost its backing stream during teardown or I/O."""
+    """True when a file handler lost its backing stream during teardown or I/O, or its disk is full:
+    every write fails until someone fixes it, and a traceback per record buries the line that says why."""
     return (
-        (isinstance(exc, OSError) and exc.errno == 5)
+        (isinstance(exc, OSError) and exc.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT))
         or (isinstance(exc, ValueError) and "closed file" in str(exc).lower())
     )
 
@@ -334,7 +336,13 @@ COMPONENT_PREFIXES = {
     # memory-provider profile refusals (#140058), which the operator reads in gateway.log.
     "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
-    "tools": ("tools",),
+    # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
+    # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
+    # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
+    # ``approval``: the approval gate, command detection and human prompts that left ``tools/`` keep their component.
+    # ``bots``: Bot Mode delivery and the Bot Desktop left ``tools/`` and stay under this component.
+    # ``terminal_backends``: the terminal backends left ``tools/environments/`` and stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety", "approval", "bots", "terminal_backends"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

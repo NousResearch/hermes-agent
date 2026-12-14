@@ -37,7 +37,7 @@ def release_unlocks(session_id) -> None:
 @contextlib.contextmanager
 def vault_prompt_scope(turn, agent):
     """Install the vault callbacks on this (agent) thread for a local viewer's turn; restore after.
-    Tool workers inherit them through ``tools.thread_context.propagate_context_to_thread``. A messaging
+    Tool workers inherit them through ``tools.context.propagate_context_to_thread``. A messaging
     turn gets at most the one-time-code prompt (``gateway/session_vault_code_card.py``)."""
     from gateway.run_turn_progress import local_viewer_turn
     if not local_viewer_turn(turn):
@@ -49,12 +49,16 @@ def vault_prompt_scope(turn, agent):
     authority, session_id, _generation = turn._approval_owner
 
     def ask(method, params, timeout):
-        from gateway.session_server_requests import ask_viewer
+        # A request no viewer answered (none attached, an error response, a timeout) is not a decline:
+        # the tool must not tell the agent the user declined a card they were never shown.
+        from gateway.session_server_requests import ask_viewer_result
         live = authority.sessions.get(session_id)
-        if live is None:
-            return ""
-        return ask_viewer(live.event_stream, session_id, method, params, timeout=timeout,
-                          cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+        result = None if live is None else ask_viewer_result(
+            live.event_stream, session_id, method, params, timeout=timeout,
+            cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+        if result is None:
+            raise unlock.VaultPromptUnavailable
+        return result.get("value") if isinstance(result.get("value"), str) else ""
 
     def unlock_prompt(backend, display_name):
         return ask("vault.unlock_prompt", {"backend": backend, "display_name": display_name}, UNLOCK_TIMEOUT_S)

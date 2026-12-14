@@ -76,6 +76,19 @@ describe('describeTurnFailure', () => {
     expect(bare).toContain('Details: boom')
   })
 
+  it('points a data-policy refusal at a no-training model or /new, never /compress or /retry', () => {
+    const text = describeTurnFailure({
+      error: "No endpoint for 'moonshotai/kimi-k3' meets this request's data-use requirement (no_training).",
+      error_surface: { code: 'data_policy_denied', layer: 'provider', provider: 'nous', retryable: false },
+      recoverable: true
+    })
+
+    expect(text.split('\n')[0]).toContain('may train on your data')
+    expect(text).toContain('/model')
+    expect(text).toContain('/new')
+    expect(text).not.toMatch(/\/compress|\/retry/)
+  })
+
   it('honours error_surface.retryable=false even though the backend always sets recoverable=true', () => {
     const notRetryable = describeTurnFailure({
       error: 'x',

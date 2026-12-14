@@ -8,7 +8,10 @@ stays with its only caller in the origin module's commit path.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger("agent.conversation_compression")
 
 
 def held_archive_watermark(
@@ -96,3 +99,46 @@ def held_archive_watermark(
             raise StaleHeldHistory(f"held row {newest_held} of session {session_id} is no longer active")
         return watermark
     return min(newest_held, watermark)
+
+
+def held_history_predates_commit(
+    session_id: str, messages: list, verbatim_tail: Optional[list] = None, *, persistence: Any = None,
+) -> bool:
+    """True when a compaction committed after this history was loaded (#134239).
+
+    Checked under the in-place lease before the summary call, where :func:`held_archive_watermark`'s
+    "cannot overlap" premise fails: a contender that queued behind the lease still holds the history it
+    loaded before the winner committed, and summarizing it would publish a summary of the pre-commit
+    transcript over the winner's. Stale when some held row was archived AND the session has a live
+    compaction summary the held history does not name: a current holder names the live summary (a load
+    stamps its id, a commit stamps fresh ids) and holds no archived row. Whether the held tip is live does
+    not matter (the turn may have flushed a row after the commit). A deleted row with no newer summary is
+    not a commit, and a locally repaired row (a merge) is not either, so neither blocks compaction.
+    Held rows are matched by exact row id and by ``message_uid``: the gateway's live-replay loader
+    stamps no row ids, but every load restores each row's uid and every flush stamps one. Unknown
+    provenance (neither, or a handle without the storage interface) stays fresh. A failed store read
+    proves nothing either way, so it answers stale: the caller releases its lease and skips this
+    cycle rather than unwinding with the lock held or summarizing what it could not check.
+    """
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from persistence.core.errors import PersistenceError
+
+    rows = [m for m in (*messages, *(verbatim_tail or ())) if isinstance(m, dict)]
+    named = {m["_row_id"] for m in rows if isinstance(m.get("_row_id"), int) and not isinstance(m["_row_id"], bool)}
+    exact = {m["_row_id"] for m in rows if m.get(_DB_PERSISTED_MARKER) and m.get("_row_id") in named}
+    uids = {m["message_uid"] for m in rows
+            if m.get(_DB_PERSISTED_MARKER) and isinstance(m.get("message_uid"), str) and m["message_uid"]}
+    if persistence is None or not (exact or uids):
+        return False
+    try:
+        archived = bool(exact) and not exact <= set(persistence.messages.active_message_ids(session_id))
+        transcript = persistence.messages.read_transcript(session_id)
+        archived = archived or not uids <= {row.message_uid for row in transcript if row.message_uid}
+        if not archived:
+            return False
+        return any(row.compressed_summary and row.id not in named and row.message_uid not in uids
+                   for row in transcript)
+    except PersistenceError as exc:
+        logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
+                       session_id, type(exc).__name__)
+        return True

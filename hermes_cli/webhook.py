@@ -415,7 +415,10 @@ def _cmd_test(args):
         return
     secret = subs[name].get("secret", "")
     url = _route_url(name, subs[name])
-    payload = args.payload or '{"test": true, "event_type": "test", "message": "Hello from hermes webhook test"}'
+    payload = args.payload or json.dumps({
+        "test": True, "event_type": "test", "message": "Hello from hermes webhook test",
+        "id": secrets.token_hex(8),
+    })
     headers = {"Content-Type": "application/json",
                **_test_signature_headers(subs[name].get("signature"), secret, payload.encode())}
     print(f"  Sending test POST to {url}")

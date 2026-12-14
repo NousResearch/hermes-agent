@@ -11,7 +11,6 @@ from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps
 from session_rules.turns import ABSORBED_MESSAGE_UIDS, MESSAGE_UID
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from tests.fixtures.storage_read import conversation
-from tests.gateway.fixtures.storage_handles import close_storage_handles
 from agent.turn_context import _reset_per_turn_agent_state, build_api_messages
 from tests.agent.test_compression_last_assistant_anchor import (
     FOLLOWER,
@@ -99,8 +98,9 @@ def test_codex_carrier_is_unchanged_and_skip_identifies_reply(carrier, caplog):
         ("paraphrase", {"content": "engine-invented paraphrase"}),
         ("following", {}),
         ("empty", {"content": None}),
+        ("hidden", {"display_kind": "hidden"}),
     ],
-    ids=["summary", "tool_call", "paraphrase", "following", "empty"],
+    ids=["summary", "tool_call", "paraphrase", "following", "empty", "hidden"],
 )
 @pytest.mark.parametrize("reply_uid", ["delivered-reply", None], ids=["uid", "no_uid"])
 def test_skip_warning_identifies_neighbour_and_reply(kind, neighbour_fields, reply_uid, caplog):

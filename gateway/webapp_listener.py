@@ -503,6 +503,40 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             status["bind_host"] = bound
         return status
 
+    def sign_in_origin(status, web):
+        """``(address, note)`` a browser signs in to the gated Webapp at. Sign-in returns to a
+        callback the provider must know and checks a state cookie set where it started, so the
+        browser starts at that callback's origin: webapp.public_url when set (the listener's own
+        public URL), else a specific address the listener is bound to, else on the LAN the address
+        Web Access registered Nous sign-in for, else None for the loopback address (a password
+        provider, or sign-in set up by hand for it). Native clients keep the loopback address."""
+        from hermes_cli.dashboard_auth.prefix import resolve_public_url
+        from hermes_cli.webapp_access import sign_in_address
+        return sign_in_address(home, getattr(web.app.state, "bound_host", ""), urlsplit(status["url"]).port,
+                               resolve_public_url(web.app.state))
+
+    def webapp_handoff(params, _peer):
+        """A short-lived link that opens one chat on this Webapp from another device, through its
+        normal sign-in (``web_routers.webapp.mint_session_handoff``). A Webapp without the sign-in
+        gate, or one another device has no address for, gets ``available: False`` and the reason."""
+        from hermes_cli.web_routers.webapp import HANDOFF_TTL_SECONDS, mint_session_handoff
+        from hermes_cli.web_server_surface import private_launch
+        from hermes_constants import PROFILE_ID_RE
+        session_id, profile = params.get("session_id"), params.get("profile")
+        if not isinstance(session_id, str) or not session_id or len(session_id) > 256:
+            raise ValueError("session_id must name a chat")
+        if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
+            raise ValueError("profile must be a profile name")
+        status, web = serving()
+        if private_launch(web.app.state):
+            return {"available": False, "reason": "local_only"}
+        address = sign_in_origin(status, web)[0] or status["url"]
+        if _is_loopback(urlsplit(address).hostname or ""):
+            return {"available": False, "reason": "local_only"}
+        handle = mint_session_handoff(web.app.state, session_id, profile)
+        return {"available": True, "url": f"{address}/webapp/continue/{handle}",
+                "expires_in_seconds": HANDOFF_TTL_SECONDS}
+
     def webapp_launch(params, _peer):
         from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
         from hermes_constants import PROFILE_ID_RE
@@ -517,16 +551,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         from hermes_cli.web_server_surface import private_launch
         if not private_launch(web.app.state):
             # Behind the dashboard's sign-in the page asks for it; a launch link opens only a private Webapp.
-            # Sign-in returns to a callback the provider must know and checks a state cookie set where it
-            # started, so the browser starts at that callback's origin: webapp.public_url when set (the
-            # listener's own public URL), else a specific address the listener is bound to, else on the
-            # LAN the address Web Access registered Nous sign-in for, else the loopback address (a password
-            # provider, or sign-in set up by hand for it). Native clients keep the loopback address.
-            from hermes_cli.dashboard_auth.prefix import resolve_public_url
-            from hermes_cli.webapp_access import sign_in_address
-            address, note = sign_in_address(home, getattr(web.app.state, "bound_host", ""),
-                                            urlsplit(status["url"]).port,
-                                            resolve_public_url(web.app.state))
+            address, note = sign_in_origin(status, web)
             link = {"url": f"{address or status['url']}/{query}", "private": False, "expires_in_seconds": None,
                     "sign_in": True}
             return link if note is None else {**link, "note": note}
@@ -560,4 +585,5 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
                 "connections_closed": ended.get("sockets", 0)}
 
     server.private_handlers.update({
-        "webapp-status": webapp_status, "webapp-launch": webapp_launch, "webapp-sign-out": webapp_sign_out})
+        "webapp-status": webapp_status, "webapp-launch": webapp_launch, "webapp-sign-out": webapp_sign_out,
+        "webapp-handoff": webapp_handoff})

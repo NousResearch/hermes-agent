@@ -195,6 +195,19 @@ async def webapp_access_status(profile: Optional[str] = None):
     return {**status, "start_progress": _reported(start)}
 
 
+class HandoffBody(BaseModel):
+    session_id: str
+
+
+@router.post("/api/webapp-access/handoff")
+async def session_handoff(body: HandoffBody, profile: Optional[str] = None):
+    """A short-lived link that opens chat ``session_id`` of *profile* on another device through the
+    Webapp's own sign-in (:func:`webapp_access.session_handoff`), or why there is none. It writes
+    nothing and restarts nothing, so it takes no change lock."""
+    gateway = await _scoped(profile, lambda gateway: gateway)
+    return await _in_gateway_home(gateway, lambda: webapp_access.session_handoff(body.session_id, profile))
+
+
 @router.post("/api/webapp-access/start")
 async def start_webapp_access(body: StartBody, profile: Optional[str] = None):
     profile = destructive_profile(profile, "POST /api/webapp-access/start")

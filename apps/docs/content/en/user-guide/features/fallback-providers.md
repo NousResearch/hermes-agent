@@ -39,16 +39,21 @@ fallback_providers:
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
 
-When a rate-limit response names its reset time, the primary is benched until exactly then (a provider that says nothing gets the exponential 60 s → 4 h backoff). Optionally, skip the switch when the primary reopens soon:
+When Hermes switches away from a rate-limited primary, it benches that route until the provider's declared reset. Without a reset time, it uses the exponential 60 s to 4 h backoff. There are two ways to keep a short throttle from switching models:
 
 ```yaml
 fallback:
-  min_switch_reset_seconds: 120   # 0 (default) = always switch
+  min_switch_reset_seconds: 120   # Optional: stay on the primary for resets shorter than 120 s
 ```
 
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `agent.rate_limit_retry_before_fallback` | `0` (off) | Give the primary up to this many additional attempts on a transient HTTP 429 with a provider-declared reset within 60 seconds. The ordinary `agent.api_max_retries` attempt limit still applies. |
+
+For “retry once, then switch,” set `agent.rate_limit_retry_before_fallback: 1` and leave `fallback.min_switch_reset_seconds` at `0`. With the default attempt limit, Hermes waits for a short reset and retries the primary once. If it is throttled again, Hermes tries the fallback. A missing or long reset, exhausted quota, a billing error, or a rate limit from an aggregator's upstream provider does not spend one of these retries. Credential-pool recovery still runs first.
+
+The count does not override `fallback.min_switch_reset_seconds`: if you set both, another short reset can still keep the turn on the primary after the count is spent.
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio`. On Google's native API endpoint, all use the native Gemini

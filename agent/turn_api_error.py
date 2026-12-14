@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.fallback_cooldown import PrimaryRateLimitWait
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -89,7 +90,12 @@ def handle_api_error(
         return _verdict("continue")
 
     status_code = getattr(api_error, "status_code", None)
-    error_context = agent._extract_api_error_context(api_error)
+    live_reset_at = None
+    if getattr(agent, "_rate_limit_retry_before_fallback", 0):
+        error_context = agent._extract_api_error_context(api_error, collect_live_retry=True)
+        live_reset_at = error_context.pop("_primary_retry_reset_at", None)
+    else:
+        error_context = agent._extract_api_error_context(api_error)
 
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's
     # "ran out for this model" / "payment paused" state is only visible on the blocking response itself
@@ -186,7 +192,7 @@ def handle_api_error(
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         retry_count=retry_count, max_retries=max_retries, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, api_call_count=api_call_count,
-        effective_task_id=effective_task_id,
+        effective_task_id=effective_task_id, live_reset_at=live_reset_at,
     )
     status_code = _ce.status_code
     messages = _ce.messages
@@ -233,6 +239,7 @@ def handle_api_error(
         conversation_history=conversation_history, approx_tokens=approx_tokens,
         retry_count=retry_count, max_retries=max_retries, compression_attempts=compression_attempts,
         api_call_count=api_call_count, current_turn_user_idx=current_turn_user_idx,
+        primary_rate_limit_wait=_ce.primary_rate_limit_wait,
     )
     active_system_prompt = _ue.active_system_prompt
     retry_count = _ue.retry_count
@@ -304,7 +311,7 @@ def settle_unrecovered_error(
     _provider: Any, _base: Any, _model: Any, messages: Any, api_messages: Any, api_kwargs: Any,
     active_system_prompt: Any, conversation_history: Any, approx_tokens: Any, retry_count: Any,
     max_retries: Any, compression_attempts: Any, api_call_count: Any, error_context: Any = None,
-    current_turn_user_idx: Any = None,
+    current_turn_user_idx: Any = None, primary_rate_limit_wait: PrimaryRateLimitWait | None = None,
 ) -> UnrecoveredErrorVerdict:
     """Decide the fate of an API error that every recovery chain declined: local validation /
     non-retryable client errors (provider stale-credential self-heal first, then fallback, then a
@@ -408,7 +415,8 @@ def settle_unrecovered_error(
     # An attended session on the free model does not sit through a long cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
     attempts_made = min(retry_count, max_retries)
-    if is_rate_limited and retry_count < max_retries and free_tier_cooldown_ends_turn(agent, api_error, _base):
+    if (primary_rate_limit_wait is None and is_rate_limited and retry_count < max_retries
+            and free_tier_cooldown_ends_turn(agent, api_error, _base)):
         logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries
@@ -457,6 +465,7 @@ def settle_unrecovered_error(
         agent, api_error, retry_count=retry_count, max_retries=max_retries,
         is_rate_limited=is_rate_limited, is_zai_coding_overload=_is_zai_coding_overload,
         base_url=_base, model=_model,
+        primary_rate_limit_wait=primary_rate_limit_wait.delay if primary_rate_limit_wait is not None else None,
     )
     # Same preserve-redirect rule as the invalid-response wait: a steering correction
     # must survive backoff, not die as "Operation interrupted".
@@ -473,6 +482,8 @@ def settle_unrecovered_error(
         # Leave the retry loop — the caller rebuilds this iteration from the correction
         # instead of re-firing the stale request.
         return _verdict("break")
+    if primary_rate_limit_wait is not None and primary_rate_limit_wait.charge_retry:
+        _retry.primary_rate_limit_retries_used += 1
     return _verdict("fallthrough")
 
 

@@ -109,6 +109,50 @@ def test_every_platform_steers_a_repeated_identical_call_the_same_way(platform):
     assert not decision.should_halt
 
 
+_CYCLE = (({"command": "make build"}, "error: missing header foo.h\n"), ({"command": "tail -5 build.log"}, "still broken\n"))
+
+
+def _run_cycle(agent: AIAgent, laps: int, result_for=lambda lap, result: result) -> list[str]:
+    """Replay the two-call build/tail cycle through the agent's own result path; return each tool result."""
+    return [
+        agent._append_guardrail_observation("terminal", dict(args), result_for(lap, result), failed=False)
+        for lap in range(laps) for args, result in _CYCLE
+    ]
+
+
+@pytest.mark.parametrize(("platform", "asks", "forbidden"), [
+    ("cli", "ask the user that one question", "BLOCKED"),
+    ("telegram", "ask the user that one question", "BLOCKED"),
+    ("subagent", "return BLOCKED to your parent agent", "ask the user that"),
+    ("cron", "end with a BLOCKED report", "ask the user that"),
+])
+def test_an_unchanged_cycle_surfaces_one_diagnosed_question_for_its_owner(platform, asks, forbidden):
+    """An alternating no-progress cycle ends in ONE steer carrying the blocker, the last distinct results
+    and the one missing decision, addressed to whoever can decide: the user on a chat surface, the parent
+    for a delegated child (never the user), a BLOCKED report on an unattended run. The turn is not stopped."""
+    agent = _make_agent("terminal", platform=platform)
+    results = _run_cycle(agent, laps=5)
+
+    steered = [r for r in results if "Tool loop steer" in r]
+    assert len(steered) == 1 and steered[0] is results[-1]
+    steer = steered[0]
+    assert '"make build"' in steer and "error: missing header foo.h" in steer
+    assert '"tail -5 build.log"' in steer and "still broken" in steer
+    assert steer.count("Decision needed:") == 1 and steer.count("?") == 1
+    assert asks in steer and forbidden not in steer
+    assert agent._tool_guardrail_halt_decision is None
+
+
+def test_a_changing_result_resets_the_cycle_before_it_is_steered():
+    """A lap whose result moved is progress: the lap count starts over, so five more unchanged laps are
+    needed before the steer, and nothing in between carries it."""
+    agent = _make_agent("terminal")
+    moved = _run_cycle(agent, laps=4) + _run_cycle(agent, laps=1, result_for=lambda _lap, r: r + "line 2\n")
+    assert not any("Tool loop steer" in r for r in moved)
+    after = _run_cycle(agent, laps=5)
+    assert [i for i, r in enumerate(after) if "Tool loop steer" in r] == [len(after) - 1]
+
+
 def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_execution():
     agent = _make_agent("web_search")
     args = {"query": "same"}

@@ -22,6 +22,7 @@ from speech.voice.live_engines import (LiveSessionRequest, create_live_session, 
 from tools import managed_tool_gateway
 
 _LOCAL_ACCOUNT = nous_account.local_nous_portal_account_info
+_GET_ACCOUNT = nous_account.get_nous_portal_account_info
 
 NOUS_TOKEN = "nous-access-token-0001"
 GATEWAY = "https://tool-gateway.gw.test/api/passthrough/openai-live"
@@ -477,3 +478,46 @@ def test_a_chosen_call_on_a_refreshed_login_without_paid_access_says_so(creds, g
     assert not isinstance(err.value, live_policy.MissingLiveCredential)
     assert "paid Nous subscription" in str(err.value)
     assert gateway.seen == []
+
+
+@pytest.mark.parametrize("expires_in, paid, refresh_token, ready", [
+    (3600, True, "rt-1", True),     # a valid paid login
+    (-600, True, "rt-1", True),     # expired, the next request refreshes it
+    (-600, True, "", False),        # expired with nothing to refresh it
+    (3600, False, "rt-1", False),   # signed in without paid access
+    (None, None, None, False),      # signed out
+])
+def test_one_login_reads_the_same_for_managed_stt_and_gpt_live(creds, monkeypatch, expires_in, paid,
+                                                               refresh_token, ready):
+    """Managed speech-to-text and GPT-Live on Nous read one passive check, so a login can never be
+    ready for one and not the other (and neither read refreshes it or calls the portal)."""
+    import base64
+    import time as _time
+
+    from speech.transcription import transcriber
+
+    def part(payload):
+        return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+    state = {}
+    if expires_in is not None:
+        exp = int(_time.time()) + expires_in
+        state = {"access_token": f"{part({'alg': 'none'})}.{part({'sub': 'u1', 'paid_access': paid, 'exp': exp})}.sig",
+                 "expires_at": _time.strftime("%Y-%m-%dT%H:%M:%S+00:00", _time.gmtime(exp)),
+                 "portal_base_url": "https://portal.test", **({"refresh_token": refresh_token} if refresh_token else {})}
+
+    def offline(*_a, **_kw):
+        raise RuntimeError("the portal is unreachable")
+
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda _provider: state)
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", offline)
+    monkeypatch.setattr(nous_account, "_fetch_nous_account_info", offline)
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", _GET_ACCOUNT)
+    monkeypatch.setattr(nous_account, "local_nous_portal_account_info", _LOCAL_ACCOUNT)
+    monkeypatch.setattr(managed_tool_gateway, "peek_nous_access_token", lambda: state.get("access_token"))
+    nous_account.reset_nous_portal_account_info_cache()
+
+    stt = transcriber._nous_stt_ready()
+    gpt_live = live.gpt_live_status({"gpt_live": {"auth": "nous"}})["credentials"]["nous"]
+
+    assert (stt, gpt_live) == (ready, ready)

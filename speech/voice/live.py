@@ -171,11 +171,11 @@ def _nous_login(read_only: bool) -> _NousLogin:
     counted as startable (``refresh``), and a peek at the token. A call resolves the login for real."""
     refresh = False
     try:
-        if read_only:
-            account = nous_account.local_nous_portal_account_info()
-            refresh = account is None and nous_account.nous_login_refreshable()
-            origin = managed_tool_gateway.build_vendor_passthrough_url(NOUS_GATEWAY_VENDOR)
-            token = managed_tool_gateway.peek_nous_access_token()
+        if read_only:  # the passive check managed speech-to-text reads too
+            readiness = managed_tool_gateway.nous_route_readiness(
+                NOUS_GATEWAY_VENDOR, managed_tool_gateway.build_vendor_passthrough_url)
+            account, refresh, gateway = readiness.account, readiness.refresh, readiness.gateway
+            origin, token = (gateway.gateway_origin, gateway.nous_user_token) if gateway else ("", None)
         else:
             account = nous_account.get_nous_portal_account_info()
             gateway = managed_tool_gateway.resolve_managed_tool_gateway(

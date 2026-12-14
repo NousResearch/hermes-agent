@@ -798,8 +798,10 @@ class SQLiteSessionRepository:
     def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
         holder = self._store.holder()
         with refusals(holder):
-            return tuple(KeyedSessionRow(**{**row, 'session_id': SessionId(row['session_id'])})
-                         for row in recent_model_config_key_rows(holder, key, limit))
+            return tuple(KeyedSessionRow(
+                session_id=SessionId(row['session_id']), started_at=row['started_at'], ended_at=row['ended_at'],
+                last_active=row['last_active'], last_read_at=row['last_read_at'], archived=row['archived'],
+                model_config=row['model_config']) for row in recent_model_config_key_rows(holder, key, limit))
 
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         holder = self._store.holder()

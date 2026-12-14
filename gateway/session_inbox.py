@@ -81,7 +81,7 @@ def continuing_surface(actor, transport):
 
 def _row_item(row):
     """The Inbox item of a kept marked row (``KeyedSessionRow``), or None when the marker is malformed."""
-    config = row.model_config or {}
+    config = dict(row.model_config or {})
     if not isinstance(marker := config.get(INBOX_MARKER), dict):
         return None
     # Unread means a result not yet seen. A continued item is the user's own chat now: its turns move
@@ -92,7 +92,8 @@ def _row_item(row):
         unread = row.last_read_at == 0
     else:
         unread = row.last_read_at is not None and row.last_active > row.last_read_at
-    decision = config.get(REVIEW) if isinstance(config.get(REVIEW), dict) else {}
+    stored_review = config.get(REVIEW)
+    decision = stored_review if isinstance(stored_review, dict) else {}
     running = row.ended_at is None and not continued
     reviewed = bool(decision.get('reviewed'))
     return {'session_id': str(row.session_id), 'job_id': str(marker.get('job_id') or ''),

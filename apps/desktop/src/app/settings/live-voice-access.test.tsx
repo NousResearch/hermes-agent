@@ -21,6 +21,7 @@ const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
 const status: VoiceLiveStatus = {
   available: true,
   engines: {
+    'elevenlabs-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
     'gemini-live': { ...engine({ apiKey: true, subscription: false }), auth: 'api_key' },
     'gpt-live': { ...engine({ apiKey: true, subscription: true }), auth: 'auto' },
     'grok-live': { ...engine({ apiKey: true, subscription: false }), auth: 'auto' }
@@ -89,11 +90,16 @@ describe('LiveVoiceAccess', () => {
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
   })
 
-  it('offers Gemini Live no subscription choice: no Google plan covers it', async () => {
+  it('offers each key-only engine no subscription choice, naming that engine and its own key', async () => {
     renderPanel({})
-    const gemini = await row('gemini-live')
+    // Each row names its own engine and key: the ElevenLabs row once read the Gemini sentence.
+    const elevenlabs = await row('elevenlabs-live')
+    expect(elevenlabs.queryByText(/Gemini/)).toBeNull()
+    expect(elevenlabs.getByText('ElevenLabs has no sign-in option: it runs on your ElevenLabs API key.')).toBeTruthy()
+    expect(elevenlabs.getByText('ElevenLabs API key: not added')).toBeTruthy()
 
-    expect(gemini.getByText('No subscription covers Gemini Live: it needs a Gemini API key.')).toBeTruthy()
+    const gemini = await row('gemini-live')
+    expect(gemini.getByText('Gemini Live has no sign-in option: it runs on your Gemini API key.')).toBeTruthy()
     expect(gemini.queryByRole('combobox')).toBeNull()
     expect(gemini.getByText('Next call: your Gemini API key (billed per minute)')).toBeTruthy()
   })
@@ -135,5 +141,53 @@ describe('LiveVoiceAccess against other backends and slow replies', () => {
     expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
     await act(async () => finishOld(signedOut))
     expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
+  })
+})
+
+const nousOnly: VoiceLiveStatus = {
+  ...status,
+  available: false,
+  engines: {
+    'elevenlabs-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
+    'gemini-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
+    'gpt-live': { ...engine({ apiKey: false, subscription: false }), auth: 'auto' },
+    'grok-live': { ...engine({ apiKey: false, subscription: false }), auth: 'auto' }
+  },
+  mode: 'chained'
+}
+
+describe('LiveVoiceAccess: live voice vs Voice Chat', () => {
+  it('says the call button starts Voice Chat and what each live engine needs when none is ready', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts Voice Chat (not live).'
+    )
+    expect(screen.getByText(/No live voice is set up yet/)).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Not set up')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Needs: ChatGPT sign-in or OpenAI API key')).toBeTruthy()
+    expect((await row('gemini-live')).getByText('Needs: Gemini API key')).toBeTruthy()
+  })
+
+  it('names the live engine the call button starts once one is ready, and marks it ready', async () => {
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts live voice with GPT-Live.'
+    )
+    expect(screen.queryByText(/No live voice is set up yet/)).toBeNull()
+    expect((await row('gpt-live')).getByText('Ready')).toBeTruthy()
+    expect((await row('gpt-live')).queryByTestId('voice-engine-needs')).toBeNull()
+    expect((await row('elevenlabs-live')).getByText('Needs: ElevenLabs API key')).toBeTruthy()
+  })
+
+  it('says a pinned engine that is not ready leaves calls on Voice Chat', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({ ...nousOnly, mode: 'grok-live', selected: 'grok-live' })
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button is set to Grok Voice, which is not ready yet, so calls use Voice Chat.'
+    )
   })
 })

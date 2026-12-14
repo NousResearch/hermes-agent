@@ -48,6 +48,9 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+# Wall-clock budget for one whole live-catalog download (~2 MB gzipped: about 35 KB/s). Past it the
+# fetch fails like any other, so a trickling response cannot hold a gateway tick or `plugins update`.
+_DOWNLOAD_DEADLINE_SECONDS = 60.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -155,6 +158,9 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
+    # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
+    shipped_fallback: bool = field(default=False, compare=False)
 
     @property
     def install_identifier(self) -> str:
@@ -493,10 +499,14 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 def _download_live_catalog(httpx: Any) -> bytes:
     """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
+    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`).
+    The whole download, redirects included, has :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout
+    bounds each read, so a body trickling in under it would otherwise hold the caller for minutes."""
+    deadline = time.monotonic() + _DOWNLOAD_DEADLINE_SECONDS
     url = LIVE_CATALOG_URL
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
+        timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
+        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
                           follow_redirects=False) as resp:
             if resp.next_request is not None:
                 target = resp.next_request.url
@@ -505,12 +515,13 @@ def _download_live_catalog(httpx: Any) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp)
+            return _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any) -> bytes:
-    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
+def _read_capped(resp: Any, deadline: float) -> bytes:
+    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
+    give up once ``time.monotonic()`` passes *deadline*.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
@@ -533,6 +544,8 @@ def _read_capped(resp: Any) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"live catalog download exceeded {_DOWNLOAD_DEADLINE_SECONDS:g}s")
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -729,7 +742,9 @@ def load_catalog_live() -> list[PluginCatalogEntry]:
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
     merged = entries_from_live_payload(_catalog_payload())
-    return merged if merged is not None else load_catalog()
+    if merged is not None:
+        return merged
+    return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
 
 
 # Curated display fields a published doc older than the field does not carry. ``generated_at`` is the

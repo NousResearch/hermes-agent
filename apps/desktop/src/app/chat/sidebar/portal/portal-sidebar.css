@@ -1658,7 +1658,10 @@ button.portal-section-title:hover {
 .portal-sidebar
   [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
   :is(.portal-agent-new, .portal-agent-menu-trigger),
-.portal-sidebar .portal-agent-collapse {
+.portal-sidebar .portal-agent-collapse,
+/* A new chat still being created stays shown, so the pointer leaving the card cannot hide the
+   only sign the click landed. */
+.portal-sidebar .portal-agent-new[data-creating] {
   opacity: 1;
 }
 
@@ -1935,6 +1938,25 @@ button.portal-section-title:hover {
 .portal-session-more.portal-session-less {
   flex: none;
   padding-inline: 0.5rem;
+}
+
+/* HADESK-837: in a paged expansion Show more, Load more and Show less share one row. Show more
+   tightens its lead inset and takes the room the secondary actions leave; the row wraps a whole
+   action to a second line when the narrowest sidebar cannot hold all three, never clipping one. */
+.portal-session-more-row[data-paged='true'] {
+  flex-wrap: wrap;
+  gap: 0.125rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-more:first-child {
+  flex: 1 0 auto;
+  padding-inline: 0.5rem 0.25rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-load,
+.portal-session-more-row[data-paged='true'] > .portal-session-less {
+  flex: none;
+  padding-inline: 0.125rem;
 }
 
 .portal-session-more-row > .portal-session-less:only-child {
@@ -2745,6 +2767,7 @@ button.portal-section-title:hover {
 }
 
 .portal-device-detail-label {
+  flex: none;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-compact-size);
   font-weight: var(--portal-sidebar-row-weight);
@@ -2769,7 +2792,14 @@ button.portal-section-title:hover {
   color: var(--portal-status-pending);
 }
 
+/* Long hostnames have no spaces, so the value never shrank: it pushed past the
+   card edge and wrapped right-aligned at the hyphen. Let it shrink inside the
+   row and wrap anywhere, left-aligned, so the whole address stays readable. */
 .portal-device-address {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-control);

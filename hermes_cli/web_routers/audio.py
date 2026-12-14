@@ -199,9 +199,11 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
     persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
     secret and returns the server-built ``session_update`` (persona + tools), which the renderer
-    sends verbatim on connect; the secret itself does not lock it. Every answer carries
-    ``greeting`` (``voice.greeting``).
+    sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
+    secret with the whole session (persona + tools) and returns the same ``session_update``. Every
+    answer carries ``greeting`` (``voice.greeting``).
     """
+    from speech.voice.live_auth import KeyRejected
     from speech.voice.live_engines import LiveSessionRequest, create_live_session
     from speech.voice.live_policy import MissingLiveCredential
     # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
@@ -215,6 +217,11 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
         raise HTTPException(status_code=503, detail=client_error(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc))
+    except KeyRejected as exc:
+        # Structured so Desktop shows this sentence and opens the right Keys row, instead of
+        # summarizing the vendor's wording ("Incorrect API key provided") as an OpenAI key problem.
+        raise HTTPException(status_code=502, detail={
+            "kind": "api_key_rejected", "message": client_error(exc), "key": exc.key})
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}
@@ -565,6 +572,8 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     Protocol:
       client → ``{"sample_rate": N}`` first (8000-48000), then binary s16le mono PCM frames,
                ``{"eos": true}`` when the recording ends (disconnect = cancel)
+      ``?mode=preview`` → partials only (re-transcribed by a provider with no live wire); the client
+               cancels at the end and transcribes its clip, so no ``final`` is sent for it
       server → ``{"type": "partial", "text": ...}`` as speech is recognized,
                ``{"type": "final", "transcript": ..., "provider": ...}``,
                ``{"type": "error", "message": ...}`` — also when no live STT is available, so the
@@ -586,11 +595,19 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     loop = asyncio.get_running_loop()
     partials: asyncio.Queue = asyncio.Queue()
 
+    # ?mode=preview: display-only partials from re-transcribing the utterance (speech/transcription/preview.py)
+    # for a provider with no live wire; the client still transcribes its recorded clip for the final text.
+    preview = ws.query_params.get("mode") == "preview"
+
+    def _partial(text: str) -> None:
+        loop.call_soon_threadsafe(partials.put_nowait, text)
+
     def _open():
+        from speech.transcription.preview import open_preview_session
         from speech.transcription.streaming import open_streaming_session
+        opener = open_preview_session if preview else open_streaming_session
         with grant_home_scope(grant), _config_profile_scope(profile):
-            return open_streaming_session(on_partial=lambda text: loop.call_soon_threadsafe(partials.put_nowait, text),
-                                          purpose=purpose)
+            return opener(on_partial=_partial, purpose=purpose)
 
     session = None
     with contextlib.suppress(Exception):

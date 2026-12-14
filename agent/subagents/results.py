@@ -427,6 +427,72 @@ def _rollup_children_cost(parent_agent, children_cost_total: float) -> None:
     except Exception:
         logger.debug("Subagent cost rollup failed", exc_info=True)
 
+def _rollup_children_tokens(results: list[dict[str, Any]], parent_agent) -> None:
+    """Fold child token spend into the parent's session accumulators.
+
+    The parent's session_* counters are the single source of truth for turn totals
+    (cron run statistics, /insights, TUI), so children must be folded in here at
+    completion time. Re-parsing delegate results back out of the parent's message
+    history instead silently drops children whenever compression summarizes the
+    (large) delegate tool result JSON in place, undercounting subagent-heavy runs.
+
+    Field mapping mirrors the child's own per-call accumulation, so the parent's totals
+    read exactly as if the child's API calls had been the parent's own:
+      prompt_tokens (cache-inclusive)          <- child session_prompt_tokens
+      completion_tokens                        <- child session_completion_tokens
+      total_tokens                             <- prompt + completion
+      input_tokens (canonical, cache-excluded) <- prompt - cache read/write
+      output_tokens                            <- completion
+      cache_read/write, reasoning              <- child's own counters
+    Entries without a ``tokens`` dict (interrupted/fabricated) fold zero.
+    """
+    if parent_agent is None:
+        return
+    try:
+        for _entry in results:
+            if not isinstance(_entry, dict):
+                continue
+            _tok = _entry.get("tokens")
+            if not isinstance(_tok, dict):
+                continue
+            try:
+                _in = int(_tok.get("input", 0) or 0)
+                _out = int(_tok.get("output", 0) or 0)
+            except (TypeError, ValueError):
+                _in = 0
+                _out = 0
+            _cache_read = int(_entry.get("cache_read_tokens", 0) or 0)
+            _cache_write = int(_entry.get("cache_write_tokens", 0) or 0)
+            _reasoning = int(_entry.get("reasoning_tokens", 0) or 0)
+            _in_canonical = max(0, _in - _cache_read - _cache_write)
+            parent_agent.session_prompt_tokens = int(
+                getattr(parent_agent, "session_prompt_tokens", 0) or 0
+            ) + _in
+            parent_agent.session_completion_tokens = int(
+                getattr(parent_agent, "session_completion_tokens", 0) or 0
+            ) + _out
+            parent_agent.session_total_tokens = int(
+                getattr(parent_agent, "session_total_tokens", 0) or 0
+            ) + _in + _out
+            parent_agent.session_input_tokens = int(
+                getattr(parent_agent, "session_input_tokens", 0) or 0
+            ) + _in_canonical
+            parent_agent.session_output_tokens = int(
+                getattr(parent_agent, "session_output_tokens", 0) or 0
+            ) + _out
+            parent_agent.session_cache_read_tokens = int(
+                getattr(parent_agent, "session_cache_read_tokens", 0) or 0
+            ) + _cache_read
+            parent_agent.session_cache_write_tokens = int(
+                getattr(parent_agent, "session_cache_write_tokens", 0) or 0
+            ) + _cache_write
+            parent_agent.session_reasoning_tokens = int(
+                getattr(parent_agent, "session_reasoning_tokens", 0) or 0
+            ) + _reasoning
+    except Exception:
+        logger.debug("Subagent token rollup failed", exc_info=True)
+
+
 def _finalize_child_results(
     results: list[dict[str, Any]], task_list: list[dict[str, Any]], children: list[tuple[int, dict[str, Any], Any]],
     parent_agent,
@@ -446,6 +512,9 @@ def _finalize_child_results(
                 entry["summary"] = parent_copy(entry["summary"], forced)
         _apply_summary_budget(results, parent_agent)
         _notify_memory_manager(results, task_list, child_by_index, parent_agent)
+        # Tokens before cost: the cost rollup reads counters the children already added to
+        # their own, and a cron run's statistics must see the same totals its delivery shows.
+        _rollup_children_tokens(results, parent_agent)
         _rollup_children_cost(parent_agent, _fire_subagent_stop_hooks(results, child_by_index, parent_agent))
 
 def _run_child_lifecycle(task_index: int, goal: str, child=None, parent_agent=None) -> dict[str, Any]:

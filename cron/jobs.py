@@ -2497,6 +2497,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    run_metadata: Optional[dict] = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2538,6 +2539,18 @@ def mark_job_run(
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
+        # Run statistics (duration, tokens, estimated cost) for monitoring and cost tracking:
+        # ``last_run_metadata`` is the latest run; ``run_history`` keeps the last 20 entries.
+        job.pop("_run_metadata", None)  # transient run-side flag; never a stored field
+        if run_metadata:
+            job["last_run_metadata"] = run_metadata
+            run_history = job.get("run_history")
+            if not isinstance(run_history, list):
+                run_history = []
+            run_history.append({"time": now, "success": success, **run_metadata})
+            job["run_history"] = run_history[-20:]
+        elif run_metadata is not None:  # explicitly cleared by a run that produced none
+            job.pop("last_run_metadata", None)
         if extra:  # a manual run: repeat budget and pending occurrence untouched
             extra_fire.settle(job, now)
         else:

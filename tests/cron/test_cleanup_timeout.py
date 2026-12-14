@@ -115,7 +115,7 @@ def test_run_job_survives_title_timeout_disabling_finalization(tmp_path):
             success, _output, final_response, error = run_job(job)
 
         assert fake_db.entered.wait(timeout=2.0)
-        assert (success, final_response, error) == (True, "ok", None)
+        assert (success, final_response.split("\n\n### Run Statistics", 1)[0], error) == (True, "ok", None)
     finally:
         release.set()
 
@@ -147,7 +147,7 @@ def test_run_job_bounds_sessiondb_finalization(tmp_path):
         assert fake_db.entered.wait(timeout=2.0)
         assert elapsed < 5.0
         assert success is True
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
         assert error is None
     finally:
         release.set()

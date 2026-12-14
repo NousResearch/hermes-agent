@@ -2083,14 +2083,22 @@ def _normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _run_doc_header(job: dict, title: str, job_id: str, prompt: str, *, prompt_stamp: str = "") -> str:
-    """Header of the persisted run document (title, ids, schedule, prompt)."""
+def _run_doc_header(
+    job: dict, title: str, job_id: str, prompt: str, *, prompt_stamp: str = "",
+    stats_section: str = "",
+) -> str:
+    """Header of the persisted run document (title, ids, schedule, prompt).
+
+    ``stats_section`` is emitted between the header fields and the framed prompt, so run
+    statistics never land inside the prompt frame (whose stamp declares the exact prompt
+    length a reader slices on).
+    """
     return (
         f"# Cron Job: {title}\n\n"
         f"**Job ID:** {job_id}\n"
         f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"**Schedule:** {job.get('schedule_display', 'N/A')}\n\n"
-        f"{prompt_stamp}{_PROMPT_HEADING}{prompt}{_PROMPT_SEPARATOR}"
+        f"{stats_section}{prompt_stamp}{_PROMPT_HEADING}{prompt}{_PROMPT_SEPARATOR}"
     )
 
 
@@ -2405,6 +2413,159 @@ class _FireAudit:
             "error": error})
 
 
+def _human_tok(n: int) -> str:
+    """Format a token count for compact display: 0 → '0', 500 → '500', 15044 → '15k'."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k".replace(".0k", "k")
+    return str(n)
+
+
+def _build_run_stats_section(
+    elapsed_seconds: float,
+    tokens: dict[str, int],
+    blocked_calls: Optional[dict[str, int]] = None,
+    cost_usd: Optional[float] = None,
+) -> str:
+    """Build a compact ``### Run Statistics`` line for cron output docs.
+
+    Collapses redundant fields (input≈prompt, output≈completion) and omits zero-valued
+    cache-write. Cache-read and reasoning tokens appear inline as parenthetical annotations
+    with their percentage of total in/out. ``cost_usd`` is an ESTIMATE (never a bill) and is
+    appended only when a route priced it.
+    """
+    _in = tokens.get("input_tokens", 0)
+    _out = tokens.get("output_tokens", 0)
+    _cache_read = tokens.get("cache_read_tokens", 0)
+    _reasoning = tokens.get("reasoning_tokens", 0)
+
+    _in_total = _in + _cache_read
+    _out_total = _out + _reasoning
+    _total = _in_total + _out_total
+
+    if _cache_read and _in_total:
+        _cache_str = f" ({_human_tok(_cache_read)}={100 * _cache_read / _in_total:.0f}% cache)"
+    elif _cache_read:
+        _cache_str = f" ({_human_tok(_cache_read)} cache)"
+    else:
+        _cache_str = ""
+    if _reasoning and _out_total:
+        _reason_str = f" ({_human_tok(_reasoning)}={100 * _reasoning / _out_total:.0f}% think)"
+    elif _reasoning:
+        _reason_str = f" ({_human_tok(_reasoning)} think)"
+    else:
+        _reason_str = ""
+
+    _blocked_parts = [f"{count} {name}" for name, count in sorted(blocked_calls.items())] if blocked_calls else []
+    _blocked_str = f" — blocked: {', '.join(_blocked_parts)}" if _blocked_parts else ""
+
+    return (
+        f"### Run Statistics\n"
+        f"{elapsed_seconds:.1f}s · {_human_tok(_total)} tok = "
+        f"in:{_human_tok(_in_total)}{_cache_str}, "
+        f"out:{_human_tok(_out_total)}{_reason_str}"
+        f"{_blocked_str}{_cost_label(cost_usd)}\n"
+    )
+
+
+# ── Estimated cost (estimate only, never a bill) ──────────────────────
+# Upstream owns the rate card AND the estimator; cron reads it instead of keeping a
+# second copy. ``agent/usage_pricing.py::estimate_usage_cost`` prices a ROUTE (official
+# docs snapshot → the endpoint's /models metadata → models.dev, plus each provider
+# profile's own reported cost), and ``agent/turn_usage.py`` accumulates the result per
+# API call into ``agent.session_estimated_cost_usd``, with delegate child spend folded
+# in by ``agent/subagents/results._rollup_children_cost``.
+#
+# KNOWN GAP, deliberately left upstream: the snapshot rates are OFF-PEAK. DeepSeek
+# doubles them Mon-Fri 01:00-04:00 & 06:00-10:00 UTC, and usage_pricing.py has no peak
+# window, so a run inside those hours estimates at half its list price. The fix belongs
+# in agent/usage_pricing.py, where it also corrects the live per-call total.
+def _estimate_run_cost(agent, tokens: dict[str, int], *, model: Optional[str] = None) -> Optional[float]:
+    """Estimated USD for an agent run, or None when the route has no usable rates.
+
+    Prefers the agent's own running total: it is the same estimator the live cost labels
+    use, priced per API call and already inclusive of delegate children, so cron cannot
+    drift from what the session itself reported. Falls back to pricing the run's token
+    dict for a run whose agent never accumulated a total — a failure before the first
+    priced response, or a route that reports no amount.
+
+    Never raises. Cost is cosmetic; a pricing-provider hiccup must not turn a completed
+    run into a failed one.
+    """
+    total = getattr(agent, "session_estimated_cost_usd", None) if agent is not None else None
+    if isinstance(total, (int, float)) and total > 0:
+        return round(float(total), 6)
+    model = model or getattr(agent, "model", None)
+    if not model or not tokens:
+        return None
+    try:
+        from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
+        usage = CanonicalUsage(
+            input_tokens=int(tokens.get("input_tokens") or 0),
+            output_tokens=int(tokens.get("output_tokens") or 0),
+            cache_read_tokens=int(tokens.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(tokens.get("cache_write_tokens") or 0),
+            reasoning_tokens=int(tokens.get("reasoning_tokens") or 0),
+            request_count=max(1, int(getattr(agent, "session_api_calls", 1) or 1)),
+        )
+        result = estimate_usage_cost(
+            model, usage, provider=getattr(agent, "provider", None) or None,
+            base_url=getattr(agent, "base_url", None) or None,
+        )
+    except Exception as e:  # pricing is a display concern; never a failure mode
+        logger.info("cron cost: pricing failed for model %r — cost omitted", model, exc_info=e)
+        return None
+    if result.amount_usd is None or result.amount_usd <= 0 or result.status == "unknown":
+        # Greppable trace: an unpriced route is how the estimate dies silently — a vendor
+        # rename under a keyed table (2026-09-11) or an unresolvable pricing source.
+        logger.info("cron cost: no pricing for model %r (status=%s) — cost omitted", model, result.status)
+        return None
+    return round(float(result.amount_usd), 6)
+
+
+def _cost_label(cost_usd: Optional[float]) -> str:
+    """`` ≈ $0.0042`` for the Run Statistics line; empty when there is no cost.
+
+    Digits come from upstream's ``format_cost_label`` so cron and every other surface
+    round a cost the same way (4 dp below a cent, and ``$<0.0001`` rather than a
+    zero-looking ``$0.0000``). Its own leading ``~`` is dropped because the line already
+    marks the value as an estimate with ``≈``.
+    """
+    if not cost_usd:
+        return ""
+    from decimal import Decimal
+    from agent.usage_pricing import format_cost_label
+    return f" ≈ {format_cost_label(Decimal(str(cost_usd))).removeprefix('~')}"
+
+
+def _collect_run_tokens(agent, result: Optional[dict] = None) -> dict[str, int]:
+    """The run's token counts, from the provider result, falling back to the agent's counters.
+
+    ``result``'s token keys come from the parent agent's session accumulators (see
+    ``turn_finalizer.finalize_turn``), which ALREADY include delegate_task child spend:
+    ``agent/subagents/results._rollup_children_tokens`` folds child tokens into the
+    parent at completion. Re-parsing delegate results out of the message history instead
+    silently undercounted subagent-heavy runs by ~2/3 whenever compression rewrote the
+    (large) delegate tool result in place (t_28ff025e).
+    """
+    keys = (
+        "input_tokens", "output_tokens", "total_tokens",
+        "prompt_tokens", "completion_tokens",
+        "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
+    )
+    tokens: dict[str, int] = {}
+    for key in keys:
+        raw = (result or {}).get(key)
+        if raw is None and agent is not None:
+            attr = "session_input_tokens" if key == "input_tokens" else f"session_{key}"
+            raw = getattr(agent, attr, 0)
+        try:
+            tokens[key] = int(raw) if raw else 0
+        except (TypeError, ValueError):
+            tokens[key] = 0
+    return tokens
+
 
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
@@ -2442,6 +2603,7 @@ def run_job(
     model, result = "", None
     _session_db = None
     _audit: Optional[_FireAudit] = None
+    _job_start: Optional[float] = None  # set just before the agent run; drives run statistics
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
     try:
@@ -2473,6 +2635,7 @@ def run_job(
                                       session_db=_session_db, persistence=_session_db)
         _audit = _FireAudit(job, job_id, model)
 
+        _job_start = time.time()
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
@@ -2484,15 +2647,36 @@ def run_job(
             final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
+        # ── Run statistics: wall clock, tokens, estimated cost ──
+        _job_elapsed = round(time.time() - _job_start, 1) if _job_start is not None else 0.0
+        _job_tokens = _collect_run_tokens(agent, result)
+        _blocked_calls = result.get("blocked_calls") or {}
+        _job_cost = _estimate_run_cost(agent, _job_tokens, model=model)
+        _stats_section = _build_run_stats_section(_job_elapsed, _job_tokens, _blocked_calls, _job_cost)
         # Text-file reads normalize newlines; count the same characters the
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)
         logged_response = _normalize_newlines(logged_response)
         output = (
             _run_doc_header(job, job_name, job_id, framed_prompt,
-                            prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
+                            prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n",
+                            stats_section=_stats_section)
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
+        # Compose statistics into the delivery payload. A silence marker ([SILENT] & co) keeps
+        # its whole-response contract: nothing is delivered for it, so a stats line would only
+        # dilute the sentinel upstream's filter matches on.
+        if final_response.strip() and not _is_cron_silence_response(final_response):
+            final_response = f"{final_response}\n\n{_stats_section}"
+        # Run-side verdict on OUR job copy, transported by RUN_JOB_FLAGS (gateway/session_cron)
+        # when the fire ran in another process; the firing scheduler's booking reads it back and
+        # stores it via mark_job_run. A plain return value would be lost over that seam.
+        _run_metadata: dict = {"duration_seconds": _job_elapsed, "tokens": _job_tokens}
+        if _blocked_calls:
+            _run_metadata["blocked_calls"] = _blocked_calls
+        if _job_cost:
+            _run_metadata["estimated_cost_usd"] = _job_cost
+        job["_run_metadata"] = _run_metadata
         logger.info("Job '%s' completed successfully", job_name)
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
         return True, output, final_response, None
@@ -2522,9 +2706,22 @@ def run_job(
         # No audit row when we failed before the agent existed; the audit write must never raise.
         if _audit is not None:
             _audit.write(result, error_msg)
+        # ── Run statistics for the failure document (best effort) ──
+        _fail_elapsed: Optional[float] = None
+        _fail_tokens: dict[str, int] = {}
+        if _job_start is not None:
+            _fail_elapsed = round(time.time() - _job_start, 1)
+            _fail_tokens = _collect_run_tokens(agent, result)
+            job["_run_metadata"] = {"duration_seconds": _fail_elapsed, "tokens": _fail_tokens}
+        _fail_blocked = getattr(agent, "session_blocked_calls", None) or {}
+        _fail_stats = (
+            _build_run_stats_section(_fail_elapsed, _fail_tokens, _fail_blocked)
+            if _fail_elapsed is not None
+            else ""
+        )
         from cron.scheduler_diagnostics import format_run_error
         output = (
-            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt)
+            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt, stats_section=_fail_stats)
             + format_run_error(e)
         )
         return False, output, "", error_msg
@@ -2697,14 +2894,16 @@ def run_one_job(
                         delivery_error, delivery_outcome = _deliver_crash_failure(
                             job, error, adapters=adapters, loop=loop)
                 from cron.unreachable_retry import is_retry_run
+                _owner_kw: dict[str, Any] = {"expected_fire_owner": owner} if owner else {}
+                # A ladder re-run's occurrence already counted toward repeat.
+                _rung_kw: dict[str, Any] = {"ladder_rung": True} if is_retry_run(job) else {}
                 mark_job_run(
                     job["id"],
                     False,
                     error,
                     delivery_error=delivery_error,
-                    **({"expected_fire_owner": owner} if owner else {}),
-                    # A ladder re-run's occurrence already counted toward repeat.
-                    **({"ladder_rung": True} if is_retry_run(job) else {}),
+                    **_owner_kw,
+                    **_rung_kw,
                 )
             finally:
                 finish_execution(
@@ -2766,9 +2965,10 @@ def _record_fire_ownership_lost(
     from cron.unreachable_retry import is_retry_run
     job_id = job["id"]
     if fire_owner is not None and heartbeat_fire_claim(job_id, expected_owner=fire_owner):
+        _lost_rung: dict[str, Any] = {"ladder_rung": True} if is_retry_run(job) else {}
         mark_job_run(
             job_id, False, _OWNERSHIP_LOST_INTERRUPTED, expected_fire_owner=fire_owner,
-            **({"ladder_rung": True} if is_retry_run(job) else {}),
+            **_lost_rung,
         )
         finish_execution(execution_id, success=False, error=_OWNERSHIP_LOST_INTERRUPTED)
     else:
@@ -2907,6 +3107,9 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    # Run statistics stamped by run_job (duration, tokens, estimated cost) and stored on the
+    # job record by the bookkeeping tail. None for runs that never reached the agent.
+    run_metadata: Optional[dict] = None
 
 
 def _save_compose_deliver(
@@ -3210,7 +3413,8 @@ def _run_one_job_body(
 
         # Agent is still live through delivery; wrap ALL of save/compose/deliver in try/finally so a
         # raise anywhere still tears the deferred agent down.
-        d = _RunDelivery(job=job, success=success, error=error, agent_declared=agent_declared)
+        d = _RunDelivery(job=job, success=success, error=error,
+                         agent_declared=agent_declared, run_metadata=job.pop("_run_metadata", None))
         try:
             _save_compose_deliver(
                 d, fence, final_response, output, adapters=adapters, loop=loop, verbose=verbose,
@@ -3305,7 +3509,7 @@ def _run_one_job_body(
                 not _consume_interrupted_flag(job["id"], execution_token)
                 and not self_removal_delivery_allowed(job["id"])  # no record left to mark
             ):
-                mark_kwargs = {}
+                mark_kwargs: dict[str, Any] = {}
                 if fire_owner is not None:
                     mark_kwargs["expected_fire_owner"] = fire_owner
                 if contained:

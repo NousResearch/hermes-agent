@@ -225,7 +225,7 @@ class ConnectorRetentionResult(Result):
     conversations: int | None
     # The active external memory provider, which stores on its own side; None for built-in only.
     memory_provider: str | None
-    # Enabled user-installed plugins whose hooks receive conversation content and may keep their own copy.
+    # Enabled companion plugins (not bundled, not platform adapters) whose hooks receive conversation content.
     plugins: list[str]
 
 

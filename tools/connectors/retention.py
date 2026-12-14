@@ -8,9 +8,10 @@ one profile, where earlier reads may still live and what Hermes can say about ea
   whether any came from the app is unknown (the caller always lists it);
 - the active external memory provider: it stores on its own side and Hermes has no delete for it,
   so its share is unknown;
-- enabled plugins the user installed that observe conversation content through hooks: each may
-  keep its own copy, unknown to Hermes. Bundled plugins are Hermes's own code and are left out
-  (a bundled platform adapter registers these hooks whether or not it is set up).
+- enabled companion plugins that observe conversation content through hooks: each may keep its
+  own copy, unknown to Hermes. Bundled plugins (Hermes's own code) and messaging-platform
+  adapters are left out: an adapter registers these hooks whether or not it is set up, and what
+  its platform keeps is the chat itself, already counted above.
 """
 
 from __future__ import annotations
@@ -57,7 +58,8 @@ def _memory_provider() -> Optional[str]:
 
 def _observing_plugins() -> tuple[str, ...]:
     discover_plugins()
-    return tuple(get_plugin_manager().installed_plugins_with_hooks(CONTENT_HOOKS))
+    return tuple(manifest.name for manifest in get_plugin_manager().enabled_manifests_with_hooks(CONTENT_HOOKS)
+                 if manifest.source != "bundled" and manifest.kind != "platform")
 
 
 def connector_retention(connector: str) -> ConnectorRetention:

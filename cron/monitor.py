@@ -74,8 +74,10 @@ class MonitorPreview:
     text: str = ""
     output_hash: Optional[str] = None
     source: str = ""
-    baseline: str = "none"  # none | matches | differs | other-source
+    baseline: str = "none"  # none | matches | differs | ignored | other-source
     item_count: Optional[int] = None
+    # With a field selector: the watched item events against the saved baseline, one per line.
+    changes: str = ""
 
 
 def hash_monitor_output(output: str) -> str:
@@ -233,7 +235,11 @@ def project_monitor_output(output: str, select: dict[str, Any]) -> dict[str, dic
 
 
 def _canonical_text(projected: dict[str, dict[str, Any]]) -> str:
-    return json.dumps(projected, sort_keys=True, ensure_ascii=False, indent=1)
+    """JSON object with one item per line (sorted), so diffs and previews stay readable."""
+    rows = [f" {json.dumps(k, ensure_ascii=False)}: "
+            f"{json.dumps(projected[k], sort_keys=True, ensure_ascii=False)}"
+            for k in sorted(projected)]
+    return "{\n" + ",\n".join(rows) + "\n}" if rows else "{}"
 
 
 def _item_events(old: dict[str, Any], new: dict[str, Any]) -> dict[str, list[str]]:
@@ -522,8 +528,16 @@ def preview_monitor(job: dict) -> MonitorPreview:
     else:
         baseline = "matches" if last_hash == new_hash else "differs"
     count = len(seen.projection) if seen.projection is not None else None
+    changes = ""
+    if baseline == "differs" and seen.projection is not None:
+        old = _load_projection(_read_last_output(str(job.get("id") or "")))
+        if old is not None:
+            events = _item_events(old, seen.projection)
+            wanted = [e for e in job["monitor_select"]["on"] if events[e]]
+            changes = _event_block(events, old, seen.projection, wanted)
+            baseline = "differs" if wanted else "ignored"
     return MonitorPreview(ok=True, text=seen.text, output_hash=new_hash, source=source,
-                          baseline=baseline, item_count=count)
+                          baseline=baseline, item_count=count, changes=changes)
 
 
 def seed_monitor_baseline(job_id: str, preview: MonitorPreview) -> tuple[bool, str]:

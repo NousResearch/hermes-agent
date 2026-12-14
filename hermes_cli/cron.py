@@ -1058,6 +1058,7 @@ _PREVIEW_BASELINE_LINES = {
     "none": "No baseline saved yet: the next check {first}.",
     "matches": "Same as the saved baseline: the next check stays quiet.",
     "differs": "Differs from the saved baseline: the next check wakes the agent.",
+    "ignored": "Changed only in ways this job ignores: the next check stays quiet.",
     "other-source": "The saved baseline came from a different source: the next check {first}.",
 }
 _PREVIEW_MAX_LINES = 40
@@ -1091,6 +1092,8 @@ def cron_preview(args) -> int:
     first = ("is recorded silently" if job.get("monitor_baseline") == BASELINE_FUTURE
              else "wakes the agent with everything shown here")
     print("  " + _PREVIEW_BASELINE_LINES[preview.baseline].format(first=first))
+    for line in preview.changes.splitlines():
+        print(color(f"    {line}", Colors.YELLOW))
     lines = preview.text.splitlines()
     print(color("  --- what the source shows now ---", Colors.DIM))
     for line in lines[:_PREVIEW_MAX_LINES]:

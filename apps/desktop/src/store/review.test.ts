@@ -356,6 +356,25 @@ describe('selectReviewFile', () => {
     expect($reviewDiffLoading.get()).toBe(false)
   })
 
+  it('publishes only the newest quiet re-read when two overlap and finish newest first', async () => {
+    const older = deferred<string>()
+    const newer = deferred<string>()
+    let call = 0
+    stubReview({ diff: vi.fn(() => (++call === 1 ? older.promise : newer.promise)) })
+    $reviewSelectedPath.set('a.ts')
+    $reviewDiff.set('on screen')
+
+    const olderRead = selectReviewFile(file('a.ts'), { quiet: true })
+    const newerRead = selectReviewFile(file('a.ts'), { quiet: true })
+
+    newer.resolve('newer diff')
+    await newerRead
+    older.resolve('older diff')
+    await olderRead
+
+    expect($reviewDiff.get()).toBe('newer diff')
+  })
+
   it('clears path, diff and loading', () => {
     $reviewSelectedPath.set('a.ts')
     $reviewDiff.set('x')

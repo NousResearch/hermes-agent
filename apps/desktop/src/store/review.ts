@@ -341,7 +341,7 @@ export function reconcileReviewComments(path: string, diff: string): void {
 /** Re-read the diff of every file that carries a note and re-check the
  *  notes against it, so a send never quotes a line the agent has since
  *  rewritten without saying so. A file no longer in the list has no diff. */
-export async function verifyReviewComments(): Promise<void> {
+export async function verifyReviewComments(owns: () => boolean = () => true): Promise<void> {
   const ctx = reviewCtx()
 
   if (!ctx) {
@@ -364,11 +364,53 @@ export async function verifyReviewComments(): Promise<void> {
 
       const diff = listed ? await ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null) : ''
 
-      if (diff !== null && repoCwd() === ctx.cwd) {
+      if (diff !== null && repoCwd() === ctx.cwd && owns()) {
         reconcileReviewComments(path, diff || '')
       }
     })
   )
+}
+
+/** Which review a hand-off belongs to: the pane's chat, repo, checkout and
+ *  diff scope. Anything else on screen when the re-check returns is another
+ *  review's notes. */
+function reviewCommentOwner(): string {
+  const cwd = repoCwd() ?? ''
+  const branch = cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : ''
+
+  return [$reviewScopeTarget.get(), cwd, branch, $reviewScope.get()].join('\0')
+}
+
+export interface ReviewCommentHandoff {
+  ids: string[]
+  prompt: string
+  target: string
+}
+
+/** The checked notes, re-checked against their current diffs, as one prompt
+ *  for the chat the pane belongs to. The owner and the checked note ids are
+ *  taken at the click: null when the pane moved to another chat, repo,
+ *  checkout or scope while the diffs were read, or when none of those notes
+ *  is left, so a send never carries another review's notes or an empty
+ *  wrapper. */
+export async function prepareReviewCommentHandoff(): Promise<null | ReviewCommentHandoff> {
+  const owner = reviewCommentOwner()
+  const target = $reviewScopeTarget.get()
+  const ids = new Set(reviewCommentBatch().map(comment => comment.id))
+
+  if (ids.size === 0) {
+    return null
+  }
+
+  const owns = () => reviewCommentOwner() === owner
+
+  await verifyReviewComments(owns)
+
+  const batch = owns() ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
+
+  return batch.length > 0
+    ? { ids: batch.map(comment => comment.id), prompt: formatReviewCommentsPrompt(batch), target }
+    : null
 }
 
 // ── Viewed marks ────────────────────────────────────────────────────────────
@@ -564,6 +606,7 @@ type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+let reviewDiffReadSeq = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 // The branch the current ship info (its PR) was read for.
@@ -704,13 +747,20 @@ export async function selectReviewFile(file: HermesReviewFile, { quiet = false }
   }
 
   const seq = quiet ? reviewSelectionSeq : (reviewSelectionSeq += 1)
+  // Every read gets its own number: two quiet re-reads of the same selection
+  // share `seq`, and only the newest may publish (an older one finishing
+  // last would put old code back on screen and re-check notes against it).
+  const read = (reviewDiffReadSeq += 1)
   $reviewSelectedPath.set(file.path)
 
   const intentCwd = repoCwd()
   const ctx = reviewCtx()
 
   const ownsSelection = () =>
-    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && repoCwd() === intentCwd
+    seq === reviewSelectionSeq &&
+    read === reviewDiffReadSeq &&
+    $reviewSelectedPath.get() === file.path &&
+    repoCwd() === intentCwd
 
   if (!ctx) {
     if (ownsSelection()) {

@@ -2,9 +2,19 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { requestComposerSubmit } from '@/app/chat/composer/focus'
+import { requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
+import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
-import { $reviewCommentDraft, $reviewComments, $reviewFiles, $reviewScopeTarget, type ReviewComment } from '@/store/review'
+import {
+  $reviewCommentDraft,
+  $reviewComments,
+  $reviewFiles,
+  $reviewScopeCwd,
+  $reviewScopeTarget,
+  openReview,
+  type ReviewComment
+} from '@/store/review'
+import { $currentCwd } from '@/store/session'
 
 import { ReviewComments } from './review-comments'
 
@@ -13,6 +23,37 @@ vi.mock('@/app/chat/composer/focus', () => ({
   requestComposerInsertAcked: vi.fn(async () => true),
   requestComposerSubmit: vi.fn(() => true)
 }))
+
+vi.mock('@/store/coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+
+const ANCHOR = { contextHash: 'x', endLine: 2, line: 2, revision: '1..2', side: 'new' as const }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(res => (resolve = res))
+
+  return { promise, resolve }
+}
+
+function stubBridge(diff: ReturnType<typeof vi.fn>) {
+  ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+    git: {
+      review: {
+        diff,
+        list: vi.fn(async () => ({ files: [] })),
+        shipInfo: vi.fn(async () => ({ ghReady: false, pr: null }))
+      }
+    }
+  }
+}
+
+function renderComments() {
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <ReviewComments />
+    </I18nProvider>
+  )
+}
 
 const note = (id: string, path: string, line: number, body: string): ReviewComment => ({
   body,
@@ -38,6 +79,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.mocked(requestComposerSubmit).mockClear()
+  vi.mocked(requestComposerInsertAcked).mockClear()
+  $reviewScopeCwd.set(null)
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
 describe('sending a chosen subset of review notes', () => {
@@ -62,6 +106,51 @@ describe('sending a chosen subset of review notes', () => {
     expect(prompt).toContain('src/format.ts:1')
     expect(prompt).not.toContain('docs/notes.md')
     expect($reviewComments.get().map(comment => comment.id)).toEqual(['b'])
+  })
+
+  // The pane moves to chat B while chat A's pre-send re-check is still
+  // reading diffs: A's hand-off must not pick up (and remove) B's note.
+  it.each([
+    ['Send comments to Hermes', 'send'],
+    ['Edit in composer instead of sending', 'edit']
+  ])('a delayed %s for chat A never carries chat B’s note', async (label, _kind) => {
+    const read = deferred<string>()
+    stubBridge(vi.fn(() => read.promise))
+    $currentCwd.set('/repo-a')
+    $reviewScopeTarget.set('tile:A')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([{ ...note('a', 'src/math.ts', 2, 'guard NaN'), anchor: ANCHOR }])
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+
+    // Focus moves to chat B, which writes its own note before A's read returns.
+    openReview('/repo-b', 'tile:B')
+    $reviewComments.set([note('b1', 'src/other.ts', 4, 'chat B only')])
+
+    read.resolve('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(requestComposerSubmit).not.toHaveBeenCalled()
+    expect(requestComposerInsertAcked).not.toHaveBeenCalled()
+    expect($reviewComments.get().map(comment => comment.id)).toEqual(['b1'])
+  })
+
+  it('sends nothing when every checked note was removed during the re-check', async () => {
+    const read = deferred<string>()
+    stubBridge(vi.fn(() => read.promise))
+    $currentCwd.set('/repo-a')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([{ ...note('a', 'src/math.ts', 2, 'guard NaN'), anchor: ANCHOR }])
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send comments to Hermes' }))
+    $reviewComments.set([])
+    read.resolve('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(requestComposerSubmit).not.toHaveBeenCalled()
   })
 
   it('keeps every note when no chat takes the batch', async () => {

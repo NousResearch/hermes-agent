@@ -16,18 +16,15 @@ import { notifyError } from '@/store/notifications'
 import {
   $reviewCommentDraft,
   $reviewComments,
-  $reviewScopeTarget,
   addReviewComment,
   cancelReviewCommentDraft,
   clearReviewComments,
-  formatReviewCommentsPrompt,
+  prepareReviewCommentHandoff,
   removeReviewComment,
   removeSentReviewComments,
   type ReviewComment,
-  reviewCommentBatch,
   startReviewComment,
-  toggleReviewCommentHeld,
-  verifyReviewComments
+  toggleReviewCommentHeld
 } from '@/store/review'
 
 const ICON = '0.85rem'
@@ -107,7 +104,6 @@ export function ReviewComments() {
   const c = t.statusStack.coding
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
-  const scopeTarget = useStore($reviewScopeTarget)
   const [body, setBody] = useState('')
 
   // A cleared draft (sent, discarded, or the pane moved to another checkout)
@@ -134,49 +130,43 @@ export function ReviewComments() {
   const batchSize = comments.filter(comment => !comment.held).length
 
   // Every note is re-checked against its file's current diff first, so an
-  // outdated note goes out labelled as such. Only the checked notes go; the
-  // held ones stay for a later send.
+  // outdated note goes out labelled as such. Only the notes checked at the
+  // click go, to the chat the pane belonged to then; the held ones stay for
+  // a later send. If the pane moved to another chat meanwhile, nothing goes.
   const sendToAgent = async () => {
-    if (batchSize === 0) {
+    const handoff = await prepareReviewCommentHandoff()
+
+    if (!handoff) {
       return
     }
 
-    await verifyReviewComments()
-    const batch = reviewCommentBatch()
-
-    if (!requestComposerSubmit(formatReviewCommentsPrompt(batch), { target: scopeTarget })) {
+    if (!requestComposerSubmit(handoff.prompt, { target: handoff.target })) {
       notifyError(new Error(c.agentShipUnavailable), c.sendComments)
 
       return
     }
 
-    removeSentReviewComments(batch.map(comment => comment.id))
+    removeSentReviewComments(handoff.ids)
   }
 
   // Same prompt, dropped into the owning chat's draft instead of sent, so the
   // user can add context before the agent sees it.
   const editInComposer = async () => {
-    if (batchSize === 0) {
+    const handoff = await prepareReviewCommentHandoff()
+
+    if (!handoff) {
       return
     }
 
-    await verifyReviewComments()
-    const batch = reviewCommentBatch()
-
     // Keep the notes unless a composer actually took the prompt.
-    if (
-      !(await requestComposerInsertAcked(formatReviewCommentsPrompt(batch), {
-        mode: 'block',
-        target: scopeTarget
-      }))
-    ) {
+    if (!(await requestComposerInsertAcked(handoff.prompt, { mode: 'block', target: handoff.target }))) {
       notifyError(new Error(c.agentShipUnavailable), c.editCommentsInComposer)
 
       return
     }
 
-    requestComposerFocus(scopeTarget)
-    removeSentReviewComments(batch.map(comment => comment.id))
+    requestComposerFocus(handoff.target)
+    removeSentReviewComments(handoff.ids)
   }
 
   return (

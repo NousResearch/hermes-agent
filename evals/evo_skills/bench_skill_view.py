@@ -29,6 +29,7 @@ from pathlib import Path
 
 
 def build(out: Path, repo: Path, stress: int) -> None:
+    out, repo = out.resolve(), repo.resolve()  # Hermes resolves relative external_dirs under HERMES_HOME
     hermes = out / ".hermes"
     out.mkdir(parents=True, exist_ok=False)
     shutil.copytree(repo / "skills", hermes / "skills", ignore=shutil.ignore_patterns("index-cache"))
@@ -86,6 +87,7 @@ def worker(home: str, op: str, name: str, reps: int) -> None:
 
 
 def run_arm(tree: str, home: str, op: str, name: str, reps: int, core) -> dict:
+    tree, home = str(Path(tree).resolve()), str(Path(home).resolve())  # worker runs with cwd=tree
     cmd = [sys.executable, str(Path(__file__).resolve()), "worker", "--home", home,
            "--op", op, "--name", name, "--reps", str(reps)]
     if core is not None and shutil.which("taskset"):
@@ -114,6 +116,8 @@ def ab(args) -> None:
         for arm in order:
             res[arm] = run_arm(args.base if arm == "A" else args.cand, home, op, name, args.reps, args.core)
         a, b = res["A"], res["B"]
+        expect = name != "no-such-skill" and (not name.startswith("stress-") or (Path(home) / "ext" / "stress").is_dir())
+        assert a["success"] is b["success"] is expect, f"{home} {op} {name}: fixture miss {a['success']}/{b['success']}"
         assert a["module"].startswith(str(Path(args.base).resolve())), a["module"]
         assert b["module"].startswith(str(Path(args.cand).resolve())), b["module"]
         ma, mb = statistics.median(a["times_ns"]), statistics.median(b["times_ns"])

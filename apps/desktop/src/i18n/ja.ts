@@ -4094,6 +4094,11 @@ export const jaOverrides = {
       statusDone: '完了',
       resultUnavailable: '結果を取得できません',
       resultInterrupted: '中断されました',
+      connectorOutcome: {
+        notSent: '送信されていません',
+        unknown: '結果不明',
+        confirmed: '実行済み、出力は未保存'
+      },
       memoryWriteNoted: 'メモリへの書き込みを記録',
       previewSummary: size => `プレビューを表示中（合計 ${size}）`,
       previewSummaryUnknown: 'プレビューを表示中',

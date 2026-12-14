@@ -467,6 +467,11 @@ export const zhHantAssistant = {
       statusDone: '完成',
       resultUnavailable: '結果無法使用',
       resultInterrupted: '已中斷',
+      connectorOutcome: {
+        notSent: '未傳送',
+        unknown: '結果不明',
+        confirmed: '已執行，輸出未儲存'
+      },
       memoryWriteNoted: '已記下記憶寫入',
       previewSummary: size => `目前為預覽（共 ${size}）`,
       previewSummaryUnknown: '目前為預覽',

@@ -224,7 +224,7 @@ export function technicalTrace(args: unknown, result: unknown, maxChars?: number
   return clampForDisplay(parts.join('\n\n'), maxChars)
 }
 
-function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
+function statusGlyph(status: ToolStatus, copy: ToolStatusCopy, label?: string): ReactNode {
   if (status === 'running') {
     return (
       <GlyphSpinner
@@ -236,12 +236,12 @@ function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
   }
 
   if (status === 'error') {
-    return <AlertCircle aria-label={copy.statusError} className="size-3.5 shrink-0 text-destructive" />
+    return <AlertCircle aria-label={label ?? copy.statusError} className="size-3.5 shrink-0 text-destructive" />
   }
 
   if (status === 'warning') {
     return (
-      <AlertCircle aria-label={copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
+      <AlertCircle aria-label={label ?? copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
     )
   }
 
@@ -260,18 +260,21 @@ function ToolGlyph({
   copy,
   filePath,
   icon,
+  label,
   legendary,
   status
 }: {
   copy: ToolStatusCopy
   filePath?: string
   icon?: string
+  /** Names the status for assistive tech when the row has a more exact word than the status's own. */
+  label?: string
   /** Landed memory write — keep the brain glyph, tint it gold→purple. */
   legendary?: boolean
   status?: ToolStatus
 }) {
   const node = status ? (
-    statusGlyph(status, copy)
+    statusGlyph(status, copy, label)
   ) : filePath ? (
     <FileTypeIcon className="text-(--ui-text-tertiary)" path={filePath} size="0.875rem" />
   ) : icon ? (
@@ -772,6 +775,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               copy={copy}
               filePath={isFileEdit ? view.subtitle : undefined}
               icon={view.icon}
+              label={view.outcomeLabel}
               legendary={memoryLegendary}
               status={leadingStatus(isPending, view.status)}
             />
@@ -782,6 +786,11 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
+            {!isPending && view.outcomeLabel && (
+              <span className={SCAFFOLD_META_CLASS} data-slot="tool-outcome">
+                {view.outcomeLabel}
+              </span>
+            )}
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
             {showDiffStats && diffStats && (

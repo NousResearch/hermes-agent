@@ -5780,6 +5780,11 @@ export const frOverrides = {
       statusDone: 'Terminé',
       resultUnavailable: 'Résultat indisponible',
       resultInterrupted: 'Interrompu',
+      connectorOutcome: {
+        notSent: 'Non envoyé',
+        unknown: 'Résultat inconnu',
+        confirmed: 'Exécuté, sortie non enregistrée'
+      },
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
       previewSummary: size => `Aperçu (${size} au total)`,
       previewSummaryUnknown: 'Aperçu affiché',

@@ -5046,6 +5046,11 @@ export const zhOverrides = {
       statusDone: '完成',
       resultUnavailable: '结果不可用',
       resultInterrupted: '已中断',
+      connectorOutcome: {
+        notSent: '未发送',
+        unknown: '结果未知',
+        confirmed: '已执行，输出未保存'
+      },
       memoryWriteNoted: '已记下记忆写入',
       previewSummary: size => `当前为预览（共 ${size}）`,
       previewSummaryUnknown: '当前为预览',

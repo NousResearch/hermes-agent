@@ -1087,10 +1087,13 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
-    sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
+    # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
+    # would spill every other result in the batch, however small, to make room it can never free.
+    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+             for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if tool_messages[i].get("name") != "skill_view"  # loads whole: see PINNED_THRESHOLDS
+                  if tool_messages[i].get("name") != "skill_view"
                   and (isinstance(tool_messages[i].get("content"), list)
                        or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:

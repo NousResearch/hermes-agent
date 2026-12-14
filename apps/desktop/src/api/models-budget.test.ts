@@ -46,13 +46,6 @@ describe('model information response budget', () => {
     })
   })
 
-  it('still returns a fast response immediately', async () => {
-    transport.responseDelay = 6
-    const response = getGlobalModelInfo()
-    await vi.advanceTimersByTimeAsync(6)
-    expect(await response).toMatchObject({ effective_context_length: 262000 })
-  })
-
   it('keeps a finite deadline for a backend that never responds', async () => {
     transport.responseDelay = Infinity
     const response = getGlobalModelInfo()

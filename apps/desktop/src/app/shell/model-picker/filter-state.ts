@@ -41,6 +41,37 @@ export function providerDisplayName(name: string): string {
   return name.trim() === 'custom' ? 'Custom' : name
 }
 
+const FILTER_STORAGE_KEY = 'hermes.desktop.modelPicker.filters.v1'
+const FILTER_SORTS: readonly ModelPickerSort[] = ['alphabetical', 'coding', 'everyday', 'recent']
+
+/** The filter state the user last chose (sort / provider / favorites), so the
+ *  picker opens the way they left it instead of back at the defaults (#169504).
+ *  Anything unreadable falls back to the defaults rather than a half-state. */
+export function readModelPickerFilterState(): ModelPickerFilterState {
+  const parsed = readJson<unknown>(FILTER_STORAGE_KEY)
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return DEFAULT_MODEL_PICKER_FILTER_STATE
+  }
+
+  const candidate = parsed as Partial<Record<keyof ModelPickerFilterState, unknown>>
+
+  return {
+    favoritesOnly: candidate.favoritesOnly === true,
+    providerId:
+      typeof candidate.providerId === 'string' && candidate.providerId.trim().length > 0
+        ? candidate.providerId
+        : null,
+    sort: FILTER_SORTS.includes(candidate.sort as ModelPickerSort)
+      ? (candidate.sort as ModelPickerSort)
+      : 'alphabetical'
+  }
+}
+
+export function writeModelPickerFilterState(state: ModelPickerFilterState): void {
+  writeJson(FILTER_STORAGE_KEY, state)
+}
+
 const RECENT_STORAGE_KEY = 'hermes.desktop.modelPicker.recents.v1'
 const RECENT_LIMIT = 24
 

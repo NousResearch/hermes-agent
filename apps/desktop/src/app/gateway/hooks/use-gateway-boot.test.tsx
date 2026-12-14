@@ -1287,7 +1287,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      // Only the Settings switches' reads (boot's own read runs outside a switch).
       if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }

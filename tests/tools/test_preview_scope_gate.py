@@ -10,7 +10,7 @@ working (the call reaches the tool).
 
 import json
 
-import model_tools
+from tools import calls as call_path
 from agent.tool_executor import _unwrap_tool_search_call
 
 TUI_SCOPE = ["coding", "project"]
@@ -24,7 +24,7 @@ class _Agent:
 
 
 def _bridge(name, scope):
-    return model_tools.handle_function_call(
+    return call_path.handle_function_call(
         "tool_call", {"name": name, "arguments": {"action": "elements"}},
         enabled_toolsets=list(scope), disabled_toolsets=None)
 

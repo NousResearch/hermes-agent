@@ -70,6 +70,7 @@ class GatewayProc:
     tag: str
     cfg: dict[str, Any] = field(default_factory=dict)
     extra_config: str = ""
+    extra_env: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.home, self.hermes_home = write_chaos_home(
@@ -111,6 +112,7 @@ class GatewayProc:
             # its tmp state.db for "production"; the documented child opt-out is safe here.
             "HERMES_STATE_DB_GUARD_BYPASS": "1",
         })
+        env.update(self.extra_env)
         log = open(self.log_path, "wb")
         # Same process group as pytest (no start_new_session): when the runner kills a timed-out
         # file's group, the gateway goes with it instead of outliving the run.
@@ -189,6 +191,11 @@ class GatewayProc:
         msg_id = f"in-{self._msg_seq}"
         self._conn.sendall((json.dumps({"op": "msg", "text": text, "chat": chat, "id": msg_id}) + "\n").encode())
         return msg_id
+
+    def send_op(self, op: str) -> None:
+        """A control command for the fake adapter (``audit`` / ``audit_reset``)."""
+        assert self._conn is not None
+        self._conn.sendall((json.dumps({"op": op}) + "\n").encode())
 
     def mark(self) -> int:
         with self._cond:

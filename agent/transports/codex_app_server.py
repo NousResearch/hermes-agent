@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from agent.deadline import kill_process_tree
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
-from tools.environments.local import hermes_subprocess_env
+from terminal_backends.local import hermes_subprocess_env
 
 MIN_CODEX_VERSION = (0, 125, 0)
 
@@ -353,7 +353,7 @@ class CodexAppServerClient:
 def parse_codex_version(output: str) -> Optional[tuple[int, int, int]]:
     """Parse ``codex --version`` output ("codex-cli 0.130.0 ...") into (major, minor, patch)."""
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", output or "")
-    return tuple(int(g) for g in match.groups()) if match else None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
 
 
 def check_codex_binary(

@@ -46,6 +46,37 @@ async def test_room_owner_survives_service_restart_and_foreign_actor_cannot_clai
         db.close()
 
 
+def test_bindings_with_no_owned_rooms_skip_the_room_list_read(tmp_path, monkeypatch):
+    from gateway import hosted_rooms
+    from gateway.session_hosted_service import CanonicalHostedRoomService
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    db = open_persistence(profile_scope(home=tmp_path))
+    authority = SimpleNamespace(db=db, persistence=storage_handle(tmp_path), profile_id=str(tmp_path),
+                                epoch=db.runtime.begin_epoch(instance_id='test'))
+    try:
+        service = CanonicalHostedRoomService(authority, None)
+        calls = []
+        real_list_rooms = hosted_rooms.list_rooms
+
+        def counting_list_rooms(store, **kwargs):
+            calls.append(store)
+            return real_list_rooms(store, **kwargs)
+
+        monkeypatch.setattr(hosted_rooms, 'list_rooms', counting_list_rooms)
+        # A profile owning no rooms must not pay the room-table read on every driver tick.
+        assert service.bindings() == ()
+        assert calls == []
+        # Once a room is owned, the list read runs and the owned filter applies again.
+        members = [{'member_id': 'default', 'profile': 'default', 'handle': 'bot'}]
+        authority.persistence.hosted_rooms.create_room(
+            placement='profile', room_id='room', name='Room', authority_gateway_id='test', members=members,
+            owner=HostedOwnerClaim(epoch=authority.epoch, actor='alice', rule=None))
+        service.bindings()
+        assert len(calls) == 1
+    finally:
+        db.close()
+
+
 def test_private_hosted_policy_restores_without_public_source_admission(tmp_path):
     from dataclasses import asdict, replace
     from gateway.session_policy import build_policy, restore_policy

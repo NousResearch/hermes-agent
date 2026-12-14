@@ -5,8 +5,9 @@ import json
 import threading
 from collections import OrderedDict
 
-
-POLICY_PREFIX = 'gateway.local_policy.v1:'
+from persistence.sqlite._schema_ddl import (
+    LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
+)
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
@@ -36,10 +37,14 @@ def retire_local_receipts(conn, session_ids):
     targets = set(session_ids)
     if not targets:
         return
-    # Prefix scans (GLOB uses the key index), not one LIKE per id: a prune retires thousands.
-    gone = [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
-                                               (POLICY_PREFIX + '*',))
-            if _policy_target(value) in targets]
+    # Covering partial index scan (idx_state_meta_local_policy_target) avoids reading
+    # tens-of-KB receipt blobs into Python and calling json.loads() on every row.
+    target_expr = local_policy_target_expr('value')
+    gone = [key for (key,) in conn.execute(
+        f"SELECT key FROM state_meta WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+        f"AND {target_expr} IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(targets)),),
+    )]
     gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                                 (API_DECLARED_PREFIX + '*',)) if value in targets]
     gone += [API_BINDING_PREFIX + sid for sid in targets]
@@ -92,8 +97,11 @@ def local_lineage_index(conn):
     reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
     of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
     superseded, heads = set(), {}
-    rows = conn.execute("SELECT value FROM state_meta WHERE key GLOB ? AND json_valid(value) "
-                        "AND json_array_length(value, '$.lineage') > 1", (POLICY_PREFIX + '*',)).fetchall()
+    # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
+    # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
+    rows = conn.execute(
+        f"SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} > 1"
+    ).fetchall()
     for (raw,) in rows:
         receipt = json.loads(raw)
         owner, lineage = receipt.get('session_id'), receipt.get('lineage')

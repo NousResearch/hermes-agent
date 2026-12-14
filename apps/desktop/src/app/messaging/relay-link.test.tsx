@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { MessagingPlatformInfo } from '@/types/hermes'
 
 import { RelayLinkSetup } from './relay-link'
@@ -11,12 +12,14 @@ const getRelayLinkState = vi.fn()
 const notify = vi.fn()
 const noAccounts = { platforms: [{ platform: 'telegram', accounts: [], bot_url: null }] }
 const getRelayLinks = vi.fn(async (): Promise<unknown> => noAccounts)
+const unlinkRelayAccount = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
 
 vi.mock('@/hermes', () => ({
   getRelayLinks: () => getRelayLinks(),
   getRelayLinkState: (code: string) => getRelayLinkState(code),
   requestRelayLink: (platform: string) => requestRelayLink(platform),
-  unlinkRelayAccount: vi.fn()
+  setApiRequestProfile: vi.fn(),
+  unlinkRelayAccount: (platform: string, userId: string) => unlinkRelayAccount(platform, userId)
 }))
 
 vi.mock('@/store/notifications', () => ({ notify: (n: unknown) => notify(n), notifyError: vi.fn() }))
@@ -97,4 +100,31 @@ test('a code that goes inactive with no new account is never reported as linked'
 
   expect(await screen.findByText(/no new account appeared/)).toBeTruthy()
   expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
+})
+
+// HADESK-57: Unlink cuts the account off from this agent, so it asks first and names the account.
+test('Unlink asks first and unlinks nothing until confirmed', async () => {
+  getRelayLinks.mockImplementation(async () => ({
+    platforms: [{ platform: 'telegram', accounts: [{ platformUserId: '7', displayName: 'Ada' }], bot_url: null }]
+  }))
+  render(
+    <>
+      <RelayLinkSetup platform={telegram} />
+      <ConfirmHost />
+    </>
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Unlink' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.textContent).toContain('Ada')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(unlinkRelayAccount).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
+  await screen.findByRole('dialog')
+  await act(async () => {
+    fireEvent.click(screen.getAllByRole('button', { name: 'Unlink' }).at(-1)!)
+  })
+  await waitFor(() => expect(unlinkRelayAccount).toHaveBeenCalledExactlyOnceWith('telegram', '7'))
 })

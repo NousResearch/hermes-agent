@@ -33,7 +33,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.media_cache import mime_for_ext
-from tools.audio_container import CONTAINER_TO_EXT, sniff_container
+from speech.audio_container import CONTAINER_TO_EXT, sniff_container
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -72,7 +72,7 @@ def _parse_comma_list(value: str) -> list[str]:
 
 def _guess_extension(data: bytes) -> str:
     """Guess file extension from magic bytes. WEBP is claimed before the shared audio/AV sniffer
-    (it shares RIFF with WAVE); tools/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
+    (it shares RIFF with WAVE); speech/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
     for magic, ext in _MAGIC_EXTENSIONS:
         if data.startswith(magic):
             return ext
@@ -484,6 +484,11 @@ class SignalAdapter(BasePlatformAdapter):
         msg_type = MessageType.TEXT if not media_types else next(
             (mt for prefix, mt in _MEDIA_TYPE_BY_MIME_PREFIX if any(m.startswith(prefix) for m in media_types)),
             MessageType.DOCUMENT)
+        # signal-cli >= 0.14.8 says which attachment is a recorded voice note; an older one never does,
+        # so audio stays VOICE (speech-to-text) unless every audio attachment is marked a plain file.
+        audio_atts = [a for a in attachments_data if str(a.get("contentType") or "").startswith("audio/")]
+        if msg_type == MessageType.VOICE and audio_atts and all(a.get("isVoiceNote") is False for a in audio_atts):
+            msg_type = MessageType.AUDIO
         ts_ms = envelope_data.get("timestamp", 0)  # milliseconds since epoch
         timestamp = datetime.now(tz=UTC)
         if ts_ms:

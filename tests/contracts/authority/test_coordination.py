@@ -366,6 +366,28 @@ def test_reclaim_stale_running_handoffs_two_reclaimers_one_gets_each_row(backend
     assert not (set(outcomes[0]) & set(outcomes[1]))
 
 
+# ── list_active_turn_lease_ids ────────────────────────────────────────────────
+
+
+def test_list_active_turn_lease_ids_tracks_live_expired_dead_and_released(backend, scope_a, scope_b):
+    coord_a = backend.open(scope_a).coordination
+    coord_b = backend.open(scope_b).coordination
+    live_holder = f"pid={os.getpid()}{pidns_token()}:live"
+
+    assert coord_a.list_active_turn_lease_ids() == ()
+
+    assert coord_a.try_acquire_turn_lease(session_id=ROOT, holder=live_holder, ttl_seconds=60.0) is True
+    assert coord_a.try_acquire_turn_lease(session_id=OTHER, holder=dead_holder(), ttl_seconds=60.0) is True
+    assert coord_b.try_acquire_turn_lease(session_id=SessionId("other-prof"), holder=live_holder, ttl_seconds=60.0) is True
+
+    # Live lease in scope_a is returned; dead-PID holder and scope_b's lease are excluded.
+    assert coord_a.list_active_turn_lease_ids() == (ROOT,)
+    assert coord_b.list_active_turn_lease_ids() == (SessionId("other-prof"),)
+
+    coord_a.release_turn_lease(session_id=ROOT, holder=live_holder)
+    assert coord_a.list_active_turn_lease_ids() == ()
+
+
 # ── acquire_turn_lease_waiting: the wait loop ─────────────────────────────────
 
 

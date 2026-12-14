@@ -577,6 +577,18 @@ def test_dispatch_dry_run(client):
     # DispatchResult is serialized as a dataclass dict.
     assert isinstance(body, dict)
 
+
+@pytest.mark.parametrize("cap", ["max_in_progress", "max_in_progress_per_profile"])
+def test_dispatch_nudge_honours_configured_caps(client, kanban_home, cap):
+    """#143222: Desktop nudges POST /dispatch (no ?max) after every board edit; with one worker
+    already running and either cap at 1, the nudge must not start the other ready cards."""
+    (kanban_home / "config.yaml").write_text(f"kanban:\n  {cap}: 1\n")
+    with kbc.connect() as conn:
+        ids = [kb.create_task(conn, title=f"t{i}", assignee="default") for i in range(4)]
+        assert kb.claim_task(conn, ids[0]) is not None
+    body = client.post("/api/plugins/kanban/dispatch?dry_run=true").json()
+    assert body["spawned"] == []
+
 # ---------------------------------------------------------------------------
 # Triage column (new v1 status)
 # ---------------------------------------------------------------------------

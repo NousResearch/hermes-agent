@@ -76,7 +76,12 @@ def test_reload_consent_decides_the_refusal(choice, gate, status):
 def test_an_always_consent_writes_the_opt_out_to_the_profile_config(choice, opted_out):
     _confirm_gate(True)
 
-    assert slash_confirm.mcp_reload_opt_out(choice) == (opted_out, "")
+    from agent.i18n import t
+
+    saved, line = slash_confirm.mcp_reload_opt_out(choice)
+
+    assert saved is opted_out
+    assert line == (t("gateway.reload_mcp.always_followup") if opted_out else "")
     # The next bare /reload mcp asks again only when the opt-out was not written.
     assert (slash_confirm.mcp_reload_refusal(None) is None) is opted_out
 

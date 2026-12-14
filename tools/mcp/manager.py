@@ -728,6 +728,12 @@ def mcp_reload_unconnected_note(any_ready: bool, failed: list[str]) -> str:
     return line if any_ready else f"{t('gateway.reload_mcp.none_connected')}\n{line}"
 
 
+def mcp_reload_notes(any_ready: bool, failed: list[str], *extra: str) -> list[str]:
+    """A finished reload's reply notes: :func:`mcp_reload_unconnected_note` when a server did not connect,
+    then each non-empty *extra* line (an opt-out that did not save)."""
+    return [*([mcp_reload_unconnected_note(any_ready, failed)] if failed else []), *filter(None, extra)]
+
+
 def mcp_servers_awaiting_connect() -> list[str]:
     """Enabled ``mcp_servers`` entries the current registry scope has no live, connecting or lazy
     registration for, whose connect cooldown has lapsed: added to config since the last discovery

@@ -444,14 +444,11 @@ async def reload_mcp(connection, ref, params):
             return reconciled, *discovery.mcp_reload_outcome()
     result, ready, failed = await asyncio.to_thread(reconcile)
 
-    # In the profile's scope: its config takes the opt-out, its language words the notes. A refusal carries
-    # no ``opted_out`` for the client to render, so it says the prompt is now off itself.
+    # In the profile's scope: its config takes the opt-out, its language words the notes.
     def settle():
-        from agent.i18n import t  # health: allow PLC0415 -- i18n catalogs load on first use
-        opted, unsaved = mcp_reload_opt_out(consent)
-        notes = [discovery.mcp_reload_unconnected_note(bool(ready), failed)] if failed else []
-        return opted, t('gateway.reload_mcp.always_followup') if opted else unsaved, [*notes, *([unsaved] if unsaved else [])]
-    opted_out, prompt_note, notes = await asyncio.to_thread(_in_profile_scope, home, settle)
+        opted, line = mcp_reload_opt_out(consent)
+        return opted, discovery.mcp_reload_notes(bool(ready), failed, "" if opted else line)
+    opted_out, notes = await asyncio.to_thread(_in_profile_scope, home, settle)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
     result = {**result, 'added': [name for name in result.get('added', []) if name not in failed]}
     from gateway.session_authorities import served_profile_name
@@ -466,7 +463,7 @@ async def reload_mcp(connection, ref, params):
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
         raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
-                               detail='\n'.join([f'did not connect: {", ".join(failed)}', *([prompt_note] if prompt_note else [])]))
+                               detail=f'did not connect: {", ".join(failed)}{_OPT_OUT_DETAIL.get((consent, opted_out), "")}')
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
@@ -496,6 +493,10 @@ def _mcp_revision(policy):
     from gateway.session_config import mcp_revision
     from hermes_cli.config import load_config
     return mcp_revision(policy, load_config())
+
+
+# A refusal has no ``opted_out`` for the client to render, and its detail is one short wire line.
+_OPT_OUT_DETAIL = {('always', True): '; confirm prompt now off', ('always', False): '; confirm prompt still on (opt-out not saved)'}
 
 
 def _in_profile_scope(home, fn, *args):

@@ -31,10 +31,11 @@ def test_file_history_is_recent_bounded_and_contains_only_paths():
     turns.append({"role": "tool", "content": "OUTPUT_BYTES"})
     summary = _augment(turns)
     section = _section(summary)
-    assert section.splitlines()[:-1] == [
+    assert section.splitlines()[:-2] == [
         f"- {'read' if i % 3 == 0 else 'edited'}: src/file{i}.py"
         for i in range(14, 2, -1)
     ]
+    assert section.splitlines()[-2] == "(+3 more)"
     assert section.splitlines()[-1] == "Re-open with read_file before relying on file contents."
     assert len(HEADING + "\n" + section) <= 1_200
     assert not any(text in section for text in ("CONTENT_BYTES", "OLD_BYTES", "NEW_BYTES", "OUTPUT_BYTES"))
@@ -46,6 +47,7 @@ def test_file_history_is_recent_bounded_and_contains_only_paths():
         _call("read_file", path="src/shared.py"),
     ]))
     assert repeated.splitlines()[:-1] == ["- edited: src/shared.py", "- edited: src/first.py"]
+    assert "more)" not in repeated
 
     long_section = _section(_augment([_call("read_file", path="nested/" * 200 + "file.py")]))
     assert len(HEADING + "\n" + long_section) <= 1_200
@@ -53,7 +55,8 @@ def test_file_history_is_recent_bounded_and_contains_only_paths():
 
 def test_file_history_replaces_only_exact_headings_and_handles_multifile_patches():
     forged = f"Summary mentions {HEADING} inline.\n\n{HEADING}\n- read: stale.py\n\n## Goal\nKeep this."
-    turns = [_call("patch", mode="patch", patch=(
+    # Post-88a0d6fc06 V4A calls omit mode and carry only the patch body.
+    turns = [_call("patch", patch=(
         "*** Begin Patch\n*** Update File: src/update.py\n@@\n-OLD_BYTES\n+NEW_BYTES\n"
         "*** Add File: src/add.py\n+CONTENT_BYTES\n*** Delete File: src/delete.py\n"
         "*** Move File: src/before.py -> src/after.py\n*** End Patch"
@@ -68,6 +71,15 @@ def test_file_history_replaces_only_exact_headings_and_handles_multifile_patches
         "- edited: src/add.py", "- edited: src/update.py",
     ]
     assert "BYTES" not in summary
+
+    # Legacy mode="patch" tie-breaks over a stray path; ambiguous calls without mode are ignored.
+    legacy = _section(_augment([_call(
+        "patch", mode="patch", path="src/ignored.py",
+        patch="*** Begin Patch\n*** Update File: src/legacy.py\n@@\n-a\n+b\n*** End Patch",
+    )]))
+    assert legacy.splitlines()[:-1] == ["- edited: src/legacy.py"]
+    ambiguous = [_call("patch", path="src/a.py", patch="*** Begin Patch\n*** Update File: src/b.py\n*** End Patch")]
+    assert HEADING not in _augment(ambiguous)
 
     empty = [_call("terminal", command="cat src/ignored.py"),
              _call("search_files", path="src"), _call("read_file", path=None)]
@@ -85,4 +97,6 @@ def test_long_paths_stay_inside_the_cap_and_keep_their_file_name():
     section = build_files_section(turns)
     assert len(section) <= 1_200
     lines = [line for line in section.splitlines() if line.startswith("- ")]
-    assert lines and all(line.endswith(".py") for line in lines)  # the file name survives elision
+    assert lines and len(lines) < 12
+    assert all(line.endswith(".py") for line in lines)  # the file name survives elision
+    assert f"(+{12 - len(lines)} more)" in section.splitlines()

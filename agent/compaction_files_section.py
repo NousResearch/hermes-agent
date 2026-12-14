@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any
 
+from tools.builtin.files.v4a import PatchShape, patch_shape
+
 
 FILES_HEADING = "## Files Read or Edited (newest first; contents not in context)"
 _SECTION_RE = re.compile(r"(?ms)^" + re.escape(FILES_HEADING) + r"$.*?(?=^## |\Z)")
@@ -14,6 +16,25 @@ _REOPEN = "\nRe-open with read_file before relying on file contents."
 def without_files_section(summary: str) -> str:
     """Replace model-written sections only when their heading occupies a whole line."""
     return _SECTION_RE.sub("", summary)
+
+
+def _extract_accessed_paths(name: str, args: dict[str, Any]) -> list[Any]:
+    """Paths touched by a file-tool call; V4A patches are detected via patch_shape."""
+    if name != "patch":
+        return [args.get("path")]
+    shape = patch_shape(args)
+    if shape is PatchShape.REPLACE:
+        return [args.get("path")]
+    if shape is not PatchShape.V4A:
+        return []
+    accessed: list[Any] = []
+    for match in _PATCH_HEADER_RE.finditer(args["patch"]):
+        accessed.extend(
+            [p.strip() for p in match.group(2).split("->", 1)]
+            if match.group(1) == "Move"
+            else [match.group(2)]
+        )
+    return accessed
 
 
 def build_files_section(turns: list[dict[str, Any]]) -> str:
@@ -37,12 +58,7 @@ def build_files_section(turns: list[dict[str, Any]]) -> str:
                     continue
             if not isinstance(args, dict):
                 continue
-            accessed = [args.get("path")]
-            if name == "patch" and args.get("mode") == "patch" and isinstance(args.get("patch"), str):
-                for match in _PATCH_HEADER_RE.finditer(args["patch"]):
-                    accessed.extend([p.strip() for p in match.group(2).split("->", 1)]
-                                    if match.group(1) == "Move" else [match.group(2)])
-            for path in accessed:
+            for path in _extract_accessed_paths(name, args):
                 if not isinstance(path, str) or not path.strip():
                     continue
                 previous = paths.pop(path, "read")
@@ -50,11 +66,20 @@ def build_files_section(turns: list[dict[str, Any]]) -> str:
     if not paths:
         return ""
     section = "\n\n" + FILES_HEADING + "\n"
-    for path, tag in list(paths.items())[::-1][:12]:
+    ordered = list(paths.items())[::-1]
+    total = len(ordered)
+    shown = 0
+    for idx, (path, tag) in enumerate(ordered[:12]):
         path = _redact_compaction_text(path).replace("\r", "\\r").replace("\n", "\\n")
-        remaining = 1_200 - len(section) - len(_REOPEN) - len(f"- {tag}: \n")
+        more_after = total - (idx + 1)
+        more_reserve = len(f"(+{more_after} more)\n") if more_after > 0 else 0
+        remaining = 1_200 - len(section) - more_reserve - len(_REOPEN) - len(f"- {tag}: \n")
         if remaining < 40:
             break
         limit = min(200, remaining)  # a long path keeps its tail: the file name is what read_file needs
         section += f"- {tag}: {path if len(path) <= limit else '…' + path[-(limit - 1):]}\n"
+        shown += 1
+    omitted = total - shown
+    if omitted > 0:
+        section += f"(+{omitted} more)\n"
     return section.rstrip("\n") + _REOPEN

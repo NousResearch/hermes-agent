@@ -167,7 +167,7 @@ def _adopt_peer_rotated_key(agent: Any, pool: Any, episode: dict[str, Any], *, f
     """Re-read the store (under its lock); when it holds a key this episode has not seen fail, a peer
     process rotated the grant: swap it in so the retry goes out at once (no refresh POST, no
     backoff). At most ``_MAX_FAST_ADOPTIONS`` per episode, never after a stop request, never back to
-    a key that already failed; otherwise False (the bounded backoff
+    a key that already failed, never onto an unapproved route; otherwise False (the bounded backoff
     takes over). A store that keeps changing is not proof of a newer key."""
     failed = episode.setdefault("failed_keys", set())
     if failed_key:
@@ -180,11 +180,32 @@ def _adopt_peer_rotated_key(agent: Any, pool: Any, episode: dict[str, Any], *, f
         return False
     synced = pool._sync_nous_entry_from_auth_store(entry)
     key = getattr(synced, "runtime_api_key", None)
-    if not key or _key_fp(key) in failed:
+    if not key or _key_fp(key) in failed or not _approved_nous_route(agent, synced):
         return False
     episode["adoptions"] = episode.get("adoptions", 0) + 1
     _ra().logger.info("Credential auth failure — pool entry %s: adopted the key a peer process rotated in", entry_id)
     return agent._swap_credential(synced) is not False
+
+
+def _approved_nous_route(agent: Any, entry: Any) -> bool:
+    """A synchronized row may carry a stored inference URL; a retry may only move the key onto the
+    route the agent already uses, the user's ``NOUS_INFERENCE_BASE_URL`` override, or an allowlisted
+    Nous host. A non-canonical stored URL keeps the current route (the swap is refused)."""
+    from hermes_cli.auth_nous import _nous_inference_env_override, _validate_nous_inference_url_from_network
+    from hermes_cli.route_identity import normalize_route_base_url
+    url = getattr(entry, "runtime_base_url", None)
+    if not url:
+        return True  # no stored URL: _swap_credential keeps the agent's own route
+    target = normalize_route_base_url(url)
+    current, override = getattr(agent, "base_url", None), _nous_inference_env_override()
+    if (current and normalize_route_base_url(current) == target) or (
+            override and normalize_route_base_url(override) == target):
+        return True
+    if _validate_nous_inference_url_from_network(url):
+        return True
+    _ra().logger.warning("Credential auth failure — not moving the Nous key to the stored route %s (not an "
+                         "approved Nous inference host); keeping the current route", url)
+    return False
 
 
 def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, failed_key: Optional[str],
@@ -214,7 +235,9 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
     # A peer process may have rotated meanwhile: adopt what the store holds now (no POST).
     entry = _entry_for(pool, credential_id or entry_id, failed_key)
     if entry is not None:
-        if agent._swap_credential(pool._sync_nous_entry_from_auth_store(entry)) is False:
+        synced = pool._sync_nous_entry_from_auth_store(entry)
+        # An unapproved stored route is not taken: the retry keeps the agent's current key and route.
+        if _approved_nous_route(agent, synced) and agent._swap_credential(synced) is False:
             return False, has_retried_429
     return True, has_retried_429
 

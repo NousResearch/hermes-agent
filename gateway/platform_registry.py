@@ -199,9 +199,9 @@ class PlatformEntry:
     credential_exclusive: bool = True
 
     # Callback payloads plugins must not mint through platform_actions. None = policy unavailable
-    # (fail closed); () = the platform reserves no prefixes. Declared via register_platform(),
-    # like target validation and send policy, so core never imports a platform implementation.
-    reserved_callback_prefixes: Optional[tuple[str, ...]] = None
+    # (fail closed); () = the platform reserves no prefixes. create_adapter snapshots this onto
+    # its result so routed callers and registry replacement retain the selected transport's policy.
+    reserved_callback_prefixes: Optional[tuple[str, ...]] = field(default=None, kw_only=True)
 
     # --- transport traits core keyed by platform name before the adapter left core ---
     # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
@@ -656,6 +656,8 @@ class PlatformRegistry:
             return None
         if adapter is not None and not entry.credential_exclusive:
             adapter.credential_exclusive = False  # read by GatewayRunner._adapter_credential_claim
+        if adapter is not None and entry.reserved_callback_prefixes is not None:
+            adapter.reserved_callback_prefixes = entry.reserved_callback_prefixes
         return adapter
 
 

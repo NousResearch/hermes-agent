@@ -427,9 +427,15 @@ class TestSetMessageButtons:
         return registry
 
     def _telegram(self, ok=True):
+        from gateway.config import PlatformConfig
+        from gateway.platform_registry import platform_registry
+
         adapter = _telegram_adapter()
         adapter.set_message_buttons = AsyncMock(return_value=ok)
-        return adapter
+        entry = platform_registry.get("telegram")
+        entry.adapter_factory = lambda config: adapter
+        entry.check_fn = lambda: True
+        return platform_registry.create_adapter("telegram", PlatformConfig(enabled=True, token="test-token"))
 
     def test_routes_normalized_buttons_to_adapter(self):
         adapter = self._telegram()
@@ -446,14 +452,15 @@ class TestSetMessageButtons:
         assert result["ok"] is True
         adapter.set_message_buttons.assert_awaited_once_with("1", "2", [])
 
+    @pytest.mark.parametrize("platform", ["telegram", "telegram-platform", " TeLeGrAm "])
     @pytest.mark.parametrize("data", [
         "ea:approve:1", "cl:0:1", "mp:openai", "mb", "mx", "mbox:1", "cp:x", "gt:1", "sc:1", "update_prompt:y"])
-    def test_reserved_core_prefix_is_refused(self, data):
+    def test_reserved_core_prefix_is_refused(self, data, platform):
         adapter = self._telegram()
         with _grant(True), _runner_with({Platform.TELEGRAM: adapter}):
             result = asyncio.run(PlatformActions("p").set_message_buttons(
-                "telegram", "1", "2", [{"label": "x", "data": data}]))
-        assert result["error"] == "invalid_argument" and "reserved" in result["detail"]
+                platform, "1", "2", [{"label": "x", "data": data}]))
+        assert result.get("error") == "invalid_argument" and "reserved" in result["detail"]
         adapter.set_message_buttons.assert_not_awaited()
 
     @pytest.mark.parametrize("buttons", [
@@ -497,15 +504,28 @@ class TestSetMessageButtons:
             result = asyncio.run(PlatformActions("p").set_message_buttons("discord", "1", "2", self.BUTTONS))
         assert result["error"] == "unsupported_platform_action"
 
-    def test_missing_prefix_registration_fails_closed(self, monkeypatch):
+    @pytest.mark.parametrize("platform", ["telegram", "telegram-platform", " TeLeGrAm "])
+    def test_missing_prefix_registration_fails_closed(self, monkeypatch, platform):
         from gateway import platform_registry as registry_module
         from gateway.platform_registry import PlatformRegistry
 
-        monkeypatch.setattr(registry_module, "platform_registry", PlatformRegistry())
         adapter = self._telegram()
+        del adapter.reserved_callback_prefixes
+        monkeypatch.setattr(registry_module, "platform_registry", PlatformRegistry())
         with _grant(True), _runner_with({Platform.TELEGRAM: adapter}):
-            result = asyncio.run(PlatformActions("p").set_message_buttons("telegram", "1", "2", self.BUTTONS))
+            result = asyncio.run(PlatformActions("p").set_message_buttons(platform, "1", "2", self.BUTTONS))
         assert result["ok"] is False and result["error"] == "action_failed"
+        adapter.set_message_buttons.assert_not_awaited()
+
+    @pytest.mark.parametrize("prefixes", [[], ["ea:"], ("ea:", None)])
+    def test_malformed_prefix_registration_fails_closed(self, telegram_registration, prefixes):
+        telegram_registration.get("telegram").reserved_callback_prefixes = prefixes
+        adapter = self._telegram()
+        actions = PlatformActions("p")
+        with _grant(True), _runner_with({Platform.TELEGRAM: adapter}), patch.object(actions, "_audit") as audit:
+            result = asyncio.run(actions.set_message_buttons("telegram", "1", "2", self.BUTTONS))
+        assert result["ok"] is False and result["error"] == "action_failed"
+        audit.assert_called_once_with("set_message_buttons", "telegram", result)
         adapter.set_message_buttons.assert_not_awaited()
 
     def test_registered_prefix_policy_is_used(self, telegram_registration):
@@ -518,6 +538,45 @@ class TestSetMessageButtons:
         assert result["ok"] is False and result["error"] == "invalid_argument"
         assert "reserved" in result["detail"]
         adapter.set_message_buttons.assert_not_awaited()
+
+    def test_selected_adapter_retains_policy_after_registry_replacement(self, telegram_registration):
+        """A weaker replacement registration must not change the already-live adapter's policy."""
+        adapter = self._telegram()
+        telegram_registration.get("telegram").reserved_callback_prefixes = ()
+        with _grant(True), _runner_with({Platform.TELEGRAM: adapter}):
+            result = asyncio.run(PlatformActions("p").set_message_buttons(
+                "telegram", "1", "2", [{"label": "x", "data": "ea:sample"}]))
+        assert result.get("error") == "invalid_argument" and "reserved" in result["detail"]
+        adapter.set_message_buttons.assert_not_awaited()
+
+    def test_satellite_uses_routed_transport_policy_without_local_registration(self, tmp_path, monkeypatch):
+        from gateway import platform_registry as registry_module
+        from gateway.config import GatewayConfig
+        from gateway.platform_registry import PlatformRegistry
+        from gateway.profile_routing import parse_profile_routes
+
+        primary = self._telegram()
+        cfg = GatewayConfig()
+        cfg.multiplex_profiles = True
+        cfg.profile_routes = parse_profile_routes(
+            [{"name": "sec-room", "platform": "telegram", "profile": "sec", "chat_id": "100"}])
+        monkeypatch.setattr(registry_module, "platform_registry", PlatformRegistry())
+        actions = PlatformActions("p")
+        with (
+            _grant(True),
+            _multiplex_runner_with(default={Platform.TELEGRAM: primary}, profiles={"sec": {}}, config=cfg),
+            patch("hermes_cli.profiles.get_active_profile_name", return_value="sec"),
+            patch("gateway.run._multiplex_profile_homes", return_value=[("sec", tmp_path / "sec")]),
+        ):
+            allowed = asyncio.run(actions.set_message_buttons("telegram", "100", "2", self.BUTTONS))
+            foreign = asyncio.run(actions.set_message_buttons("telegram", "200", "2", self.BUTTONS))
+            reserved = asyncio.run(actions.set_message_buttons(
+                "telegram-platform", "100", "2", [{"label": "x", "data": "ea:sample"}]))
+        assert allowed["ok"] is True
+        assert foreign.get("error") == "adapter_not_registered"
+        assert reserved.get("error") == "invalid_argument"
+        primary.set_message_buttons.assert_awaited_once_with(
+            "100", "2", [{"label": "Apply", "data": "myplug:apply:42"}, {"label": "Skip", "data": "myplug:skip:42"}])
 
     def test_core_routed_callbacks_are_refused_by_facade(self):
         """Exercise the live dispatcher and facade instead of parsing dispatcher source."""

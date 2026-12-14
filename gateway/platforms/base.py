@@ -4105,8 +4105,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     ) -> None:
         """``gateway_message_delivered`` (kind="final") for a non-streamed final, after the ledger
         finalize. Scheduled inside the source's routed profile scope (the handler scope is already
-        reset here) so that profile's plugins receive it; the dispatch runs as a background task and
-        never delays or fails the delivery."""
+        reset here) so that profile's plugins receive it. Schedules dispatch after the send as a
+        background task; synchronous callbacks still run inline on the loop and must stay brief."""
         try:
             from gateway.delivery_hooks import delivered_message_ids, notify_message_delivered
 

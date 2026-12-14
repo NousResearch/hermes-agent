@@ -76,29 +76,16 @@ MAX_BUTTON_LABEL_CHARS = 64
 MAX_BUTTON_DATA_BYTES = 64  # Telegram's callback_data limit
 
 
-def _normalize_buttons(buttons: Any, platform: str) -> tuple[list[dict[str, str]] | None, dict[str, Any] | None]:
+def _normalize_buttons(buttons: Any) -> tuple[list[dict[str, str]] | None, dict[str, Any] | None]:
     """Validate ``[{"label": str, "data": str}, ...]`` → ``(normalized, None)`` or ``(None, error)``.
 
-    ``data`` is the opaque payload the platform returns on click; it must not start with a prefix the
-    core callback dispatcher owns, so a plugin can never mint an exec-approval, clarify or model-picker
-    button. ``[]`` is valid and removes the buttons.
+    ``data`` is the opaque payload the platform returns on click. The selected adapter's reserved
+    callback policy is checked before editing the message. ``[]`` is valid and removes the buttons.
     """
     if not isinstance(buttons, (list, tuple)):
         return None, _err("invalid_argument", "buttons must be a list of {label, data} dicts")
     if len(buttons) > MAX_MESSAGE_BUTTONS:
         return None, _err("invalid_argument", f"at most {MAX_MESSAGE_BUTTONS} buttons")
-    prefixes = ()
-    if platform in _VERBS["set_message_buttons"]:
-        try:
-            from gateway.platform_registry import platform_registry
-
-            entry = platform_registry.get(platform)
-            prefixes = entry.reserved_callback_prefixes if entry is not None else None
-            if prefixes is None:
-                return None, _err("action_failed", "reserved callback prefixes unavailable")
-        except Exception:
-            # Missing/failed registration must not turn a reserved payload into a plugin button.
-            return None, _err("action_failed", "reserved callback prefixes unavailable")
     normalized: list[dict[str, str]] = []
     for index, button in enumerate(buttons):
         if not isinstance(button, dict):
@@ -108,13 +95,19 @@ def _normalize_buttons(buttons: Any, platform: str) -> tuple[list[dict[str, str]
             return None, _err("invalid_argument", f"buttons[{index}].label must be 1-{MAX_BUTTON_LABEL_CHARS} chars")
         if not isinstance(data, str) or not data or len(data.encode("utf-8")) > MAX_BUTTON_DATA_BYTES:
             return None, _err("invalid_argument", f"buttons[{index}].data must be 1-{MAX_BUTTON_DATA_BYTES} UTF-8 bytes")
-        if data.startswith(prefixes):
-            return None, _err("invalid_argument", f"buttons[{index}].data uses a reserved core callback prefix")
         normalized.append({"label": label.strip(), "data": data})
     return normalized, None
 
 
 async def _telegram_set_message_buttons(adapter, chat_id, message_id, buttons):
+    # The registry snapshots the creating platform's policy onto this exact transport. A routed
+    # caller's registry may be absent or replaced while the original adapter remains live.
+    prefixes = getattr(adapter, "reserved_callback_prefixes", None)
+    if not isinstance(prefixes, tuple) or not all(isinstance(prefix, str) for prefix in prefixes):
+        return _err("action_failed", "reserved callback prefixes unavailable")
+    for index, button in enumerate(buttons):
+        if button["data"].startswith(prefixes):
+            return _err("invalid_argument", f"buttons[{index}].data uses a reserved core callback prefix")
     if await adapter.set_message_buttons(chat_id, message_id, buttons):
         return _ok(action="set_message_buttons", count=len(buttons))
     return _err("action_failed", "telegram edit_message_reply_markup failed")
@@ -272,7 +265,7 @@ class PlatformActions:
         """
         normalized: list[dict[str, str]] = []
         if self._capability_granted():  # an ungranted call falls through to the gate's structured denial
-            normalized, error = _normalize_buttons(buttons, str(platform).strip().lower())
+            normalized, error = _normalize_buttons(buttons)
             if error is not None:
                 self._audit("set_message_buttons", platform, error)
                 return error

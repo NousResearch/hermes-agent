@@ -1617,8 +1617,8 @@ def _deliver_via_live_adapter(
 
 def _fire_cron_delivered(t: _TargetDelivery, text: str, thread_id: Any, message_ids: list) -> None:
     """``gateway_message_delivered`` (kind="cron"), built on the cron thread inside the job's profile
-    scope and dispatched on the gateway loop (``t.loop``) so async callbacks share the loop that owns
-    the adapters' clients; never waits, never raises."""
+    scope. Schedules onto a running gateway loop (``t.loop``) without waiting, so async callbacks
+    share the adapters' loop; without one, dispatches synchronously and waits. Never raises."""
     try:
         from gateway.delivery_hooks import notify_message_delivered_from_thread
     except Exception:

@@ -106,6 +106,20 @@ def test_refresh_rejects_wrong_schema(monkeypatch):
     assert [e.id for e in cat.CATALOG] == ids_before
 
 
+def test_entries_an_older_reader_would_launch_wrongly_ride_on_schema_4():
+    """Schema 3 apps ignore ``ubatch`` (and launch at -ub 2048) and price a looped model's file
+    blocks, not its cache slots. Any entry needing either must keep those apps on their packaged
+    catalog, which only a schema newer than 3 does."""
+    from importlib.resources import files
+
+    doc = json.loads(files("hermes_cli.local_runtime").joinpath("catalog.json")
+                     .read_text(encoding="utf-8-sig"))
+    needs_new_reader = [m["id"] for m in doc["models"]
+                        if m.get("ubatch") or m.get("architecture") == "inkling2_loop"]
+    if needs_new_reader:
+        assert doc["schema_version"] == cat._SCHEMA_VERSION >= 4, needs_new_reader
+
+
 def test_loader_ignores_unknown_fields():
     doc = _doc_from(lambda m: m)
     doc["models"][0]["future_field"] = {"anything": True}

@@ -1,0 +1,18 @@
+name: gpt-status
+repo: https://github.com/kalmak07/hermes-gpt-status
+sha: da6588cb04b1e6f05e702959be1ac335b400860b
+title: GPT Status
+description: Shows remaining Codex quota, reset countdowns, and active chat context in the Hermes Desktop status bar.
+maintainer: kalmak07
+tier: community
+category: desktop
+version: '1.0.0'
+requires_hermes: '>=0.23.0'
+docs_url: https://github.com/kalmak07/hermes-gpt-status
+screenshots:
+  - https://raw.githubusercontent.com/kalmak07/hermes-gpt-status/da6588cb04b1e6f05e702959be1ac335b400860b/docs/status-bar.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

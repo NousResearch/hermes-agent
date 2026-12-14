@@ -133,6 +133,26 @@ describe('editing a routine', () => {
     expect(changed).toMatchObject({ catch_up: false, context_from: ['upstream'], repeat: null })
   })
 
+  it('saves a source-freshness rule only when set or changed, and keeps one set elsewhere', () => {
+    expect(createPayload({ ...blankDraft('ops'), freshness: 'same_day:hold', pick: daily, prompt: 'x' })).toMatchObject(
+      {
+        freshness: { action: 'hold', cutoff: 'same_day' }
+      }
+    )
+
+    const checked = { ...stored, freshness: { action: 'warn', cutoff: '48h' } } as CronJob
+    const reopened = draftFromJob(checked, NOW)
+
+    // A cutoff the sheet has no preset for reopens as itself and survives an untouched save.
+    expect(reopened.freshness).toBe('48h:warn')
+    expect(updatePayload(reopened, checked)).not.toHaveProperty('freshness')
+    expect(updatePayload({ ...reopened, freshness: 'off' }, checked).freshness).toBeNull()
+    expect(updatePayload({ ...reopened, freshness: '24h:hold' }, checked).freshness).toEqual({
+      action: 'hold',
+      cutoff: '24h'
+    })
+  })
+
   it('sends a changed schedule as the picker composed it', () => {
     const draft = draftFromJob(stored, NOW)
 

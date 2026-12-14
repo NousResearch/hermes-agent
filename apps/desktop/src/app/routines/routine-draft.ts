@@ -8,6 +8,7 @@ import {
 } from '../cron/cron-job-model'
 import { type CatchUpChoice, catchUpChoice, catchUpValue } from '../cron/run-control'
 
+import { FRESHNESS_OFF, freshnessChoice, freshnessRule } from './routine-freshness'
 import { remembersLastRun, runLimit, withRememberLastRun } from './routine-model'
 import { composeSchedule, pickForSchedule, type SchedulePick } from './routine-schedule'
 
@@ -32,6 +33,8 @@ export interface RoutineDraft {
   /** Digits, '' = no limit. */
   runLimit: string
   remember: boolean
+  /** `freshnessChoice` of the source-freshness rule, or FRESHNESS_OFF. */
+  freshness: string
   /** A template's own skills, which its instruction relies on. */
   skills: string[]
 }
@@ -40,6 +43,7 @@ export function blankDraft(profile: string): RoutineDraft {
   return {
     catchUp: 'default',
     deliver: 'local',
+    freshness: FRESHNESS_OFF,
     model: MODEL_DEFAULT,
     name: '',
     pick: null,
@@ -75,6 +79,7 @@ export function draftFromJob(job: CronJob, nowMs = Date.now()): RoutineDraft {
   return {
     catchUp: catchUpChoice(job.catch_up),
     deliver: (job.deliver ?? '').trim() || 'local',
+    freshness: freshnessChoice(job.freshness),
     model: model ? cronModelChoiceValue((job.provider ?? '').trim(), model) : MODEL_DEFAULT,
     name: (job.name ?? '').trim(),
     pick: pickForSchedule(job.schedule, job.schedule_display ?? '', nowMs),
@@ -112,6 +117,7 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
   const { model, provider } = modelFields(draft)
   const limit = limitValue(draft.runLimit)
   const catchUp = catchUpValue(draft.catchUp)
+  const freshness = freshnessRule(draft.freshness)
 
   return {
     deliver: draft.deliver || 'local',
@@ -122,7 +128,8 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
     ...(model ? { model, provider: provider || undefined } : {}),
     ...(catchUp === null ? {} : { catch_up: catchUp }),
     ...(limit === null ? {} : { repeat: limit }),
-    ...(draft.remember ? { context_from: ['self'] } : {})
+    ...(draft.remember ? { context_from: ['self'] } : {}),
+    ...(freshness ? { freshness } : {})
   }
 }
 
@@ -152,6 +159,10 @@ export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates
 
   if (draft.runLimit !== before.runLimit) {
     updates.repeat = limitValue(draft.runLimit)
+  }
+
+  if (draft.freshness !== before.freshness) {
+    updates.freshness = freshnessRule(draft.freshness)
   }
 
   if (draft.remember !== before.remember) {

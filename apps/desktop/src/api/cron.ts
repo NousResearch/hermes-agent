@@ -5,7 +5,8 @@ import type {
   CronDeliveryTarget,
   CronJob,
   CronJobCreatePayload,
-  CronJobUpdates
+  CronJobUpdates,
+  CronRunFreshness
 } from '@/types/cron'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -69,7 +70,7 @@ export function getCronJob(jobId: string): Promise<CronJob> {
 
 /** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
 export interface CronRunRow extends SessionInfo {
-  execution_outcome?: { delivery_outcome?: string; status: string }
+  execution_outcome?: { delivery_outcome?: string; freshness?: CronRunFreshness; status: string }
 }
 
 export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {

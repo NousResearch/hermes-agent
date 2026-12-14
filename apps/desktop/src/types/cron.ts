@@ -7,6 +7,8 @@ export interface CronJob {
   enabled: boolean
   /** Consecutive failed runs, reset by a success. */
   failure_streak?: number
+  /** Opt-in source-freshness rule; absent = not checked. */
+  freshness?: CronFreshnessRule | null
   id: string
   last_delivery_error?: null | string
   last_error?: null | string
@@ -36,6 +38,22 @@ export interface CronJob {
   state?: null | string
 }
 
+/** A digest's freshness rule: `cutoff` is `same_day` or `<N>h`; `hold` withholds a stale run. */
+export interface CronFreshnessRule {
+  action: 'hold' | 'warn'
+  cutoff: string
+}
+
+/** One execution's freshness verdict, judged once from the source time its script declared. */
+export interface CronRunFreshness extends CronFreshnessRule {
+  coverage_from?: null | string
+  coverage_to?: null | string
+  held: boolean
+  judged_at: string
+  source_time?: null | string
+  verdict: 'fresh' | 'stale' | 'unknown'
+}
+
 export interface CronJobExecution {
   claimed_at?: null | string
   delivery_outcome?: null | string
@@ -61,6 +79,7 @@ export interface CronJobCreatePayload {
   catch_up?: boolean
   context_from?: string[]
   deliver?: string
+  freshness?: CronFreshnessRule
   model?: string
   name?: string
   prompt: string
@@ -86,6 +105,8 @@ export interface CronJobUpdates {
   context_from?: string[]
   deliver?: string
   enabled?: boolean
+  /** null turns the freshness check off. */
+  freshness?: CronFreshnessRule | null
   model?: null | string
   name?: string
   prompt?: string

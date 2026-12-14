@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { type CronJob, getCronJobRuns, type SessionInfo } from '@/hermes'
+import { Tip } from '@/components/ui/tooltip'
+import { type CronJob, type CronRunFreshness, type CronRunRow, getCronJobRuns, type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
@@ -13,11 +14,12 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
+import { freshnessMark, freshnessSourceTime } from './routine-freshness'
 import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
-import { useRoutinesCopy } from './routines-copy'
+import { type RoutinesCopy, useRoutinesCopy } from './routines-copy'
 
 // Runs come from the scheduler's tick: events re-read at once on backends that send them, so the poll
 // is a slow backstop there; while a run is live it polls fast (the classic page's cadences).
@@ -174,7 +176,7 @@ function StartingRow() {
 
 interface RunRowProps {
   job: CronJob
-  run: SessionInfo
+  run: CronRunRow
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
 }
 
@@ -183,6 +185,8 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
   const [showError, setShowError] = useState(false)
+  const freshness = run.execution_outcome?.freshness
+  const mark = freshnessMark(freshness)
   const chip = runChip(run, job)
   const seconds = runDurationSeconds(run)
   const when = capitalized(formatMoment((run.started_at || run.last_active) * 1000, locale), locale)
@@ -210,10 +214,18 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
         <td>{when}</td>
         <td className="routines-runs-muted">{seconds === null ? '—' : formatDuration(seconds, locale)}</td>
         <td>
-          {chip ? (
+          {/* A held run's outcome is the hold: it completed, and on purpose sent nothing. */}
+          {chip && mark !== 'held' ? (
             <StatusLabel tone={RUN_LABEL_TONE[RUN_TONE[chip]]}>{copy.runChips[chip]}</StatusLabel>
           ) : (
-            <span className="routines-runs-muted">—</span>
+            !mark && <span className="routines-runs-muted">—</span>
+          )}
+          {mark && freshness && (
+            <Tip label={sourceNote(freshness, copy, locale)}>
+              <span className="routines-runs-freshness" data-freshness={mark} tabIndex={0}>
+                <StatusLabel tone={RUN_LABEL_TONE.warn}>{copy.freshness.marks[mark]}</StatusLabel>
+              </span>
+            </Tip>
           )}
         </td>
         <td className="routines-runs-action">{action}</td>
@@ -225,6 +237,14 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
       )}
     </>
   )
+}
+
+/** Where a flagged run's source dates from, or that it gave no date. */
+function sourceNote(freshness: CronRunFreshness, copy: RoutinesCopy, locale: string): string {
+  const source = freshnessSourceTime(freshness)
+  const when = source ? formatMoment(source, locale) : ''
+
+  return when ? copy.freshness.sourceFrom(when) : copy.freshness.noSourceDate
 }
 
 /** The loaded table's geometry while the first read is out. */

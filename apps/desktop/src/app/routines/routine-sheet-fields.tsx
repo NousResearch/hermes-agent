@@ -17,6 +17,7 @@ import { SettingsDisclosure } from '../settings/settings-card'
 
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { AgentSelect } from './routine-fields'
+import { FRESHNESS_PRESETS, freshnessRule } from './routine-freshness'
 import { useAgentLabel } from './routine-parts'
 import { useRoutinesCopy } from './routines-copy'
 
@@ -158,6 +159,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
             </SelectContent>
           </Select>
         </Field>
+        <FreshnessField onChange={freshness => set({ freshness })} value={draft.freshness} />
         <Field
           htmlFor="routine-run-limit"
           label={
@@ -240,6 +242,40 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
               })}
             </SelectGroup>
           ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
+/** Source freshness for digest routines: the presets, plus a rule set elsewhere kept as its own choice. */
+function FreshnessField({ onChange, value }: { onChange: (value: string) => void; value: string }) {
+  const copy = useRoutinesCopy()
+  const f = copy.freshness
+  const preset = (FRESHNESS_PRESETS as readonly string[]).includes(value)
+  const custom = preset ? null : freshnessRule(value)
+
+  return (
+    <Field
+      htmlFor="routine-freshness"
+      label={
+        <span className="routines-label-row">
+          {f.label}
+          <InfoTip hint={f.hint} label={f.label} />
+        </span>
+      }
+    >
+      <Select onValueChange={onChange} value={value}>
+        <SelectTrigger id="routine-freshness">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {FRESHNESS_PRESETS.map(choice => (
+            <SelectItem key={choice} value={choice}>
+              {f.choices[choice]}
+            </SelectItem>
+          ))}
+          {custom && <SelectItem value={value}>{f.custom(custom.cutoff, custom.action === 'hold')}</SelectItem>}
         </SelectContent>
       </Select>
     </Field>

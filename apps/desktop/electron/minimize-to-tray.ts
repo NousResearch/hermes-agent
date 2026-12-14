@@ -3,6 +3,8 @@ import path from 'node:path'
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron'
 
+import { sendToEveryWindow } from './presence'
+
 export interface MinimizeToTrayStatus {
   enabled: boolean
   available: boolean
@@ -31,11 +33,7 @@ export function createMinimizeToTray(options: Options) {
   const status = (): MinimizeToTrayStatus => ({ enabled, available: !!tray && !tray.isDestroyed() })
 
   const broadcast = () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('hermes:minimize-to-tray:changed', status())
-      }
-    }
+    sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:minimize-to-tray:changed', status())
   }
 
   const showDock = () => {

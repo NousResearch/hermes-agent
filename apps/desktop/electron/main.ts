@@ -2309,9 +2309,7 @@ async function openLocalFilesystemPath(rawPath: string): Promise<boolean> {
 function broadcastOpenFailed(url: string, message: string, code?: 'missing-file') {
   rememberLog(`[open-failed] ${url}: ${message}`)
 
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('hermes:external-open-failed', { url, message, ...(code ? { code } : {}) })
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:external-open-failed', { url, message, ...(code ? { code } : {}) })
 }
 
 function ensureWslWindowsFonts() {
@@ -3341,9 +3339,7 @@ function emitUpdateProgress(payload) {
   rememberLog(`[updates] ${merged.stage}: ${merged.message || merged.error || ''}`)
   desktopMetrics.noteUpdateProgress(merged.stage)
 
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send('hermes:updates:progress', merged)
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:updates:progress', merged)
 }
 
 async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStatusWire> {
@@ -11593,11 +11589,7 @@ function notifyBrowserPopoutClosed(tabId) {
     return
   }
 
-  for (const other of BrowserWindow.getAllWindows()) {
-    if (!other.isDestroyed()) {
-      other.webContents.send('hermes:browser-popout:closed', tabId)
-    }
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:browser-popout:closed', tabId)
 }
 
 function spawnBrowserWindow(tabId) {
@@ -12336,11 +12328,7 @@ function hudUrl(sessionId, profile) {
 function broadcastHudState(open) {
   const payload = { open, sessionId: hudSessionId }
 
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('hermes:hud:changed', payload)
-    }
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:hud:changed', payload)
 }
 
 function spawnHudWindow(sessionId, profile) {
@@ -13446,11 +13434,7 @@ ipcMain.handle('hermes:window:openBrowser', async (_event, tabId) => {
 // renderer-side, so every feature riding this relay still fails closed instead
 // of falling through to whatever window happens to be active later.
 ipcMain.on('hermes:window:relay', (event, payload) => {
-  for (const other of BrowserWindow.getAllWindows()) {
-    if (!other.isDestroyed() && other.webContents.id !== event.sender.id) {
-      other.webContents.send('hermes:window:relay', payload)
-    }
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:window:relay', payload, event.sender)
 })
 
 // Hand a session to the user's OWN terminal emulator, running the TUI against

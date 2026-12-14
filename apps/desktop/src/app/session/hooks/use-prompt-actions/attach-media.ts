@@ -87,6 +87,13 @@ export async function uploadComposerMedia(
 ): Promise<ComposerAttachment> {
   const { label, path, requestGateway, sessionId } = opts
 
+  const stagedMime = window.hermesDesktop?.getStagedMediaMime?.(path)
+
+  if (stagedMime && serverOwnsComposerQueue(opts.storedSessionId ?? sessionId)) {
+    // The Webapp staged this clip on the server already (up to 64 MiB): admit it as it is.
+    return { ...attachment, attachedSessionId: sessionId, mime: stagedMime, uploadState: undefined }
+  }
+
   if (serverOwnsComposerQueue(opts.storedSessionId ?? sessionId)) {
     // A server-owned queue admits clips as immutable prompt `attachments`, like images.
     return await uploadServerOwnedImage(attachment, opts.destination, path, label, sessionId, true)

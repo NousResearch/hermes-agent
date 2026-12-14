@@ -1,13 +1,13 @@
 ---
 name: brief-edition
 description: "Capped, source-linked briefs from sources you pick."
-version: 1.0.0
+version: 1.1.0
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [Brief, Morning, Digest, Calendar, Gmail, Kanban, Watchlist, Productivity]
+    tags: [Brief, Morning, Digest, Calendar, Gmail, Kanban, Watchlist, Feedback, Productivity]
     related_skills: [google-workspace, weekly-review-planning]
 ---
 
@@ -24,6 +24,8 @@ never schedules anything, never reads chats or session history, and never acts o
 - "Give me a morning brief from my calendar, inbox and open tasks", "what needs me today?"
 - "Keep my brief to five things", "only show what needs a decision", "too verbose".
 - "Try a stricter version of my brief and show me what changes before I keep it."
+- "Tomorrow's brief: include family events", "always cover local news" (steer).
+- "Less sports", "more like this", "undo that", "forget my feedback" (vote, feedback).
 
 Don't use for: the Gmail + Calendar meeting-prep walk-through (`google-workspace`, its
 `references/daily-brief.md`), a weekly reset (`weekly-review-planning`), or a recurring
@@ -52,6 +54,8 @@ Run everything through `terminal`. `$SKILL` is this skill's directory, `$GW` the
 5. Optional rehearsal (ask first: it stores a copy of the fetched source output):
    `snapshot --ttl-hours 12`, then `rehearse --template current.json --template stricter.json`.
 6. `adopt --template stricter.json` saves the chosen template; `forget` deletes the snapshot.
+7. Deliver the edition with `issue` (same flags as `preview`). Use `steer`, `vote` and
+   `feedback` for the user's requests about upcoming editions.
 
 ## Quick Reference
 
@@ -62,6 +66,10 @@ edition.py snapshot --edition E [--ttl-hours 24]          # opt-in, max 72 h, fi
 edition.py rehearse --edition E --template A --template B  # snapshot only, no fetch
 edition.py adopt    --edition E --template T              # saves T as the edition's template
 edition.py forget   --edition E | --name N                # delete the snapshot
+edition.py issue    --edition E [--template T]             # the delivered edition (exit 1 if a source failed)
+edition.py steer    --edition E --once TEXT | --keep TEXT | --remove ID | --list
+edition.py vote     --edition E --item N|source:id --up|--down   # item of the last issued edition
+edition.py feedback --edition E [--undo | --clear]         # list, drop the latest, or drop all votes
 ```
 
 Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [argv...]?, "role"?}`.
@@ -85,7 +93,19 @@ all its keys match: `sources`, `roles`, `kinds`, `labels`, `keywords`, `from_con
 `due_within_hours`, `min_priority`, `urgent`; an exclude rule's `name` is its tally label.
 
 State lives in `<HERMES_HOME>/briefs/<edition>/` (`approved.json`, `template.json`,
-`snapshot.json`). Source output is capped at 2 MB (error text at 64 KB) while it is read;
+`snapshot.json`, `steering.json`, `feedback.json`, `issued.json`), so instructions and votes
+belong to one brief in one profile.
+
+Steering: an instruction's words (3+ letters) are matched against each item's title, detail,
+sender and labels. A match counts as a decision (even past an `exclude` rule) and ranks right
+after urgent items; a one-off instruction outranks a standing one. `issue` uses up one-off
+instructions only when every source answered; a run with a FAILED source exits 1 and keeps
+them. `preview` and `rehearse` never use them up.
+
+Feedback: a vote is about one item of the last issued edition and its topics (the item's
+labels, or its source when it has none). Topic weights are the sum of the votes on each topic,
+recomputed every time; they change the order of decisions, never which sources are read, and
+every brief that uses them prints a `Feedback:` line with the weights. Source output is capped at 2 MB (error text at 64 KB) while it is read;
 output that is not the adapter's shape (an API error object, a non-object row) fails that
 source by name instead of reading as an empty, quiet day.
 
@@ -114,6 +134,13 @@ source by name instead of reading as an empty, quiet day.
    snapshot has already been deleted: fix access and take a new one.
 5. **Save only the chosen template** with `adopt`, then `forget` the snapshot unless the
    user wants to keep rehearsing. Offer, never create, a recurring job.
+6. **Steer the next edition, not the user's profile.** "Tomorrow, include X" is
+   `steer --once "X"`; "always cover X" is `steer --keep "X"`. Do not write these to memory or
+   the template. Read `steer --list` back when asked what the next brief will focus on.
+7. **Take feedback per item.** After `issue`, "less of this" / "more like this" is `vote --item N
+   --down|--up`; "undo that" is `feedback --undo`; "forget my feedback" is `feedback --clear`.
+   Votes never dismiss or re-offer scheduling suggestions, and they never change the approved
+   source list.
 
 ## Pitfalls
 
@@ -136,3 +163,6 @@ source by name instead of reading as an empty, quiet day.
 - [ ] A quiet day is one line with counts; failures and urgent overflow are never hidden.
 - [ ] Rehearsal used an existing snapshot (the output says no source was fetched).
 - [ ] Nothing was scheduled, sent or modified; only `template.json` was saved on adopt.
+- [ ] A delivered edition came from `issue`; a one-off instruction is gone only after an issue
+      with no FAILED source, and `steer --list` still shows standing ones.
+- [ ] A brief that used feedback printed its `Feedback:` weights line.

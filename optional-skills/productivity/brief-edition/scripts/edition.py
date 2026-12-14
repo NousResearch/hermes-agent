@@ -844,7 +844,7 @@ def cmd_feedback(args, now: dt.datetime) -> int:
             return 0
         left = [] if args.clear else votes[:-1]
         _save_list(edition, "feedback.json", "votes", left)
-        print(f"Cleared {len(votes)} votes." if args.clear else f"Removed the vote on {votes[-1]['title']}.")
+        print(f"Cleared {len(votes)} vote{'s' if len(votes) != 1 else ''}." if args.clear else f"Removed the vote on {votes[-1]['title']}.")
         return 0
     if not votes:
         print(f"No feedback on {edition['name']}.")

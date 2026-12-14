@@ -47,7 +47,7 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
 type Selection =
   | { kind: 'signin' }
-  | { kind: 'agents'; org?: string; reuse?: boolean }
+  | { kind: 'agents'; org?: string; resume?: boolean }
   | { kind: 'confirm'; agent: DesktopCloudAgent }
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void }
@@ -134,6 +134,12 @@ function BackupCard({
   )
 }
 
+interface DiscoveryToken {
+  view: 'list' | 'confirm' | 'resumed'
+  org?: string
+  pending: boolean
+}
+
 /** Nous sign-in and agent discovery, with the team picker a multi-team account needs. */
 function useCloudAgents(
   selection: Selection | null,
@@ -146,10 +152,10 @@ function useCloudAgents(
 
   // While confirming, a refresh may update the list underneath the panel, but never
   // replace the panel. Keep its token until a usable list arrives so Cancel can retry.
-  const generation = useRef<{ confirming: boolean } | null>(null)
+  const generation = useRef<DiscoveryToken | null>(null)
   const discover = useCallback(
     async (orgId?: string) => {
-      const token = { confirming: false }
+      const token: DiscoveryToken = { org: orgId, pending: true, view: 'list' }
       generation.current = token
       try {
         const status = await cloudStatus()
@@ -157,7 +163,7 @@ function useCloudAgents(
           return
         }
         if (!status.signedIn) {
-          if (!token.confirming) {
+          if (token.view === 'list') {
             onSignedOut()
           }
           return
@@ -169,13 +175,13 @@ function useCloudAgents(
         }
 
         if (result.needsOrgSelection) {
-          if (!token.confirming) {
+          if (token.view === 'list') {
             setOrgs(result.orgs)
           }
           return
         }
         const nextOrg = result.org?.slug ?? result.org?.id ?? orgId
-        if (token.confirming && nextOrg !== orgId) {
+        if (token.view !== 'list' && nextOrg !== orgId) {
           return
         }
         generation.current = null
@@ -183,8 +189,14 @@ function useCloudAgents(
         setAgents(result.agents)
         setOrg(nextOrg)
       } catch (error) {
-        if (token === generation.current && !token.confirming) {
+        if (token === generation.current && token.view === 'list') {
           onError(transferErrorMessage(error), () => void discover(orgId))
+        }
+      } finally {
+        token.pending = false
+        // Cancel resumed this request. Only retry if it settled without a usable list.
+        if (token === generation.current && token.view === 'resumed') {
+          void discover(orgId)
         }
       }
     },
@@ -197,19 +209,30 @@ function useCloudAgents(
 
   useEffect(() => invalidate, [invalidate])
   useEffect(() => {
+    const token = generation.current
     if (selection?.kind === 'confirm') {
-      if (generation.current) {
-        generation.current.confirming = true
+      if (token) {
+        token.view = 'confirm'
       }
       return
     }
-    invalidate()
-    if (selection?.kind === 'agents' && !selection.reuse) {
-      void discover(selection.org)
+    if (selection?.kind !== 'agents') {
+      invalidate()
+      return
     }
+    if (selection.resume) {
+      if (!token) {
+        return
+      }
+      if (token.pending && token.org === selection.org) {
+        token.view = 'resumed'
+        return
+      }
+    }
+    void discover(selection.org)
   }, [discover, invalidate, selection])
 
-  return { agents, discover, needsRefresh: () => generation.current !== null, org, orgs }
+  return { agents, discover, org, orgs }
 }
 
 interface TransferCardProps {
@@ -311,7 +334,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={() => setSelection({ kind: 'agents', org: cloud.org, reuse: !cloud.needsRefresh() })}
+          onCancel={() => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
           onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),

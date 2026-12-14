@@ -125,25 +125,32 @@ describe('Transfer to Hermes Cloud', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
-  it.each(['confirmation', 'transfer'])(
+  it.each(['confirmation', 'failed refresh', 'transfer'])(
     'ignores late discovery after canceling %s and picking another agent',
     async stage => {
       const late = Promise.withResolvers<DesktopCloudDiscoverResult>()
+      const first = Promise.withResolvers<DesktopCloudDiscoverResult>()
       const discovery = vi.mocked(discoverCloudAgents).mockResolvedValueOnce(team)
-      if (stage === 'confirmation') {
-        discovery.mockReturnValueOnce(new Promise(() => undefined))
+      if (stage === 'failed refresh') {
+        discovery.mockReturnValueOnce(first.promise)
       }
       discovery.mockReturnValueOnce(late.promise)
       mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
       renderPage()
       await startTransfer()
-      if (stage === 'confirmation') {
+      if (stage !== 'transfer') {
         fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
         await waitFor(() => expect(discovery).toHaveBeenCalledTimes(2))
         fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
+        if (stage === 'failed refresh') {
+          await act(async () => {
+            first.reject(new Error('offline'))
+          })
+          expect(screen.getByRole('button', { name: 'Replace Agent One' })).toBeTruthy()
+        }
       }
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-      await waitFor(() => expect(discovery).toHaveBeenCalledTimes(stage === 'confirmation' ? 3 : 2))
+      await waitFor(() => expect(discovery).toHaveBeenCalledTimes(stage === 'failed refresh' ? 3 : 2))
       fireEvent.click(await screen.findByRole('button', { name: /Agent Two/ }))
       await act(async () => {
         late.reject(new Error('stale discovery'))
@@ -154,40 +161,72 @@ describe('Transfer to Hermes Cloud', () => {
     }
   )
 
-  it.each(['Cancel', 'Start again'])(
-    'refreshes an interrupted list after %s and a quick confirmation',
-    async action => {
-      const refresh = Promise.withResolvers<DesktopCloudDiscoverResult>()
-      const updated = { ...team, agents: [{ ...AGENT, name: 'Updated' }] }
-      vi.mocked(discoverCloudAgents)
-        .mockResolvedValueOnce(team)
-        .mockReturnValueOnce(refresh.promise)
-        .mockRejectedValue(new Error('offline'))
-      if (action === 'Cancel') {
-        mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
-      } else {
-        mocks.transferAgent.mockResolvedValueOnce({
-          gatewayDown: false,
-          messagingOff: [],
-          routinesPaused: 0,
-          undoArchive: '/first.zip'
-        })
-      }
-      renderPage()
-      await startTransfer()
-      fireEvent.click(await screen.findByRole('button', { name: action }))
-      await waitFor(() => expect(discoverCloudAgents).toHaveBeenCalledTimes(2))
-      fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
-      await act(async () => {
+  it.each([
+    ['Cancel', 'before'],
+    ['Cancel', 'after'],
+    ['Start again', 'before'],
+    ['Start again', 'after']
+  ])('keeps the refresh from %s when it finishes %s confirmation Cancel', async (action, timing) => {
+    const refresh = Promise.withResolvers<DesktopCloudDiscoverResult>()
+    const updated = { ...team, agents: [{ ...AGENT, name: 'Updated' }] }
+    vi.mocked(discoverCloudAgents)
+      .mockResolvedValueOnce(team)
+      .mockReturnValueOnce(refresh.promise)
+      .mockRejectedValue(new Error('offline'))
+    if (action === 'Cancel') {
+      mocks.transferAgent.mockReturnValueOnce(new Promise(() => undefined))
+    } else {
+      mocks.transferAgent.mockResolvedValueOnce({
+        gatewayDown: false,
+        messagingOff: [],
+        routinesPaused: 0,
+        undoArchive: '/first.zip'
+      })
+    }
+    renderPage()
+    await startTransfer()
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    await waitFor(() => expect(discoverCloudAgents).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
+    const finish = () =>
+      act(async () => {
         refresh.resolve(updated)
       })
-      expect(screen.getByRole('button', { name: 'Replace Agent One' })).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-      expect(await screen.findByRole('button', { name: /Updated/ }, { timeout: 1000 })).toBeTruthy()
-      expect(discoverCloudAgents).toHaveBeenCalledTimes(2)
-      expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
+    if (timing === 'before') {
+      await finish()
     }
-  )
+    expect(screen.getByRole('button', { name: 'Replace Agent One' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    if (timing === 'after') {
+      await finish()
+    }
+    expect(await screen.findByRole('button', { name: /Updated/ }, { timeout: 1000 })).toBeTruthy()
+    expect(discoverCloudAgents).toHaveBeenCalledTimes(2)
+    expect(discoverCloudAgents).toHaveBeenLastCalledWith('team')
+  })
+
+  it('ignores a resumed refresh once another transfer has triggered a newer discovery', async () => {
+    const old = Promise.withResolvers<DesktopCloudDiscoverResult>()
+    vi.mocked(discoverCloudAgents)
+      .mockResolvedValueOnce(team)
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce({ ...team, agents: [{ ...AGENT, name: 'Newest' }] })
+    mocks.transferAgent.mockReturnValue(new Promise(() => undefined))
+    renderPage()
+    await startTransfer()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(discoverCloudAgents).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: /Agent One/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await startTransfer()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await screen.findByRole('button', { name: /Newest/ })
+    await act(async () => {
+      old.resolve(team)
+    })
+    expect(screen.getByRole('button', { name: /Newest/ })).toBeTruthy()
+    expect(discoverCloudAgents).toHaveBeenCalledTimes(3)
+  })
 
   it('returns to the list when canceling a retry without a recovery point', async () => {
     mocks.transferAgent

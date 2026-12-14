@@ -86,4 +86,4 @@ hermes-review-publish:
       forks=""; [ "$HERMES_REVIEW_ALLOW_FORKS" = "true" ] && forks="--allow-forks"
       python .hermes-publisher/review_publish.py publish --forge gitlab --api-url "$CI_API_V4_URL" --repo "$CI_PROJECT_PATH" \
         --number "$CI_MERGE_REQUEST_IID" --token-env HERMES_REVIEW_GITLAB_TOKEN --report hermes-review/report.json \
-        --expected-head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}" $forks
+        --expected-head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}" --run-url "$CI_PIPELINE_URL" $forks

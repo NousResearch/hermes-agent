@@ -46,7 +46,8 @@ def _bound_report(args) -> dict:
     for key, value in expected.items():
         if report[key] != value:
             raise ReportError(f"report {key}={report[key]!r} does not match the triggering run ({value!r})")
-    return report
+    # The link in the comment comes from the publisher's own context, never from the report.
+    return {**report, "run_url": args.run_url}
 
 
 def cmd_publish(args) -> int:
@@ -77,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report", help="report.json from the review job (publish)")
     p.add_argument("--expected-head", help="head commit the triggering run reviewed (publish)")
     p.add_argument("--allow-forks", action="store_true")
+    p.add_argument("--run-url", default="", help="link to the review run, from the trusted context (publish)")
     p.add_argument("--dry-run", action="store_true", help="read and verify everything, print the comment, write nothing")
     p.add_argument("--out", help="where to write the prior state (prior)")
     args = p.parse_args(argv)

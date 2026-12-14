@@ -250,7 +250,9 @@ def render_comment(report: dict, rec: Reconciliation, state: dict, prior_sha: st
     if rec.mode in ("first", "incremental", "full") and not (rec.new or rec.outstanding or rec.unverified):
         lines += ["No open findings.", ""]
     meta = f"provider `{_safe(report.get('provider', ''))}` · model `{_safe(report.get('model', ''))}`"
-    lines += [f"<sub>{meta} · run {_safe(str(report.get('run_url') or ''))}</sub>", encode_state(state)]
+    if report.get("run_url"):
+        meta += f" · [run]({_safe(str(report['run_url']))})"
+    lines += [f"<sub>{meta}</sub>", encode_state(state)]
     return "\n".join(lines)
 
 

@@ -25,6 +25,10 @@ inputs:
     description: Login this token comments as; only its own comment is read back as state.
     required: false
     default: github-actions[bot]
+  run-url:
+    description: Link to the review run shown in the comment.
+    required: false
+    default: ${{ github.event.workflow_run.html_url }}
 
 runs:
   using: composite
@@ -51,8 +55,9 @@ runs:
         HEAD_SHA: ${{ inputs.head-sha }}
         TRUSTED_AUTHOR: ${{ inputs.trusted-author }}
         ALLOW_FORKS: ${{ inputs.allow-forks }}
+        RUN_URL: ${{ inputs.run-url }}
       run: |
         forks=(); [ "$ALLOW_FORKS" = "true" ] && forks=(--allow-forks)
         python3 "$GITHUB_ACTION_PATH/../../review_publish.py" publish --forge github --api-url "$GITHUB_API_URL" \
           --repo "$GITHUB_REPOSITORY" --trusted-author "$TRUSTED_AUTHOR" \
-          --report "$RUNNER_TEMP/hermes-review-publish/report.json" --expected-head "$HEAD_SHA" "${forks[@]}"
+          --report "$RUNNER_TEMP/hermes-review-publish/report.json" --expected-head "$HEAD_SHA" --run-url "$RUN_URL" "${forks[@]}"

@@ -23,6 +23,17 @@ _UNSET_SOURCE: SessionSource = cast(SessionSource, None)
 # The pattern matches to end-of-line (not just whitespace-bounded) to handle
 # Windows paths that may contain spaces (e.g. "C:\Users\John Doe\image.png").
 _ATTACHMENT_REF_RE = re.compile(r"^(?:@(?:image|file|url):[^\n]+\n?)+", re.IGNORECASE)
+# A double-quoted span (a JSON string, a quoted word) is literal data, not a flag.
+_QUOTED_SPAN_RE = re.compile(r'("(?:[^"\\]|\\.)*")')
+
+
+def _normalize_flag_dashes(args: str) -> str:
+    """Undo iOS dash autocorrect (-- to an em dash, - to an en dash) outside quoted spans."""
+    parts = _QUOTED_SPAN_RE.split(args)
+    for i in range(0, len(parts), 2):
+        parts[i] = parts[i].replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+    return "".join(parts)
+
 
 _MAX_FILENAME_CHARS = 255
 
@@ -385,8 +396,7 @@ class MessageEvent:
             return self.text
         parts = self._command_text().lstrip().split(maxsplit=1)
         args = parts[1] if len(parts) > 1 else ""
-        # iOS auto-corrects -- to — (em dash) and - to – (en dash)
-        return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+        return _normalize_flag_dashes(args)
 
 
 def shared_sender_suffix(event: MessageEvent) -> str:

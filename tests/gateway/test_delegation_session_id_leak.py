@@ -14,7 +14,7 @@ from gateway.session_context import (
     get_session_env,
     set_current_session_id,
 )
-from tools.environments.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env
 
 
 @pytest.fixture(autouse=True)

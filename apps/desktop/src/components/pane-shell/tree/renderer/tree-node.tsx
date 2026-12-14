@@ -1,3 +1,5 @@
+import { memo } from 'react'
+
 import type { LayoutNode } from '../model'
 
 import { TreeGroup } from './tree-group'
@@ -11,8 +13,14 @@ import { TreeSplit } from './tree-split'
  *  `parentAxis` is the containing split's orientation — a group collapses
  *  ALONG that axis, so it picks the minimized form (row → vertical rail,
  *  column → horizontal header). `railSide` is which half of that row the
- *  child sits in — the rail's divider stroke faces the content side. */
-export function TreeNode({
+ *  child sits in — the rail's divider stroke faces the content side.
+ *
+ *  Memoized at the recursion boundary: a side toggle re-renders the root split,
+ *  but a subtree whose node and edge props did not change has nothing to say.
+ *  Without this, every ⌘B/⌘J or rail-panel click re-rendered the whole chat and
+ *  session list under the tree, which is what made opening the sidebar feel
+ *  like a freeze. */
+export const TreeNode = memo(function TreeNode({
   node,
   parentAxis,
   railSide,
@@ -43,4 +51,4 @@ export function TreeNode({
       topEdge={topEdge}
     />
   )
-}
+})

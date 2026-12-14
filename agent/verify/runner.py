@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent.verify.recipes import Recipe
+from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 
 DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
 _TAIL_CHARS = 2000
 PHASE_ORDER = ("bootstrap", "build", "test")
 # Project-authored shell commands; see module docstring.
-_SUBPROCESS_KW: dict[str, Any] = dict(
+_SUBPROCESS_KW: dict[str, Any] = dict(  # noqa: S604 -- the project's own recipe commands, same trust as the terminal tool (module docstring)
     shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     text=True, errors="replace",
 )
@@ -143,7 +144,7 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         pgid = None
 
     def stop(sig: int, fallback: Callable[[], None]) -> None:
-        if pgid is not None:
+        if pgid is not None and callable(killpg):
             killpg(pgid, sig)  # windows-footgun: ok — POSIX-only branch (pgid only set when killpg exists)
         else:
             fallback()
@@ -172,13 +173,16 @@ def _run_start_phase(
     port = port_override or recipe.port or 8000
     url = f"http://127.0.0.1:{port}{recipe.readiness_path}"
     started = time.monotonic()
-    # start_new_session: own process group for clean teardown.
-    proc = subprocess.Popen(recipe.start, cwd=str(root), start_new_session=True, **_SUBPROCESS_KW)
+    # Owned: the app leads its own group (clean group teardown below) and that group dies with this
+    # process if it is killed mid-poll, instead of leaving the dev server running on the port.
+    proc = spawn_owned(recipe.start, purpose="verify-app", cwd=str(root), **_SUBPROCESS_KW)
     output = ""
     try:
         ready, status, error = _poll_readiness(url, ready_timeout)
     finally:
         _terminate_process_group(proc)
+        if proc.poll() is not None:
+            release_process_group_once_empty(proc.pid, proc=proc)
         try:
             output = proc.stdout.read() or "" if proc.stdout is not None else ""
         except (OSError, ValueError):

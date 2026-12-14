@@ -1,12 +1,18 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $resumeExhaustedSessionId, setResumeExhaustedSessionId } from '@/store/session'
+import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
+import {
+  $resumeExhaustedSessionId,
+  _resetSessionOwnerHintsForTests,
+  setResumeExhaustedSessionId,
+  setSessionOwnerHint
+} from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
-import { useRouteResume } from './use-route-resume'
+import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 
 // The hook only arms the boot-restore one-shot; the listener consuming it lives
 // in the real store (covered by session-states.test.ts). Mock the module so the
@@ -917,5 +923,72 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
     }
 
     expect($resumeExhaustedSessionId.get()).toBeNull()
+  })
+
+  it('pins a relayed secondary pop-out resume to the connectionId and profile from its URL', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+
+    try {
+      render(
+        <RouteResumeHarness
+          activeSessionId={null}
+          activeSessionIdRef={{ current: null }}
+          creatingSessionRef={{ current: false }}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/m1"
+          resumeSession={resumeSession}
+          routedSessionId="m1"
+          runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+          selectedStoredSessionId={null}
+          selectedStoredSessionIdRef={{ current: null }}
+          startFreshSessionDraft={vi.fn()}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('passes the secondary pop-out URL owner on manual Retry on the browser host only', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+    setSessionOwnerHint('m1', { connectionId: 'local', mode: 'local', profile: 'default' })
+
+    try {
+      // Native Electron keeps the prior resumeSession(sessionId, true) call.
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      const { unmount } = render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true)
+      unmount()
+
+      // Browser Webapp pins manual Retry to the relayed secondary pop-out URL owner.
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+      render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      _resetSessionOwnerHintsForTests({ storage: true })
+      window.history.replaceState(null, '', '/#/')
+    }
   })
 })

@@ -3866,6 +3866,7 @@ export const en: Translations = {
       criterionLabel: 'Criterion',
       pauseGoal: 'Pause goal',
       resumeGoal: 'Resume goal',
+      continueGoal: turns => `Continue for ${turns} more turns`,
       resumeNow: 'Resume now',
       clearGoal: 'Clear goal',
       clearGoalConfirmTitle: 'Clear goal?',

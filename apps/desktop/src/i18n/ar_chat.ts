@@ -263,6 +263,7 @@ export const arChat = {
       criterionLabel: 'المعيار',
       pauseGoal: 'إيقاف الهدف مؤقتاً',
       resumeGoal: 'استئناف الهدف',
+      continueGoal: turns => `المتابعة لـ ${turns} جولة إضافية`,
       resumeNow: 'استئناف الآن',
       clearGoal: 'مسح الهدف',
       clearGoalConfirmTitle: 'مسح الهدف؟',

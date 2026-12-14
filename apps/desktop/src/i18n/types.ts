@@ -3313,6 +3313,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       criterionLabel: string
       pauseGoal: string
       resumeGoal: string
+      continueGoal: (turns: number) => string
       resumeNow: string
       clearGoal: string
       clearGoalConfirmTitle: string

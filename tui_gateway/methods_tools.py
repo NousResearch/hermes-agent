@@ -800,7 +800,7 @@ def _cmd_goal(rid, params, session, name, arg):
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
             payload["notice"] += "\nContinuing now — taking the next step."
-            payload["display"] = "/goal resume"
+            payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
 
 

@@ -1769,7 +1769,15 @@ export const deOverrides = {
       shortcutDesc: 'Benötigt mindestens eine Zusatztaste, z. B. CommandOrControl+Shift+Leertaste.',
       active: 'Das Tastaturkürzel ist aktiv.',
       takenBy: 'Eine andere App verwendet dieses Tastaturkürzel bereits — wählen Sie ein anderes.',
-      invalidShortcut: 'Kein gültiges Tastaturkürzel. Fügen Sie mindestens eine Zusatztaste hinzu.'
+      invalidShortcut: 'Kein gültiges Tastaturkürzel. Fügen Sie mindestens eine Zusatztaste hinzu.',
+      attachWindow: 'Fenster…',
+      windowSearch: 'Fenster nach Namen suchen',
+      windowNone: 'Kein offenes Fenster passt.',
+      windowRemove: 'Fenster entfernen',
+      windowCaptureFailed: 'Dieses Fenster ist geschlossen oder konnte nicht aufgenommen werden. Nichts wurde angehängt.',
+      windowExpired: 'Diese Fensterliste ist veraltet. Suchen Sie erneut.',
+      windowPermission: 'Erlauben Sie Hermes die Bildschirmaufnahme, um das Fenster einer anderen App aufzunehmen.',
+      windowListFailed: 'Offene Fenster konnten nicht aufgelistet werden.'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

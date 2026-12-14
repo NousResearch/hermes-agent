@@ -969,7 +969,15 @@ export const zhHantSettings = {
       shortcutDesc: '至少需要一個修飾鍵，例如 CommandOrControl+Shift+Space。',
       active: '快速鍵已生效。',
       takenBy: '此快速鍵已被其他應用程式占用，請換一個。',
-      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。'
+      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。',
+      attachWindow: '視窗…',
+      windowSearch: '依名稱尋找視窗',
+      windowNone: '沒有相符的已開啟視窗。',
+      windowRemove: '移除視窗',
+      windowCaptureFailed: '該視窗已關閉或無法擷取。未附加任何內容。',
+      windowExpired: '視窗清單已過期。請重新搜尋。',
+      windowPermission: '請允許 Hermes 錄製螢幕，以擷取其他 App 的視窗。',
+      windowListFailed: '無法列出已開啟的視窗。'
     },
     credentials: {
       pasteKey: '貼上金鑰',

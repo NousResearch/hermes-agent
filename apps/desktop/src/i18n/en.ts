@@ -1344,7 +1344,15 @@ export const en: Translations = {
       shortcutDesc: 'Needs at least one modifier, e.g. CommandOrControl+Shift+Space.',
       active: 'Shortcut is active.',
       takenBy: 'Another app already uses this shortcut — pick a different one.',
-      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.'
+      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.',
+      attachWindow: 'Window…',
+      windowSearch: 'Find a window by name',
+      windowNone: 'No open window matches.',
+      windowRemove: 'Remove window',
+      windowCaptureFailed: 'That window is closed or could not be captured. Nothing was attached.',
+      windowExpired: 'That window list is out of date. Search again.',
+      windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
+      windowListFailed: 'Could not list open windows.'
     },
     credentials: {
       pasteKey: 'Paste key',

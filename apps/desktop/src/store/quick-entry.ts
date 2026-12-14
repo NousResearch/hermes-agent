@@ -135,11 +135,29 @@ export interface QuickEntryStatePush {
   sessions: QuickEntrySessionOption[]
 }
 
+/** A window image main captured for this Quick Entry and resolved at submit. */
+export interface QuickEntryWindowImage {
+  label: string
+  path: string
+}
+
+/** The picked window as Quick Entry shows it before sending. */
+export interface QuickEntryWindowAttachment {
+  /** Main's single-use, owner-bound handle; never a path. */
+  id: string
+  label: string
+  preview: string
+}
+
 /** What a quick-window submit carries back to the primary renderer. */
 export interface QuickEntrySubmitPayload {
   /** QUICK_TARGET_CURRENT, QUICK_TARGET_NEW, or a stored session id. */
   target: string
   text: string
+  /** Quick window → main: the reviewed window capture to send with the text. */
+  windowAttachment?: string
+  /** Main → primary renderer: that capture, resolved by main. */
+  image?: QuickEntryWindowImage
 }
 
 export interface QuickEntrySubmitResult {
@@ -184,6 +202,8 @@ export interface QuickComposerState {
   target: string
   /** Whether the window should be visible. False asks the shell to hide. */
   visible: boolean
+  /** A window capture the user reviewed; it goes with the next submit only. */
+  window: null | QuickEntryWindowAttachment
 }
 
 export type QuickComposerEvent =
@@ -193,11 +213,12 @@ export type QuickComposerEvent =
   | { type: 'shown' }
   | { type: 'state'; connected: boolean; sessions: QuickEntrySessionOption[] }
   | { type: 'submit'; submitId?: number }
-  | { type: 'submit-error'; message: string; submitId: number }
+  | { type: 'submit-error'; message: string; submitId: number; dropWindow?: boolean }
   | { message: string; submitId: number; type: 'submit-unknown' }
   | { message: string; ok: boolean; type: 'late-result' }
   | { type: 'submit-ok'; submitId: number }
   | { type: 'target'; target: string }
+  | { type: 'window'; window: null | QuickEntryWindowAttachment }
 
 /**
  * Map a relay result to the composer event that reconciles it. A timeout is an
@@ -218,6 +239,8 @@ export function quickEntryResultEvent(result: QuickEntrySubmitResult, submitId: 
   }
 
   return {
+    // Main already spent or refused the capture: the chip must not linger.
+    ...(result.code === 'window-expired' ? { dropWindow: true } : {}),
     message: result.message || 'Quick Entry could not deliver the prompt.',
     submitId,
     type: 'submit-error'
@@ -243,7 +266,8 @@ export const initialQuickComposerState: QuickComposerState = {
   submitting: false,
   target: QUICK_TARGET_CURRENT,
   unknownSubmitId: null,
-  visible: true
+  visible: true,
+  window: null
 }
 
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
@@ -269,7 +293,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               submitting: false,
               target: QUICK_TARGET_CURRENT,
               unknownSubmitId: null,
-              visible: false
+              visible: false,
+              window: null
             }
       }
     }
@@ -299,7 +324,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           submitting: false,
           target: QUICK_TARGET_CURRENT,
           unknownSubmitId: null,
-          visible: true
+          visible: true,
+          window: null
         }
       }
     }
@@ -341,7 +367,9 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       }
 
       return {
-        send: { target: state.target, text },
+        send: state.window
+          ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
+          : { target: state.target, text },
         // Wait for main's result before clearing or hiding the capture window (#85590).
         state: {
           ...state,
@@ -375,7 +403,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               pendingSubmitId: null,
               submitting: false,
               unknownSubmitId: null,
-              visible: false
+              visible: false,
+              window: null
             }
           }
         : { send: null, state }
@@ -443,7 +472,8 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
             lastSubmitText: '',
             pendingSubmitId: null,
             submitting: false,
-            visible: true
+            visible: true,
+            window: event.dropWindow ? null : state.window
           }
         }
       }
@@ -473,7 +503,15 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'target': {
-      return { send: null, state: { ...state, target: event.target } }
+      // A window capture goes to the chat in front; the picker is pinned there.
+      return { send: null, state: state.window ? state : { ...state, target: event.target } }
+    }
+
+    case 'window': {
+      return {
+        send: null,
+        state: { ...state, target: event.window ? QUICK_TARGET_CURRENT : state.target, window: event.window }
+      }
     }
 
     default: {
@@ -516,9 +554,14 @@ function normalizeSubmitPayload(raw: unknown): null | QuickEntrySubmitPayload {
     return null
   }
 
+  const image = record.image as Partial<QuickEntryWindowImage> | null | undefined
+
   return {
     target: typeof record.target === 'string' && record.target ? record.target : QUICK_TARGET_CURRENT,
-    text
+    text,
+    ...(typeof image?.path === 'string' && image.path && typeof image.label === 'string'
+      ? { image: { label: image.label, path: image.path } }
+      : {})
   }
 }
 

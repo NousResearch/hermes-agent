@@ -1141,6 +1141,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       active: string
       takenBy: string
       invalidShortcut: string
+      attachWindow: string
+      windowSearch: string
+      windowNone: string
+      windowRemove: string
+      windowCaptureFailed: string
+      windowExpired: string
+      windowPermission: string
+      windowListFailed: string
     }
     credentials: {
       pasteKey: string

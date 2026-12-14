@@ -1179,7 +1179,15 @@ export const jaOverrides = {
       shortcutDesc: '修飾キーが 1 つ以上必要です（例: CommandOrControl+Shift+Space）。',
       active: 'ショートカットは有効です。',
       takenBy: 'このショートカットは他のアプリが使用しています。別のものを選んでください。',
-      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。'
+      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。',
+      attachWindow: 'ウィンドウ…',
+      windowSearch: '名前でウィンドウを検索',
+      windowNone: '一致する開いているウィンドウはありません。',
+      windowRemove: 'ウィンドウを削除',
+      windowCaptureFailed: 'そのウィンドウは閉じられたか、キャプチャできませんでした。何も添付されていません。',
+      windowExpired: 'ウィンドウの一覧が古くなっています。もう一度検索してください。',
+      windowPermission: '他のアプリのウィンドウをキャプチャするには、Hermes に画面収録を許可してください。',
+      windowListFailed: '開いているウィンドウを一覧表示できませんでした。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

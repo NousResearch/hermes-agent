@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 
+import { useI18n } from '@/i18n'
 import { isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
@@ -10,6 +11,8 @@ import {
   type QuickComposerState,
   quickEntryResultEvent
 } from '@/store/quick-entry'
+
+import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
 
 // Native select popups do not reliably inherit the closed control's colors.
 // Paint both sides of the contrast pair on every option so Chromium cannot
@@ -38,6 +41,8 @@ const QUICK_TARGET_OPTION_STYLE = {
 export function QuickEntryApp() {
   const inputRef = useRef<HTMLInputElement>(null)
   const submitIdRef = useRef(0)
+  const [picking, setPicking] = useState(false)
+  const copy = useI18n().t.settings.quickEntry
 
   // The reducer returns { send, state }; this wrapper performs the side effect
   // (hand the payload to the shell, ask to hide) and stores the next state, so
@@ -61,6 +66,24 @@ export function QuickEntryApp() {
 
     return next
   }, initialQuickComposerState)
+
+  // A capture that leaves the surface unsent is dropped in main too. One that
+  // was sent was already spent there, so releasing it is a no-op.
+  const windowId = state.window?.id
+
+  useEffect(() => {
+    if (!windowId) {
+      return
+    }
+
+    return () => void window.hermesDesktop?.quickEntry?.releaseWindow(windowId)
+  }, [windowId])
+
+  useEffect(() => {
+    if (!state.visible) {
+      setPicking(false)
+    }
+  }, [state.visible])
 
   // Re-summoned by the chord: the shell reuses the window, so reset the draft
   // and take the keyboard back for a fresh capture. Also adopt gateway-state
@@ -127,7 +150,20 @@ export function QuickEntryApp() {
           width: '100%'
         }}
       >
-        <div style={{ alignItems: 'center', display: 'flex', gap: 10 }}>
+        {picking ? (
+          <QuickEntryWindowPicker
+            onCancel={() => {
+              setPicking(false)
+              requestAnimationFrame(() => inputRef.current?.focus())
+            }}
+            onPicked={attachment => {
+              dispatch({ type: 'window', window: attachment })
+              setPicking(false)
+              requestAnimationFrame(() => inputRef.current?.focus())
+            }}
+          />
+        ) : null}
+        <div style={{ alignItems: 'center', display: picking ? 'none' : 'flex', gap: 10 }}>
           <span
             aria-hidden
             style={{
@@ -178,7 +214,7 @@ export function QuickEntryApp() {
             value={state.draft}
           />
         </div>
-        <div style={{ alignItems: 'center', display: 'flex', gap: 8 }}>
+        <div style={{ alignItems: 'center', display: picking ? 'none' : 'flex', gap: 8 }}>
           <label
             htmlFor="quick-entry-target"
             style={{
@@ -192,7 +228,7 @@ export function QuickEntryApp() {
           </label>
           <select
             aria-label="Target session"
-            disabled={!state.connected}
+            disabled={!state.connected || state.window !== null}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -224,6 +260,47 @@ export function QuickEntryApp() {
               </option>
             ))}
           </select>
+          <span style={{ flex: 1 }} />
+          {state.window ? (
+            <span
+              data-slot="quick-entry-window"
+              style={{ alignItems: 'center', display: 'flex', gap: 6, maxWidth: 300, minWidth: 0 }}
+            >
+              <img
+                alt=""
+                src={state.window.preview}
+                style={{ border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))', borderRadius: 4, height: 24 }}
+              />
+              <span
+                style={{
+                  color: 'var(--foreground, #eee)',
+                  fontSize: 11,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {state.window.label}
+              </span>
+              <button
+                aria-label={copy.windowRemove}
+                onClick={() => dispatch({ type: 'window', window: null })}
+                style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
+                type="button"
+              >
+                ×
+              </button>
+            </span>
+          ) : window.hermesDesktop?.quickEntry?.listWindows ? (
+            <button
+              disabled={!state.connected}
+              onClick={() => setPicking(true)}
+              style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
+              type="button"
+            >
+              {copy.attachWindow}
+            </button>
+          ) : null}
         </div>
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>

@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react'
 
+import { attachmentId } from '@/lib/chat-runtime'
+import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
 import {
   initQuickEntryBridge,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickEntrySessionOption,
   type QuickEntrySubmitResult,
+  type QuickEntryWindowImage,
   setQuickEntrySubmitHandler
 } from '@/store/quick-entry'
 import { $gatewayState, $sessions } from '@/store/session'
@@ -15,7 +18,10 @@ import { isAuxiliaryWindow } from '@/store/windows'
 interface QuickEntryBridgeParams {
   submitText: (
     text: string,
-    options?: { onAccepted?: (identity: QuickEntryAcceptedIdentity) => void }
+    options?: {
+      attachments?: ComposerAttachment[]
+      onAccepted?: (identity: QuickEntryAcceptedIdentity) => void
+    }
   ) => Promise<boolean> | boolean
   submitTextToNewSession: (text: string, owner?: string) => Promise<{ runtimeSessionId: string; sessionId: string }>
 }
@@ -54,6 +60,19 @@ export function quickEntrySubmitAck(
   return identity
     ? { ok: true, runtimeSessionId: identity.runtimeSessionId, sessionId: identity.storedSessionId }
     : { ok: true }
+}
+
+/** The reviewed window capture as an explicit image attachment of this one
+ *  send, never added to (or swept up with) the main composer's own chips. */
+export function quickEntryWindowAttachment(image: QuickEntryWindowImage): ComposerAttachment {
+  return {
+    detail: image.path,
+    id: attachmentId('image', image.path),
+    kind: 'image',
+    label: image.label,
+    occurrenceId: createComposerAttachmentOccurrenceId(),
+    path: image.path
+  }
 }
 
 function sessionOptions(): QuickEntrySessionOption[] {
@@ -97,7 +116,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       return
     }
 
-    setQuickEntrySubmitHandler(async ({ correlationId, target, text }) => {
+    setQuickEntrySubmitHandler(async ({ correlationId, image, target, text }) => {
       let acknowledged = false
 
       const ack = (result: QuickEntrySubmitResult) => {
@@ -193,6 +212,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
 
       try {
         const submitted = await submitTextRef.current(text, {
+          ...(image ? { attachments: [quickEntryWindowAttachment(image)] } : {}),
           onAccepted: identity => {
             acceptedIdentity = identity
           }

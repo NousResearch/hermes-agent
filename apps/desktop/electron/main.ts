@@ -515,6 +515,7 @@ import {
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
+import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
 import {
   type ActiveWork,
@@ -15941,9 +15942,21 @@ ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
   const target =
     typeof payload === 'object' && typeof payload?.target === 'string' && payload.target ? payload.target : 'current'
 
+  // Only the window image this Quick Entry captured and showed can travel.
+  const image = payload?.windowAttachment ? quickEntryWindowPicker.claim(event.sender.id, payload.windowAttachment) : null
+
+  if (payload?.windowAttachment && (!image || target !== 'current')) {
+    return { code: 'window-expired', message: 'Attach the window again.', ok: false, retryable: false }
+  }
+
   return quickEntrySubmitRelay.begin(correlationId => {
-    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, target, text })
+    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, image, target, text })
   })
+})
+
+const quickEntryWindowPicker = installQuickEntryWindowPicker({
+  isQuickEntrySender: sender => sender === quickEntryWindow?.webContents,
+  writeImage: png => writeComposerImage(png, '.png')
 })
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale

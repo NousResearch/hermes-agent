@@ -59,8 +59,30 @@ describe('quickComposerReducer', () => {
       submitting: false,
       target: QUICK_TARGET_CURRENT,
       unknownSubmitId: null,
-      visible: true
+      visible: true,
+      window: null
     })
+  })
+
+  it('sends a reviewed window capture with the next submit only, to the chat in front', () => {
+    const capture = { id: 'cap-1', label: 'Mail \u2014 Invoice 2041.pdf', preview: 'data:image/png;base64,AA==' }
+
+    const { sent, state } = run([
+      connect,
+      { target: 'new', type: 'target' },
+      { type: 'window', window: capture },
+      { target: 'new', type: 'target' },
+      { draft: 'total?', type: 'edit' },
+      { submitId: 1, type: 'submit' }
+    ])
+
+    expect(sent).toEqual([{ target: QUICK_TARGET_CURRENT, text: 'total?', windowAttachment: 'cap-1' }])
+    expect(run([connect, { type: 'window', window: capture }, { type: 'window', window: null }]).state.window).toBeNull()
+
+    const expired = quickComposerReducer(state, quickEntryResultEvent({ code: 'window-expired', ok: false }, 1))
+    expect(expired.state.window).toBeNull()
+    expect(quickComposerReducer(state, { submitId: 1, type: 'submit-ok' }).state.window).toBeNull()
+    expect(quickComposerReducer(state, { type: 'dismiss' }).state.window).toBe(capture)
   })
 
   it('submit sends the trimmed draft but waits for acknowledgement to clear and hide', () => {

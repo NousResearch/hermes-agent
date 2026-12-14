@@ -1255,8 +1255,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "memory_enabled": True,
         "user_profile_enabled": True,
         "prefetch_spill_enabled": False,  # External recall opt-in to hooks.output_spill.
-        # Per-turn cap on combined recall (chars); whole entries past it go to a session file. 0 = off.
-        "recall_budget_chars": 0,
+        "recall_budget_chars": 0,  # Per-turn combined recall cap in chars (whole entries); 0 = off.
         # Approval gate for memory writes on BOTH foreground turns and the background review fork.
         # true = foreground writes prompt inline; background writes are staged (/memory
         # pending|approve <id>|reject <id>). To disable memory: memory_enabled.
@@ -1265,8 +1264,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
-        # One catalog-installed external provider (honcho, hindsight, supermemory, mem0,
-        # openviking, holographic). Empty = built-in only.
+        # One catalog-installed external provider (e.g. honcho, hindsight, mem0). Empty = built-in only.
         "provider": "",
     },
     # Subagent delegation: `backend` = task-routing strategy ("default": keys below), `backends.<name>` = its settings.

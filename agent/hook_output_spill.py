@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from tools.results import _coerce_int, _coerce_positive_int
+from utils.spill_safety import ensure_spill_dir, write_text_exclusive
 
 logger = logging.getLogger(__name__)
 
@@ -69,13 +70,12 @@ def save_spill_text(text: str, *, session_id: Optional[str], directory: Optional
     (the per-session dir is predictable)."""
     try:
         spill_dir = _resolve_spill_dir(directory, session_id)
-        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         ensure_spill_dir(spill_dir, private=True)
         spill_path = spill_dir / f"{uuid.uuid4().hex}.txt"
         # Trailing newline so tail readers don't report "missing newline".
         write_text_exclusive(spill_path, text if text.endswith("\n") else text + "\n", private=True)
         return str(spill_path)
-    except Exception as exc:
+    except (OSError, UnicodeError) as exc:  # disk failures, or text the file encoding refuses
         logger.warning("hook output spill failed: %s", exc)
         return None
 

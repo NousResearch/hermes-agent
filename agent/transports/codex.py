@@ -907,7 +907,7 @@ class ResponsesApiTransport(ProviderTransport):
         if is_xai_responses:
             from agent.model_metadata import is_grok_priority_family
 
-            if not (is_grok_priority_family(model) and kwargs.get("service_tier") == "priority"):
+            if not (is_grok_priority_family(wire_model) and kwargs.get("service_tier") == "priority"):
                 kwargs.pop("service_tier", None)
 
         # Forward per-request timeout to the SDK (providers.<id>.request_timeout_seconds).

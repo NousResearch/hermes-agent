@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,6 +26,13 @@ import {
   publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS
 } from '@/store/session-states'
+import {
+  clearTranscriptTailPaging,
+  recordTranscriptBackfillPage,
+  recordTranscriptTail,
+  rewindTranscriptTail,
+  transcriptTailState
+} from '@/store/transcript-tail'
 import { makeSessionInfo } from '@/test/session-info'
 
 import {
@@ -57,6 +65,11 @@ const { refreshProjectTree, refreshProjects } = await import('@/store/projects')
 
 const ACTIVE_RUNTIME_ID = 'runtime-active'
 const ACTIVE_STORED_ID = 'stored-active'
+const TAIL_CAPTURE_OPT = expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+const PASSIVE_TAIL_CAPTURE_OPT = expect.objectContaining({
+  passive: true,
+  tailCapture: expect.objectContaining({ capture: expect.any(Function) })
+})
 
 function transcript(
   answer: string,
@@ -207,7 +220,7 @@ describe('resolveActiveTranscriptSession', () => {
     const fixture = makeRefresh(resolveActiveTranscriptSession)
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, scope)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, scope, TAIL_CAPTURE_OPT)
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'hint-owned answer'
     })
@@ -262,10 +275,14 @@ describe('active transcript refresh', () => {
     act(() => notifySessionsChanged())
 
     await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(hiddenStoredSessionId, {
-        connectionId: ownerRoute.connectionId,
-        profile: ownerRoute.targetProfile
-      })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(
+        hiddenStoredSessionId,
+        {
+          connectionId: ownerRoute.connectionId,
+          profile: ownerRoute.targetProfile
+        },
+        TAIL_CAPTURE_OPT
+      )
     )
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'hidden external answer'
@@ -328,7 +345,7 @@ describe('active transcript refresh', () => {
 
     // Behavior assertions:
     expect(updaterCallCount).toBeGreaterThan(0)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, PASSIVE_TAIL_CAPTURE_OPT)
   })
 
   it('reconciles an idle tile while the main pane is busy', async () => {
@@ -353,7 +370,7 @@ describe('active transcript refresh', () => {
       updateSessionState
     })
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(storedId, undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(storedId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalledTimes(1)
   })
 
@@ -468,14 +485,14 @@ describe('active transcript refresh', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledWith(
       'stored-a',
       { connectionId: 'connection-a', profile: 'target-a' },
-      { passive: true }
+      PASSIVE_TAIL_CAPTURE_OPT
     )
     expect(getLatestSessionMessages).toHaveBeenCalledWith(
       'stored-b',
       { connectionId: 'connection-b', profile: 'shared-profile' },
-      { passive: true }
+      PASSIVE_TAIL_CAPTURE_OPT
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-local', undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-local', undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalledWith('runtime-a', expect.any(Function), 'stored-a')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-b', expect.any(Function), 'stored-b')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-local', expect.any(Function), 'stored-local')
@@ -606,7 +623,7 @@ describe('active transcript refresh', () => {
       })
     })
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalled()
   })
 
@@ -664,7 +681,7 @@ describe('active transcript refresh', () => {
         text: 'external answer'
       })
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'desktop-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'desktop-profile', TAIL_CAPTURE_OPT)
   })
 
   it('does not add a periodic transcript poll to local/Desktop sessions', async () => {
@@ -793,7 +810,7 @@ describe('active transcript refresh', () => {
 
     expect(refresh).toHaveBeenCalledTimes(1) // main pane still covered
     await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, { passive: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     )
   })
 
@@ -816,7 +833,7 @@ describe('active transcript refresh', () => {
 
     expect(refresh).not.toHaveBeenCalled() // nothing selected in the main pane
     await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, { passive: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     )
   })
 
@@ -1005,7 +1022,7 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'messaging-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'messaging-profile', TAIL_CAPTURE_OPT)
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'telegram answer'
     })
@@ -1018,7 +1035,7 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'cron-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'cron-profile', TAIL_CAPTURE_OPT)
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'cron progress'
     })
@@ -1068,9 +1085,13 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }))
-    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default')
-    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'default' }))
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }), TAIL_CAPTURE_OPT)
+    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default', expect.anything())
+    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(
+      S,
+      expect.objectContaining({ profile: 'default' }),
+      expect.anything()
+    )
   })
 
   it('uses the presentation profile when a hidden owner has no target profile', async () => {
@@ -1085,10 +1106,14 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(hiddenStoredSessionId, {
-      connectionId: 'owner-no-target',
-      profile: 'presentation-profile'
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      hiddenStoredSessionId,
+      {
+        connectionId: 'owner-no-target',
+        profile: 'presentation-profile'
+      },
+      TAIL_CAPTURE_OPT
+    )
   })
 
   it('reads and publishes only the active hidden owner when another owner coexists', async () => {
@@ -1117,10 +1142,14 @@ describe('reconcileActiveTranscript', () => {
     await fixture.refresh()
 
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ownerBStoredSessionId, {
-      connectionId: ownerBRoute.connectionId,
-      profile: ownerBRoute.targetProfile
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      ownerBStoredSessionId,
+      {
+        connectionId: ownerBRoute.connectionId,
+        profile: ownerBRoute.targetProfile
+      },
+      TAIL_CAPTURE_OPT
+    )
     expect(fixture.updateSessionState).toHaveBeenCalledWith(
       ACTIVE_RUNTIME_ID,
       expect.any(Function),
@@ -1520,5 +1549,108 @@ describe('an empty persisted page over a populated runtime', () => {
         .get(ACTIVE_RUNTIME_ID)
         ?.messages.flatMap(message => message.parts.map(part => ('text' in part ? part.text : '')))
     ).toContain('a newer answer')
+  })
+
+  it('seeds an LRU-evicted paging entry on signature-matched active and tile refreshes without clobbering existing boundaries', async () => {
+    clearTranscriptTailPaging()
+    const owner = { connectionId: 'local', profile: 'default' }
+    const latestPage = (sessionId: string) => ({
+      messages: [
+        { content: 'q', id: 181, role: 'user' as const, timestamp: 1 },
+        { content: 'a', id: 182, role: 'assistant' as const, timestamp: 2 }
+      ],
+      pagination: {
+        has_more: true,
+        limit: 120,
+        next_cursor: 'cursor-181',
+        offset: 0,
+        order: 'latest' as const,
+        returned: 2
+      },
+      profile: 'default',
+      session_id: sessionId
+    })
+
+    // Simulate real getLatestSessionMessages honoring the explicit tailCapture option.
+    vi.mocked(getLatestSessionMessages).mockImplementation(async (id: string, _profile, options) => {
+      const page = latestPage(id)
+
+      if (options?.tailCapture) {
+        options.tailCapture.capture(id, page, owner, owner)
+      } else {
+        recordTranscriptTail(id, page, owner, owner)
+      }
+
+      return page as never
+    })
+
+    // 1. Active pane: first refresh populates signature; clearTranscriptTailPaging simulates LRU eviction.
+    const fixture = makeRefresh(() => owner)
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-181')
+
+    clearTranscriptTailPaging()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toBeUndefined()
+
+    // Signature now matches so updateSessionState is skipped, yet the missing tail entry must be restored.
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing deeper backfill boundary on the active session stays untouched on a signature-matched refresh.
+    recordTranscriptBackfillPage(
+      ACTIVE_STORED_ID,
+      {
+        messages: [{ content: 'older', id: 61, role: 'user' as const }],
+        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 1 }
+      },
+      owner,
+      { usedCursor: true }
+    )
+    await fixture.refresh()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-61')
+
+    // 2. Inactive tile: signature already matches, but tail LRU evicted TILE_STORED_ID.
+    const TILE_STORED_ID = 'stored-tile-evicted'
+    const TILE_RUNTIME_ID = 'runtime-tile-evicted'
+    const tileSignatureRef = { current: new Map<string, string>() }
+    const tilePage = latestPage(TILE_STORED_ID)
+    tileSignatureRef.current.set(`tile:${TILE_STORED_ID}`, sessionMessagesSignature(tilePage.messages))
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toBeUndefined()
+
+    const tileUpdate = vi.fn()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(tileUpdate).not.toHaveBeenCalled()
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing rewound offset boundary on the tile stays untouched on a signature-matched refresh.
+    expect(rewindTranscriptTail(TILE_STORED_ID, 1, owner)).toBe(true)
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextOffset).toBe(1)
   })
 })

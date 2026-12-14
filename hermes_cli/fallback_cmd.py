@@ -1,13 +1,15 @@
 """hermes fallback — manage the fallback provider chain (tried in order when the primary fails).
 
-Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``.
+Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``, ``check``
+(readiness, in :mod:`hermes_cli.fallback_check`).
 """
 from __future__ import annotations
 
 import copy
 from typing import Any, Dict, List, Optional
 
-from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
+from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
 
 # Normalized fallback chain (merges legacy ``fallback_model``); always a fresh copy.
 _read_chain = get_fallback_chain
@@ -105,12 +107,18 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
 
 
 def _load_chain(empty_message: str):
-    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty."""
+    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
+
+    Declared-but-unusable entries get the dropped-entry diagnostic instead of
+    ``empty_message``: 'nothing declared' and 'declared but 0 usable' are different states."""
     from hermes_cli.config import load_config
     config = load_config()
     chain = _read_chain(config)
     if not chain:
-        print(f"\n{empty_message}\n")
+        if dropped := describe_dropped_fallback_entries(config):
+            print_dropped_entries(dropped, 0)
+        else:
+            print(f"\n{empty_message}\n")
     return config, chain or None
 
 
@@ -134,6 +142,8 @@ def cmd_fallback_list(args) -> None:
     if primary := _describe_primary(config):
         print(f"  Primary:   {primary}\n")
     _print_chain("Fallback chain", chain)
+    if dropped := describe_dropped_fallback_entries(config):
+        print_dropped_entries(dropped, len(chain))
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
 
@@ -241,7 +251,7 @@ def cmd_fallback(args) -> None:
     handler = _SUBCOMMANDS.get(sub)
     if handler is None:
         print(f"Unknown fallback subcommand: {sub}")
-        print("Use one of: list, add, remove, clear")
+        print("Use one of: list, add, remove, clear, check")
         raise SystemExit(2)
     handler(args)
 
@@ -249,4 +259,5 @@ def cmd_fallback(args) -> None:
 _SUBCOMMANDS = {
     **dict.fromkeys((None, "", "list", "ls"), cmd_fallback_list), "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove), "clear": cmd_fallback_clear,
+    "check": cmd_fallback_check,
 }

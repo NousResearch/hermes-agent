@@ -67,17 +67,20 @@ def test_context_engine_shutdown_error_does_not_break_close(caplog):
 
 
 def test_double_close_does_not_use_released_session_db(tmp_path):
-    from hermes_state import SessionDB
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
 
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session(session_id="sid", source="desktop")
-    agent = _bare_agent(_session_db=db, _owns_session_db=True)
-    with patch.object(db, "end_session", wraps=db.end_session) as end_session:
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db.sessions.create(NewSession(session_id="sid", source="desktop"))
+    agent = _bare_agent(_session_db=db, persistence=db, _owns_session_db=True)
+    with patch.object(db.sessions, "end", wraps=db.sessions.end) as end_session:
         try:
             agent.close()
             agent.close()
             end_session.assert_called_once_with("sid", "agent_close")
             assert agent._session_db is None
-            assert db._conn is None
+            assert agent.persistence is None
+            with pytest.raises(RuntimeError, match="used after close"):
+                db.require_open()
         finally:
             db.close()

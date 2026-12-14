@@ -30,7 +30,7 @@ def test_generic_exception_result_redacts_error_and_traceback(monkeypatch):
 
 
 def test_degraded_fail_mode_result_redacts_error_and_traceback(monkeypatch):
-    from tools.environments.base import EnvironmentConnectionError
+    from terminal_backends.environment import EnvironmentConnectionError
 
     monkeypatch.setenv("TERMINAL_DEGRADED_MODE", "fail")
     exc = EnvironmentConnectionError(

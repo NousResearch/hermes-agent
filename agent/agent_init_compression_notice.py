@@ -1,11 +1,38 @@
-"""Init-time compression banner and the once-per-profile Codex gpt-5.x autoraise notice."""
+"""Compression banner and once-per-profile Codex notices."""
 
 from __future__ import annotations
 
 from contextlib import suppress
 from typing import Any, Optional
 
+from agent.native_compaction import is_codex_compaction_route
+from agent.oneshot_footprint import agent_is_oneshot
 from hermes_constants import get_hermes_home
+
+
+def offer_codex_native_compaction(agent: Any) -> None:
+    """Old installers wrote false. Never guess whether the user chose it."""
+    if (
+        getattr(agent, "codex_responses_native_compaction", None) is not False
+        or not is_codex_compaction_route(agent)
+        or not getattr(agent, "compression_enabled", False)
+        or getattr(agent, "compression_checkpoint_required", False)
+        or getattr(agent, "platform", None) not in ("cli", "tui", "desktop")
+        or agent_is_oneshot(agent)
+    ):
+        return
+    # A gateway can rebuild multiple agents for one profile concurrently. Only the first
+    # watched turn claims the notice; do not rewrite the config or block the conversation.
+    try:
+        (get_hermes_home() / ".codex_native_compaction_notice").touch(exist_ok=False)
+    except OSError:
+        return
+    host = "" if agent.platform == "cli" else " on the gateway host"
+    agent._emit_startup_warning(
+        "This profile has Codex native compaction turned off. To let OpenAI compact long chats, "
+        f"run `hermes config set compression.codex_responses_native auto` for this profile{host}. "
+        "To keep Hermes summaries, leave the setting off."
+    )
 
 
 def _build_codex_gpt5_autoraise_notice(

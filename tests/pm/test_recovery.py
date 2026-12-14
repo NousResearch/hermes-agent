@@ -178,7 +178,17 @@ def test_desktop_preflight_syncs_restored_provider_before_gateway_start(tmp_path
     monkeypatch.setattr(defaults, "_fast_settled_hit", lambda *_: True)
     monkeypatch.setattr(defaults, "default_entries", list)
     monkeypatch.setattr(defaults, "_live_catalog_unreachable", lambda: False)
-    monkeypatch.setattr(defaults, "install_and_record", lambda **kw: {"installed": [], "owed": []})
+    default_passes = []
+
+    def install_defaults(**kwargs):
+        default_passes.append(kwargs)
+        return {"installed": [], "owed": []}
+
+    monkeypatch.setattr(defaults, "install_and_record", install_defaults)
+    discovery = importlib.import_module("pm.workspace")
+    discovered = []
+    real_build = discovery.build_member_dirs
+    monkeypatch.setattr(discovery, "build_member_dirs", lambda *a, **kw: discovered.append(1) or real_build(*a, **kw))
 
     def run_child(run_id, home):
         code = defaults._ensure_child_work(run_id, home, say=print)
@@ -198,6 +208,10 @@ def test_desktop_preflight_syncs_restored_provider_before_gateway_start(tmp_path
         assert "offline dependency failure" in str(result["owed"])
         assert selected_venv(core) == payload
         assert "venv" in engine.drift()
+        # The failed sync neither skipped nor backed off this pass's default plugin installs.
+        from hermes_cli.memory_provider_migration import _failed_recently
+        from pm.environments import dependency_home_root
+        assert default_passes and not _failed_recently(Path(dependency_home_root()), defaults._BACKOFF)
         defaults.ensure_defaults()
         assert len(attempts) == 1  # backoff
         return
@@ -214,6 +228,12 @@ def test_desktop_preflight_syncs_restored_provider_before_gateway_start(tmp_path
     assert loaded.stdout.strip() == "1.0"
     assert defaults.ensure_defaults()[0] == 0
     assert len(attempts) == 1
+    checks = len(discovered)
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks  # unchanged inputs: the settled start skips discovery
+    config.write_text(selection + "# restored\n", encoding="utf-8")
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks + 1
     assert selected_venv(core) == selected
 
 

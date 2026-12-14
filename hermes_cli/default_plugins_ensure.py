@@ -158,16 +158,57 @@ def _desktop_dependencies_pending(root: Path, policies: dict[Path, str]) -> bool
 
     if _failed_recently(root, _DEPENDENCY_BACKOFF):
         return False
+    # Discovery parses every profile's config and plugin manifests: skip it on a start whose inputs
+    # match the last start that found the environment current, so a settled launch stays cheap.
+    from hermes_cli import default_plugins as _dp
+
+    marker = _dp._state(root, "dependencies-current")
+    signature = _dependency_inputs_signature(policies)
+    try:
+        if marker.read_text(encoding="utf-8-sig") == signature:
+            return False
+    except OSError:
+        pass
     try:
         members = build_member_dirs(enabled_extras())
-        return bool(members) and not venv_is_current(plugins=Members(members))
+        pending = bool(members) and not venv_is_current(plugins=Members(members))
     except (OSError, ValueError, RuntimeError):
         # An unreadable selection must neither replace the environment nor prevent default installs.
         logger.exception("Could not check Desktop plugin dependencies")
         return False
+    if not pending:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(signature, encoding="utf-8")
+        except OSError:
+            pass
+    return pending
 
 
-def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> None:
+def _dependency_inputs_signature(policies: dict[Path, str]) -> str:
+    """What decides the enabled plugin set and the selected environment: the install, PM's recorded
+    environment, and each home's config and plugin folder (a restore rewrites both)."""
+    import hashlib
+
+    from hermes_cli import default_plugins as _dp
+    from pm import paths
+    from pm.environments import runtime_facts_path
+
+    parts = [_dp._identity()]
+    inputs = [runtime_facts_path(paths.repo_root())]
+    inputs += [Path(home) / name for home in sorted(policies) for name in ("config.yaml", "plugins")]
+    for path in inputs:
+        try:
+            stat = path.stat()
+            parts.append(f"{path}:{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            parts.append(f"{path}:-")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> list[str]:
+    """Sync the environment; what is still owed. A failure backs off this sync only: default plugin
+    installs in the same pass go ahead."""
     from hermes_cli.memory_provider_migration import _note_failure, _note_success
     from pm.client import sync_venv
 
@@ -175,10 +216,12 @@ def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> None:
     say("Preparing Python dependencies for enabled plugins")
     try:
         sync_venv()
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.exception("Desktop plugin dependency sync failed")
         _note_failure(root, _DEPENDENCY_BACKOFF)
-        raise
+        return [f"plugin dependencies: {exc}"]
     _note_success(root, _DEPENDENCY_BACKOFF)
+    return []
 
 
 def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str], None]) -> int:
@@ -200,10 +243,10 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     try:
         target_homes = list(dependency_homes()) if home is None else [Path(home)]
         policies = {h: _dp.fetch_policy(h) for h in target_homes}
-        if home is None and _desktop_dependencies_pending(root, policies):
-            _sync_desktop_dependencies(root, say)
+        dependencies_owed = (_sync_desktop_dependencies(root, say)
+                             if home is None and _desktop_dependencies_pending(root, policies) else [])
         allowed_homes = [h for h, policy in policies.items() if policy == "allowed"]
-        unreadable_homes = [str(h) for h, policy in policies.items() if policy == "unreadable"]
+        already_owed = [str(h) for h, policy in policies.items() if policy == "unreadable"] + dependencies_owed
         entries = _dp.default_entries() if allowed_homes else []
         pending = _dp._pending_names(allowed_homes, entries)
         if allowed_homes and _dp._live_catalog_unreachable():
@@ -214,16 +257,17 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
             if pending:
                 say("  ⚠ Default plugins not installed: the plugin catalog is unreachable (offline?). "
                     "Hermes retries at a later start.")
-            outcome = {"installed": [], "owed": ["live catalog", *unreadable_homes, *pending]}
+            outcome = {"installed": [], "owed": ["live catalog", *already_owed, *pending]}
         else:
             # Nothing a start waits for is pending: answer now, before waiting out another installer's lock.
             if not any(_dp.start_waits_for(entry) for entry in entries if entry.name in pending):
-                start_ready({"installed": [], "owed": unreadable_homes}, pending)
+                start_ready({"installed": [], "owed": already_owed}, pending)
             if home is None:
                 outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=start_ready)
             else:
                 outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT,
                                                      on_start_ready=start_ready)
+            outcome = {**outcome, "owed": [*dependencies_owed, *outcome["owed"]]}
     except Exception as exc:  # health: allow BLE001 -- reported to the waiting ensure as owed, and backed off
         logger.exception("default plugin install failed")
         _note_failure(root, _dp._BACKOFF)

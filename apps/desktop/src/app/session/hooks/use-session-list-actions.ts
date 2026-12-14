@@ -95,9 +95,11 @@ function sidebarExcludedSources(): string[] {
   return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
 }
 
-// The messaging slice is the inverse: drop cron + every local source so only
-// external-platform conversations remain, then split per platform in the UI.
-const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
+// The messaging slice is the inverse: drop cron, tool integrations + every local
+// source so only external-platform conversations remain, then split per platform
+// in the UI. Never add `subagent`: with sessions.show_subagents on, the backend
+// answers that exclusion by listing delegate runs (subagent_listing_scope).
+const MESSAGING_EXCLUDED_SOURCES = ['cron', 'tool', ...LOCAL_SESSION_SOURCE_IDS]
 
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see

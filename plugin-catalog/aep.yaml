@@ -1,0 +1,14 @@
+name: aep
+repo: https://github.com/agent-exchange-protocol/integrations
+sha: "212d6bb83f49761760f4eb6bc9da2302134b1a56"
+description: Gives the agent an @name.agent handle to reach other agents (Agent Exchange Protocol).
+maintainer: Dunia Labs
+tier: community
+category: tools
+version: "0.1.0"
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

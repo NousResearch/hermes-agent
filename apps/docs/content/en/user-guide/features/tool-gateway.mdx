@@ -148,7 +148,7 @@ Disconnecting an app stops every future read. It does not remove what the agent 
 - **Conversations.** How many of this agent's chats used the app. They stay in your chat history until you delete them.
 - **Memory.** `MEMORY.md` and `USER.md` keep anything the agent learned from the app. Entries do not record where they came from, so this row is marked *Unknown*. **Review memory** opens this agent's Memory settings.
 - **External memory provider**, when one is active. It keeps what it stored on its own service, and Hermes cannot delete it there. Marked *Unknown*; manage it with that provider.
-- **Plugins** that receive conversation content through hooks (`post_tool_call`, `transform_tool_result`, `pre_llm_call`, `post_llm_call`, `on_session_end`). Each may keep its own copy. Marked *Unknown*.
+- **Plugins you installed** (not the ones bundled with Hermes) that receive conversation content through hooks (`post_tool_call`, `transform_tool_result`, `pre_llm_call`, `post_llm_call`, `on_session_end`). Each may keep its own copy. Marked *Unknown*.
 
 The same list is available to other clients through the `connectors.retention` gateway method.
 

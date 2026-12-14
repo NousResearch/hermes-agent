@@ -1,0 +1,134 @@
+import { map } from 'nanostores'
+
+import type { DesktopCloudAgent } from '@/global'
+import {
+  cloudEndpoint,
+  createUndoLedger,
+  transferAgent,
+  type TransferEndpoint,
+  type TransferProgress,
+  type TransferResult,
+  type UndoLedger,
+  undoTransfer
+} from '@/lib/agent-transfer'
+import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
+
+// One selected target per source. Only an explicit new flow discards its recovery point.
+export const transferKey = (source: TransferEndpoint) => JSON.stringify([source.connectionId, source.profile])
+
+interface Flow {
+  agent: DesktopCloudAgent
+  org?: string
+  source: TransferEndpoint
+  target?: TransferEndpoint
+  points: UndoLedger
+}
+
+export type TransferStatus =
+  | { kind: 'working'; progress: TransferProgress }
+  | { kind: 'done'; result: TransferResult; target: TransferEndpoint }
+  | { kind: 'undoing'; line?: string }
+  | { kind: 'failed'; error: unknown; action: 'transfer' | 'undo' }
+
+interface Operation extends Flow {
+  controller: AbortController
+  status: TransferStatus
+  previous?: TransferStatus
+}
+
+export const $agentTransfers = map<Record<string, Operation>>()
+
+// Each attempt's controller doubles as its generation token, including after cancellation.
+function publish(operation: Operation, status: TransferStatus) {
+  const key = transferKey(operation.source)
+  const current = $agentTransfers.get()[key]
+  if (current?.controller === operation.controller && current.status.kind === operation.status.kind) {
+    $agentTransfers.setKey(key, { ...operation, status })
+  }
+}
+
+async function run(flow: Flow, previous?: TransferStatus) {
+  const controller = new AbortController()
+  let operation: Operation = {
+    ...flow,
+    controller,
+    previous,
+    status: { kind: 'working', progress: { phase: 'backup' } }
+  }
+  const { agent, org, source, points } = flow
+  $agentTransfers.setKey(transferKey(source), operation)
+
+  try {
+    const target = flow.target ?? cloudEndpoint(await connectCloudAgent(agent, org))
+    controller.signal.throwIfAborted()
+    operation = { ...operation, target }
+    const record = (archive: string) => {
+      if ($agentTransfers.get()[transferKey(source)]?.controller === controller && !controller.signal.aborted) {
+        points.record(agent.id, { archive, target })
+      }
+    }
+    const result = await transferAgent(
+      transferRequest,
+      source,
+      target,
+      progress => publish(operation, { kind: 'working', progress }),
+      { onUndoArchive: record, signal: controller.signal }
+    )
+    record(result.undoArchive)
+    publish(operation, { kind: 'done', result, target })
+  } catch (error) {
+    publish(operation, { action: 'transfer', error, kind: 'failed' })
+  }
+}
+
+export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, org?: string) {
+  if (!$agentTransfers.get()[transferKey(source)]) {
+    void run({ agent, org, points: createUndoLedger(), source })
+  }
+}
+
+export function retryTransfer(operation: Operation) {
+  if ($agentTransfers.get()[transferKey(operation.source)] === operation && operation.status.kind === 'failed') {
+    void run(operation, operation.status)
+  }
+}
+
+export function dismissTransfer(selected: Operation) {
+  const key = transferKey(selected.source)
+  const operation = $agentTransfers.get()[key]
+  if (operation?.controller !== selected.controller || operation.status.kind !== selected.status.kind) {
+    return
+  }
+  const { status } = operation
+  if (status.kind === 'undoing' || (status.kind === 'working' && status.progress.phase === 'restore')) {
+    return
+  }
+
+  // Canceling a retry must not lose recovery for the earlier, partially applied restore.
+  $agentTransfers.setKey(
+    key,
+    status.kind === 'working' && operation.previous ? { ...operation, status: operation.previous } : undefined
+  )
+  operation.controller.abort()
+}
+
+export async function undoAgentTransfer(operation: Operation) {
+  const { agent, points, source } = operation
+  const point = points.get(agent.id)
+  const key = transferKey(source)
+  if (!point || $agentTransfers.get()[key] !== operation) {
+    return
+  }
+
+  const undo: Operation = { ...operation, controller: new AbortController(), status: { kind: 'undoing' } }
+  $agentTransfers.setKey(key, undo)
+  try {
+    await undoTransfer(transferRequest, point.target, point.archive, line => publish(undo, { kind: 'undoing', line }))
+    if ($agentTransfers.get()[key]?.controller !== undo.controller) {
+      return
+    }
+    $agentTransfers.setKey(key, undefined)
+  } catch (error) {
+    publish(undo, { action: 'undo', error, kind: 'failed' })
+  }
+}

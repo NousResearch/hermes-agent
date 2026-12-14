@@ -1,34 +1,32 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import { useI18n } from '@/i18n'
 import type { BackupTransferTranslations } from '@/i18n/types_backup_transfer'
-import {
-  cloudEndpoint,
-  createUndoLedger,
-  transferAgent,
-  type TransferEndpoint,
-  transferErrorMessage,
-  type TransferProgress,
-  type UndoPoint,
-  undoTransfer
-} from '@/lib/agent-transfer'
+import { type TransferEndpoint, transferErrorMessage } from '@/lib/agent-transfer'
 import { openExternalLink } from '@/lib/external-link'
 import {
   backup,
   cloudLogin,
   cloudStatus,
-  connectCloudAgent,
   discoverCloudAgents,
   PORTAL_AGENTS_URL,
-  transferRequest as request,
   transferAvailable
 } from '@/lib/hermes-cloud-agents'
 import { hostHas } from '@/lib/host-capabilities'
 import { Archive, CloudUpload } from '@/lib/icons'
+import {
+  $agentTransfers,
+  dismissTransfer,
+  retryTransfer,
+  startTransfer,
+  transferKey,
+  type TransferStatus,
+  undoAgentTransfer
+} from '@/store/agent-transfer'
 import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { ensureGatewayAgent } from '@/store/profile'
@@ -47,23 +45,14 @@ type Copy = BackupTransferTranslations
 
 const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
-type Phase =
+type Selection =
   | { kind: 'signin' }
   | { kind: 'agents' }
   | { kind: 'confirm'; agent: DesktopCloudAgent }
-  | { kind: 'working'; agent: DesktopCloudAgent; progress: TransferProgress }
-  | {
-      kind: 'done'
-      agent: DesktopCloudAgent
-      botsOff: string[]
-      gatewayDown: boolean
-      routinesPaused: number
-      target: TransferEndpoint
-      undoArchive: string
-    }
-  | { kind: 'undoing'; agent: DesktopCloudAgent; line?: string }
   | { kind: 'undone'; agent: DesktopCloudAgent }
-  | { kind: 'error'; message: string; retry: () => void; undo?: () => void }
+  | { kind: 'error'; message: string; retry: () => void }
+
+type Phase = Selection | (TransferStatus & { agent: DesktopCloudAgent })
 
 /** Why a card's action is off on this machine, under the card's own help line. */
 function UnavailableNote({ copy }: { copy: Copy }) {
@@ -146,7 +135,11 @@ function BackupCard({
 }
 
 /** Nous sign-in and agent discovery, with the team picker a multi-team account needs. */
-function useCloudAgents(onSignedOut: () => void, onError: (message: string, retry: () => void) => void) {
+function useCloudAgents(
+  enabled: boolean,
+  onSignedOut: () => void,
+  onError: (message: string, retry: () => void) => void
+) {
   const [agents, setAgents] = useState<DesktopCloudAgent[] | null>(null)
   const [org, setOrg] = useState<string | undefined>()
   const [orgs, setOrgs] = useState<DesktopCloudOrg[] | null>(null)
@@ -177,8 +170,10 @@ function useCloudAgents(onSignedOut: () => void, onError: (message: string, retr
   )
 
   useEffect(() => {
-    void discover()
-  }, [discover])
+    if (enabled) {
+      void discover()
+    }
+  }, [discover, enabled])
 
   return { agents, discover, org, orgs }
 }
@@ -217,86 +212,33 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale } = useI18n()
   const redesign = usePortalShell()
-  const [phase, setPhase] = useState<Phase>({ kind: 'agents' })
-  const abort = useRef<AbortController | null>(null)
-  const undoPoints = useRef(createUndoLedger())
-  const signedOut = useCallback(() => setPhase({ kind: 'signin' }), [])
-  const failed = useCallback((message: string, retry: () => void) => setPhase({ kind: 'error', message, retry }), [])
-  const cloud = useCloudAgents(signedOut, failed)
+  const key = transferKey(owner)
+  const operation = useStore($agentTransfers, { keys: [key] })[key]
+  const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
+  const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])
+  const failed = useCallback(
+    (message: string, retry: () => void) => setSelection({ kind: 'error', message, retry }),
+    []
+  )
+  const cloud = useCloudAgents(!operation && selection.kind === 'agents', signedOut, failed)
   const openPortal = () => openExternalLink(PORTAL_AGENTS_URL)
 
-  useEffect(() => () => abort.current?.abort(), [])
-
   const backToAgents = () => {
-    setPhase({ kind: 'agents' })
-    void cloud.discover(cloud.org)
-  }
-
-  const run = async (agent: DesktopCloudAgent) => {
-    const controller = new AbortController()
-    abort.current = controller
-
-    const show = (progress: TransferProgress) =>
-      !controller.signal.aborted && setPhase({ agent, kind: 'working', progress })
-
-    try {
-      show({ phase: 'backup' })
-      const connected = cloudEndpoint(await connectCloudAgent(agent, cloud.org))
-
-      const result = await transferAgent(request, owner, connected, show, {
-        onUndoArchive: archive => undoPoints.current.record(agent.id, { archive, target: connected }),
-        signal: controller.signal
-      })
-
-      const point = undoPoints.current.get(agent.id) ?? { archive: result.undoArchive, target: connected }
-      setPhase({
-        agent,
-        botsOff: result.messagingOff,
-        gatewayDown: result.gatewayDown,
-        kind: 'done',
-        routinesPaused: result.routinesPaused,
-        target: point.target,
-        undoArchive: point.archive
-      })
-    } catch (error) {
-      if (controller.signal.aborted) {
-        return
-      }
-
-      const point = undoPoints.current.get(agent.id)
-
-      setPhase({
-        kind: 'error',
-        message: point
-          ? `${transferErrorMessage(error)}\n\n${copy.partialHelp(agent.name)}`
-          : transferErrorMessage(error),
-        retry: () => void run(agent),
-        ...(point ? { undo: () => void revert(agent, point) } : {})
-      })
+    setSelection({ kind: 'agents' })
+    if (operation) {
+      dismissTransfer(operation)
     }
   }
 
-  const revert = async (agent: DesktopCloudAgent, point: UndoPoint) => {
-    setPhase({ agent, kind: 'undoing' })
-
-    try {
-      await undoTransfer(request, point.target, point.archive, line => setPhase({ agent, kind: 'undoing', line }))
-      undoPoints.current.clear(agent.id)
-      setPhase({ agent, kind: 'undone' })
-    } catch (error) {
-      setPhase({
-        kind: 'error',
-        message: transferErrorMessage(error),
-        retry: () => void revert(agent, point)
-      })
+  const revert = () => {
+    if (operation) {
+      // Only a successful Undo drops the operation and reveals this local confirmation.
+      void undoAgentTransfer(operation)
+      setSelection({ agent: operation.agent, kind: 'undone' })
     }
   }
 
-  // Only offered before the restore is requested, so nothing on the cloud agent has changed.
-  const cancel = () => {
-    abort.current?.abort()
-    backToAgents()
-  }
+  const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
 
   const signIn = () =>
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
@@ -327,7 +269,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           copy={copy}
           hint={hint}
           onOpenPortal={openPortal}
-          onPick={agent => setPhase({ agent, kind: 'confirm' })}
+          onPick={agent => setSelection({ agent, kind: 'confirm' })}
         />
       ),
     confirm: () =>
@@ -335,12 +277,8 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <ConfirmPanel
           agent={phase.agent.name}
           copy={copy}
-          onCancel={() => setPhase({ kind: 'agents' })}
-          onReplace={() => {
-            // A new flow; a Retry keeps the flow's first undo point.
-            undoPoints.current.clear(phase.agent.id)
-            void run(phase.agent)
-          }}
+          onCancel={() => setSelection({ kind: 'agents' })}
+          onReplace={() => startTransfer(owner, phase.agent, cloud.org)}
         />
       ),
     working: () =>
@@ -350,7 +288,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           copy={copy}
           fraction={phase.progress.fraction}
           line={phase.progress.line}
-          onCancel={phase.progress.phase === 'restore' ? undefined : cancel}
+          onCancel={phase.progress.phase === 'restore' ? undefined : backToAgents}
           phase={phase.progress.phase}
         />
       ),
@@ -359,8 +297,12 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         <Outcome
           actions={[
             {
+              label: copy.startAgain,
+              onClick: backToAgents
+            },
+            {
               label: copy.undo,
-              onClick: () => void revert(phase.agent, { archive: phase.undoArchive, target: phase.target })
+              onClick: revert
             },
             {
               label: copy.openAgent,
@@ -369,7 +311,14 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
               primary: true
             }
           ]}
-          body={doneBody(copy, phase.agent.name, phase.botsOff, phase.routinesPaused, phase.gatewayDown, locale)}
+          body={doneBody(
+            copy,
+            phase.agent.name,
+            phase.result.messagingOff,
+            phase.result.routinesPaused,
+            phase.result.gatewayDown,
+            locale
+          )}
           title={copy.doneTitle}
         />
       ),
@@ -383,12 +332,34 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           title={copy.undoneTitle}
         />
       ),
+    failed: () => {
+      if (!operation || phase.kind !== 'failed') {
+        return null
+      }
+      const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
+      const message = transferErrorMessage(phase.error)
+      return (
+        <Outcome
+          actions={[
+            { label: copy.startAgain, onClick: backToAgents },
+            ...(partial ? [{ label: copy.undo, onClick: revert }] : []),
+            {
+              label: copy.retry,
+              onClick: phase.action === 'undo' ? revert : () => retryTransfer(operation),
+              primary: true
+            }
+          ]}
+          body={partial ? `${message}\n\n${copy.partialHelp(phase.agent.name)}` : message}
+          title={copy.errorTitle}
+          tone="error"
+        />
+      )
+    },
     error: () =>
       phase.kind === 'error' && (
         <Outcome
           actions={[
             { label: copy.cancel, onClick: backToAgents },
-            ...(phase.undo ? [{ label: copy.undo, onClick: phase.undo }] : []),
             { label: copy.retry, onClick: phase.retry, primary: true }
           ]}
           body={phase.message}

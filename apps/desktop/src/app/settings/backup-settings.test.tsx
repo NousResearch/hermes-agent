@@ -1,13 +1,26 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import type { TransferOptions } from '@/lib/agent-transfer'
+import { $agentTransfers } from '@/store/agent-transfer'
+import type * as Connections from '@/store/connections'
+import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { BackupSettings } from './backup-settings'
+
+const connection = atom<null | string>(null)
+
+vi.mock('@/store/connections', async importOriginal => ({
+  ...(await importOriginal<typeof Connections>()),
+  get $activeConnectionId() {
+    return connection
+  }
+}))
 
 const AGENT: DesktopCloudAgent = {
   dashboardGatewayState: 'active',
@@ -21,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   backup: vi.fn(),
   cloudStatus: vi.fn(),
   configFile: true,
+  connectCloudAgent: vi.fn(async () => 'cloud-conn'),
   pending: false,
   signedIn: true,
   transferAgent: vi.fn(),
@@ -39,7 +53,7 @@ vi.mock('@/lib/hermes-cloud-agents', () => ({
 
     return { portalBaseUrl: '', signedIn: mocks.signedIn }
   },
-  connectCloudAgent: async () => 'cloud-conn',
+  connectCloudAgent: mocks.connectCloudAgent,
   discoverCloudAgents: async () => ({ agents: [AGENT], needsOrgSelection: false, org: null, orgs: [] }),
   PORTAL_AGENTS_URL: 'https://portal.example/agents',
   transferAvailable: () => true,
@@ -54,12 +68,16 @@ vi.mock('@/lib/agent-transfer', async importOriginal => ({
 
 afterEach(() => {
   cleanup()
+  $agentTransfers.set({})
+  connection.set(null)
+  $settingsScopeOverride.set(null)
   mocks.transferAgent.mockReset()
   mocks.undoTransfer.mockClear()
   mocks.signedIn = true
   mocks.configFile = true
   mocks.pending = false
   mocks.cloudStatus.mockReset()
+  mocks.connectCloudAgent.mockClear()
   mocks.backup.mockReset()
   $shellChoice.set(null)
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -79,6 +97,89 @@ async function startTransfer() {
 }
 
 describe('Transfer to Hermes Cloud', () => {
+  it('retains Undo when the restore fails away from Settings', async () => {
+    let fail!: (e: Error) => void
+    mocks.transferAgent.mockImplementationOnce((...args: unknown[]) => {
+      ;(args[3] as (progress: AgentTransfer.TransferProgress) => void)({ phase: 'restore' })
+      ;(args[4] as TransferOptions).onUndoArchive?.('/cloud/first.zip')
+      return new Promise((_, reject) => {
+        fail = reject
+      })
+    })
+    const page = renderPage()
+    await startTransfer()
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    page.unmount()
+    const pending = renderPage()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    pending.unmount()
+    fail(new Error('disk full'))
+    await Promise.resolve()
+    const recovery = renderPage()
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    expect(mocks.cloudStatus).toHaveBeenCalledOnce()
+    expect(screen.getByText(/disk full/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    fireEvent.click(undo)
+    await waitFor(() => expect(mocks.undoTransfer.mock.calls[0]).toContain('/cloud/first.zip'))
+    await screen.findByText('Undone')
+    recovery.unmount()
+    renderPage()
+    await screen.findByRole('button', { name: /Agent One/ })
+  })
+
+  it('keeps recovery scoped to the source connection and profile until Start again', async () => {
+    mocks.transferAgent.mockResolvedValueOnce({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/cloud/first.zip'
+    })
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    page.unmount()
+
+    for (const [id, profile] of [
+      [null, 'work'],
+      ['other', null]
+    ] as const) {
+      connection.set(id)
+      $settingsScopeOverride.set(profile)
+      const other = renderPage()
+      await screen.findByRole('button', { name: /Agent One/ })
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+      other.unmount()
+    }
+
+    connection.set(null)
+    const original = renderPage()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start again' }))
+    await screen.findByRole('button', { name: /Agent One/ })
+    original.unmount()
+    renderPage()
+    await screen.findByRole('button', { name: /Agent One/ })
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('keeps uploading away from Settings until explicitly canceled', async () => {
+    mocks.transferAgent.mockImplementationOnce((...args: unknown[]) => {
+      ;(args[3] as (progress: AgentTransfer.TransferProgress) => void)({ fraction: 0.5, phase: 'upload' })
+      return new Promise(() => undefined)
+    })
+    const page = renderPage()
+    await startTransfer()
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
+    const { signal } = mocks.transferAgent.mock.calls[0][4] as TransferOptions
+    page.unmount()
+    expect(signal?.aborted).toBe(false)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(signal?.aborted).toBe(true)
+    await screen.findByRole('button', { name: /Agent One/ })
+  })
+
   it('Undo after a retried failed restore puts back the FIRST undo point, not the half-restored one', async () => {
     const { TransferRestoreError } = await vi.importActual<typeof AgentTransfer>('@/lib/agent-transfer')
 
@@ -97,6 +198,7 @@ describe('Transfer to Hermes Cloud', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(2))
+    expect(mocks.connectCloudAgent).toHaveBeenCalledOnce()
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
 
     await waitFor(() => expect(mocks.undoTransfer).toHaveBeenCalledTimes(1))

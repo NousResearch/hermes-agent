@@ -58,8 +58,10 @@ def cmd_publish(args) -> int:
     if report["status"] == "skipped":
         print(f"hermes review publish: skipped ({report['error']})")
         return 0
-    result = publish(_forge(args), report, allow_forks=args.allow_forks)
+    result = publish(_forge(args), report, allow_forks=args.allow_forks, dry_run=args.dry_run)
     print(f"hermes review publish: {result.action} {result.mode} {result.reason}".rstrip())
+    if args.dry_run and result.body:
+        print(result.body)
     return 0
 
 
@@ -75,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report", help="report.json from the review job (publish)")
     p.add_argument("--expected-head", help="head commit the triggering run reviewed (publish)")
     p.add_argument("--allow-forks", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="read and verify everything, print the comment, write nothing")
     p.add_argument("--out", help="where to write the prior state (prior)")
     args = p.parse_args(argv)
     if args.forge == "github" and not args.trusted_author:

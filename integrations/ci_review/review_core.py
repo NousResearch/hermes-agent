@@ -259,13 +259,14 @@ def render_comment(report: dict, rec: Reconciliation, state: dict, prior_sha: st
 
 @dataclass
 class PublishResult:
-    action: str  # created | updated | skipped
+    action: str  # created | updated | skipped | would-create | would-update
     reason: str = ""
     mode: str = ""
     comment_id: object = None
+    body: str = ""
 
 
-def publish(forge, report: dict, *, allow_forks: bool) -> PublishResult:
+def publish(forge, report: dict, *, allow_forks: bool, dry_run: bool = False) -> PublishResult:
     """Verify a report against the forge's fresh state and upsert the single review comment.
 
     ``forge`` provides: ``change()`` -> {open, head_sha, fork}; ``find_comment()`` -> (id, body)
@@ -290,5 +291,7 @@ def publish(forge, report: dict, *, allow_forks: bool) -> PublishResult:
         return PublishResult("skipped", "duplicate: this head was already reviewed", rec.mode, comment_id)
     new_state = next_state(state, report, rec)
     rendered = render_comment(report, rec, new_state, prior_sha)
+    if dry_run:
+        return PublishResult("would-update" if comment_id else "would-create", "", rec.mode, comment_id, rendered)
     new_id = forge.upsert(comment_id, rendered)
-    return PublishResult("updated" if comment_id else "created", "", rec.mode, new_id)
+    return PublishResult("updated" if comment_id else "created", "", rec.mode, new_id, rendered)

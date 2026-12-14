@@ -49,7 +49,7 @@ test('decodeClipboardImageBase64 rejects base64 without a PNG signature', () => 
 
 test('readWslWindowsClipboardImage decodes the first candidate that returns a PNG', () => {
   const png = fakePngBuffer()
-  const calls = []
+  const calls: Array<{ cmd: string; args: string[] }> = []
 
   const exec = ((cmd, args) => {
     calls.push({ cmd, args })
@@ -70,7 +70,7 @@ test('readWslWindowsClipboardImage decodes the first candidate that returns a PN
     'Bypass',
     '-EncodedCommand'
   ])
-  assert.equal(Buffer.from(calls[0].args.at(-1), 'base64').toString('utf16le'), WSL_CLIPBOARD_IMAGE_SCRIPT)
+  assert.equal(Buffer.from(calls[0].args.at(-1)!, 'base64').toString('utf16le'), WSL_CLIPBOARD_IMAGE_SCRIPT)
 })
 
 test('readWslWindowsClipboardImage returns null and stops when stdout is empty (no image)', () => {
@@ -94,7 +94,7 @@ test('readWslWindowsClipboardImage returns null and stops when stdout is empty (
 
 test('readWslWindowsClipboardImage falls through to the next candidate when one throws', () => {
   const png = fakePngBuffer()
-  const seen = []
+  const seen: string[] = []
 
   const exec = cmd => {
     seen.push(cmd)

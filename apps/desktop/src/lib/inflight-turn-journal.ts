@@ -4,8 +4,12 @@ import {
   chatMessageText,
   normalizeWs as normalizedText
 } from '@/lib/chat-messages'
-import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
+import {
+  withoutCoveredAssistantPrefix,
+  withoutPageTruncatedCoveredPrefix
+} from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { scheduleStreamWork } from '@/lib/stream-work-clock'
 
 /**
  * Crash-survivable in-flight turn journal.
@@ -41,9 +45,10 @@ const MAX_TEXT_PART_CHARS = 64 * 1024
 const MAX_METADATA_CHARS = 2 * 1024
 const MAX_USER_ATTACHMENT_REFS = 256
 const MAX_USER_ATTACHMENT_REF_CHARS = 64 * 1024
-/** Streaming repaints arrive every ~33ms; localStorage writes are synchronous.
- *  Trailing-edge throttle keeps the journal off the hot path — a crash costs at
- *  most this much of the newest tail. */
+/** Streaming commits arrive every ~40ms; localStorage writes are synchronous.
+ *  Coalesce writes for 400ms, with incoming commits draining overdue timers.
+ *  A native fallback keeps quiet tails independent of hidden paint/timer throttling;
+ *  blocked event loops and OS sleep still prevent a hard crash-loss bound. */
 const PERSIST_THROTTLE_MS = 400
 
 // A renderer can accumulate one entry per session over its lifetime. Sweep the
@@ -52,6 +57,9 @@ const PERSIST_THROTTLE_MS = 400
 let sessionStoreSwept = false
 
 export interface InFlightTurnSnapshot {
+  /** The owner admission whose execution streamed this tail (`turnAdmissionId`); absent from older entries and from
+   *  owners that stamp no execution. */
+  admissionId?: string
   messages: ChatMessage[]
   streamId: null | string
   turnStartedAt: null | number
@@ -64,6 +72,7 @@ export interface JournalableSessionState {
   messages: ChatMessage[]
   storedSessionId: null | string
   streamId: null | string
+  turnAdmissionId?: null | string
   turnStartedAt: null | number
 }
 
@@ -74,12 +83,115 @@ interface JournalStore {
 
 export interface InFlightRecoveryResult {
   applied: boolean
-  /** The base transcript already contains the journaled turn's completed
-   *  reply — the journal entry is stale and has been cleared. */
+  /** The journaled turn is finished (the base holds its completed reply, or the
+   *  owner no longer lists it): the journal entry is stale and has been cleared. */
   caughtUp: boolean
   messages: ChatMessage[]
   streamId: null | string
   turnStartedAt: null | number
+  /** The recovered turn's admission when it may still be pending on the owner: the session's live turn now runs it. */
+  admissionId?: null | string
+}
+
+/** What a session's owner has not finished, from its reopen snapshot's pending
+ *  list (`pending`): every admission still queued, running, or lost in a crash
+ *  (`unknown`), by the owner's admission id and the client's submission id. */
+export interface OwnerPendingTurns {
+  admissionIds: ReadonlySet<string>
+  submissionIds: ReadonlySet<string>
+  /** The owner's currently executing non-steering admission (`status === 'started' && !steering`), if any. */
+  runningAdmissionId?: null | string
+  /** The input/submission id of the owner's currently executing non-steering admission, if any. */
+  runningSubmissionId?: null | string
+  /** The owner listed any admission at all. */
+  listed: boolean
+  /** The page beside this list could not be read after the owner answered, so it may lack a finished turn's reply:
+   *  that turn's journal folds as settled output instead of being retired. */
+  replyUnread?: boolean
+}
+
+/** The owner's pending list, or undefined when the snapshot carries none (an
+ *  owner without an admission ledger): then only the transcript can judge. */
+export function ownerPendingTurns(pendingSubmissions: unknown): OwnerPendingTurns | undefined {
+  if (!Array.isArray(pendingSubmissions)) {
+    return undefined
+  }
+
+  const ids = (field: 'admission_id' | 'input_id') =>
+    new Set(pendingSubmissions.flatMap(raw => (typeof raw?.[field] === 'string' ? [raw[field] as string] : [])))
+
+  const running = pendingSubmissions.find(raw => raw?.status === 'started' && raw?.steering !== true)
+
+  return {
+    admissionIds: ids('admission_id'),
+    submissionIds: ids('input_id'),
+    runningAdmissionId: typeof running?.admission_id === 'string' ? running.admission_id : null,
+    runningSubmissionId: typeof running?.input_id === 'string' ? running.input_id : null,
+    listed: pendingSubmissions.length > 0
+  }
+}
+
+/** The admission the owner executes now: its pending list's `started` row (a queued row in transfer to that
+ *  execution also reads `started`, flagged `steering`). Null when it lists none. */
+export function runningAdmission(pendingSubmissions: unknown): null | string {
+  const row = Array.isArray(pendingSubmissions)
+    ? pendingSubmissions.find(raw => raw?.status === 'started' && raw?.steering !== true)
+    : undefined
+
+  return typeof row?.admission_id === 'string' ? row.admission_id : null
+}
+
+// An entry that names no execution (an older build's) falls back to its prompts: a send's optimistic prompt is
+// `user-<submission id>` (use-prompt-actions/submit.ts). That is the id of the prompt's FIRST send only: a
+// regenerate keeps the bubble and a queue drain adds none, which is why entries now carry `admissionId`.
+const SUBMITTED_PROMPT_ID = /^user-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+
+/** A journaled turn the owner no longer lists has finished: its stored rows are
+ *  the transcript, wherever the loaded page ends, so the journal is stale. A
+ *  listed turn is still running (folded live) or was lost in a crash (`unknown`:
+ *  recovered, which is what the journal is for). An entry that names neither its
+ *  execution nor a sent prompt can only be judged finished when the owner lists nothing. */
+function ownerFinishedJournaledTurn(snapshot: InFlightTurnSnapshot, owner: OwnerPendingTurns): boolean {
+  if (typeof snapshot.admissionId === 'string') {
+    return !owner.admissionIds.has(snapshot.admissionId)
+  }
+
+  const submissions = snapshot.messages.flatMap(message =>
+    message.role === 'user' ? (SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []) : []
+  )
+
+  return submissions.length > 0 ? !submissions.some(id => owner.submissionIds.has(id)) : !owner.listed
+}
+
+function snapshotMatchesRunningTurn(snapshot: InFlightTurnSnapshot, owner: OwnerPendingTurns | undefined): boolean {
+  if (!owner) {
+    return false
+  }
+
+  if (typeof snapshot.admissionId === 'string') {
+    return owner.runningAdmissionId !== undefined
+      ? owner.runningAdmissionId === snapshot.admissionId
+      : owner.admissionIds.has(snapshot.admissionId)
+  }
+
+  const submissions = snapshot.messages.flatMap(message =>
+    message.role === 'user' ? (SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []) : []
+  )
+
+  if (submissions.length === 0) {
+    return false
+  }
+
+  return owner.runningSubmissionId !== undefined
+    ? Boolean(owner.runningSubmissionId && submissions.includes(owner.runningSubmissionId))
+    : submissions.some(id => owner.submissionIds.has(id))
+}
+
+/** Whether the session's journal holds a turn its owner has finished (see `ownerFinishedJournaledTurn`). */
+export function journaledTurnFinished(storedSessionId: null | string, owner: OwnerPendingTurns | undefined): boolean {
+  const snapshot = owner ? readInFlightTurnJournal(storedSessionId) : null
+
+  return Boolean(owner && snapshot && ownerFinishedJournaledTurn(snapshot, owner))
 }
 
 function storage(): Storage | null {
@@ -126,6 +238,44 @@ function writeRaw(store: Storage, key: string, value: string): boolean {
   }
 }
 
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function isValidSnapshotPart(part: unknown): boolean {
+  if (!part || typeof part !== 'object') {
+    return false
+  }
+
+  const candidate = part as Record<string, unknown>
+
+  if (
+    typeof candidate.type !== 'string' ||
+    !isOptionalFiniteNumber(candidate.sourceRowId) ||
+    !isOptionalFiniteNumber(candidate.timestamp) ||
+    !isOptionalFiniteNumber(candidate.completedAt)
+  ) {
+    return false
+  }
+
+  if (candidate.type === 'text' || candidate.type === 'reasoning') {
+    return (
+      typeof candidate.text === 'string' &&
+      (candidate.parentId === undefined || typeof candidate.parentId === 'string')
+    )
+  }
+
+  if (candidate.type === 'tool-call') {
+    return (
+      typeof candidate.toolName === 'string' &&
+      (candidate.toolCallId === undefined || typeof candidate.toolCallId === 'string') &&
+      (candidate.isError === undefined || typeof candidate.isError === 'boolean')
+    )
+  }
+
+  return true
+}
+
 function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
   if (!value || typeof value !== 'object') {
     return false
@@ -142,22 +292,8 @@ function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
         typeof message.id === 'string' &&
         ['assistant', 'system', 'tool', 'user'].includes(message.role) &&
         Array.isArray(message.parts) &&
-        message.parts.every(
-          part =>
-            Boolean(part) &&
-            typeof part === 'object' &&
-            typeof part.type === 'string' &&
-            (part.sourceRowId === undefined ||
-              (typeof part.sourceRowId === 'number' && Number.isFinite(part.sourceRowId))) &&
-            (part.type !== 'text' && part.type !== 'reasoning'
-              ? part.type !== 'tool-call' ||
-                (typeof part.toolName === 'string' &&
-                  (part.toolCallId === undefined || typeof part.toolCallId === 'string') &&
-                  (part.isError === undefined || typeof part.isError === 'boolean'))
-              : typeof part.text === 'string' && (part.parentId === undefined || typeof part.parentId === 'string'))
-        ) &&
-        (message.timestamp === undefined ||
-          (typeof message.timestamp === 'number' && Number.isFinite(message.timestamp))) &&
+        message.parts.every(isValidSnapshotPart) &&
+        isOptionalFiniteNumber(message.timestamp) &&
         (message.pending === undefined || typeof message.pending === 'boolean') &&
         (message.error === undefined || typeof message.error === 'string') &&
         (message.branchGroupId === undefined || typeof message.branchGroupId === 'string') &&
@@ -167,7 +303,7 @@ function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
         (message.durableComplete === undefined || typeof message.durableComplete === 'boolean') &&
         (message.attachmentRefs === undefined ||
           (Array.isArray(message.attachmentRefs) && message.attachmentRefs.every(ref => typeof ref === 'string'))) &&
-        (message.rowId === undefined || (typeof message.rowId === 'number' && Number.isFinite(message.rowId)))
+        isOptionalFiniteNumber(message.rowId)
     ) &&
     (snapshot.streamId === null || typeof snapshot.streamId === 'string') &&
     (snapshot.turnStartedAt === null || typeof snapshot.turnStartedAt === 'number') &&
@@ -277,10 +413,16 @@ function boundedString(value: string, maxChars: number): string {
 }
 
 function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
+  const timestamp =
+    'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
+      ? { timestamp: part.timestamp }
+      : {}
+
   if (part.type === 'text') {
     return {
       type: 'text',
       text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      ...timestamp,
       ...(part.sourceRowId === undefined ? {} : { sourceRowId: part.sourceRowId }),
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
@@ -290,18 +432,26 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
     return {
       type: 'reasoning',
       text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      ...timestamp,
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
   }
 
   if (part.type === 'tool-call') {
+    const completedAt =
+      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
+        ? { completedAt: part.completedAt }
+        : {}
+
     // Tool payloads can contain multi-megabyte command output. Recovery only
-    // needs invocation identity and failure state; args/results are available
-    // from the backend transcript when it survives.
+    // needs invocation identity, timing, and failure state; args/results are
+    // available from the backend transcript when it survives.
     return {
       type: 'tool-call',
       toolName: boundedString(part.toolName, MAX_METADATA_CHARS),
       args: {},
+      ...timestamp,
+      ...completedAt,
       ...(part.toolCallId === undefined ? {} : { toolCallId: boundedString(part.toolCallId, MAX_METADATA_CHARS) }),
       ...(part.result === undefined ? {} : { result: {} }),
       ...(part.isError === undefined ? {} : { isError: part.isError })
@@ -753,10 +903,438 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
   )
 }
 
+function isCommittedPromptRow(message: ChatMessage): boolean {
+  return (
+    message.role === 'user' &&
+    !message.recovered &&
+    !message.id.startsWith('user-inflight-') &&
+    !message.id.startsWith('user-queued-') &&
+    !chatMessageText(message).trimStart().startsWith('[System:')
+  )
+}
+
+function hasCommittedPromptRow(messages: ChatMessage[]): boolean {
+  return messages.some(isCommittedPromptRow)
+}
+
+function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
+  return messages.some(
+    message =>
+      assistantHasRecoverableContent(message) &&
+      isCommittedRow(message) &&
+      (message.durableComplete === true ||
+        (message.durableComplete === undefined &&
+          !message.interim &&
+          !message.parts.some(part => part.type === 'tool-call')))
+  )
+}
+
+interface TailSliceMergeInput {
+  baseMessages: ChatMessage[]
+  remainder: ChatMessage[]
+  start: number
+  end: number
+  keepPending: boolean
+  emptyResult: InFlightRecoveryResult
+}
+
+function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult {
+  const { baseMessages, remainder, start, end, keepPending, emptyResult } = input
+  const lastJournalRow = remainder.findLast(assistantHasRecoverableContent) ?? null
+
+  const projectionIndex = baseMessages.findLastIndex(
+    (message, index) =>
+      index >= start &&
+      index < end &&
+      message.role === 'assistant' &&
+      !message.interim &&
+      isLiveProjectionRow(message)
+  )
+
+  if (projectionIndex < 0) {
+    if (remainder.length === 0) {
+      return emptyResult
+    }
+
+    return {
+      applied: true,
+      caughtUp: false,
+      messages: [
+        ...baseMessages.slice(0, end),
+        ...withoutBaseIds(remainder, baseMessages),
+        ...baseMessages.slice(end)
+      ],
+      // Only a running turn keeps a stream target; recovered metadata retains
+      // the journal independently until durable completion is observed.
+      streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
+      turnStartedAt: null
+    }
+  }
+
+  // Backend projection row present (text-only): overlay the journal's
+  // structure onto it instead of treating it as "caught up" — that is how
+  // locally recorded tool progress used to get dropped.
+  const projection = baseMessages[projectionIndex]
+  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
+  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
+
+  return {
+    applied: true,
+    caughtUp: false,
+    messages: [
+      ...baseMessages.slice(0, projectionIndex),
+      ...withoutBaseIds(sealedRows, baseMessages),
+      merged,
+      ...baseMessages.slice(projectionIndex + 1)
+    ],
+    // Idle recovered output must not reopen a streaming bubble.
+    streamId: keepPending ? merged.id : null,
+    turnStartedAt: null
+  }
+}
+
+interface UnmatchedTailOptions {
+  keepPending: boolean
+  promptPredatesPage?: boolean
+  sameActiveTurn?: boolean
+  turnStartedAt?: null | number
+}
+
+function isStalePageTruncatedPrefix(
+  baseMessages: ChatMessage[],
+  tail: ChatMessage[],
+  options: UnmatchedTailOptions
+): boolean {
+  const committed = baseMessages.filter(isCommittedRow)
+
+  if (committed.length === 0) {
+    return false
+  }
+
+  if (options.promptPredatesPage) {
+    return true
+  }
+
+  const tailUser = tail.findLast(message => message.role === 'user')
+  const storedRowIds = committed.flatMap(message => (message.rowId !== undefined ? [message.rowId] : []))
+
+  if (tailUser?.rowId !== undefined && storedRowIds.length > 0 && tailUser.rowId < Math.min(...storedRowIds)) {
+    return true
+  }
+
+  if (options.sameActiveTurn && typeof options.turnStartedAt === 'number') {
+    const turnStartedAt = options.turnStartedAt
+
+    return committed.some(message => typeof message.timestamp === 'number' && message.timestamp >= turnStartedAt)
+  }
+
+  return false
+}
+
+function maxCommittedTimestamp(baseMessages: ChatMessage[]): number | undefined {
+  let newest: number | undefined
+
+  for (const message of baseMessages) {
+    if (!isCommittedRow(message)) {
+      continue
+    }
+
+    const candidates = [
+      message.timestamp,
+      message.completedAt,
+      ...message.parts.flatMap(part => [part.timestamp, part.completedAt])
+    ]
+
+    for (const value of candidates) {
+      if (typeof value === 'number' && Number.isFinite(value) && (newest === undefined || value > newest)) {
+        newest = value
+      }
+    }
+  }
+
+  return newest
+}
+
+function partOwnTimestamp(part: ChatMessagePart): number | undefined {
+  const partTimes: number[] = []
+
+  if ('timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)) {
+    partTimes.push(part.timestamp)
+  }
+
+  if ('completedAt' in part && typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)) {
+    partTimes.push(part.completedAt)
+  }
+
+  return partTimes.length > 0 ? Math.max(...partTimes) : undefined
+}
+
+function earliestPartTimestamp(parts: ChatMessagePart[], fallback?: number): number | undefined {
+  const partTimes = parts.flatMap(part => {
+    const value =
+      'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
+        ? part.timestamp
+        : 'completedAt' in part && typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
+          ? part.completedAt
+          : undefined
+
+    return value === undefined ? [] : [value]
+  })
+
+  return partTimes.length > 0 ? Math.min(...partTimes) : fallback
+}
+
+function isNewerUncoveredTool(
+  part: Extract<ChatMessagePart, { type: 'tool-call' }>,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>,
+  messageTime?: number
+): boolean {
+  const ownTime = partOwnTimestamp(part) ?? messageTime
+  const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
+
+  return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
+}
+
+function isPartStale(
+  part: ChatMessagePart,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>,
+  messageTime?: number
+): boolean {
+  if (part.type === 'tool-call') {
+    return !isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
+  }
+
+  const ownTime = partOwnTimestamp(part)
+
+  return newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime < newestCommittedTimestamp
+}
+
+function uncoveredPartsOnStalePrompt(
+  message: ChatMessage,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>,
+  allowUntimedContent: boolean
+): ChatMessagePart[] {
+  const messageTime =
+    typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+  const firstToolIndex = message.parts.findIndex(part => part.type === 'tool-call')
+  const lastStalePartIndex = message.parts.findLastIndex(part =>
+    isPartStale(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
+  )
+
+  return message.parts.filter((part, index) => {
+    if (part.type === 'tool-call') {
+      return isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
+    }
+
+    const ownTime = partOwnTimestamp(part)
+
+    if (ownTime !== undefined) {
+      return newestCommittedTimestamp === undefined || ownTime >= newestCommittedTimestamp
+    }
+
+    if (index <= lastStalePartIndex) {
+      return false
+    }
+
+    // Reserve the post-tool exception for untimed text that actually follows a
+    // tool call; untimed text before the first tool uses the bubble's timestamp.
+    if (firstToolIndex >= 0 && index > firstToolIndex) {
+      return allowUntimedContent
+    }
+
+    return (
+      newestCommittedTimestamp === undefined ||
+      (messageTime !== undefined ? messageTime >= newestCommittedTimestamp : allowUntimedContent)
+    )
+  })
+}
+
+function messageMarksStaleBoundary(
+  message: ChatMessage,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>
+): boolean {
+  if (newestCommittedTimestamp === undefined) {
+    return false
+  }
+
+  const messageTime =
+    typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+
+  if (messageTime !== undefined && messageTime < newestCommittedTimestamp) {
+    return true
+  }
+
+  return message.parts.some(part => isPartStale(part, newestCommittedTimestamp, committedToolCallIds, messageTime))
+}
+
+function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistants: ChatMessage[]): ChatMessage[] {
+  const newestCommittedTimestamp = maxCommittedTimestamp(baseMessages)
+  const committedToolCallIds = new Set(
+    baseMessages.flatMap(message =>
+      message.role === 'assistant' && isCommittedRow(message)
+        ? message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
+        : []
+    )
+  )
+
+  // The journaled prompt predates the loaded page and had no overlapping tool
+  // anchor on REST. Retain any uncovered suffix: tool calls whose timing (own
+  // part timing, or bubble timestamp for legacy untimed parts) places them
+  // at/after the page's latest row (even when parallel tools finish out of part
+  // order), newer or post-tool text/reasoning, and newer error-only assistant
+  // rows, while carrying stale boundaries across rows for untimed content and
+  // dropping older pre-page or untimed-bubble tool calls.
+  const trailing: ChatMessage[] = []
+  let seenStaleBoundary = false
+
+  for (let index = tailAssistants.length - 1; index >= 0; index -= 1) {
+    const message = tailAssistants[index]
+
+    if (!assistantHasRecoverableContent(message)) {
+      continue
+    }
+
+    const allowUntimedContent = !seenStaleBoundary
+    const messageTime =
+      typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+    const errorPassesAge =
+      newestCommittedTimestamp === undefined ||
+      (messageTime !== undefined ? messageTime >= newestCommittedTimestamp : allowUntimedContent)
+
+    if (message.parts.length === 0) {
+      if (errorPassesAge && !journalTailAlreadyCommitted([message], baseMessages)) {
+        trailing.unshift(message)
+      }
+    } else {
+      const keptParts = uncoveredPartsOnStalePrompt(
+        message,
+        newestCommittedTimestamp,
+        committedToolCallIds,
+        allowUntimedContent
+      )
+
+      if (keptParts.length > 0) {
+        const candidate: ChatMessage =
+          keptParts.length === message.parts.length
+            ? message
+            : { ...message, parts: keptParts, timestamp: earliestPartTimestamp(keptParts) }
+
+        if (assistantHasRecoverableContent(candidate) && !journalTailAlreadyCommitted([candidate], baseMessages)) {
+          trailing.unshift(candidate)
+        }
+      } else if (Boolean(message.error?.trim()) && errorPassesAge) {
+        const candidate: ChatMessage = { ...message, parts: [] }
+
+        if (!journalTailAlreadyCommitted([candidate], baseMessages)) {
+          trailing.unshift(candidate)
+        }
+      }
+    }
+
+    if (messageMarksStaleBoundary(message, newestCommittedTimestamp, committedToolCallIds)) {
+      seenStaleBoundary = true
+    }
+  }
+
+  return trailing
+}
+
+function mergePageTruncatedTurn(
+  baseMessages: ChatMessage[],
+  tail: ChatMessage[],
+  tailAssistants: ChatMessage[],
+  options: UnmatchedTailOptions,
+  noop: InFlightRecoveryResult
+): InFlightRecoveryResult | null {
+  const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
+
+  if (!hasCommittedPromptRow(baseMessages)) {
+    const remainder = withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants)
+
+    if (remainder !== null) {
+      if (hasCompletedCommittedReply(committedAssistants)) {
+        return { ...noop, caughtUp: true }
+      }
+
+      return mergeTailIntoSlice({
+        baseMessages,
+        remainder,
+        start: 0,
+        end: baseMessages.length,
+        keepPending: options.keepPending,
+        emptyResult: options.keepPending ? noop : { ...noop, caughtUp: true }
+      })
+    }
+  }
+
+  if (!isStalePageTruncatedPrefix(baseMessages, tail, options)) {
+    return null
+  }
+
+  const lastPromptIndex = baseMessages.findLastIndex(isCommittedPromptRow)
+  const turnAssistants =
+    lastPromptIndex < 0
+      ? committedAssistants
+      : baseMessages.slice(lastPromptIndex + 1).filter(message => message.role === 'assistant' && isCommittedRow(message))
+
+  if (hasCompletedCommittedReply(turnAssistants)) {
+    return { ...noop, caughtUp: true }
+  }
+
+  const uncoveredSuffix = uncoveredSuffixOnStalePrompt(baseMessages, tailAssistants)
+
+  if (uncoveredSuffix.length === 0) {
+    return options.keepPending ? noop : { ...noop, caughtUp: true }
+  }
+
+  return mergeTailIntoSlice({
+    baseMessages,
+    remainder: uncoveredSuffix,
+    start: lastPromptIndex + 1,
+    end: baseMessages.length,
+    keepPending: options.keepPending,
+    emptyResult: options.keepPending ? noop : { ...noop, caughtUp: true }
+  })
+}
+
+function mergeUnmatchedTail(
+  baseMessages: ChatMessage[],
+  tail: ChatMessage[],
+  tailAssistants: ChatMessage[],
+  lastJournalRow: ChatMessage | null,
+  options: UnmatchedTailOptions,
+  noop: InFlightRecoveryResult
+): InFlightRecoveryResult {
+  const truncated = mergePageTruncatedTurn(baseMessages, tail, tailAssistants, options, noop)
+
+  if (truncated) {
+    return truncated
+  }
+
+  if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
+    return { ...noop, caughtUp: true }
+  }
+
+  const streamId = lastJournalRow?.id ?? null
+
+  return {
+    applied: true,
+    caughtUp: false,
+    messages: [...baseMessages, ...withoutBaseIds(tail, baseMessages)],
+    // Recovered output stays journaled without pretending the backend is busy.
+    streamId: options.keepPending ? streamId : null,
+    turnStartedAt: null
+  }
+}
+
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
-  options: { keepPending?: boolean } = {}
+  options: { keepPending?: boolean; promptPredatesPage?: boolean; sameActiveTurn?: boolean; turnStartedAt?: null | number } = {}
 ): InFlightRecoveryResult {
   const noop: InFlightRecoveryResult = {
     applied: false,
@@ -795,119 +1373,53 @@ export function mergeInFlightMessages(
     }
   }
 
-  let tailAssistants = tail.slice(tailUserIndex + 1)
-  let lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
+  const tailAssistants = tail.slice(tailUserIndex + 1)
+  const lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
 
   if (matchingUserIndex < 0) {
-    // No base user matches the tail's user row (a projected user-inflight row
-    // that never persisted, or a tail captured without its user prompt). If the
-    // tail's answers are already committed in the transcript, the journal is
-    // stale — appending it would re-render the same replies at the end of the
-    // conversation. Otherwise, the base never saw this turn at all: append the
-    // whole tail (the crash-recovery path the journal exists for).
-    if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
-      return { ...noop, caughtUp: true }
-    }
-
-    const streamId = lastJournalRow?.id ?? null
-
-    return {
-      applied: true,
-      caughtUp: false,
-      messages: [...baseMessages, ...withoutBaseIds(tail, baseMessages)],
-      // Recovered output stays journaled without pretending the backend is busy.
-      streamId: options.keepPending ? streamId : null,
-      turnStartedAt: null
-    }
+    return mergeUnmatchedTail(
+      baseMessages,
+      tail,
+      tailAssistants,
+      lastJournalRow,
+      {
+        keepPending: Boolean(options.keepPending),
+        promptPredatesPage: options.promptPredatesPage,
+        sameActiveTurn: options.sameActiveTurn,
+        turnStartedAt: options.turnStartedAt
+      },
+      noop
+    )
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')
   const end = nextUserIndex < 0 ? baseMessages.length : nextUserIndex
   const afterUser = baseMessages.slice(matchingUserIndex + 1, end)
 
-  const completedReply = afterUser.find(
-    message =>
-      assistantHasRecoverableContent(message) &&
-      isCommittedRow(message) &&
-      (message.durableComplete === true ||
-        (message.durableComplete === undefined &&
-          !message.interim &&
-          !message.parts.some(part => part.type === 'tool-call')))
-  )
-
-  if (completedReply) {
+  if (hasCompletedCommittedReply(afterUser)) {
     // A final reply, not merely a persisted tool round, supersedes this tail.
     return { ...noop, caughtUp: true }
   }
 
-  tailAssistants = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
-  lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
+  const remainder = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
 
-  const projectionIndex = baseMessages.findLastIndex(
-    (message, index) =>
-      index > matchingUserIndex &&
-      index < end &&
-      message.role === 'assistant' &&
-      !message.interim &&
-      isLiveProjectionRow(message)
-  )
-
-  if (projectionIndex < 0) {
-    if (tailAssistants.length === 0) {
-      return noop
-    }
-
-    const streamId = lastJournalRow?.id ?? null
-
-    return {
-      applied: true,
-      caughtUp: false,
-      messages: [
-        ...baseMessages.slice(0, end),
-        ...withoutBaseIds(tailAssistants, baseMessages),
-        ...baseMessages.slice(end)
-      ],
-      // Only a running turn keeps a stream target; recovered metadata retains
-      // the journal independently until durable completion is observed.
-      streamId: options.keepPending ? streamId : null,
-      turnStartedAt: null
-    }
-  }
-
-  // Backend projection row present (text-only): overlay the journal's
-  // structure onto it instead of treating it as "caught up" — that is how
-  // locally recorded tool progress used to get dropped.
-  const projection = baseMessages[projectionIndex]
-  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
-
-  const sealedRows = tailAssistants.filter(
-    message => message !== lastJournalRow && assistantHasRecoverableContent(message)
-  )
-
-  const messages = [
-    ...baseMessages.slice(0, projectionIndex),
-    ...withoutBaseIds(sealedRows, baseMessages),
-    merged,
-    ...baseMessages.slice(projectionIndex + 1)
-  ]
-
-  return {
-    applied: true,
-    caughtUp: false,
-    messages,
-    // Idle recovered output must not reopen a streaming bubble.
-    streamId: options.keepPending ? merged.id : null,
-    turnStartedAt: null
-  }
+  return mergeTailIntoSlice({
+    baseMessages,
+    remainder,
+    start: matchingUserIndex + 1,
+    end,
+    keepPending: Boolean(options.keepPending),
+    emptyResult: noop
+  })
 }
 
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const persistTimers = new Map<string, { cancel: () => void; dueAt: number }>()
 const persistLatest = new Map<string, JournalableSessionState>()
 
 /** @internal Test-only reset for module-scoped throttles and sweep state. */
 export function resetInFlightTurnJournalStateForTests(): void {
   for (const timer of persistTimers.values()) {
-    clearTimeout(timer)
+    timer.cancel()
   }
 
   persistTimers.clear()
@@ -943,6 +1455,7 @@ function writeSnapshot(storedSessionId: string, state: JournalableSessionState):
   }
 
   const raw = serializeSnapshot({
+    ...(state.turnAdmissionId ? { admissionId: state.turnAdmissionId } : {}),
     messages,
     streamId: state.streamId,
     turnStartedAt: state.turnStartedAt,
@@ -1008,13 +1521,22 @@ export function persistInFlightTurnState(state: JournalableSessionState): void {
 
   persistLatest.set(storedSessionId, state)
 
-  if (persistTimers.has(storedSessionId)) {
+  const pending = persistTimers.get(storedSessionId)
+
+  if (pending) {
+    if (performance.now() >= pending.dueAt) {
+      pending.cancel()
+      persistTimers.delete(storedSessionId)
+      persistLatest.delete(storedSessionId)
+      writeSnapshot(storedSessionId, state)
+    }
+
     return
   }
 
-  persistTimers.set(
-    storedSessionId,
-    setTimeout(() => {
+  persistTimers.set(storedSessionId, {
+    dueAt: performance.now() + PERSIST_THROTTLE_MS,
+    cancel: scheduleStreamWork(() => {
       persistTimers.delete(storedSessionId)
       const latest = persistLatest.get(storedSessionId)
 
@@ -1024,7 +1546,7 @@ export function persistInFlightTurnState(state: JournalableSessionState): void {
         writeSnapshot(storedSessionId, latest)
       }
     }, PERSIST_THROTTLE_MS)
-  )
+  })
 }
 
 export function readInFlightTurnJournal(storedSessionId: null | string): InFlightTurnSnapshot | null {
@@ -1035,12 +1557,87 @@ export function readInFlightTurnJournal(storedSessionId: null | string): InFligh
   return readSnapshot(storedSessionId)
 }
 
+export interface JournalFallbackAnchors {
+  submissionIds: ReadonlySet<string>
+  /** Populated only when no submissionId is available; maps toolCallId -> toolName. */
+  toolCalls: ReadonlyMap<string, string>
+}
+
+/** Submission (or tool-call fallback) identifiers from an unmatched journal
+ *  snapshot that need older-page verification during a resume-failed REST
+ *  fallback. Empty when no journal exists or the newest page already resolves
+ *  the prompt directly. */
+export function journalFallbackAnchors(
+  storedSessionId: null | string,
+  baseMessages: ChatMessage[]
+): JournalFallbackAnchors {
+  const empty: JournalFallbackAnchors = { submissionIds: new Set<string>(), toolCalls: new Map<string, string>() }
+  const snapshot = readInFlightTurnJournal(storedSessionId)
+
+  if (!snapshot) {
+    return empty
+  }
+
+  const tail = normalizeRecoveredTail(snapshot.messages, false)
+
+  if (!tail.some(assistantHasRecoverableContent)) {
+    return empty
+  }
+
+  const tailUsers = tail.filter(message => message.role === 'user')
+
+  if (tailUsers.some(tailUser => baseMessages.some(message => userMessagesMatch(message, tailUser)))) {
+    return empty
+  }
+
+  if (isStalePageTruncatedPrefix(baseMessages, tail, { keepPending: false })) {
+    return empty
+  }
+
+  const tailUserIndex = tail.findLastIndex(message => message.role === 'user')
+  const tailAssistants = tail.slice(tailUserIndex + 1)
+  const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
+
+  if (!hasCommittedPromptRow(baseMessages) && withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null) {
+    return empty
+  }
+
+  const submissionIds = new Set(
+    tailUsers.flatMap(message => {
+      if (message.submissionId) {
+        return [message.submissionId]
+      }
+
+      return SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []
+    })
+  )
+
+  const toolCalls = new Map<string, string>()
+
+  if (submissionIds.size === 0) {
+    for (const message of tailAssistants) {
+      for (const part of message.parts) {
+        if (part.type === 'tool-call' && part.toolCallId) {
+          toolCalls.set(part.toolCallId, part.toolName ?? '')
+        }
+      }
+    }
+  }
+
+  return { submissionIds, toolCalls }
+}
+
 /** Fold a journaled in-flight tail back onto a restored transcript. A no-op
  *  returns `baseMessages` by reference so callers keep their fast-path ref. */
 export function recoverInFlightTurnJournal(
   storedSessionId: null | string,
   baseMessages: ChatMessage[],
-  options: { keepPending?: boolean } = {}
+  options: {
+    keepPending?: boolean
+    owner?: OwnerPendingTurns
+    promptPredatesPage?: boolean
+    turnStartedAt?: null | number
+  } = {}
 ): InFlightRecoveryResult {
   const snapshot = readInFlightTurnJournal(storedSessionId)
 
@@ -1050,11 +1647,38 @@ export function recoverInFlightTurnJournal(
       caughtUp: false,
       messages: baseMessages,
       streamId: null,
-      turnStartedAt: null
+      turnStartedAt: null,
+      admissionId: null
     }
   }
 
-  const recovered = mergeInFlightMessages(baseMessages, snapshot.messages, options)
+  // The owner's ledger answers directly whether the journaled turn finished,
+  // wherever the loaded page ends; the transcript match below can only infer it.
+  const finished = Boolean(options.owner && ownerFinishedJournaledTurn(snapshot, options.owner))
+
+  if (finished && !options.owner?.replyUnread) {
+    clearInFlightTurnJournal(storedSessionId)
+
+    return {
+      applied: false,
+      caughtUp: true,
+      messages: baseMessages,
+      streamId: null,
+      turnStartedAt: null,
+      admissionId: null
+    }
+  }
+
+  // A finished turn is never the one running now, so it folds without a stream target or turn clock.
+  const keepPending = Boolean(options.keepPending) && !finished
+  const sameActiveTurn = keepPending && snapshotMatchesRunningTurn(snapshot, options.owner)
+
+  const recovered = mergeInFlightMessages(baseMessages, snapshot.messages, {
+    keepPending,
+    promptPredatesPage: options.promptPredatesPage,
+    sameActiveTurn,
+    turnStartedAt: options.turnStartedAt
+  })
 
   if (recovered.caughtUp) {
     clearInFlightTurnJournal(storedSessionId)
@@ -1066,8 +1690,11 @@ export function recoverInFlightTurnJournal(
     // keepPending=false the session is not running, so the recovered rows are
     // settled history and the journal must clear on the next state update —
     // otherwise the same stale tail is folded again on every open.
-    streamId: recovered.applied ? (recovered.streamId ?? (options.keepPending ? snapshot.streamId : null)) : null,
-    turnStartedAt: recovered.applied ? snapshot.turnStartedAt : null
+    streamId: recovered.applied ? (recovered.streamId ?? (keepPending ? snapshot.streamId : null)) : null,
+    turnStartedAt: recovered.applied && !finished ? snapshot.turnStartedAt : null,
+    // A turn the owner finished is not the one the session runs now.
+    admissionId:
+      recovered.applied && !finished && typeof snapshot.admissionId === 'string' ? snapshot.admissionId : null
   }
 }
 
@@ -1079,7 +1706,7 @@ export function clearInFlightTurnJournal(storedSessionId: null | string): void {
   const timer = persistTimers.get(storedSessionId)
 
   if (timer) {
-    clearTimeout(timer)
+    timer.cancel()
     persistTimers.delete(storedSessionId)
   }
 

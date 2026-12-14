@@ -110,7 +110,7 @@ def _(rid, request):
     accounts = PortalConnectorClient().list_accounts() if read_nous_access_token() else []
     rows = [account for account in accounts if request.connector is None or account["connector"] == request.connector]
     result = ConnectorAccountsResult(accounts=[_account_row(account) for account in rows])
-    return _ok(rid, result.model_dump(mode="json"))
+    return _ok(rid, result.model_dump(mode="json"))  # ty: ignore[unresolved-reference] -- bind_module injects _ok
 
 
 def _check_result(outcome):

@@ -21,6 +21,7 @@ import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 ACCOUNTS = {
@@ -202,7 +203,7 @@ class _Screencast:
                 msg = json.loads(self._ws.recv(timeout=0.5))
             except TimeoutError:
                 continue
-            except Exception:
+            except (ConnectionClosed, OSError):
                 return
             if msg.get("method") != "Page.screencastFrame":
                 continue
@@ -219,7 +220,7 @@ class _Screencast:
         self._stop.set()
         self._thread.join(timeout=5)
         self._ws.close()
-        (self._out / "frames.json").write_text(json.dumps(self._frames))
+        (self._out / "frames.json").write_text(json.dumps(self._frames), encoding="utf-8")
         return len(self._frames)
 
 

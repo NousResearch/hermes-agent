@@ -32,8 +32,7 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _msg_fingerprint, unpriced_scope, scoped_fields,
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
+    _MSG_TOKENS_CACHE, MemoPins, _msg_fingerprint, lookup_message_tokens, remember_message_tokens,
 )
 from session_rules.turns import _IMAGE_PART_TYPES
 
@@ -2319,8 +2318,7 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
     image_cost = current_image_token_cost()
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
-    with unpriced_scope():
-        return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
+    return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2383,10 +2381,11 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
         return _estimate_message_tokens_without_images(msg), _count_image_tokens(msg, 1)
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
+        pins = MemoPins()
         # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate: keep them
         # out of the key so stamping them neither costs a walk nor misses the memo.
-        pins = MemoPins()
-        key = _msg_fingerprint(without_persistence_fields(msg) if type(msg) is dict else msg, pins)
+        key = _msg_fingerprint(
+            without_persistence_fields(msg) if type(msg) is dict else msg, pins)
         cached = lookup_message_tokens(key)
     except Exception:
         text, images = _compute()
@@ -2433,7 +2432,7 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     sidecar = msg.get("api_content")
     sidecar_wins = isinstance(sidecar, str) and bool(sidecar) and msg.get("role") in ("user", "assistant")
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
-    unpriced = scoped_fields(unpriced_replay_fields)
+    unpriced = unpriced_replay_fields()
     shadow: dict[str, Any] = {}
     for k, v in msg.items():
         if k in unpriced or k in PERSISTENCE_ONLY_MESSAGE_FIELDS or (k == "reasoning" and drop_reasoning_dup):

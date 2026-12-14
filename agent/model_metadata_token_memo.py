@@ -24,7 +24,6 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
 from typing import Any
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
@@ -128,32 +127,6 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None) -> int:
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)
-
-@contextmanager
-def unpriced_scope():
-    previous = getattr(_UNPRICED_SCOPE, "fields", None)
-    _UNPRICED_SCOPE.fields = _UNPRICED_LAZY
-    try:
-        yield
-    finally:
-        _UNPRICED_SCOPE.fields = previous
-
-
-# One walk resolves the provider-declared unpriced carrier keys at most once (on its first memo miss),
-# not once per message: ``unpriced_replay_fields`` lists every registered profile, which cost ~40% of a
-# cold long-history walk. Thread-local, so concurrent walks never share a resolution.
-_UNPRICED_SCOPE = threading.local()
-_UNPRICED_LAZY = object()
-
-
-def scoped_fields(resolve) -> frozenset[str]:
-    scope = _UNPRICED_SCOPE
-    fields = getattr(scope, "fields", None)
-    if fields is None:
-        return resolve()
-    if fields is _UNPRICED_LAZY:
-        fields = scope.fields = resolve()
-    return fields
 
 
 def _msg_fingerprint(value: Any, pins: MemoPins | None = None) -> tuple:

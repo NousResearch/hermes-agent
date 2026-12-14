@@ -375,3 +375,65 @@ method(
     result=ConnectorPolicySetResult,
     doc="Apply one scoped member connector or tool-list policy change.",
 )
+
+
+class ConnectorCheckStatus(WireEnum):
+    ok = "ok"
+    not_signed_in = "not_signed_in"
+    refused = "refused"
+    failed = "failed"
+    wrong_account = "wrong_account"
+
+
+class ConnectorCheckRecord(Result):
+    # The account's alias, or "" for an app's only, unnamed account.
+    account: str
+    last_checked_at: float
+    last_status: ConnectorCheckStatus
+    last_success_at: float | None = None
+    # When the last success stops counting as proof that the account can read.
+    expires_at: float | None = None
+
+
+class ConnectorChecksParams(ProfileParams):
+    slug: ConnectorSlug
+
+
+class ConnectorChecksResult(Result):
+    # The tools Hermes will run an access check with; empty means this app cannot be checked.
+    read_tools: list[str]
+    records: list[ConnectorCheckRecord]
+
+
+method(
+    "connectors.checks",
+    params=ConnectorChecksParams,
+    result=ConnectorChecksResult,
+    doc="The scoped profile's last access check per account of one connector, and the tools a check may use.",
+)
+
+
+class ConnectorCheckParams(ProfileParams):
+    slug: ConnectorSlug
+    tool: str = Field(min_length=1, max_length=128)
+    account: ConnectorAlias | None = None
+    # Names the one item the user chose to read (for example a message id); strings only.
+    arguments: dict[str, str] = Field(default_factory=dict, max_length=8)
+    # The user agreed to this one read; the check never runs without it.
+    consent: Literal[True]
+
+
+class ConnectorCheckResult(Result):
+    status: ConnectorCheckStatus
+    message: str
+    # The account the gateway says answered the read, when it said.
+    answered_by: str | None = None
+    record: ConnectorCheckRecord
+
+
+method(
+    "connectors.check",
+    params=ConnectorCheckParams,
+    result=ConnectorCheckResult,
+    doc="Run one consented read-only call as one account and report only whether it worked.",
+)

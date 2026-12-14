@@ -2,6 +2,8 @@ from tui_gateway.contracts.connectors import (
     ConnectorAccountsParams,
     ConnectorAccountsRemoveParams,
     ConnectorAccountsRenameParams,
+    ConnectorCheckParams,
+    ConnectorChecksParams,
     ConnectorErrorReason,
     ConnectorPolicySetParams,
     ConnectorToolsParams,
@@ -107,6 +109,51 @@ def _(rid, request):
     accounts = PortalConnectorClient().list_accounts() if read_nous_access_token() else []
     rows = [account for account in accounts if request.connector is None or account["connector"] == request.connector]
     result = ConnectorAccountsResult(accounts=[_account_row(account) for account in rows])
+    return _ok(rid, result.model_dump(mode="json"))
+
+
+def _check_records(slug):
+    from tools.connectors.access_check import check_records
+    from tui_gateway.contracts.connectors import ConnectorCheckRecord
+
+    return {account: ConnectorCheckRecord(account=account, **row) for account, row in check_records(slug).items()}
+
+
+@method("connectors.checks")
+@_profile_scoped
+@_account_method(
+    ConnectorChecksParams,
+    creates_guest=False,
+    invalid="slug is a required parameter",
+    unavailable=ConnectorErrorReason.connector_request_failed,
+    unavailable_message="Access checks are unavailable.",
+)
+def _(rid, request):
+    from tools.connectors.access_check import read_tool_slugs
+    from tui_gateway.contracts.connectors import ConnectorChecksResult
+
+    result = ConnectorChecksResult(read_tools=sorted(read_tool_slugs(request.slug)),
+                                   records=list(_check_records(request.slug).values()))
+    return _ok(rid, result.model_dump(mode="json"))
+
+
+@method("connectors.check")
+@_profile_scoped
+@_account_method(
+    ConnectorCheckParams,
+    creates_guest=False,
+    invalid="slug, tool and consent are required parameters",
+    unavailable=ConnectorErrorReason.connector_request_failed,
+    unavailable_message="The access check could not run.",
+)
+def _(rid, request):
+    from tools.connectors.access_check import run_check
+    from tui_gateway.contracts.connectors import ConnectorCheckResult
+
+    outcome = run_check(request.slug, request.tool, account=request.account, arguments=request.arguments)
+    record = _check_records(request.slug)[request.account or ""]
+    result = ConnectorCheckResult(status=outcome.status.value, message=outcome.message,
+                                  answered_by=outcome.answered_by, record=record)
     return _ok(rid, result.model_dump(mode="json"))
 
 

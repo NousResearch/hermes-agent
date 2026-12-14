@@ -619,6 +619,42 @@
       }
     },
     {
+      "name": "connectors.check",
+      "summary": "Run one consented read-only call as one account and report only whether it worked.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectorCheckParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectorCheckResult"
+        }
+      }
+    },
+    {
+      "name": "connectors.checks",
+      "summary": "The scoped profile's last access check per account of one connector, and the tools a check may use.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectorChecksParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectorChecksResult"
+        }
+      }
+    },
+    {
       "name": "connectors.connect",
       "summary": "Start or re-initiate authorization for named connectors on a session or account operation.",
       "params": [
@@ -15793,6 +15829,211 @@
           "enabled"
         ],
         "title": "ConnectorChange",
+        "type": "object"
+      },
+      "ConnectorCheckParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "slug": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "tool": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tool",
+            "type": "string"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "consent": {
+            "const": true,
+            "title": "Consent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "tool",
+          "consent"
+        ],
+        "title": "ConnectorCheckParams",
+        "type": "object"
+      },
+      "ConnectorCheckRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "last_checked_at": {
+            "title": "Last Checked At",
+            "type": "number"
+          },
+          "last_status": {
+            "$ref": "#/components/schemas/ConnectorCheckStatus"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Success At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          }
+        },
+        "required": [
+          "account",
+          "last_checked_at",
+          "last_status"
+        ],
+        "title": "ConnectorCheckRecord",
+        "type": "object"
+      },
+      "ConnectorCheckResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ConnectorCheckStatus"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answered By"
+          },
+          "record": {
+            "$ref": "#/components/schemas/ConnectorCheckRecord"
+          }
+        },
+        "required": [
+          "status",
+          "message",
+          "record"
+        ],
+        "title": "ConnectorCheckResult",
+        "type": "object"
+      },
+      "ConnectorCheckStatus": {
+        "enum": [
+          "ok",
+          "not_signed_in",
+          "refused",
+          "failed",
+          "wrong_account"
+        ],
+        "title": "ConnectorCheckStatus",
+        "type": "string"
+      },
+      "ConnectorChecksParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "slug": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "title": "ConnectorChecksParams",
+        "type": "object"
+      },
+      "ConnectorChecksResult": {
+        "additionalProperties": false,
+        "properties": {
+          "read_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Read Tools",
+            "type": "array"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorCheckRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "read_tools",
+          "records"
+        ],
+        "title": "ConnectorChecksResult",
         "type": "object"
       },
       "ConnectorPolicyAllowBody": {

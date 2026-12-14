@@ -1458,6 +1458,36 @@ export interface ConnectorPolicySetResult {
   revision: string
   effective: ConnectorPolicyEffectiveUnrestricted | ConnectorPolicyEffectiveDenyAll | ConnectorPolicyEffectiveAllow | ConnectorPolicyEffectiveDeny
 }
+export interface ConnectorChecksParams {
+  profile?: string | null
+  slug: string
+}
+export interface ConnectorChecksResult {
+  read_tools: string[]
+  records: ConnectorCheckRecord[]
+}
+export interface ConnectorCheckRecord {
+  account: string
+  last_checked_at: number
+  last_status: ConnectorCheckStatus
+  last_success_at?: number | null
+  expires_at?: number | null
+}
+export type ConnectorCheckStatus = 'ok' | 'not_signed_in' | 'refused' | 'failed' | 'wrong_account'
+export interface ConnectorCheckParams {
+  profile?: string | null
+  slug: string
+  tool: string
+  account?: string | null
+  arguments?: Record<string, string>
+  consent: true
+}
+export interface ConnectorCheckResult {
+  status: ConnectorCheckStatus
+  message: string
+  answered_by?: string | null
+  record: ConnectorCheckRecord
+}
 /** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
 export interface DisplayStatus {
   profile: string
@@ -6917,6 +6947,10 @@ export interface RpcMethods {
   'connectors.accounts.rename': { params: ConnectorAccountsRenameParams; result: ConnectorAccountRow }
   /** The hosted connector catalog available to the scoped member. */
   'connectors.catalog': { params: ProfileParams; result: ConnectorsCatalogResult }
+  /** Run one consented read-only call as one account and report only whether it worked. */
+  'connectors.check': { params: ConnectorCheckParams; result: ConnectorCheckResult }
+  /** The scoped profile's last access check per account of one connector, and the tools a check may use. */
+  'connectors.checks': { params: ConnectorChecksParams; result: ConnectorChecksResult }
   /** Start or re-initiate authorization for named connectors on a session or account operation. */
   'connectors.connect': { params: ConnectorsConnectParams; result: ConnectorsConnectResult }
   /** Connector catalog + connection state for one session or profile account owner. */
@@ -7424,6 +7458,8 @@ export const RPC_METHODS = [
   'connectors.accounts.remove',
   'connectors.accounts.rename',
   'connectors.catalog',
+  'connectors.check',
+  'connectors.checks',
   'connectors.connect',
   'connectors.list',
   'connectors.operation.status',

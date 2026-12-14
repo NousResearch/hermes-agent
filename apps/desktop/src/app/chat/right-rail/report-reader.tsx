@@ -1,0 +1,234 @@
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
+import { type CitationSource, collectCitationSources } from '@/lib/citation-sources'
+import { ExternalLink } from '@/lib/external-link'
+import { cn } from '@/lib/utils'
+
+// A cited report is a Markdown file that ends with a grounded `Sources` list
+// (the bundled grounded-citations skill's shape). Beside its rendered preview
+// the reader lists the headings and, for the section picked, the sources its
+// paragraphs cite: the listed title, host and quote, nothing the agent did not
+// write into the file. A plain note has no such list and renders as before.
+
+const HEADING_SELECTOR = 'h1, h2, h3, h4'
+const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li`
+const MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(\d+(?:\s*,\s*\d+)*)\]/gu
+const SOURCES_HEADING_RE = /^\s*sources:?\s*$/i
+const FOCUS_FLASH_MS = 2000
+
+interface CitingBlock {
+  el: HTMLElement
+  ids: string[]
+  snippet: string
+}
+
+interface ReportSection {
+  citing: CitingBlock[]
+  heading: HTMLElement
+  id: string
+  level: number
+  title: string
+}
+
+function citedIds(text: string, sources: Map<string, CitationSource | null>): string[] {
+  const ids = new Set<string>()
+
+  for (const match of text.matchAll(MARKER_RE)) {
+    const listed = match[1].split(',').map(id => id.trim())
+
+    if (listed.every(id => sources.get(id))) {
+      listed.forEach(id => ids.add(id))
+    }
+  }
+
+  return [...ids]
+}
+
+function readSections(root: HTMLElement, sources: Map<string, CitationSource | null>): ReportSection[] {
+  const sections: ReportSection[] = []
+
+  for (const el of root.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)) {
+    if (el.matches(HEADING_SELECTOR)) {
+      const title = el.textContent?.trim() ?? ''
+
+      sections.push({ citing: [], heading: el, id: el.id, level: Number(el.tagName.slice(1)), title })
+
+      continue
+    }
+
+    const section = sections.at(-1)
+
+    // A list item that wraps paragraphs is read through those paragraphs.
+    if (!section || SOURCES_HEADING_RE.test(section.title) || (el.tagName === 'LI' && el.querySelector('p'))) {
+      continue
+    }
+
+    const text = el.textContent ?? ''
+    const ids = citedIds(text, sources)
+
+    if (ids.length > 0) {
+      section.citing.push({ el, ids, snippet: text.replace(MARKER_RE, '').replace(/\s+/g, ' ').trim() })
+    }
+  }
+
+  return sections
+}
+
+/** Scroll to an element of the rendered report and hand it keyboard focus, so
+ *  "back to the paragraph" lands exactly where the reader left. */
+function revealBlock(el: HTMLElement) {
+  el.scrollIntoView({ block: 'center' })
+  el.tabIndex = -1
+  el.focus({ preventScroll: true })
+  el.dataset.reportFocus = 'true'
+  window.setTimeout(() => delete el.dataset.reportFocus, FOCUS_FLASH_MS)
+}
+
+function SectionEvidence({
+  section,
+  sources
+}: {
+  section: ReportSection
+  sources: Map<string, CitationSource | null>
+}) {
+  const { t } = useI18n()
+  const ids = [...new Set(section.citing.flatMap(block => block.ids))].sort((a, b) => Number(a) - Number(b))
+
+  if (ids.length === 0) {
+    return <p className="px-3 py-2 text-xs text-muted-foreground">{t.reportReader.noEvidence}</p>
+  }
+
+  return (
+    <ul className="flex flex-col gap-2 px-3 py-2" data-slot="report-evidence">
+      {ids.map(id => {
+        const source = sources.get(id)!
+
+        return (
+          <li className="flex flex-col gap-1 text-xs" data-citation-id={id} key={id}>
+            <ExternalLink className="font-medium leading-snug" href={source.url}>
+              [{id}] {source.title || source.host}
+            </ExternalLink>
+            <span className="text-[0.7rem] text-muted-foreground">{source.host}</span>
+            {source.excerpt && (
+              <span className="border-l-2 border-border/70 ps-2 leading-snug italic">“{source.excerpt}”</span>
+            )}
+            <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground">
+              {t.reportReader.citedIn}
+              {section.citing
+                .filter(block => block.ids.includes(id))
+                .map((block, index) => (
+                  <Tip key={index} label={block.snippet}>
+                    <button
+                      aria-label={`${t.reportReader.goToParagraph} ${section.citing.indexOf(block) + 1}`}
+                      className="rounded border border-border/70 px-1 text-foreground hover:bg-muted"
+                      data-slot="report-cited-paragraph"
+                      onClick={() => revealBlock(block.el)}
+                      type="button"
+                    >
+                      ¶ {section.citing.indexOf(block) + 1}
+                    </button>
+                  </Tip>
+                ))}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+export function ReportReader({ children, text }: { children: ReactNode; text: string }) {
+  const { t } = useI18n()
+  const sources = useMemo(() => collectCitationSources(text), [text])
+  const isReport = useMemo(() => [...sources.values()].some(Boolean), [sources])
+  const docRef = useRef<HTMLDivElement | null>(null)
+  const [sections, setSections] = useState<ReportSection[]>([])
+  const [selectedId, setSelectedId] = useState<null | string>(null)
+  const [open, setOpen] = useState(true)
+
+  const refresh = useCallback(() => {
+    if (docRef.current) {
+      setSections(readSections(docRef.current, sources))
+    }
+  }, [sources])
+
+  // Streamdown paints asynchronously (lazy code/math blocks), so re-read the
+  // headings whenever the rendered document changes.
+  useEffect(() => {
+    const root = docRef.current
+
+    if (!isReport || !root) {
+      return
+    }
+
+    refresh()
+    const observer = new MutationObserver(refresh)
+
+    observer.observe(root, { childList: true, subtree: true })
+
+    return () => observer.disconnect()
+  }, [isReport, refresh])
+
+  if (!isReport) {
+    return <>{children}</>
+  }
+
+  const outline = sections.filter(section => section.id)
+  const selected = outline.find(section => section.id === selectedId) ?? null
+
+  return (
+    <div className="flex h-full min-h-0" data-slot="report-reader">
+      <div className="min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded [&_[data-report-focus]]:bg-primary/10" ref={docRef}>
+        {children}
+      </div>
+      <aside
+        aria-label={t.reportReader.outline}
+        className={cn('flex shrink-0 flex-col overflow-hidden border-l border-border/60', open ? 'w-60' : 'w-auto')}
+      >
+        <button
+          aria-expanded={open}
+          className="px-3 py-1.5 text-left text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
+          onClick={() => setOpen(value => !value)}
+          type="button"
+        >
+          {t.reportReader.outline}
+        </button>
+        {open && (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <nav className="flex flex-col px-1.5 pb-2" data-slot="report-outline">
+              {outline.map(section => (
+                <button
+                  aria-current={section.id === selectedId ? 'location' : undefined}
+                  className={cn(
+                    'truncate rounded px-1.5 py-0.5 text-left text-xs hover:bg-muted',
+                    section.id === selectedId && 'bg-muted font-medium'
+                  )}
+                  data-heading-id={section.id}
+                  key={section.id}
+                  onClick={() => {
+                    setSelectedId(section.id)
+                    revealBlock(section.heading)
+                  }}
+                  style={{ paddingInlineStart: `${0.375 + (section.level - 1) * 0.625}rem` }}
+                  type="button"
+                >
+                  {section.title}
+                </button>
+              ))}
+            </nav>
+            {selected && (
+              <section className="border-t border-border/60" data-slot="report-section-evidence">
+                <h3 className="px-3 pt-2 text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t.reportReader.evidence}
+                </h3>
+                <SectionEvidence section={selected} sources={sources} />
+              </section>
+            )}
+          </div>
+        )}
+      </aside>
+    </div>
+  )
+}

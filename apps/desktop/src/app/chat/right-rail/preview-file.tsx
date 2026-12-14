@@ -75,6 +75,7 @@ import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
+import { ReportReader } from './report-reader'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
@@ -1691,7 +1692,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
-            <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
+            <ReportReader text={state.text}>
+              <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
+            </ReportReader>
           </PreviewSelectAllScroller>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff

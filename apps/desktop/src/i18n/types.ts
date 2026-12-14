@@ -46,6 +46,7 @@ import type {
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReportReaderCopy } from './types_report_reader'
 import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -127,6 +128,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   externalOpenFailed: ExternalOpenFailedCopy
   citationLink: CitationLinkCopy
   githubPrLink: GithubPrLinkCopy
+  reportReader: ReportReaderCopy
   linearIssueLink: LinearIssueLinkCopy
   intro: {
     stock: Record<string, string[]>

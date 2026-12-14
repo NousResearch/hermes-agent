@@ -20,6 +20,13 @@ export const arOverrides = {
     source: 'المصدر',
     quoted: 'اقتباس من قائمة المصادر'
   },
+  reportReader: {
+    outline: 'المخطط',
+    evidence: 'المصادر المذكورة هنا',
+    noEvidence: 'لا يستشهد هذا القسم بأي مصدر من القائمة.',
+    citedIn: 'مذكور في',
+    goToParagraph: 'انتقل إلى الفقرة'
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

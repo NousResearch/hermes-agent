@@ -31,6 +31,16 @@ output contract live in code, not in the model's judgement:
   expired, a source changed or left the edition, a file source is gone, or a
   ``check`` fails, is missing or times out.
 * ``adopt`` saves only the chosen template. Nothing here schedules a job.
+* ``steer`` adds a topic instruction for one edition of this brief (``--once``)
+  or until removed (``--keep``). Matching items count as decisions and rank
+  first. ``issue`` is the edition the user actually gets: it uses a one-off
+  instruction only when every source answered, so a failed draft keeps it for
+  the next try. Nothing is written to memory, the template or another brief.
+* ``vote`` records a thumbs up or down on one item of the last issued edition.
+  Votes are kept apart from the approved source list; topic weights (an
+  item's labels) are derived from them each time a brief is composed and
+  printed beside it. ``feedback`` lists them, ``--undo`` drops the latest and
+  ``--clear`` drops all, which returns the ordering to the baseline.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
 Stdlib only; runs on Linux, macOS and Windows.
@@ -441,19 +451,23 @@ def matches(rule: dict, item: dict, now: dt.datetime) -> bool:
 
 def _rank(item: dict):
     far = dt.datetime.max.replace(tzinfo=dt.UTC)
-    return (not item["urgent"], item["due"] or far, item["order"])
+    return (not item["urgent"], -item.get("steered", 0), -item.get("weight", 0),
+            item["due"] or far, item["order"])
 
 
-def compose(items: list[dict], tpl: dict, now: dt.datetime) -> dict:
+def compose(items: list[dict], tpl: dict, now: dt.datetime, lean: dict | None = None) -> dict:
     decisions, watch, filtered, other = [], [], {}, 0
+    lean = lean or {"steers": [], "weights": {}, "items": {}}
     for item in items:
         item["urgent"] = bool(item.get("urgent")) or any(matches(r, item, now) for r in tpl["urgent"])
-        excluded = None if item["urgent"] else next(
+        item["steered"] = _steer_score(item, lean["steers"])
+        item["weight"] = _weight(item, lean)
+        excluded = None if item["urgent"] or item["steered"] else next(
             (r for r in tpl["exclude"] if matches(r, item, now)), None)
         if excluded is not None:
             label = excluded.get("name") or "excluded"
             filtered[label] = filtered.get(label, 0) + 1
-        elif item["urgent"] or any(matches(r, item, now) for r in tpl["decide"]):
+        elif item["urgent"] or item["steered"] or any(matches(r, item, now) for r in tpl["decide"]):
             decisions.append(item)
         elif item["role"] == "interests":
             watch.append(item)
@@ -466,6 +480,77 @@ def compose(items: list[dict], tpl: dict, now: dt.datetime) -> dict:
             "held": sum(1 for d in over if not d["urgent"]), "total": len(decisions),
             "watch": watch[:tpl["max_watch"]], "watch_held": max(0, len(watch) - tpl["max_watch"]),
             "filtered": filtered, "other": other}
+
+
+# ── steering and feedback (per brief, per profile) ────────────────────────
+
+STEER_MODES = {"once": ("this edition only", 2), "keep": ("until removed", 1)}
+STOPWORDS = {"the", "and", "for", "about", "with", "more", "less", "any", "this", "that", "only"}
+MAX_STEERS = 10
+
+
+def _words(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", text.lower())
+            if len(w) >= 3 and w not in STOPWORDS}
+
+
+def topics(item: dict) -> list[str]:
+    """What a vote on this item says something about: its labels, else its source."""
+    labels = sorted({str(x).strip().lower() for x in item.get("labels") or [] if str(x).strip()})
+    return labels or [f"source:{item['source']}"]
+
+
+def _steer_score(item: dict, steers: list[dict]) -> int:
+    have = _words(" ".join([item["title"], str(item.get("detail", "")), str(item.get("from", "")),
+                            *map(str, item.get("labels") or [])]))
+    return sum(STEER_MODES[s["mode"]][1] for s in steers if _words(s["text"]) & have)
+
+
+def _weight(item: dict, lean: dict) -> int:
+    return (sum(lean["weights"].get(t, 0) for t in topics(item))
+            + lean["items"].get(f"{item['source']}:{item['id']}", 0))
+
+
+def _load_list(edition: dict, filename: str, key: str) -> list[dict]:
+    path = _state_dir(edition) / filename
+    if not path.is_file():
+        return []
+    data = _read_json(path, filename)
+    rows = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise Refused(f"{_shown(path)} is malformed; delete it to start over")
+    return rows
+
+
+def _save_list(edition: dict, filename: str, key: str, rows: list[dict]) -> None:
+    _write_private(_state_dir(edition) / filename, json.dumps({key: rows}, indent=2) + "\n")
+
+
+def topic_weights(votes: list[dict]) -> dict[str, int]:
+    weights: dict[str, int] = {}
+    for v in votes:
+        for t in v["topics"]:
+            weights[t] = weights.get(t, 0) + v["vote"]
+    return {t: w for t, w in weights.items() if w}
+
+
+def load_lean(edition: dict) -> dict:
+    votes = _load_list(edition, "feedback.json", "votes")
+    return {"steers": _load_list(edition, "steering.json", "steers"), "votes": votes,
+            "weights": topic_weights(votes), "items": {v["key"]: v["vote"] for v in votes}}
+
+
+def _lean_lines(lean: dict) -> list[str]:
+    out = []
+    if lean["steers"]:
+        out.append("Steered by: " + "; ".join(
+            f"{s['text']} ({STEER_MODES[s['mode']][0]})" for s in lean["steers"]))
+    if lean["votes"]:
+        shown = ", ".join(f"{t} {w:+d}" for t, w in sorted(lean["weights"].items()))
+        n = len(lean["votes"])
+        out.append(f"Feedback: {shown or 'no net topic weight'} ({n} vote{'s' if n != 1 else ''}; "
+                   "`feedback --clear` resets)")
+    return out
 
 
 # ── rendering ─────────────────────────────────────────────────────────────
@@ -501,13 +586,16 @@ def _decision_lines(result: dict, cap: int) -> list[str]:
     return out
 
 
-def render(edition: dict, tpl: dict, result: dict, status: list[dict], now: dt.datetime) -> str:
+def render(edition: dict, tpl: dict, result: dict, status: list[dict], now: dt.datetime,
+           lean: dict | None = None) -> str:
     failed = [s for s in status if not s["ok"]]
+    extra = _lean_lines(lean) if lean else []
     if not result["total"] and not result["watch"] and not failed:
         read = sum(s["count"] for s in status)
-        return f"{tpl['quiet_day']} Read {read} items from {len(status)} sources; filtered {_filtered_text(result)}.\n"
+        quiet = f"{tpl['quiet_day']} Read {read} items from {len(status)} sources; filtered {_filtered_text(result)}."
+        return "\n".join([quiet, *extra]) + "\n"
     out = [f"{edition['title']} — {now.strftime('%Y-%m-%d')}",
-           "Sources: " + " · ".join(_source_text(s) for s in status), ""]
+           "Sources: " + " · ".join(_source_text(s) for s in status), *extra, ""]
     if result["total"]:
         out += _decision_lines(result, tpl["max_items"])
     elif failed:
@@ -666,8 +754,106 @@ def cmd_approve(args, now: dt.datetime) -> int:
 def cmd_preview(args, now: dt.datetime) -> int:
     edition = load_edition(args.edition, min_sources=0 if args.from_snapshot else 1)
     tpl, _ = load_template(args.template, edition)
+    lean = load_lean(edition)
     items, status = collect(edition, _fetched(edition, args))
-    sys.stdout.write(render(edition, tpl, compose(items, tpl, now), status, now))
+    sys.stdout.write(render(edition, tpl, compose(items, tpl, now, lean), status, now, lean))
+    return 0
+
+
+def cmd_issue(args, now: dt.datetime) -> int:
+    """The edition the user receives. One-off steers are used up only when every
+    source answered; the shown items are kept so the user can vote on them."""
+    edition = load_edition(args.edition)
+    tpl, _ = load_template(args.template, edition)
+    lean = load_lean(edition)
+    items, status = collect(edition, _fetched(edition, args))
+    result = compose(items, tpl, now, lean)
+    sys.stdout.write(render(edition, tpl, result, status, now, lean))
+    once = [s for s in lean["steers"] if s["mode"] == "once"]
+    if not all(s["ok"] for s in status):
+        if once:
+            print("Not a complete edition: one-off instructions are kept for the next edition.")
+        return 1
+    shown = [{"key": f"{d['source']}:{d['id']}", "title": d["title"], "topics": topics(d)}
+             for d in _visible(result)]
+    _write_private(_state_dir(edition) / "issued.json",
+                   json.dumps({"issued_at": now.isoformat(), "items": shown}, indent=2) + "\n")
+    if once:
+        _save_list(edition, "steering.json", "steers", [s for s in lean["steers"] if s["mode"] != "once"])
+        print(f"Used {len(once)} one-off instruction{'s' if len(once) != 1 else ''}.")
+    return 0
+
+
+def cmd_steer(args, now: dt.datetime) -> int:
+    edition = load_edition(args.edition)
+    steers = _load_list(edition, "steering.json", "steers")
+    text = args.once or args.keep
+    if text is not None:
+        if not _words(text):
+            raise Refused("say what the next edition should cover, e.g. --once \"family events\"")
+        if len(steers) >= MAX_STEERS:
+            raise Refused(f"this brief already has {MAX_STEERS} instructions; remove one first")
+        mode = "once" if args.once else "keep"
+        steers.append({"id": f"st{max([int(s['id'][2:]) for s in steers] or [0]) + 1}",
+                       "text": text.strip()[:200], "mode": mode, "created_at": now.isoformat()})
+        _save_list(edition, "steering.json", "steers", steers)
+        print(f"Saved for {edition['name']} ({STEER_MODES[mode][0]}): {text.strip()[:200]}")
+        return 0
+    if args.remove:
+        left = [s for s in steers if s["id"] != args.remove]
+        if len(left) == len(steers):
+            raise Refused(f"no instruction {args.remove!r} on {edition['name']}")
+        _save_list(edition, "steering.json", "steers", left)
+        print(f"Removed {args.remove}.")
+        return 0
+    print(f"Instructions for {edition['name']}:" if steers else f"No instructions for {edition['name']}.")
+    for s in steers:
+        print(f"  {s['id']}: {s['text']} ({STEER_MODES[s['mode']][0]})")
+    return 0
+
+
+def _issued_item(edition: dict, ref: str) -> dict:
+    path = _state_dir(edition) / "issued.json"
+    shown = _load_list(edition, "issued.json", "items") if path.is_file() else []
+    if ref.isdigit() and 1 <= int(ref) <= len(shown):
+        return shown[int(ref) - 1]
+    for item in shown:
+        if item["key"] == ref:
+            return item
+    raise Refused(f"{ref!r} is not an item of the last issued edition of {edition['name']} "
+                  "(use its number or source:id; run `issue` first)")
+
+
+def cmd_vote(args, now: dt.datetime) -> int:
+    edition = load_edition(args.edition)
+    item = _issued_item(edition, args.item)
+    votes = [v for v in _load_list(edition, "feedback.json", "votes") if v["key"] != item["key"]]
+    votes.append(dict(item, vote=1 if args.up else -1, at=now.isoformat()))
+    _save_list(edition, "feedback.json", "votes", votes)
+    print(f"{'Up' if args.up else 'Down'}voted {item['title']} (topics: {', '.join(item['topics'])}). "
+          "`feedback --undo` takes it back.")
+    return 0
+
+
+def cmd_feedback(args, now: dt.datetime) -> int:
+    edition = load_edition(args.edition)
+    votes = _load_list(edition, "feedback.json", "votes")
+    if args.clear or args.undo:
+        if not votes:
+            print("No feedback to remove.")
+            return 0
+        left = [] if args.clear else votes[:-1]
+        _save_list(edition, "feedback.json", "votes", left)
+        print(f"Cleared {len(votes)} votes." if args.clear else f"Removed the vote on {votes[-1]['title']}.")
+        return 0
+    if not votes:
+        print(f"No feedback on {edition['name']}.")
+        return 0
+    print(f"Feedback on {edition['name']} (newest last):")
+    for v in votes:
+        print(f"  {'up' if v['vote'] > 0 else 'down'}: {v['title']} ({v['key']}; topics {', '.join(v['topics'])})")
+    weights = topic_weights(votes)
+    print("Topic weights: " + (", ".join(f"{t} {w:+d}" for t, w in sorted(weights.items())) or "none"))
     return 0
 
 
@@ -712,18 +898,19 @@ def cmd_rehearse(args, now: dt.datetime) -> int:
     if len(args.template) != 2:
         raise Refused("rehearse compares exactly two templates: --template A --template B")
     snap = load_snapshot(edition)
+    lean = load_lean(edition)
     runs = []
     for path in args.template:
         tpl, label = load_template(path, edition)
         items, status = collect(edition, snap["sources"])
-        runs.append((label, tpl, compose(items, tpl, now), status))
+        runs.append((label, tpl, compose(items, tpl, now, lean), status))
     (la, _, ra, _), (lb, tb, rb, sb) = runs
     out = [f"Rehearsal on the snapshot from {snap['created_at']} (expires {snap['expires_at']}); "
            "no source was fetched.",
            f"A: {la} — {len(_visible(ra))} decisions shown",
            f"B: {lb} — {len(_visible(rb))} decisions shown", ""]
     out += _diff_lines(_visible(ra), _visible(rb))
-    out += ["", f"--- B preview ({lb}) ---", render(edition, tb, rb, sb, now)]
+    out += ["", f"--- B preview ({lb}) ---", render(edition, tb, rb, sb, now, lean)]
     sys.stdout.write("\n".join(out))
     return 0
 
@@ -750,7 +937,26 @@ def cmd_forget(args, now: dt.datetime) -> int:
 
 
 COMMANDS = {"approve": cmd_approve, "preview": cmd_preview, "snapshot": cmd_snapshot,
-            "rehearse": cmd_rehearse, "adopt": cmd_adopt, "forget": cmd_forget}
+            "rehearse": cmd_rehearse, "adopt": cmd_adopt, "forget": cmd_forget,
+            "issue": cmd_issue, "steer": cmd_steer, "vote": cmd_vote, "feedback": cmd_feedback}
+
+
+def _add_lean_args(name: str, p: argparse.ArgumentParser) -> None:
+    if name == "steer":
+        what = p.add_mutually_exclusive_group()
+        what.add_argument("--once", help="topic instruction for the next edition only")
+        what.add_argument("--keep", help="topic instruction until removed")
+        what.add_argument("--remove", help="instruction id to remove")
+        what.add_argument("--list", action="store_true", help="show the instructions (default)")
+    elif name == "vote":
+        p.add_argument("--item", required=True, help="number in the last issued edition, or source:id")
+        way = p.add_mutually_exclusive_group(required=True)
+        way.add_argument("--up", action="store_true")
+        way.add_argument("--down", action="store_true")
+    elif name == "feedback":
+        way = p.add_mutually_exclusive_group()
+        way.add_argument("--undo", action="store_true", help="remove the latest vote")
+        way.add_argument("--clear", action="store_true", help="remove every vote")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -766,8 +972,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--edition", required=True, help="edition JSON file")
         p.add_argument("--now", help="ISO time for due windows (default: current time); "
                                      "snapshot expiry always uses the real clock")
-        if name in ("preview", "adopt"):
+        if name in ("preview", "adopt", "issue"):
             p.add_argument("--template", required=name == "adopt", help="template JSON file")
+        _add_lean_args(name, p)
         if name == "preview":
             p.add_argument("--from-snapshot", action="store_true",
                            help="use the saved snapshot instead of fetching")

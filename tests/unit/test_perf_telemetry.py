@@ -12,6 +12,7 @@ logfmt fields, on a dedicated capped file that never shares agent.log's budget.
 """
 
 import contextlib
+import contextvars
 import inspect
 import json
 import logging
@@ -578,10 +579,19 @@ def test_sse_stream_on_real_server_reports_frames_and_ttfb(capture):
 
     frames_seen = asyncio.run(_go())
     assert frames_seen == 12  # the client really got the stream the record claims to measure
-    assert frames_at_first_write == [0], frames_at_first_write
+    # Mid-stream witness (rid pair, card t_9b6e840a): at the first frame the ONLY line
+    # written is the middleware's method-entry record — still zero aggregates, zero
+    # per-frame lines (the e74a326fad bug this test was born to catch).
+    assert frames_at_first_write == [1], frames_at_first_write
+    assert capture.lines()[0].count("kind=enter") == 1, capture.lines()
     lines = [ln for ln in capture.lines() if "surface=api_server" in ln]
-    assert len(lines) == 1, lines
-    line = lines[0]
+    # rid pair (card t_9b6e840a): the middleware's entry line + the ONE aggregate the
+    # eof wrapper closes after the middleware returns (re-bound from the state box).
+    assert len(lines) == 2, lines
+    entry, line = lines
+    assert "kind=enter" in entry, entry
+    m = re.search(r"\brid=([0-9a-f]{8})\b", entry)
+    assert m is not None and f"rid={m.group(1)}" in line, lines
     assert "kind=stream" in line and "frames=12" in line
     assert "op=/v1/chat/completions" in line and "status=ok" in line
     ttfb = float(re.search(r"\bttfb_ms=([\d.]+)", line).group(1))
@@ -615,8 +625,12 @@ def test_sse_handler_crash_reports_one_error_stream_record(capture):
 
     asyncio.run(_go())
     lines = [ln for ln in capture.lines() if "surface=api_server" in ln]
-    assert len(lines) == 1, lines
-    line = lines[0]
+    # rid pair (card t_9b6e840a): the crash aggregate (status=error) joins its entry line.
+    assert len(lines) == 2, lines
+    entry, line = lines
+    assert "kind=enter" in entry, entry
+    m = re.search(r"\brid=([0-9a-f]{8})\b", entry)
+    assert m is not None and f"rid={m.group(1)}" in line, lines
     assert "kind=stream" in line and "status=error" in line and "frames=2" in line
 
 
@@ -726,10 +740,15 @@ async def _drive_dashboard_sse_route(capture):
                                   if getattr(r, "path", None) != probe_path]
     assert b"data: one" in body  # the stream really streamed through the real middleware stack
     lines = [ln for ln in capture.lines() if probe_path in ln]
-    assert len(lines) == 1, lines
-    assert "surface=dashboard" in lines[0] and "kind=event-count" in lines[0]
-    assert " ms=" not in lines[0], lines[0]  # timed-at-header would be the bug
-    assert "status=200" in lines[0]
+    # rid pair (card t_9b6e840a): the middleware writes the entry line too — the SSE
+    # exchange is entry + ONE event-count line, joined by rid, still never timed.
+    assert len(lines) == 2, lines
+    entry, done = lines
+    assert "kind=enter" in entry and "kind=event-count" in done, lines
+    assert done.count(" ms=") == 0, done  # timed-at-header would be the bug
+    assert "surface=dashboard" in done and "status=200" in done
+    m = re.search(r"\brid=([0-9a-f]{8})\b", entry)
+    assert m is not None and f"rid={m.group(1)}" in done, lines
 
 
 # ── declared long-poll: stream aggregate, never the request histogram ────────
@@ -814,9 +833,13 @@ async def _drive_dashboard_long_poll_route(capture):
         W.app.router.routes[:] = [r for r in W.app.router.routes
                                   if getattr(r, "path", None) != probe_path]
     lines = [ln for ln in capture.lines() if probe_path in ln]
-    assert len(lines) == 1, lines
-    assert "surface=dashboard" in lines[0] and "kind=stream" in lines[0], lines[0]
-    assert " ms=" in lines[0] and "status=200" in lines[0], lines[0]
+    # rid pair (card t_9b6e840a): entry line + the ONE stream-aggregate line.
+    assert len(lines) == 2, lines
+    entry, done = lines
+    assert "kind=enter" in entry and "kind=stream" in done, lines
+    assert "surface=dashboard" in done and " ms=" in done and "status=200" in done, done
+    m = re.search(r"\brid=([0-9a-f]{8})\b", entry)
+    assert m is not None and f"rid={m.group(1)}" in done, lines
 
 
 # ── relay: send stamp → settle result ────────────────────────────────────────
@@ -1402,3 +1425,197 @@ def test_turn_segment_clock_starts_at_the_receive_stamp():
         perf_telemetry.reset_receive(token)
     assert segments.t0_s == t_recv  # the clock rode the context, not the construction site
     assert TurnSegments().t0_s > t_recv  # unbound contexts keep construction time
+
+
+# ── request id (card t_9b6e840a): one short rid follows a request end to end ──
+#
+# Evan's ask (2026-12-13, verbatim): "A uuid request-id that follows the a request
+# end to end that will let us time individual calls by marrying up the request-ids.
+# Means each log entry needs to be very clear where it's being called from. Should
+# probably be places like method entry and method exit."
+#
+# The shape (plan C of wiki/analyses/hermes-perf-telemetry-honesty-2026-12-13.md,
+# both accepts landed): rid = uuid4 hex, first 8 chars, minted at dispatch entry and
+# carried by ContextVar (the t_9d1433b7 receive-stamp carrier's proven pattern: the
+# context copy that ``asyncio.to_thread`` and the RPC pool's ``copy_context()`` make).
+# One ``kind=enter`` record at method entry; the EXISTING completion record IS the
+# method-exit record (its kind is unchanged — relabelling would break the metrics
+# kind routing and every saved query). Evan's volume ruling: "Record all of them" —
+# nothing is sampled. Hard rule: rid NEVER becomes a Prometheus label (the audit's
+# head-death arithmetic); these tests are the pin.
+
+
+_RID_IN_LINE_RE = re.compile(r"\brid=([0-9a-f]{8})(?:\s|$)")
+
+
+def _rid_of(line: str) -> str | None:
+    match = _RID_IN_LINE_RE.search(line)
+    return match.group(1) if match else None
+
+
+def test_begin_request_mints_binds_and_resets(capture):
+    """rid is 8 hex chars, live between begin and end, gone after; end is None-safe."""
+    assert perf_telemetry.current_rid() is None  # unbound default (harnesses, CLI, raw threads)
+    token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                         op="/api/x", conn="1.2.3.4")
+    try:
+        rid = perf_telemetry.current_rid()
+        assert rid is not None and re.fullmatch(r"[0-9a-f]{8}", rid), rid
+        entry = capture.lines()[0]
+        assert _rid_of(entry) == rid, entry  # the entry record carries the rid it was minted for
+        assert "kind=enter" in entry, entry
+    finally:
+        perf_telemetry.end_request(token)
+    assert perf_telemetry.current_rid() is None
+    perf_telemetry.end_request(None)  # safe no-op on the None token (knob-off callers)
+
+
+def test_minted_rids_do_not_collide_at_small_scale(capture):
+    """32-bit id space sanity: a sample of mints is distinct. (The documented trade: at
+    ~2.7M records/day the 30-day birthday expectation is nonzero — queries join rid
+    inside a narrow time window, and conn/op disambiguate the rare same-window twin.)"""
+    rids = set()
+    for _ in range(2000):
+        token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                             op="/api/x", conn="c")
+        rids.add(perf_telemetry.current_rid())
+        perf_telemetry.end_request(token)
+    assert len(rids) == 2000
+
+
+def test_entry_and_completion_records_share_one_rid(capture):
+    """The marry-up this card exists for: one entry line (no ms/status — nothing has
+    happened yet) and one completion line (the method-exit record) carry the SAME rid,
+    so ``| logfmt | rid="..."`` returns both ends of one request."""
+    t0 = perf_telemetry.now()
+    token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                         op="/api/sessions/*", conn="10.0.0.9")
+    try:
+        perf_telemetry.finish_http(t0, surface="dashboard", path="/api/sessions/123",
+                                   route="/api/sessions/{sid}", conn="10.0.0.9", status=200)
+    finally:
+        perf_telemetry.end_request(token)
+    entry, done = capture.lines()
+    rid = _rid_of(entry)
+    assert rid is not None and _rid_of(done) == rid, (entry, done)
+    assert "kind=enter" in entry and "ms=" not in entry and "status=" not in entry, entry
+    assert "op=/api/sessions/{sid}" in done and "status=200" in done, done
+    assert "kind=enter" not in done and "kind=request" in done, done
+
+
+def test_rpc_entry_sugar_names_op_conn_and_session(capture):
+    """The ws/stdio seam sugar derives the same fields the completion helper will: an
+    entry line for a resume names the method, the socket, and the chat."""
+    transport = _Transport()
+    req = {"id": 1, "method": "session.resume", "params": {"session_id": _RESUME_SID}}
+    token = perf_telemetry.note_request_enter(req, transport)
+    try:
+        perf_telemetry.finish_ws(perf_telemetry.now(), req, {"result": {}}, transport)
+    finally:
+        perf_telemetry.end_request(token)
+    entry, done = capture.lines()
+    rid = _rid_of(entry)
+    assert rid is not None and _rid_of(done) == rid, (entry, done)
+    assert "op=session.resume" in entry and transport._peer in entry, entry
+    assert f"session_id={_RESUME_SID}" in entry, entry
+
+
+def test_rid_rides_the_pool_context_copy(capture):
+    """A pool-lane handler closes its record on ANOTHER thread, minutes after dispatch:
+    the rid must survive ``copy_context()`` exactly like the receive stamp (t_9d1433b7),
+    or every pool method's exit record is nameless."""
+    seen: dict = {}
+    transport = _Transport()
+    token = perf_telemetry.begin_request(proto="ws", surface="tui_gateway.rpc",
+                                         op="session.resume", conn="c")
+    ctx = contextvars.copy_context()  # what rpc_dispatch.dispatch() does at submit
+
+    def worker():
+        seen["worker_rid"] = perf_telemetry.current_rid()
+        perf_telemetry.finish_pool(perf_telemetry.now(), "session.resume", transport,
+                                   {"result": {"session_id": _RESUME_SID}},
+                                   {"session_id": _RESUME_SID})
+
+    entry_rid = perf_telemetry.current_rid()
+    try:
+        t = threading.Thread(target=lambda: ctx.run(worker))
+        t.start()
+        t.join(5)
+    finally:
+        perf_telemetry.end_request(token)
+    assert seen["worker_rid"] == entry_rid, seen
+    entry, done = capture.lines()
+    assert _rid_of(entry) == entry_rid and _rid_of(done) == entry_rid, (entry, done)
+
+
+def test_bind_rid_rebinds_a_known_id_for_late_closers(capture):
+    """bind_rid/reset_rid: the wrapper sites that close a record after their middleware
+    is gone (the api_server stream aggregate) re-bind the minted id without minting a
+    second one."""
+    assert perf_telemetry.bind_rid(None) is None
+    perf_telemetry.reset_rid(None)  # safe no-op
+    token = perf_telemetry.bind_rid("deadbeef")
+    try:
+        assert perf_telemetry.current_rid() == "deadbeef"
+        perf_telemetry.finish_http(perf_telemetry.now(), surface="api_server",
+                                   path="/v1/chat/completions", route="/v1/chat/completions",
+                                   conn="c", status=200)
+    finally:
+        perf_telemetry.reset_rid(token)
+    assert perf_telemetry.current_rid() is None
+    assert _rid_of(capture.lines()[0]) == "deadbeef"
+
+
+def test_rid_never_reaches_the_always_on_metrics_half(capture, monkeypatch):
+    """The audit's one hard rule: 2.7M rid/day as Prometheus labels is head death.
+    Pin it the way err_code is pinned: emit() reads the rid from the ContextVar and
+    NEVER passes it to observe(); the entry record reaches observe only as the unknown
+    kind it ignores. One observe per exchange stays unchanged."""
+    seen: list = []
+    monkeypatch.setattr(perf_telemetry.perf_metrics, "observe",
+                        lambda **kw: seen.append(kw))
+    token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                         op="/api/x", conn="c")
+    try:
+        perf_telemetry.finish_http(perf_telemetry.now(), surface="dashboard", path="/api/x",
+                                   route=None, conn="c", status=200)
+    finally:
+        perf_telemetry.end_request(token)
+    assert [kw["kind"] for kw in seen] == ["enter", "request"], seen
+    for kw in seen:
+        assert "rid" not in kw and "session_id" not in kw, kw
+    assert set(seen[1]) <= {"kind", "proto", "surface", "op", "ms", "status",
+                            "ttfb_ms", "frames", "error_kind"}, seen
+
+
+def test_enter_record_bumps_no_series(capture, metrics):
+    """An entry record alone grows NOTHING in the rendered textfile: unknown kinds are
+    ignored by design (never a new series); the completion alone counts one exchange."""
+    token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                         op="/api/x", conn="c")
+    rid = perf_telemetry.current_rid()
+    try:
+        entry_only = metrics.render()
+        assert _count(entry_only, "hermes_perf_request_duration_seconds",
+                      [("proto", "http"), ("surface", "dashboard"), ("op", "/api/x"),
+                       ("status_class", "ok")]) is None
+        assert rid not in entry_only, entry_only
+        perf_telemetry.finish_http(perf_telemetry.now(), surface="dashboard", path="/api/x",
+                                   route=None, conn="c", status=200)
+    finally:
+        perf_telemetry.end_request(token)
+    after = metrics.render()
+    assert _count(after, "hermes_perf_request_duration_seconds",
+                  [("proto", "http"), ("surface", "dashboard"), ("op", "/api/x"),
+                   ("status_class", "ok")]) == 1
+    assert rid not in after, after
+
+
+def test_knob_off_mints_no_rid_writes_no_entry(off):
+    """Decision 1 stands: the knob gates the raw half. Knob-off, begin_request is a
+    bool check away from nothing — no rid, no entry line, no leak."""
+    token = perf_telemetry.begin_request(proto="http", surface="dashboard",
+                                         op="/api/x", conn="c")
+    assert token is None
+    assert perf_telemetry.current_rid() is None
+    assert off.lines() == []

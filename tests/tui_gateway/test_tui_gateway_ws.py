@@ -745,3 +745,147 @@ def test_perf_pool_record_covers_the_serial_lane_wait_and_carries_the_receive_st
     pool = next(r for r in records if r["op"] == "perf.pool_probe")
     assert pool["ms"] >= 300, f"pool record missing the serial-lane wait: {records}"
     assert pool.get("kind", "request") == "request" and pool["status"] == "ok"
+
+
+# ── request id end to end (card t_9b6e840a) ─────────────────────────────────
+#
+# Evan's ask: "A uuid request-id that follows the a request end to end that will let
+# us time individual calls by marrying up the request-ids… places like method entry
+# and method exit." The server mints rid (uuid4 hex, first 8) at dispatch entry,
+# writes ONE kind=enter line, and every completion record that dispatch's context
+# closes — inline lane, pool worker's late reply — carries the same rid. The rid
+# lives in the LINE (emit() reads the ContextVar; there is no rid kwarg), so these
+# tests capture the formatted telemetry lines, not emit kwargs.
+
+
+@pytest.fixture
+def perf_line_sink(monkeypatch):
+    """Capture formatted perf-telemetry lines while the knob is on (no file install).
+
+    Raw lines are the only honest witness: rid is joined into the record inside
+    ``emit()`` from the ContextVar, so an emit-kwargs capture would never see it.
+    """
+    import logging
+
+    import perf_telemetry
+
+    monkeypatch.setattr(perf_telemetry, "ENABLED", True)
+    monkeypatch.setattr(perf_telemetry, "_installed", True)  # the sink stands in for the file
+
+    class _Sink(logging.Handler):
+        def __init__(self):
+            super().__init__(level=logging.INFO)
+            self.formatter = perf_telemetry.TelemetryLogfmtFormatter()
+            self.lines = []
+
+        def emit(self, record):
+            self.lines.append(self.formatter.format(record))
+
+    sink = _Sink()
+    logger = logging.getLogger(perf_telemetry.TELEMETRY_LOGGER_NAME)
+    old_level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(sink)
+    try:
+        yield sink
+    finally:
+        logger.removeHandler(sink)
+        logger.setLevel(old_level)
+
+
+def _enter_lines(sink, op):
+    return [ln for ln in sink.lines if "kind=enter" in ln and f"op={op} " in ln + " "]
+
+
+def _rid_field(line):
+    import re
+
+    match = re.search(r"\brid=([0-9a-f]{8})(?:\s|$)", line)
+    return match.group(1) if match else None
+
+
+def test_inline_ws_exchange_pairs_entry_and_completion_by_rid(monkeypatch, perf_line_sink):
+    """One inline request produces exactly the pair: entry (no ms) and the completion
+    record (kind=request, status=ok), same rid — the marry-up in one grep."""
+    ws, inbound, sent, _log, release = _slow_dispatch_harness(monkeypatch)
+    sink = perf_line_sink
+
+    async def scenario():
+        task = asyncio.create_task(ws_mod.handle_ws(ws))
+        try:
+            inbound.put_nowait(_rpc("r1", "fast"))
+            assert await _wait_for(lambda: any(f.get("id") == "r1" for f in sent))
+        finally:
+            release.set()
+        inbound.put_nowait(None)
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    entries = _enter_lines(sink, "fast")
+    done = [ln for ln in sink.lines
+            if "kind=request" in ln and "op=fast " in ln + " "]
+    assert len(entries) == 1 and len(done) == 1, sink.lines
+    rid = _rid_field(entries[0])
+    assert rid is not None and _rid_field(done[0]) == rid, sink.lines
+    assert "ms=" not in entries[0] and "status=ok" in done[0], sink.lines
+
+
+def test_pool_ws_reply_pairs_with_its_entry_line_by_rid_across_threads(monkeypatch, perf_line_sink):
+    """The 55 s-resume class of exchange: a pool handler writes its reply on a worker
+    thread minutes later. The rid must ride the pool's copy_context (same carrier as
+    the t_9d1433b7 receive stamp) so the LATE completion record answers to the entry
+    line minted on the event loop."""
+    import perf_telemetry
+
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "_close_sessions_for_transport",
+                        lambda transport, end_reason: (0, 0))
+    sink = perf_line_sink
+    seen: dict = {}
+    sent: list = []
+    release = threading.Event()
+
+    def pool_probe(rid, params):
+        # Runs on the RPC pool thread: the rid bound at dispatch entry must be live here.
+        seen["worker_rid"] = perf_telemetry.current_rid()
+        return {"jsonrpc": "2.0", "id": rid, "result": {}}
+
+    monkeypatch.setitem(server._methods, "perf.rid_probe", pool_probe)
+    monkeypatch.setattr(server, "_LONG_HANDLERS", server._LONG_HANDLERS | {"perf.rid_probe"})
+    inbound: asyncio.Queue = asyncio.Queue()
+
+    class FakeWS:
+        async def accept(self):
+            pass
+
+        async def send_text(self, line):
+            sent.append(json.loads(line))
+
+        async def receive_text(self):
+            frame = await inbound.get()
+            if frame is None:
+                raise ws_mod._WebSocketDisconnect()
+            return json.dumps(frame)
+
+        async def close(self):
+            pass
+
+    async def scenario():
+        task = asyncio.create_task(ws_mod.handle_ws(FakeWS()))
+        try:
+            inbound.put_nowait(_rpc("r1", "perf.rid_probe"))
+            assert await _wait_for(lambda: any(f.get("id") == "r1" for f in sent), timeout=5)
+        finally:
+            release.set()
+        inbound.put_nowait(None)
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    entries = _enter_lines(sink, "perf.rid_probe")
+    done = [ln for ln in sink.lines
+            if "kind=request" in ln and "op=perf.rid_probe " in ln + " "]
+    assert len(entries) == 1 and len(done) == 1, sink.lines
+    rid = _rid_field(entries[0])
+    assert rid is not None, sink.lines
+    assert seen["worker_rid"] == rid, (seen, entries[0])
+    assert _rid_field(done[0]) == rid, (done, entries[0])

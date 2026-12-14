@@ -612,6 +612,9 @@ def load_snapshot(edition: dict) -> dict:
         snap = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         _discard(path, "the snapshot is unreadable")
+    # Check current consent before an old edition can run even its access probes.
+    if not _is_approved(edition):
+        _discard(path, "this source list is not approved")
     problem = _snapshot_problem(edition, snap)
     if problem:
         _discard(path, problem)
@@ -634,13 +637,17 @@ def _sources_digest(edition: dict) -> str:
     return _digest({"base": edition["base"], "sources": edition["sources"]})
 
 
-def require_approved(edition: dict) -> None:
+def _is_approved(edition: dict) -> bool:
     path = _state_dir(edition) / "approved.json"
     try:
         approved = json.loads(path.read_text(encoding="utf-8")).get("sources_digest")
     except (OSError, ValueError, AttributeError):
         approved = None
-    if approved != _sources_digest(edition):
+    return approved == _sources_digest(edition)
+
+
+def require_approved(edition: dict) -> None:
+    if not _is_approved(edition):
         raise Refused("this source list is not approved. Show the user what it reads, then run "
                       "`approve` once they agree:\n" + "\n".join(_reads(edition)))
 
@@ -657,6 +664,8 @@ def _fetched(edition: dict, args) -> dict:
 def cmd_approve(args, now: dt.datetime) -> int:
     edition = load_edition(args.edition)
     target = _state_dir(edition) / "approved.json"
+    if not _is_approved(edition):
+        _snapshot_path(edition).unlink(missing_ok=True)
     _write_private(target, json.dumps({"sources_digest": _sources_digest(edition)}) + "\n")
     print("\n".join([f"Approved {len(edition['sources'])} sources for {edition['name']}; "
                       "only these are read:"] + _reads(edition)))
@@ -696,14 +705,13 @@ def _diff_lines(a: list[dict], b: list[dict]) -> list[str]:
     added = [d for d in b if _key(d) not in pos_a]
     dropped = [d for d in a if _key(d) not in pos_b]
     # Reranked = order changed among items both briefs show, so a drop alone moves nothing.
-    common_a = [_key(d) for d in a if _key(d) in pos_b]
-    common_b = [_key(d) for d in b if _key(d) in pos_a]
-    moved = [d for d in b if _key(d) in pos_a
-             and common_a.index(_key(d)) != common_b.index(_key(d))]
+    common_a = {key: i for i, key in enumerate((k for k in pos_a if k in pos_b), 1)}
+    common_b = {key: i for i, key in enumerate((k for k in pos_b if k in pos_a), 1)}
+    moved = [d for d in b if _key(d) in common_a and common_a[_key(d)] != common_b[_key(d)]]
     out = [f"Added ({len(added)})"] + [f"+ {_line(d)}" for d in added]
     out += [f"Dropped ({len(dropped)})"] + [f"- {_line(d)}" for d in dropped]
     out += [f"Reranked ({len(moved)})"]
-    out += [f"~ {_line(d)} (#{pos_a[_key(d)]} -> #{pos_b[_key(d)]})" for d in moved]
+    out += [f"~ {_line(d)} (#{common_a[_key(d)]} -> #{common_b[_key(d)]} among shared items)" for d in moved]
     return out
 
 

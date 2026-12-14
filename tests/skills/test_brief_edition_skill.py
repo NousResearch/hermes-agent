@@ -203,6 +203,29 @@ def test_rehearse_compares_templates_on_one_snapshot_and_revocation_clears_it(tm
     assert fx.runs() == ["mail"]
 
 
+def test_replacing_approval_retires_snapshot_before_old_commands_can_run(tmp_path):
+    fx = Fixture(tmp_path)
+    mail = fx.source("mail", "gmail", [{"id": "m", "subject": "Private deposit"}], check=True)
+    keep = {"name": "other", "kind": "lines", "file": str(tmp_path / "other.txt")}
+    (tmp_path / "other.txt").write_text("Other\n")
+    original = fx.edition(mail, keep).rename(tmp_path / "original.json")
+    template = fx.template("both", {"decide": [{"sources": ["mail", "other"]}]})
+    assert _run(fx.home, "snapshot", "--edition", original)[0] == 0
+    snap = fx.home / "briefs" / "morning" / "snapshot.json"
+    saved = snap.read_bytes()
+    fx.edition(mail, keep)
+    assert snap.read_bytes() == saved
+    fx.edition(keep)
+    assert not snap.exists()
+    (tmp_path / "check.py").write_text("from pathlib import Path; Path('called').touch()")
+    for command in [("preview", "--from-snapshot"), ("rehearse", "--template", template, "--template", template)]:
+        snap.write_bytes(saved)  # A pre-upgrade snapshot can survive a change in approval.
+        rc, out, err = _run(fx.home, *command, "--edition", original)
+        assert rc == 2 and not out and "not approved" in err and not snap.exists()
+        assert not (tmp_path / "called").exists()
+    assert fx.runs() == ["mail"]
+
+
 def test_rule_values_are_checked_before_preview_or_adoption(tmp_path):
     fx = Fixture(tmp_path)
     edition = fx.edition(fx.source("tasks", "kanban", _tasks("pear", "Approve the budget")))

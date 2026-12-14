@@ -254,3 +254,55 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     # The clicked card is gone now; its id must not fall back to whatever sits at that index.
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
+
+
+# ── Mute: out of new chats, still in history (LIFE-034) ─────────────────────
+
+
+def _snapshot(target: str) -> str:
+    from tools.memory_tool import MemoryStore
+
+    store = MemoryStore()
+    store.load_from_disk()  # what a NEW chat's system prompt is built from
+    return store.format_for_system_prompt(target) or ""
+
+
+def test_muted_memory_stays_on_record_but_leaves_new_chats_until_unmuted(home):
+    """Muting is not deleting: the entry stays in USER.md and on the Journey graph (marked muted),
+    a new session's frozen memory block leaves it out, and unmuting puts it back."""
+    from agent.learning_graph import build_learning_graph
+
+    (home / "memories" / "USER.md").write_text("Plays the cello on weekends\n§\nPrefers metric units",
+                                               encoding="utf-8")
+    node_id = next(n["id"] for n in build_learning_graph()["nodes"] if n["label"].startswith("Plays the cello"))
+
+    result = lm.mute_node(node_id, True)
+    assert result["ok"], result
+
+    assert "Plays the cello" in (home / "memories" / "USER.md").read_text(encoding="utf-8")
+    assert "Plays the cello" not in _snapshot("user")
+    assert "Prefers metric units" in _snapshot("user")
+    muted = {n["label"]: n["muted"] for n in build_learning_graph()["nodes"] if n.get("memorySource") == "profile"}
+    assert muted == {"Plays the cello on weekends": True, "Prefers metric units": False}
+
+    assert lm.mute_node(node_id, False)["ok"]
+    assert "Plays the cello" in _snapshot("user")
+
+
+def test_a_rewrite_of_a_muted_memory_stays_muted(home):
+    """The agent (or the background reviewer) rewording a muted entry in place must not quietly
+    bring the subject back into new chats; deleting it from Journey drops the mute with it."""
+    from tools.memory_tool import MemoryStore
+
+    node_id = _journey_id(home, "beta")
+    assert lm.mute_node(node_id, True)["ok"]
+
+    store = MemoryStore()
+    store.load_from_disk()
+    assert store.replace("memory", "beta note", "beta note, reworded")["success"]
+    assert store.patch("memory", "reworded", "reworded twice")["success"]
+    assert "beta note" not in _snapshot("memory") and "alpha note" in _snapshot("memory")
+
+    assert lm.delete_node(_journey_id(home, "beta"))["ok"]
+    _write_memory_file(home, "alpha note", "beta note, reworded twice")
+    assert "beta note, reworded twice" in _snapshot("memory")

@@ -8,13 +8,17 @@ still nameable once the list has shifted). Ids from an older graph carry no
 fingerprint and resolve by position alone.
 Shared by CLI ``hermes journey``, the TUI ``/journey`` overlay and the desktop.
 Deleting a skill *archives* it (``hermes curator restore`` recovers it);
-deleting a memory rewrites its file under the memory tool's lock.
+deleting a memory rewrites its file under the memory tool's lock. Muting a memory
+leaves the file alone and keeps the entry out of every NEW chat's memory block
+(``MemoryStore`` mute ledger) until it is unmuted.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
+
+from agent.learning_graph import external_memory_provider, memory_fingerprint
 
 _MEMORY_FILES = {"memory": "MEMORY.md", "profile": "USER.md"}
 _STORE_TARGETS = {"memory": "memory", "profile": "user"}  # journey source -> MemoryStore target
@@ -45,7 +49,7 @@ def _resolve_fingerprint(chunks: list[str], fingerprint: str) -> int | None:
     clicked. Identical entries are one entry to the memory store (it collapses byte-identical
     copies on every mutation), so the first match is the entry.
     """
-    from agent.learning_graph import memory_fingerprint
+    from agent.learning_graph import external_memory_provider, memory_fingerprint
 
     return next((i for i, chunk in enumerate(chunks) if memory_fingerprint(chunk) == fingerprint), None)
 
@@ -111,11 +115,14 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         if replacement is not None and (total := len(ENTRY_DELIMITER.join(new_entries))) > limit:
             return _error(f"Replacement would put memory at {total:,}/{limit:,} chars. Shorten the new content.",
                           "over_budget")
-        return new_entries, message
+        return new_entries, message, ({"removed_entry": text} if replacement is None else {})
 
-    result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
+    store = load_on_disk_store()
+    result = store._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
+    if replacement is None and (removed := result.get("removed_entry")):
+        store.set_muted(_STORE_TARGETS[source], memory_fingerprint(removed), False)  # deleted, not hidden
     return {"ok": True, "message": message}
 
 
@@ -205,3 +212,30 @@ def _edit_memory(node_id: str, content: str) -> dict[str, Any]:
     if not body:
         return {"ok": False, "message": "empty memory — use delete to remove it"}
     return _mutate_memory(node_id, body)
+
+
+# ── Mute ────────────────────────────────────────────────────────────────────
+
+def mute_node(node_id: str, muted: bool = True) -> dict[str, Any]:
+    """Keep a memory on record but out of new chats (``muted=False`` lets it back in).
+
+    Only the built-in memory block honours it: a chat that is already open keeps the memory it
+    loaded (its prompt is frozen for the prompt cache), and an external memory provider keeps its
+    own copy, so the message names both limits."""
+    if parse_node_kind(node_id) != "memory":
+        return {"ok": False, "message": "only memories can be muted — disable a skill instead"}
+    try:
+        path, chunks, local = _locate_memory(node_id)
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "message": str(exc)}
+    from tools.memory_tool import load_on_disk_store
+
+    source, _, _ = _parse_memory_id(node_id)
+    load_on_disk_store().set_muted(_STORE_TARGETS[source], memory_fingerprint(chunks[local]), muted)
+    if not muted:
+        return {"ok": True, "muted": False, "message": f"unmuted memory in {path.name}: new chats can use it again"}
+    provider = external_memory_provider()
+    limits = f"; {provider} memory keeps its own copy and may still recall it" if provider else ""
+    return {"ok": True, "muted": True, "message": (
+        f"muted memory in {path.name}: kept on record, left out of new chats "
+        f"(chats already open keep what they loaded{limits})")}

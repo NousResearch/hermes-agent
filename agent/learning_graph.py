@@ -165,8 +165,10 @@ def _memory_cards() -> list[dict[str, Any]]:
 
     base = get_hermes_home() / "memories"
     cards: list[dict[str, Any]] = []
-    for fname, source in (("MEMORY.md", "memory"), ("USER.md", "profile")):
+    store = MemoryStore()
+    for fname, source, target in (("MEMORY.md", "memory", "memory"), ("USER.md", "profile", "user")):
         path = base / fname
+        muted = store.muted_fingerprints(target)
         try:
             file_ts = _to_int_ts(path.stat().st_mtime)
         except OSError:
@@ -180,7 +182,7 @@ def _memory_cards() -> list[dict[str, Any]]:
                 "source": source, "timestamp": file_ts + chunk_idx if file_ts is not None else None,
                 "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk[:1200],
                 # Digest the WHOLE chunk, not the truncated ``body`` a long memory renders with.
-                "fingerprint": memory_fingerprint(chunk),
+                "fingerprint": memory_fingerprint(chunk), "muted": memory_fingerprint(chunk) in muted,
             })
     return cards
 
@@ -215,6 +217,13 @@ def _has_learning_signal(node: SkillNode) -> bool:
     return node.source != "external" and (node.created_by in {"agent", "learn"} or node.use_count > 0)
 
 
+def external_memory_provider() -> str:
+    """The configured external memory provider (``memory.provider``), or "" for built-in only."""
+    from hermes_cli.config import load_config
+
+    return str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
+
+
 def build_learning_graph() -> dict[str, Any]:
     """Full payload for the desktop learning panel: non-base skills with real
     learning signal (agent-created or used) plus memory chunks as graph nodes."""
@@ -240,7 +249,7 @@ def build_learning_graph() -> dict[str, Any]:
         {
             "id": memory_node_id(card, i), "label": card["title"], "kind": "memory",
             "memorySource": card["source"], "timestamp": card.get("timestamp"), "category": "memory",
-            "useCount": 0, "state": "active", "createdBy": "memory", "pinned": False,
+            "useCount": 0, "state": "active", "createdBy": "memory", "pinned": False, "muted": card["muted"],
         }
         for i, card in enumerate(memory_cards)
     ]
@@ -249,6 +258,8 @@ def build_learning_graph() -> dict[str, Any]:
         "edges": [{"source": a, "target": b} for a, b in skill_edges + memory_edges],
         "clusters": [{"category": c, "count": n} for c, n in sorted(clusters.items(), key=lambda kv: -kv[1])],
         "memory": memory_cards,
+        # Muting only reaches the built-in memory block; a named external provider keeps its own copy.
+        "memoryProvider": external_memory_provider(),
         "stats": {
             **density_stats(learned_skills, skill_edges),
             "memory_nodes": len(memory_cards), "memory_skill_edges": len(memory_edges), "learned_skills": len(learned_skills),

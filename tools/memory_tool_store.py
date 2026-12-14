@@ -3,6 +3,7 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
+import json
 import logging
 import os
 import re
@@ -12,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.learning_graph import memory_fingerprint  # the digest Journey node ids carry
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -40,6 +42,9 @@ _BACKUP_FAILED = " (BACKUP FAILED — file unchanged on disk)"
 def _error(message: str, failure_class: str, **extra) -> dict[str, Any]:
     FAILURE_CLASS.set(failure_class)
     return {"success": False, "error": message, **extra}
+
+
+MUTES_FILE = "muted.json"
 
 
 def _store_target(filename: str) -> str:
@@ -254,7 +259,10 @@ class MemoryStore:
                 logger.warning("%s exceeds its char limit on load: %d/%d chars. Entries stay loaded; "
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
-            self._system_prompt_snapshot[target] = self._render_block(target, [_sanitize(e, path.name) for e in entries])
+            # A muted entry stays on record (live list, file, Journey) but a new chat never sees it.
+            muted = self.muted_fingerprints(target)
+            self._system_prompt_snapshot[target] = self._render_block(
+                target, [_sanitize(e, path.name) for e in entries if memory_fingerprint(e) not in muted])
 
     @staticmethod
     @contextmanager
@@ -400,6 +408,7 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            self._carry_mutes(target, before, result[0])
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -653,6 +662,50 @@ class MemoryStore:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
+
+    # ── Mutes: on record, out of new chats ────────────────────────────────────
+    # ``memories/muted.json`` = ``{"memory": [fingerprint, ...], "user": [...]}``. Keyed by the
+    # entry's text digest (the Journey node id carries the same one), so muting never touches
+    # MEMORY.md/USER.md and unmuting is just dropping the key.
+
+    def _mutes_path(self) -> Path:
+        return self._path_for("memory").parent / MUTES_FILE
+
+    def _read_mutes(self) -> dict[str, list[str]]:
+        try:
+            data = json.loads(self._mutes_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {t: [str(f) for f in data[t]] for t in ("memory", "user") if isinstance(data.get(t), list)}
+
+    def muted_fingerprints(self, target: str) -> set[str]:
+        return set(self._read_mutes().get(target, ()))
+
+    def _update_mutes(self, target: str, change) -> None:
+        """Locked read-modify-write of the ledger; *change* maps the target's fingerprint list."""
+        path = self._mutes_path()
+        with self._file_lock(path):
+            mutes = self._read_mutes()
+            mutes[target] = list(dict.fromkeys(change(mutes.get(target, []))))
+            atomic_write_text(path, json.dumps(mutes, indent=2, sort_keys=True), tmp_prefix=".mutes_")
+
+    def set_muted(self, target: str, fingerprint: str, muted: bool) -> None:
+        self._update_mutes(target, lambda fps: [*fps, fingerprint] if muted else [f for f in fps if f != fingerprint])
+
+    def _carry_mutes(self, target: str, before: list[str], after: list[str]) -> None:
+        """An in-place rewrite (replace / patch / Journey edit keeps the entry's position) of a
+        muted entry stays muted: the reworded text is the same subject the user silenced. Only a
+        same-length write can be mapped entry for entry; removed entries keep their key, so the
+        identical text coming back later is still muted."""
+        muted = self.muted_fingerprints(target)
+        if not muted or len(before) != len(after):
+            return
+        moved = {memory_fingerprint(old): memory_fingerprint(new) for old, new in zip(before, after)
+                 if old != new and old not in after and memory_fingerprint(old) in muted}
+        if moved:
+            self._update_mutes(target, lambda fps: [*fps, *moved.values()])
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch

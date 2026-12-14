@@ -1,4 +1,4 @@
-#!/command/with-contenv sh
+#!/command/with-contenv /bin/sh
 # shellcheck shell=sh
 # Dashboard finish script. Companion to ./run.
 #
@@ -26,6 +26,10 @@ if [ "${1:-}" = 78 ]; then
     # Fatal configuration error — another identical startup is pointless.
     exit 125
 fi
+
+# Runs as root: resolve commands from system directories only.
+PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 case "${HERMES_DASHBOARD:-}" in
     1|true|TRUE|True|yes|YES|Yes)

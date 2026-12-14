@@ -1,4 +1,4 @@
-import { translateNow } from '@/i18n'
+import { translateNow, type Translations } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 
 /**
@@ -26,4 +26,15 @@ export function bootStepCopy(key: BootStepKey): string {
 
 export function bootReadyCopy(): string {
   return hostHas('webappCopy') ? translateNow('boot.webapp.ready') : translateNow('boot.ready')
+}
+
+/**
+ * The loading screen's lead line: the Webapp names itself, native Desktop names the Desktop app.
+ * A caller that already holds the catalog (a component's `useI18n()`) passes it in; otherwise the
+ * current locale answers here. `hostHas` is read per call either way, never cached.
+ */
+export function bootLoadingHeadline(t?: Translations): string {
+  return hostHas('webappCopy')
+    ? (t?.boot.webapp.loadingHeadline ?? translateNow('boot.webapp.loadingHeadline'))
+    : (t?.boot.loadingDesktopHeadline ?? translateNow('boot.loadingDesktopHeadline'))
 }

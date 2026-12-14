@@ -20,6 +20,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -745,7 +746,73 @@ def test_pruning_good_backups_below_retention_cap_fails(tmp_path):
     assert len(report["deleted"]) == 4
 
 
-def test_deleting_good_backup_without_new_backup_fails(tmp_path):
+def test_snapshot_between_backup_publish_and_prune_tolerates_the_owed_rotation(tmp_path, monkeypatch):
+    """rc.2-v1.0.4 macOS hermes-desktop-app-update (HEAD -> NEXT): the snapshot walked the profile
+    while a live process's backup_config had published its new copy but not yet pruned the oldest,
+    so the snapshot held keep+1 copies and the verify saw 1 deleted, 0 added. Nothing the product
+    keeps (the newest DEFAULT_KEEP) was lost."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    home = _home(tmp_path)
+    cfg = home / "profiles" / "work" / "config.yaml"
+    stamps = iter(f"20261213-1447{i:02d}" for i in range(40, 40 + DEFAULT_KEEP + 1))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    written = []
+    for step in range(DEFAULT_KEEP):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        written.append(backup_config(cfg, "good"))
+    first = written[0]
+    assert first is not None and None not in written and first.exists()
+
+    taken: dict = {}
+    real_secure = hcfg._secure_file
+
+    def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+        real_secure(path)
+        taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+    monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("step: final\n", encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert not first.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    rel = f"profiles/work/backups/config/{first.name}"
+    assert report["ok"] is True, vus._render(report)
+    assert report["added"] == []
+    assert report["rotated_config_backups"] == [rel]
+
+
+def test_deleting_good_backup_at_the_cap_without_new_backup_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 6)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_over_cap_snapshot_still_fails_deleting_a_kept_backup(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+    os.remove(paths[1])  # second-oldest is one of the newest DEFAULT_KEEP at snapshot time
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201",
+                                 "profiles/work/backups/config/config.yaml.good.20261207-211202"]
+
+
+def test_over_cap_snapshot_deleting_oldest_without_new_backup_is_owed_rotation(tmp_path):
     home = _home(tmp_path)
     profile = home / "profiles" / "work"
     paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
@@ -754,8 +821,9 @@ def test_deleting_good_backup_without_new_backup_fails(tmp_path):
     os.remove(paths[0])
 
     report = vus.verify_home(str(home), snap)
-    assert report["ok"] is False
-    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201"]
 
 
 def test_deleting_newer_good_backup_out_of_order_fails(tmp_path):
@@ -931,3 +999,102 @@ def test_multiple_rotated_good_backups_and_sidecar_render_with_distinct_reasons(
     for rel in expected_rotated:
         assert f"tolerated (config backup rotation) {rel}" in rendered
     assert "tolerated (sidecar or lock) cron/executions.db-wal" in rendered
+
+
+def _install_in_flight(monkeypatch, profile_home):
+    """A half-written config backup under *profile_home* whose install finishes only once the
+    verifier has seen its marker: returns (backup, started writer). The writer gives up after
+    10s, so a verifier that never looks for markers snapshots the half-written file."""
+    backups = profile_home / "backups" / "config"
+    backups.mkdir(parents=True, exist_ok=True)
+    (profile_home / "cache").mkdir(exist_ok=True)
+    marker = profile_home / "cache" / "default-plugins.installing-demo-connector"
+    marker.write_text("", encoding="utf-8")
+    backup = backups / "config.yaml.good.20261211-104327"
+    backup.write_text("timezone: ", encoding="utf-8")
+    seen = threading.Event()
+    real = vus.in_flight_installs
+
+    def watched(*args, **kwargs):
+        markers = real(*args, **kwargs)
+        if str(marker) in markers:
+            seen.set()
+        return markers
+
+    monkeypatch.setattr(vus, "in_flight_installs", watched)
+
+    def finish_install():
+        seen.wait(10)
+        backup.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+        marker.unlink()
+
+    writer = threading.Thread(target=finish_install)
+    writer.start()
+    return backup, writer
+
+
+def test_snapshot_waits_for_an_in_flight_default_plugin_install(tmp_path, monkeypatch):
+    """The product's automatic install writes a timestamped config backup while its
+    marker exists; a snapshot taken mid-write recorded a file the install then
+    finished, and the verify called that MODIFIED."""
+    home = _home(tmp_path)
+    _backup, writer = _install_in_flight(monkeypatch, home / "profiles" / "work")
+    snap = tmp_path / "snap.json"
+    try:
+        assert vus.main(["snapshot", "--home", str(home), "--out", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+
+
+def test_verify_waits_on_the_profiles_root_the_snapshot_recorded(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+    external = tmp_path / "elsewhere"
+    finished = external / "work" / "backups" / "config" / "config.yaml.good.20261211-104327"
+    finished.parent.mkdir(parents=True)
+    finished.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    assert vus.main(["snapshot", "--home", str(home), "--out", str(snap), "--profiles-dir", str(external)]) == 0
+    # A later install rewrites that backup: read mid-write, it reads as MODIFIED.
+    backup, writer = _install_in_flight(monkeypatch, external / "work")
+    try:
+        # No --profiles-dir: the snapshot's own root is where the install runs.
+        assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert "plugins: [demo-connector]" in backup.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")  # Windows holds the lock as an OS byte-range lock, not a pid stamp
+def test_a_held_installer_lock_keeps_the_snapshot_waiting_between_plugins(tmp_path):
+    """One pass clears each plugin's marker before the next starts: the lock it holds spans the gaps."""
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    lock = home / "cache" / "default-plugins.lock"
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")  # what installer_lock stamps while held
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(lock) + " (held)"]
+    lock.write_text("", encoding="utf-8")  # released
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else False,
+                    reason="root reads a mode-0 directory")
+def test_an_unlistable_cache_is_a_scan_error_not_a_preservation_failure(tmp_path):
+    home = _home(tmp_path)
+    cache = home / "profiles" / "work" / "cache"
+    cache.mkdir()
+    cache.chmod(0)
+    try:
+        result = _run(["snapshot", "--home", str(home), "--out", str(tmp_path / "snap.json")])
+    finally:
+        cache.chmod(0o700)
+    assert result.returncode == 2 and "snapshot failed:" in result.stderr, result.stderr
+
+
+def test_an_install_that_never_finishes_is_named_not_snapshotted(tmp_path):
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    stale = home / "cache" / "left-core.installing-demo"
+    stale.write_text("", encoding="utf-8")
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(stale)]

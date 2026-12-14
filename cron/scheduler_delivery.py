@@ -19,6 +19,7 @@ from typing import Any, List, Optional
 
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
+from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
 
 
@@ -1212,17 +1213,17 @@ def _resolve_target_transport(
     from gateway.delivery import DeliveryTransport, resolve_delivery_transport
     target_adapters = adapters
     transport = None
-    if isinstance(adapters, _preflight.SharedRouteAdapters):
-        # Credentialless satellite: the primary adapter serves THIS target only when an exact
-        # primary route maps it to this profile; a miss fails closed below.
-        # See #101113.
+    if isinstance(adapters, _preflight.SharedRouteAdapters) and adapters.owns(platform):
+        # The profile's own bot on this platform: its own adapter and config, never the primary's.
+        own = adapters.get(platform)
+        target_adapters = {platform: own} if own is not None else {}
+    elif isinstance(adapters, _preflight.SharedRouteAdapters):
+        # Routed platform: lend primary adapter only for an exact route match; miss fails closed (#101113).
         shared = adapters.get(platform, target)
         target_adapters = {platform: shared} if shared is not None else {}
         if shared is not None:
-            # The PRIMARY's route authorized this exact native adapter. The satellite's own
-            # ``platforms.<p>`` block describes a connector it never runs (no credential), so
-            # neither its absence nor ``enabled: false`` may veto the shared transport; only its
-            # non-credential settings (continuable surface, reply mode) are kept (#89302, #103701).
+            # Primary's route authorized this adapter; satellite's absent/disabled ``platforms.<p>``
+            # must not veto it — keep only its non-credential settings (#89302, #103701).
             from dataclasses import replace
             from gateway.config import PlatformConfig
             own = config.platforms.get(platform)
@@ -1547,6 +1548,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         enabled=t.mirror_this_target and not thread_seeded and not inchannel_seeded)
 
 
+@mask_session_context()
 def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
     delivery_errors: list, unverified_targets: list,
@@ -1575,12 +1577,9 @@ def _deliver_via_live_adapter(
                 unverified_targets=unverified_targets,
             )
 
-        # Send extracted media files as native attachments via the live adapter, using the same
-        # DM-topic-aware routing as the text send (#22773 — media previously used a bare thread_id and
-        # landed in the General lane for private DM topics). Skip on an in-flight confirmation timeout: the
-        # gateway loop is contended, so each media send would also block its 30s budget, and the text
-        # payload is already assumed delivered (#38922). Record the skipped attachments so the drop is
-        # visible rather than silently lost.
+        # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
+        # contended loop would also stall each media send for 30s (#38922): assume the text
+        # landed, skip attachments and record the loss.
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)

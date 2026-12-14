@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 class SidecarDeviceRoute(SessionDeviceRoute):
     """``SessionDeviceRoute`` whose requests ride the sidecar's server-request registry."""
 
+    names_owner = False  # its owner is synthetic: the app judges the machine's strictest setting
+
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
         if self.withdrawn:

@@ -39,7 +39,7 @@ import { $gatewaySwitching } from '@/store/gateway-switch'
 import { observeInstanceReady } from '@/store/ia-first-result'
 import { observeIaFlows } from '@/store/ia-flow-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
-import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
+import { $sidebarOpen, SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
 import { $switcherOpen } from '@/store/session-switcher'
@@ -49,6 +49,11 @@ import {
   sharedMetricsProfileRequester
 } from '@/store/shared-metrics'
 import { $portalPreferred } from '@/store/shell-variant'
+import {
+  $sidebarEffectiveHideMessaging,
+  $sidebarMessagingEligible,
+  sidebarMessagingStateAreas
+} from '@/store/sidebar-messaging'
 import { modePref } from '@/themes/context'
 
 import { observeOnboardingMetrics } from './desktop-onboarding-metrics'
@@ -84,6 +89,20 @@ export function appearanceStateAreas(state: DesktopAppearanceState): DesktopFeat
     ...(state.portal && !state.customSkin ? [appearanceArtBucket(state.artwork)] : []),
     interfaceModeState(state.interfaceMode)
   ]
+}
+
+/** Sample daily-unique sidebar messaging eligibility & hidden state at `now` so long-lived windows
+ *  re-record on a new UTC day while deduplicating within the same UTC day (HADESK-611). */
+export function sampleSidebarMessagingState(now: number = Date.now()): void {
+  const areas = sidebarMessagingStateAreas({
+    eligible: $sidebarMessagingEligible.get(),
+    hideMessaging: $sidebarEffectiveHideMessaging.get(),
+    sidebarOpen: $sidebarOpen.get()
+  })
+
+  for (const area of areas) {
+    recordFeatureUse(area, now)
+  }
 }
 
 /** Long frames (Long Animation Frames where available, else long tasks) while the window is visible:
@@ -256,12 +275,20 @@ export function useDesktopMetrics({
           for (const area of areas) {
             recordFeatureUse(area, now)
           }
+
+          sampleSidebarMessagingState(now)
         }
       }
     })()
 
     const stopVisibleTime = trackDesktopVisibleTime(DAY_TICK_MS + 60_000)
-    const onVisibility = () => tickDesktopMetrics()
+    const onDaySample = () => {
+      tickDesktopMetrics()
+
+      if (document.visibilityState === 'visible') {
+        sampleSidebarMessagingState()
+      }
+    }
 
     const stops = [
       $commandPaletteOpen.listen(overlay('command_palette')),
@@ -291,9 +318,9 @@ export function useDesktopMetrics({
     window.addEventListener('pointerdown', onInteraction, { capture: true, passive: true })
     window.addEventListener('keydown', onInteraction, { capture: true, passive: true })
     window.addEventListener('wheel', onInteraction, { capture: true, passive: true })
-    document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener('visibilitychange', onDaySample)
 
-    const tick = window.setInterval(tickDesktopMetrics, DAY_TICK_MS)
+    const tick = window.setInterval(onDaySample, DAY_TICK_MS)
 
     return () => {
       stops.forEach(stop => stop())
@@ -301,7 +328,7 @@ export function useDesktopMetrics({
       window.removeEventListener('pointerdown', onInteraction, { capture: true })
       window.removeEventListener('keydown', onInteraction, { capture: true })
       window.removeEventListener('wheel', onInteraction, { capture: true })
-      document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener('visibilitychange', onDaySample)
       window.clearInterval(tick)
       stopVisibleTime()
     }

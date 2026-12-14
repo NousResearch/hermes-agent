@@ -51,6 +51,22 @@ def _tree() -> str:
     return str(Path(__file__).resolve().parents[2])
 
 
+@pytest.mark.platforms("posix")
+def test_a_leftover_permissive_temp_file_cannot_widen_the_session_token(host_dir):
+    """The token is written through a fresh, exclusively created temp: a world-readable file already
+    sitting at the old predictable temp name must not end up as the token file."""
+    path = hr.token_path(hr.ROLE_SERVE)
+    hr.ensure_host_state_dir()
+    leftover = path.with_name(path.name + ".tmp")
+    leftover.write_text("", encoding="utf-8")
+    os.chmod(leftover, 0o644)
+
+    hr._write_private_text(path, "session-token")
+
+    assert path.read_text(encoding="utf-8") == "session-token"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_two_homes_take_their_own_per_home_lock_but_only_one_host_lock(host_dir, monkeypatch):
     """The per-home lock is per HERMES_HOME (N profiles = N locks); the host lock is not.
 

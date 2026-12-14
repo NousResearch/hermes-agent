@@ -144,6 +144,45 @@ describe('SessionsSettings unarchive', () => {
   })
 })
 
+describe('SessionsSettings archive load', () => {
+  it('reads the archive only when View archive opens it, and keeps the page up meanwhile', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    const view = await screen.findByRole('button', { name: copy.view })
+
+    expect(listEveryArchivedSession).not.toHaveBeenCalled()
+
+    fireEvent.click(view)
+
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: copy.hide })).toBeTruthy()
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a read that Hide interrupted, so the next View shows its rows without reading again', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    fireEvent.click(screen.getByRole('button', { name: copy.hide }))
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+    fireEvent.click(screen.getByRole('button', { name: copy.view }))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('SessionsSettings archive deep link', () => {
   it('opens the archive once for a link to a chat it does not list, then lets Hide close it', async () => {
     render(
@@ -187,6 +226,30 @@ describe('Archive & retention refresh', () => {
 
     await screen.findByText(en.settings.sessions.emptyArchivedTitle)
     expect(screen.queryByText('archived room')).toBeNull()
+  })
+
+  it('defers refreshes while the archive is hidden and reads once on reopening', async () => {
+    const copy = settingsPagesCopy('en').archiveChats
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    await screen.findByText('archived room')
+    fireEvent.click(screen.getByRole('button', { name: copy.hide }))
+    listEveryArchivedSession.mockResolvedValue([])
+    vi.useFakeTimers()
+
+    try {
+      await act(async () => {
+        notifySessionsChanged()
+        await vi.runOnlyPendingTimersAsync()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: copy.view }))
+    await screen.findByText(en.settings.sessions.emptyArchivedTitle)
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a restored session out of an older archive read', async () => {

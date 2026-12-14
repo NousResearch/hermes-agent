@@ -12,6 +12,7 @@
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
@@ -28,17 +29,19 @@ import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
+  agentOnlyTextParam,
   appendText,
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
-  isSessionNotFoundError,
   isVisibleUserMessage,
   readImageForRemoteAttach,
+  submitWithAgentNoteFallback,
   visibleUserIndexAtOrdinal,
   visibleUserMessageIndices,
   visibleUserOrdinal,
@@ -156,8 +159,8 @@ export function durableRowIdsForRebind(messages: readonly ChatMessage[]): number
 }
 
 /**
- * Renderer-synthetic message ids (`${timestamp}-${index}-${role}` from
- * chat-messages/hydration.ts, plus older `user-…` / `assistant-…` shapes). Gateway
+ * Renderer-synthetic message ids (`history-synthetic-…` or the positional
+ * fallback from hydration, plus live `user-…` / `assistant-…` shapes). Gateway
  * history never carries them — only durable `row_id` / platform message_id.
  */
 export function isSyntheticRendererId(messageId: string | undefined): boolean {
@@ -166,7 +169,7 @@ export function isSyntheticRendererId(messageId: string | undefined): boolean {
     (messageId.startsWith('user-') ||
       messageId.startsWith('assistant-') ||
       messageId.includes('-synthetic-') ||
-      /^\d+-\d+-(user|assistant|tools)\b/.test(messageId))
+      /^\d+(?:\.\d+)?-\d+-(user|assistant|system|tools|failed-turn-error)\b/.test(messageId))
   )
 }
 
@@ -540,6 +543,10 @@ export async function runRewindSubmit(
   // never ran). The retry drops it — and the canonical image fields with it.
   let submissionIdUnsupported = false
 
+  // The resent text is what the chat shows; agent-only context (Bot Mode's @-mention note) is
+  // resolved again, as the composer did on the first send.
+  const agentNote = await agentOnlyNoteFor(text)
+
   const submitTo = async (targetId: string) => {
     for (;;) {
       // Staging precedes admission, so a stale runtime id fails here first and
@@ -551,6 +558,7 @@ export async function runRewindSubmit(
         session_id: targetId,
         ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
         text: retryWireText(text, textRefs, hasImages),
+        ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
         ...truncateSubmitParams(
           resolvedOrdinal,
@@ -571,7 +579,9 @@ export async function runRewindSubmit(
       }
 
       try {
-        return await requestGateway<PromptSubmitResult>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+        return await submitWithAgentNoteFallback(params, sent =>
+          requestGateway<PromptSubmitResult>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+        )
       } catch (error) {
         // Desktop and backend can update independently. A 4000 naming one of
         // these fields is contract admission (the handler never ran), so the

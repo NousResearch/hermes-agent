@@ -77,19 +77,39 @@ function archivedSessionKey(session: Pick<SessionInfo, 'connection_id' | 'id' | 
   return `${(session.connection_id ?? '').trim()}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
 }
 
-function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
-  const { t, locale } = useI18n()
-  const pages = settingsPagesCopy(locale)
-  const s = t.settings.sessions
-  const redesign = usePortalShell()
+/** Start reading on the first View. Hide preserves in-flight reads and defers new ones. */
+function useArchivedSessions(wanted: boolean, failedLoad: string) {
   const [sessions, setLocalSessions] = useState<SessionInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [busyKey, setBusyKey] = useState<string | null>(null)
-  const [archiveOpen, setArchiveOpen] = useState(false)
-  const archiveListId = useId()
+  const [loaded, setLoaded] = useState(false)
+  const [requested, setRequested] = useState(false)
+
+  if (wanted && !requested) {
+    setRequested(true)
+  }
+
   const mutationRevision = useRef(0)
 
+  const visible = useRef(wanted)
+  const deferred = useRef<null | (() => void)>(null)
+
   useEffect(() => {
+    visible.current = wanted
+    if (wanted && deferred.current) {
+      deferred.current()
+      deferred.current = null
+    }
+  }, [wanted])
+
+  const removeLocalSession = useCallback((rowKey: string) => {
+    mutationRevision.current++
+    setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+  }, [])
+
+  useEffect(() => {
+    if (!requested) {
+      return
+    }
+
     let mounted = true
     let reading = false
     let queued = false
@@ -108,6 +128,10 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       while (mounted && queued) {
         queued = false
+        if (!visible.current) {
+          deferred.current = refresh
+          break
+        }
         const revision = mutationRevision.current
 
         try {
@@ -120,12 +144,12 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
           }
         } catch (err) {
           if (mounted) {
-            notifyError(err, s.failedLoad)
+            notifyError(err, failedLoad)
           }
         }
 
         if (mounted) {
-          setLoading(false)
+          setLoaded(true)
         }
       }
 
@@ -155,12 +179,31 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
     return () => {
       mounted = false
+      deferred.current = null
       unsubscribe()
       window.clearTimeout(timer)
       window.removeEventListener('focus', refreshVisible)
       document.removeEventListener('visibilitychange', refreshVisible)
     }
-  }, [s.failedLoad])
+  }, [failedLoad, requested])
+
+  return { loaded, sessions, removeLocalSession }
+}
+
+function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
+  const { t, locale } = useI18n()
+  const pages = settingsPagesCopy(locale)
+  const s = t.settings.sessions
+  const redesign = usePortalShell()
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const archiveListId = useId()
+  // The redesign lists the archive inside a card that View archive (or a link to one of its rows)
+  // opens, so it reads every profile's archive only then: a deep archive is thousands of rows the
+  // closed page never shows. Classic counts the archive in its fold's heading, so it reads on mount.
+  const wantsList = archiveOpen || !redesign
+  const { loaded, sessions, removeLocalSession } = useArchivedSessions(wantsList, s.failedLoad)
+  const loading = wantsList && !loaded
 
   const unarchive = useCallback(
     async (session: SessionInfo) => {
@@ -169,8 +212,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       try {
         await setSessionArchived(session.id, false, sessionOwnerRouteFromRow(session) ?? session.profile)
-        mutationRevision.current++
-        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+        removeLocalSession(rowKey)
         // Surface it again in the sidebar without waiting for a full refresh, and
         // lift any optimistic eviction so the grouped tree shows it again too.
         untombstoneSessions([session.id, session._lineage_root_id])
@@ -183,7 +225,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s]
+    [removeLocalSession, s]
   )
 
   const remove = useCallback(
@@ -212,8 +254,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         // stored tip and the durable lineage root — the journal keys on the
         // stored id and the row may carry either.
         purgeInFlightTurnJournals([session.id, session._lineage_root_id])
-        mutationRevision.current++
-        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+        removeLocalSession(rowKey)
         triggerHaptic('warning')
       } catch (err) {
         notifyError(err, s.deleteFailed)
@@ -221,7 +262,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s]
+    [removeLocalSession, s]
   )
 
   const linkedSession = useDeepLinkHighlight({
@@ -289,7 +330,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       </div>
     )
 
-  if (loading) {
+  if (loading && !redesign) {
     return <SettingsSkeleton sections={[{ rows: 1 }, { heading: true, rows: 4 }]} />
   }
 
@@ -319,7 +360,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
                   title={pages.archiveChats.archived}
                 />
               </SettingsCard>
-              {archiveOpen && <SettingsCard id={archiveListId}>{archivedList}</SettingsCard>}
+              {archiveOpen && (
+                <SettingsCard aria-busy={loading || undefined} id={archiveListId}>
+                  {loading ? <SettingsSkeleton inline sections={[{ rows: 3 }]} /> : archivedList}
+                </SettingsCard>
+              )}
             </>
           ) : (
             <>

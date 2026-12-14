@@ -34,10 +34,13 @@ class TurnRetryState:
     # Route-scoped one-shot repairs: the route visit (``route_verdicts.route_visit``) each was spent on.
     # A route change resets the verdicts and starts a new visit, which re-arms them.
     invalid_encrypted_content_retry_visit: int | None = None
-    native_compaction_reject_retry_attempted: bool = False
+    native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_visit: int | None = None
+    # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
+    reasoning_clamp_visit: int | None = None
+    reasoning_clamp_drop_visit: int | None = None
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
 

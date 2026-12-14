@@ -810,7 +810,8 @@ class TurnController {
     // idle() flips busy=false so applyNotice() reaches the visible slot.
     this.flushPendingNotice()
 
-    return { finalMessages, finalText, interruptedReply, wasInterrupted }
+    // The whole answer (reasoning stripped), also when its head already rendered as an interim.
+    return { finalMessages, finalText, interruptedReply, spokenText: split.text, wasInterrupted }
   }
 
   recordMessageDelta({ text }: { rendered?: string | null; text?: string | null }) {

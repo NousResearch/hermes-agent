@@ -14,7 +14,7 @@ export function TileHistoryGapNotice({ gap, tile }: { gap: TileHistoryGap; tile:
 
   return (
     <div
-      className="absolute inset-x-2 top-2 z-10 flex items-center justify-between gap-2 rounded-lg border border-(--ui-stroke-secondary) bg-(--ui-chat-surface-background) px-2 py-1 shadow-sm"
+      className="mx-2 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-(--ui-stroke-secondary) bg-(--ui-chat-surface-background) px-2 py-1 shadow-sm"
       data-slot="tile-history-gap"
       role="status"
     >

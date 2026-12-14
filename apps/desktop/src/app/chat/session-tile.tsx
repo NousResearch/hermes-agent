@@ -620,9 +620,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   }
 
   return (
-    <div className="relative h-full">
-      <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />
+    <div className="flex h-full flex-col">
       {historyGap && tile && <TileHistoryGapNotice gap={historyGap} tile={tile} />}
+      <div className="min-h-0 flex-1">
+        <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />
+      </div>
     </div>
   )
 }

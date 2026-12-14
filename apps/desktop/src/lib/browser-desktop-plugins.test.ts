@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
@@ -5,6 +6,7 @@ import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
+import { createBrowserDesktopPluginsBridge } from './browser-desktop-plugins'
 
 // The server half (hermes_cli/web_routers/desktop_plugins.py) is pinned in
 // tests/hermes_cli/test_webapp_desktop_plugins.py; this is the server's answer for one plugin.
@@ -80,5 +82,58 @@ describe('browser-hosted Desktop plugins', () => {
     expect($pluginRecords.get().notes).toMatchObject({ file: `${FOLDER}\\plugin.js`, kind: 'disk', status: 'loaded' })
     expect(register).toHaveBeenCalledTimes(1)
     expect(requested.filter(route => route.startsWith('/api/fs/'))).toEqual([])
+  })
+
+  it('names the desktop halves the server refused, so the install tab does not report them installed', async () => {
+    const api = vi.fn(async () => ({ refused: [{ name: 'radar', reason: 'links are not installed' }], touched: [] }))
+    const files = { readDir: vi.fn(), readFileText: vi.fn() }
+    const bridge = createBrowserDesktopPluginsBridge({ api: api as never, files: files as never })
+
+    await expect(bridge.reconcileDesktopPluginsReport?.()).resolves.toEqual({
+      published: [],
+      refused: [{ name: 'radar', reason: 'links are not installed' }]
+    })
+    expect(api).toHaveBeenCalledWith({ method: 'POST', path: '/api/desktop-plugins/reconcile' })
+  })
+
+  it('treats an older server that only sends touched paths as refusing nothing', async () => {
+    const api = vi.fn(async () => ({ touched: ['/plugins/radar'] }))
+    const files = { readDir: vi.fn(), readFileText: vi.fn() }
+    const bridge = createBrowserDesktopPluginsBridge({ api: api as never, files: files as never })
+
+    await expect(bridge.reconcileDesktopPlugins?.()).resolves.toEqual(['/plugins/radar'])
+    await expect(bridge.reconcileDesktopPluginsReport?.()).resolves.toEqual({
+      published: ['/plugins/radar'],
+      refused: []
+    })
+  })
+
+  it('intercepts plugin-folder watches without calling previews while delegating workspace files', async () => {
+    const api = vi.fn(async () => ({ root: '/srv/.hermes/desktop-plugins' }))
+    const files = { readDir: vi.fn(), readFileText: vi.fn() }
+    const previews = {
+      onPreviewFileChanged: vi.fn(() => () => undefined),
+      stopPreviewFileWatch: vi.fn(async () => true),
+      watchPreviewFile: vi.fn(async (url: string) => ({ id: 'preview-1', path: url }))
+    }
+    const bridge = createBrowserDesktopPluginsBridge({ api: api as never, files: files as never, previews })
+
+    await bridge.desktopPluginsRoot?.()
+    const pluginWatch = await bridge.watchPreviewFile?.('/srv/.hermes/desktop-plugins/notes/plugin.js')
+    expect(pluginWatch).toEqual({
+      id: 'desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js',
+      path: '/srv/.hermes/desktop-plugins/notes/plugin.js'
+    })
+    expect(previews.watchPreviewFile).not.toHaveBeenCalled()
+    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')).resolves.toBe(true)
+    expect(previews.stopPreviewFileWatch).not.toHaveBeenCalled()
+
+    await expect(bridge.watchPreviewFile?.('file:///srv/workspace/report.html')).resolves.toEqual({
+      id: 'preview-1',
+      path: 'file:///srv/workspace/report.html'
+    })
+    expect(previews.watchPreviewFile).toHaveBeenCalledWith('file:///srv/workspace/report.html', undefined)
+    await expect(bridge.stopPreviewFileWatch?.('preview-1')).resolves.toBe(true)
+    expect(previews.stopPreviewFileWatch).toHaveBeenCalledWith('preview-1')
   })
 })

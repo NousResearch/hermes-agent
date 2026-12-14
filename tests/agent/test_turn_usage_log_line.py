@@ -186,3 +186,23 @@ def test_a_retired_attempt_returning_late_stamps_only_its_own_clock():
 
     assert api_timed_open(agent, open_a) == "a-stream"
     assert agent._api_timing is clocks["b"] and "headers" not in clocks["b"]
+
+
+def test_a_hidden_think_chunk_does_not_stop_the_first_token_clock(fake_llm, caplog):
+    """An inline ``<think>`` block shows nothing on a surface without a reasoning pane: ``ttft`` is the
+    first text the user actually receives (0.6 s here), not the hidden chunk before it (0.3 s)."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text="<think>plan</think>Hi there", chunk_chars=19, delay_per_chunk=0.3))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+            agent.run_conversation("hi")
+    finally:
+        agent.close()
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
+    m = re.search(r" ttft=(\d+\.\d+)s first=text$", line)
+    assert m and float(m.group(1)) >= 0.5, line

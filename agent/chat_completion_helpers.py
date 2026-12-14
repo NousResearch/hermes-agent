@@ -55,7 +55,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
-from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output
+from agent.stream_diag import api_timed_open, api_timing_mark
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2473,7 +2473,6 @@ class _BedrockStream:
 
     def _fire_first(self):
         self.response_started = True
-        note_first_output(self.agent, "delta")  # Converse deltas carry no kind here
         if not self.first_delta_fired and self.on_first_delta:
             self.first_delta_fired = True
             with contextlib.suppress(Exception):
@@ -2734,8 +2733,7 @@ class _StreamingCall(StreamingWaitMonitor):
             stream_attempt_id, discarded_chunks, discarded_bytes,
         )
 
-    def _fire_first_delta(self, kind: str = "text"):
-        note_first_output(self.agent, kind)
+    def _fire_first_delta(self):
         if not self.first_delta_fired["done"] and self.on_first_delta:
             self.first_delta_fired["done"] = True
             self._quiet(self.on_first_delta)
@@ -2751,11 +2749,11 @@ class _StreamingCall(StreamingWaitMonitor):
         return bool((getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip())
 
     def _emit_reasoning(self, text: str) -> None:
-        self._fire_first_delta("reasoning")
+        self._fire_first_delta()
         self.agent._fire_reasoning_delta(text)
 
     def _emit_tool_started(self, name: str) -> None:
-        self._fire_first_delta("tool")
+        self._fire_first_delta()
         self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:

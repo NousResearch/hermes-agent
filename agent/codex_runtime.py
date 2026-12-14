@@ -894,12 +894,10 @@ def _codex_event_has_content(event: Any) -> bool:
     return False
 
 
-def _codex_output_kind(event: Any) -> str:
-    """``tool`` / ``reasoning`` / ``text`` for a progress event (see ``_codex_event_has_content``)."""
+def _codex_event_is_tool(event: Any) -> bool:
+    """A progress event (``_codex_event_has_content``) that is a function call starting or streaming."""
     event_type = str(_event_field(event, "type") or "")
-    if "function_call" in event_type or event_type == "response.output_item.added":
-        return "tool"
-    return "reasoning" if "reasoning" in event_type else "text"
+    return "function_call" in event_type or event_type == "response.output_item.added"
 
 
 def _raise_stream_error(event: Any) -> None:
@@ -1309,8 +1307,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             agent._last_api_first_chunk_at = now
         api_timing_mark(agent, "first_chunk")
         has_progress = _codex_event_has_content(event)
-        if has_progress:  # first meaningful output of any kind (on_first_delta fires on text only)
-            note_first_output(agent, _codex_output_kind(event))
+        if has_progress and _codex_event_is_tool(event):  # text/reasoning stamp at delivery; a call has none
+            note_first_output(agent, "tool")
         first_event = first_progress = False
         if watchdog_state is not None:
             with watchdog_state.lock:

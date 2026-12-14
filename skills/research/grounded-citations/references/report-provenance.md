@@ -1,0 +1,106 @@
+# Report Provenance: Scope, Read State, Limitations, Receipts
+
+Use this for research reports written to disk, parallel research, and any
+deliverable whose reader must know how much of the evidence was actually read
+and how independent it is. Chat answers rarely need it.
+
+All fields below are optional additions to the ledger. A ledger written before
+them loads, lists, renders and verifies exactly as before.
+
+## 1. Scope the ledger to the report
+
+```bash
+S=~/.hermes/skills/research/grounded-citations/scripts/sources.py
+R=~/reports/heat-pumps            # the report's own folder
+
+python "$S" --report "$R" add https://example.com/a --title "A"
+```
+
+`--report DIR` keeps the ledger and a private manifest in `DIR/.citations/`
+(created on first use, mode 0700). The profile ledger is untouched, so a second
+report, or a `reset` for an unrelated chat answer, can never renumber or erase
+this report's citations.
+
+**Parallel writers.** Give each one `--report DIR --worker <name>`. Each writer
+gets its own fragment, `DIR/.citations/fragments/<name>.json`, numbered
+from `[1]`. Writers never share a file, so there are no lost updates. The
+parent then merges once:
+
+```bash
+python "$S" --report "$R" merge --rewrite lane1=lane1.md --rewrite lane2=lane2.md
+# lane1: [1]->[1], [2]->[2]
+# lane2: [1]->[2], [2]->[3]
+```
+
+Sources are merged by normalized URL, so a page both writers found becomes one
+report id. Quotes, read events, classes and claims carry over. Each draft is
+rewritten in one pass (no chained remaps). A second `--rewrite` of the same
+draft is refused, and a draft citing an id its fragment never assigned fails
+with the ids named. The id map is kept in the manifest.
+
+## 2. Record what was actually read
+
+Pass the raw tool JSON to `ingest`; the entry shape decides the state:
+
+| Tool result | State | Badge |
+|---|---|---|
+| `web_search` entry (`description` snippet) | `discovered` | search result only |
+| `web_extract` entry with `[TRUNCATED]` footer | `partial` | read in part |
+| `web_extract` entry with full content | `retrieved` | retrieved |
+| `web_extract` entry with `error` (failed fetch, refused redirect) | `unavailable` | unavailable |
+
+```bash
+python "$S" --report "$R" ingest search.json --via web_search
+python "$S" --report "$R" ingest extract.json --via web_extract
+python "$S" --report "$R" read 4 --state partial --via browser_exec --note "paywall after first section"
+```
+
+The strongest read wins, so a later full fetch beats an earlier snippet. A
+snippet followed by a failed fetch reads `unavailable — search result only`.
+A matched `quote` adds `excerpt matched` to a partial or full read. Citing a
+source never changes its badge. `verify` warns on any cited source whose
+recorded reads never reached a full page, and `--strict` turns that warning
+into a failure. Ledgers with no read events get no warning.
+
+Local files: `input <path> --alias "<reader name>" --state retrieved|partial|discovered`.
+Use `discovered` for a file you only listed with `search_files`; it is never
+reported as read. The path stays in the private ledger, and the Sources block
+shows `private:<hash> — <alias> (private input)`.
+
+## 3. Classes, origins, disputes
+
+```bash
+python "$S" --report "$R" classify 1 2 3 --class vendor --reason "the vendor's own release"
+python "$S" --report "$R" origin 2 3 --same-as 1 --reason "verbatim reprint of [1]"
+python "$S" --report "$R" claim "Battery lasts 12 hours" --accounts 1,4 --reason "vendor says 12h, lab measured 9h"
+python "$S" --report "$R" resolve C1 --by 4 --reason "lab method is published and repeatable"
+```
+
+Classes: `primary, government, academic, conference, vendor, news, community,
+other`. Every classification, origin grouping, claim and resolution needs a
+reason of at least two words. A claim needs at least two distinct accounts, and
+it stays `unresolved` until `resolve` names one of those accounts. A claim
+whose accounts share one origin is flagged as such.
+
+## 4. Render and share
+
+```bash
+python "$S" --report "$R" limitations --cited-in draft.md
+python "$S" --report "$R" receipt --cited-in draft.md
+python "$S" --report "$R" publish draft.md --out report.md --limitations --receipt
+```
+
+- **Source limitations** shows independent origins vs sources, which copies
+  were grouped and why, the class mix counted by origin (it flags evidence that
+  is vendor-only), cited sources not fully read with their notes, and open claims
+  with every account.
+- **Inputs used** lists read public sources and private inputs by alias (cited
+  ones are marked), gives only a count of files that were merely listed, and
+  lists unresolved questions. It is built from recorded read events and
+  citations, never from the session trace.
+- **publish** verifies the draft against the ledger first. If verification
+  fails, nothing is written. Otherwise it writes one file. Absolute and home
+  paths in titles, aliases and notes become `[local path]`, URL credentials are
+  dropped, and query values whose key looks secret (`token`, `key`, `sig`,
+  `auth`, `session`, `code`, ...) become `REDACTED`. The ledger and manifest
+  stay in `.citations/`.

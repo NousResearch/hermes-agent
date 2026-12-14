@@ -16,7 +16,7 @@ _DESCRIPTION = "shut down or reboot a remote host (ssh)"
     "ssh -J bastion pc telinit 6",
     f"ssh bastion \"ssh pc 'sudo {_R}'\"",
     f"ssh db -tt -- sudo {_R}",  # options again after the host, as OpenSSH reads them
-    f"echo db | xargs -I HOST ssh HOST {_R}",
+    f"ssh db 'rg --hostname-bin={_R} --pretty root /etc/passwd'",  # rg runs its hostname helper
 ])
 def test_remote_power_command_prompts_without_the_local_floor(command):
     assert detect_hardline_command(command) == (False, None)

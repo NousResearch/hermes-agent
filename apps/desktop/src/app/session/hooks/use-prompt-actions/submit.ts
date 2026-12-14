@@ -24,6 +24,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { takeFreshSubmissionId } from '@/store/fresh-submission-ids'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
@@ -315,6 +316,15 @@ function runtimeProvenForTarget(
   )
 
   return !knownMismatch && !runtimeOwnedByOtherStored
+}
+
+// Only an explicit retry (the caller names the uncertain send's identity) reuses a retained entry; a
+// new message with the same text is a new turn. An id the composer just minted has nothing journaled
+// under it: no read and no await, so the send stays in the Enter task.
+function adoptionForRetry(submissionId: string | undefined, intent: () => string) {
+  return submissionId && !takeFreshSubmissionId(submissionId)
+    ? adoptPreparedSubmission(intent(), submissionId)
+    : undefined
 }
 
 // The optimistic turn on a runtime's state, its clock armed at Enter. Idempotent: the bubble is
@@ -718,11 +728,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
-        // Only an explicit retry (the caller names the uncertain send's identity) reuses a
-        // retained entry; a new message with the same text is a new turn.
-        const adopted = options?.submission_id
-          ? await adoptPreparedSubmission(retryKeyForTarget(), options.submission_id)
-          : undefined
+        const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
+        const adopted = adoption && (await adoption)
 
         retained = adopted?.entry
         retainedKey = adopted?.key

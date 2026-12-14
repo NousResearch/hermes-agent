@@ -1,0 +1,92 @@
+"""Tracked goals (``hermes goals``): kept, not run.
+
+Contracts: tracking never starts a loop or touches a linked chat's ``/goal``; ideas stay tentative
+until one explicit, idempotent promotion; milestones keep their own status and cannot swallow
+their parent; retire/restore keeps history; a stale reorder is refused without losing a
+concurrent edit.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture
+def portfolio(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from hermes_cli.goals import manager
+    from hermes_cli.goals import portfolio as module
+
+    manager._DB_CACHE.clear()
+    yield module
+    manager._DB_CACHE.clear()
+
+
+def test_tracking_and_retiring_never_touch_linked_loops(portfolio):
+    from hermes_cli.goals import GoalState, load_goal, save_goal
+
+    save_goal("chat-1", GoalState(goal="tidy the garage", status="paused", paused_reason="user-paused"))
+    goal = portfolio.track("Clear the garage", intent="Room for a workbench")
+    portfolio.link_session(goal.id, "chat-1")
+    portfolio.link_session(goal.id, "chat-2")
+    portfolio.set_status(goal.id, "paused")
+    portfolio.retire(goal.id, "Selling the house")
+
+    restored = portfolio.restore(goal.id)
+
+    assert (restored.id, restored.status, restored.title) == (goal.id, "paused", "Clear the garage")
+    assert portfolio.links(goal.id) == ["chat-1", "chat-2"]
+    assert [e.action for e in portfolio.history(goal.id)] == [
+        "created", "linked", "linked", "paused", "retired", "restored"]
+    assert load_goal("chat-1").status == "paused"
+    assert load_goal("chat-2") is None
+
+
+def test_ideas_stay_tentative_until_one_promotion(portfolio):
+    idea = portfolio.propose("Trip to Lisbon", origin="radar", evidence="flight-search emails")
+
+    assert portfolio.list_records(kind="goal") == []
+    assert [i.id for i in portfolio.list_records(kind="idea")] == [idea.id]
+
+    first, changed_first = portfolio.promote(idea.id)
+    second, changed_second = portfolio.promote(idea.id)
+
+    assert (changed_first, changed_second) == (True, False)
+    goals = portfolio.list_records(kind="goal")
+    assert [g.id for g in goals] == [idea.id] and first.id == second.id
+    assert (goals[0].origin, goals[0].evidence) == ("radar", "flight-search emails")
+    assert portfolio.list_records(kind="idea") == []
+
+
+def test_milestones_keep_independent_status_and_refuse_cycles(portfolio):
+    parent = portfolio.track("Run a marathon")
+    a, b, c = (portfolio.track(t, parent_id=parent.id) for t in ("10k", "Half", "Shoes"))
+
+    portfolio.set_status(a.id, "paused")
+
+    assert [portfolio.get(x.id).status for x in (a, b, c)] == ["paused", "active", "active"]
+    assert portfolio.get(parent.id).status == "active"
+    assert portfolio.rollup(parent.id) == {"active": 2, "paused": 1}
+    with pytest.raises(portfolio.PortfolioError):
+        portfolio.set_parent(parent.id, a.id)
+    with pytest.raises(portfolio.PortfolioError):
+        portfolio.set_parent(parent.id, parent.id)
+    assert portfolio.get(parent.id).parent_id is None
+
+
+def test_stale_reorder_is_refused_and_keeps_concurrent_edit(portfolio):
+    x, y, z = (portfolio.track(t) for t in ("X", "Y", "Z"))
+    seen = [x.id, y.id, z.id]
+
+    assert portfolio.reorder(z.id, 0, expect_order=seen) == [z.id, x.id, y.id]
+    portfolio.edit(x.id, title="X renamed", expect_revision=x.revision)
+
+    with pytest.raises(portfolio.PortfolioConflict) as conflict:
+        portfolio.reorder(y.id, 0, expect_order=seen)
+
+    assert conflict.value.current == [z.id, x.id, y.id]
+    assert [g.title for g in portfolio.list_records()] == ["Z", "X renamed", "Y"]
+    with pytest.raises(portfolio.PortfolioConflict):
+        portfolio.edit(x.id, title="lost update", expect_revision=x.revision)

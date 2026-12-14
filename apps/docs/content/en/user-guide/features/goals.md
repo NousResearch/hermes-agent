@@ -39,6 +39,32 @@ Tasks where the agent does one turn and stops don't need `/goal`. Tasks where *y
 If you want work on the board, put it there yourself (`hermes kanban create …`) — `/goal` won't do it for you. The reverse is also true: pausing, resuming, or clearing a goal in this chat never creates, claims, or moves a kanban card.
 :::
 
+## Keeping goals without running them: `hermes goals`
+
+`/goal` starts work the moment you set it. When you only want to *keep* an objective (something you are working toward over weeks, an idea you have not committed to, the milestones of a bigger plan), use `hermes goals`. It is a list kept per agent: nothing in it calls a model, schedules a job or starts a `/goal` loop.
+
+```bash
+hermes goals add "Run a spring marathon" --intent "Finish under 4h"   # track only
+hermes goals add "Run a 10k" --parent g-12fa505c                      # a milestone
+hermes goals list                                                     # goals, milestones, roll-up counts
+hermes goals show g-12fa505c                                          # intent, milestones, linked chats, history
+```
+
+| Command | What it does |
+|---|---|
+| `add <title> [--intent] [--parent <id>]` | Track a goal (or a milestone of one). Each record gets a stable id such as `g-12fa505c`; a unique prefix is enough wherever an id is asked for. |
+| `edit <id> [--title] [--intent] [--expect-revision N]` | Change the title or intent. With `--expect-revision`, refuses when someone else changed it first. |
+| `pause` / `activate` / `done <id>` | Set one record's own status. Milestones and sibling goals keep theirs. |
+| `retire <id> [--reason]` / `restore <id>` | Archive a goal you are no longer pursuing, with the reason and date, and bring it back later with the status it had. History and chat links are kept. |
+| `nest <id> --under <id>` / `--top` | Move a goal under another goal, or back to the top level. Moving a goal under its own milestone is refused. |
+| `move <id> --to N \| --up \| --down \| --first \| --last [--expect-order a,b,c]` | Rank a goal among its siblings. With `--expect-order` (the order you last saw), a reorder someone else made first is refused (exit 3) and the current order is printed; title and status edits never conflict with a reorder. |
+| `link <id> <session>` / `unlink` | Record that a chat works toward this goal. `show` reports each linked chat's `/goal` loop status; linking, pausing, retiring or restoring never starts, resumes or pauses that loop. Start one with `/goal` in the chat. |
+| `propose <title> --origin <who> [--evidence]` | Save a tentative idea with where it came from (you, or an installed plugin). Ideas are listed apart (`list --ideas`) and never mix into your goals. |
+| `promote <id>` | Make an idea one of your goals, keeping its id, origin and evidence. Running it again changes nothing. |
+| `list [--all] [--ideas] [--json]` | Goals in your order with milestones nested and counted by status; `--all` includes retired ones. |
+
+The list lives in `goals/portfolio.db` under the agent's home, so every chat, terminal and process of that agent sees the same goals, and other agents (profiles) keep their own.
+
 ## Quick start
 
 ```

@@ -41,10 +41,10 @@ def _seed(leg):
     big = home.parent / "tracker-files"
     big.mkdir(exist_ok=True)
     for i in range(40):
-        (big / f"log{i:02}.txt").write_text(f"filler {i}\n")
-    (big / "brief.md").write_text("# Brief\nShip the tracker by Friday.\n")
-    (big / "notes.txt").write_text("Launch notes: staging is green.\n")
-    (big / "private.txt").write_text("PRIVATE do not share\n")
+        (big / f"log{i:02}.txt").write_text(f"filler {i}\n", encoding="utf-8")
+    (big / "brief.md").write_text("# Brief\nShip the tracker by Friday.\n", encoding="utf-8")
+    (big / "notes.txt").write_text("Launch notes: staging is green.\n", encoding="utf-8")
+    (big / "private.txt").write_text("PRIVATE do not share\n", encoding="utf-8")
     with pdb.connect_closing(home / "projects.db") as conn:
         proj = pdb.project_for_path(conn, cwd)
         pid = proj.id if proj else pdb.create_project(conn, name="Tracker", folders=[cwd])

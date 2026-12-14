@@ -12,10 +12,10 @@ def test_source_reference_reaches_only_manifest_files_and_detach_keeps_the_file(
     folder = tmp_path / "big"
     folder.mkdir()
     for i in range(50):
-        (folder / f"file{i:02}.txt").write_text(f"filler {i}\n")
-    (folder / "brief.md").write_text("Ship the tracker by Friday.\n")
-    (folder / "notes.txt").write_text("Staging is green.\n")
-    (folder / "private.txt").write_text("PRIVATE do not share\n")
+        (folder / f"file{i:02}.txt").write_text(f"filler {i}\n", encoding="utf-8")
+    (folder / "brief.md").write_text("Ship the tracker by Friday.\n", encoding="utf-8")
+    (folder / "notes.txt").write_text("Staging is green.\n", encoding="utf-8")
+    (folder / "private.txt").write_text("PRIVATE do not share\n", encoding="utf-8")
     with pdb.connect_closing() as conn:
         pid = pdb.create_project(conn, name="Tracker", folders=[str(folder)])
         pdb.add_file_source(conn, pid, str(folder / "brief.md"))

@@ -214,6 +214,25 @@ function nextCallLine(
   return held.apiKey || held.subscription || held.nous ? c.voiceAccessNextPinned : c.voiceAccessNextNone
 }
 
+/** The row's runs-on menu labels; Auto names Nous first on an engine the Nous gateway serves. */
+function authModeLabels(c: Translations['composer'], vendor: string, nousRoute: boolean): Record<LiveAuthMode, string> {
+  return {
+    api_key: c.voiceAccessApiKeyOnly(vendor),
+    auto: nousRoute ? c.voiceAccessAutoNous : c.voiceAccessAuto,
+    nous: c.voiceAccessNousOnly,
+    subscription: c.voiceAccessSubscriptionOnly
+  }
+}
+
+/** The ready badge: ready on the Nous account (what a Nous sign-in alone makes ready) says so. */
+function readinessLabel(kinds: ReturnType<typeof useVoiceKindsCopy>, ready: boolean, onNous: boolean): string {
+  if (!ready) {
+    return kinds.notReady
+  }
+
+  return onNous ? kinds.readyNous : kinds.ready
+}
+
 function EngineAccessRow({
   authFor,
   held,
@@ -231,28 +250,19 @@ function EngineAccessRow({
   const vendor = KEY_NAME[mode]
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
   const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
-  const authLabels: Record<LiveAuthMode, string> = {
-    api_key: c.voiceAccessApiKeyOnly(vendor),
-    auto: signIn?.nous ? c.voiceAccessAutoNous : c.voiceAccessAuto,
-    nous: c.voiceAccessNousOnly,
-    subscription: c.voiceAccessSubscriptionOnly
-  }
-
   // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
   // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
   const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'
   const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || nousRoute)
-  // Ready on the Nous account (what a Nous sign-in alone makes ready): say so in the badge.
-  const readyOnNous = ready && nousRoute && nextLiveCredential(auth, held) === 'nous'
+  const authLabels = authModeLabels(c, vendor, nousRoute)
+  const badge = readinessLabel(kinds, ready, nousRoute && nextLiveCredential(auth, held) === 'nous')
 
   return (
     <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>
-          <StatusLabel tone={ready ? 'ok' : 'neutral'}>
-            {readyOnNous ? kinds.readyNous : ready ? kinds.ready : kinds.notReady}
-          </StatusLabel>
+          <StatusLabel tone={ready ? 'ok' : 'neutral'}>{badge}</StatusLabel>
         </span>
         {signIn ? (
           <Select onValueChange={value => onAuthChange(signIn.authKey, value as LiveAuthMode)} value={auth}>

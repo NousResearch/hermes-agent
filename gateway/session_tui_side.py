@@ -9,6 +9,7 @@ under the owning profile's scope and the session's frozen launch policy (cwd, te
 route, toolsets), so a session that never ran a turn (no resident agent) works the same.
 """
 from functools import partial
+from typing import Any
 import asyncio
 import contextlib
 import logging
@@ -94,19 +95,20 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     from run_agent import AIAgent
     runner = authority.runner
     model, runtime = _resolve_runtime(authority, policy)
+    tier = policy.current_service_tier(runner, live.route)
+    route = runner._resolve_turn_agent_config('', model, runtime, tier=tier)
     config = policy.config(authority)
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
     refresh_fallback = getattr(runner, '_refresh_fallback_model', None)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=model, **{key: runtime.get(key) for key in _RUNTIME_KEYS if key in runtime},
         **_checkpoint_agent_kwargs(config),
         max_iterations=policy.max_turns, quiet_mode=True, verbose_logging=False,
         enabled_toolsets=list(policy.current_toolsets(config)),
         disabled_toolsets=parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')) or None,
         reasoning_config=policy.current_reasoning_config(runner, live.route),
-        service_tier=policy.current_service_tier(runner, live.route),
-        request_overrides=dict(runtime.get('request_overrides') or {}),
+        service_tier=tier, request_overrides=route['request_overrides'],
         providers_allowed=pr.get('only'), providers_ignored=pr.get('ignore'), providers_order=pr.get('order'),
         provider_sort=pr.get('sort'), provider_require_parameters=pr.get('require_parameters', False),
         provider_data_collection=pr.get('data_collection'),

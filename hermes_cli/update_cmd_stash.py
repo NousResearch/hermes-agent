@@ -47,18 +47,48 @@ class _RefuseLocalChanges(Exception):
         super().__init__("local changes present and the refuse policy forbids moving a dirty tree")
         self.changes = changes
 
-    def report(self, root: Path) -> None:
+    def report(self, git_cmd: list[str], root: Path) -> None:
         changes = self.changes
         print("✗ Refusing to update: this checkout has local changes and the update "
               "will not move a dirty tree.")
         print(f"  Checkout: {root}")
-        print(f"  • tracked file edits: {'yes' if changes.tracked else 'none'}")
-        print(f"  • untracked files the update would overwrite: {len(changes.stash_untracked)}")
+        paths = [record[3:] for record in _porcelain_records(changes.porcelain)]
+        print(f"  Local edits ({len(paths)}):")
+        for path in paths[:_REFUSE_PATH_LIMIT]:
+            print(f"    {path}")
+        if len(paths) > _REFUSE_PATH_LIMIT:
+            print(f"    … and {len(paths) - _REFUSE_PATH_LIMIT} more")
+        canonical = _canonical_clone_dir(git_cmd, root)
         print("  This checkout is the running install, not the place to change code. Move these")
-        print("  edits to the clone that is the source of truth for this repo (commit them on a")
-        print("  branch, or `git diff > fix.patch` and apply them there), or discard them here.")
+        if canonical is not None:
+            print(f"  edits to the canonical clone at {canonical} (commit them on a branch there,")
+            print("  or `git diff > fix.patch` and apply them there), or discard them here.")
+        else:  # origin unreadable/unparseable: the convention, without a made-up path
+            print("  edits to the clone that is the source of truth for this repo (commit them on a")
+            print("  branch, or `git diff > fix.patch` and apply them there), or discard them here.")
         print("  For the previous auto-stash behaviour: set updates.non_interactive_local_changes:")
         print("  \"stash\", or run the update with --keep-stash.")
+
+
+#: Dirty paths the refusal lists one per line before collapsing the tail into a count.
+_REFUSE_PATH_LIMIT = 15
+
+
+def _canonical_clone_dir(git_cmd: list[str], root: Path) -> Optional[Path]:
+    """Where source edits belong: ``~/repos/<org>/<repo>`` for this checkout's ``origin`` remote.
+
+    Fleet convention: the install checkout is a deploy target and the canonical clone holds the
+    work. Derived from the remote URL (never hardcoded), covering https://host/org/repo(.git),
+    git@host:org/repo(.git) and ssh:// forms; None when origin cannot be read or has no
+    org/repo tail, in which case the caller falls back to generic guidance."""
+    result = _git_quiet(git_cmd, ["remote", "get-url", "origin"], root, text=True)
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+    tail = result.stdout.strip().rstrip("/").removesuffix(".git")
+    parts = [p for p in re.split(r"[/:]", tail) if p]
+    if len(parts) < 2:
+        return None
+    return Path.home() / "repos" / parts[-2] / parts[-1]
 
 
 def _git_quiet(git_cmd: list[str], args: list[str], cwd: Path, **kwargs):

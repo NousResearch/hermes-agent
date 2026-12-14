@@ -1380,7 +1380,7 @@ def _prepare_checkout_for_update(
             refuse=refuse_local_changes,
             untracked_targets=() if is_fork else (target_ref, f"origin/{branch}", f"refs/heads/{branch}"))
     except _RefuseLocalChanges as refused:
-        refused.report(_m().PROJECT_ROOT)
+        refused.report(git_cmd, _m().PROJECT_ROOT)
         _record_stop("dirty_checkout_refused")
         sys.exit(1)
     moved_from_sha = None

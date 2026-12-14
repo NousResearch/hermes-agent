@@ -287,3 +287,31 @@ def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii
     snap = build_profile_secret_snapshot(home, process_home=False)
 
     assert (snap.values["MANAGED_API_KEY"], snap.values["LABEL"]) == ("sk-abcd", "caf\u00e9")
+
+
+def test_the_reader_still_notes_the_profiles_redaction_policy(home, monkeypatch):
+    import agent.redact
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("HERMES_REDACT_SECRETS=true\n")
+    noted = []
+    monkeypatch.setattr(agent.redact, "note_env_policy", lambda key, raw: noted.append(raw))
+
+    get_env_value_prefer_dotenv("ANY_KEY")
+
+    assert noted == ["true"]
+
+
+def test_a_home_run_elsewhere_has_its_file_left_unread_by_the_cache(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text("K=v\n")
+    (home.parent / "managed" / ".env").write_text("M=${HOME}\n")
+    monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
+    opened = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: opened.append(self) or real(self))
+
+    current_profile_secret_snapshot()
+
+    assert home / ".env" not in opened

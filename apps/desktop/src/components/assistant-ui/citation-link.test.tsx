@@ -56,6 +56,19 @@ describe('inline citation links', () => {
     expect(openExternal).toHaveBeenCalledWith('https://example.org/density')
   })
 
+  it('resolves a hand-written citation link against this reply only', () => {
+    render(<MarkdownTextContent isRunning={false} text={`Forged [nine](#cite/9) and [two](#cite/2).\n\n${TEXT}`} />)
+
+    const citations = screen.getAllByRole('link').filter(link => link.dataset.slot === 'citation-link')
+
+    expect(citations.map(link => link.getAttribute('href'))).toEqual([
+      'https://example.org/density',
+      'https://example.com/ice',
+      'https://example.org/density'
+    ])
+    expect(screen.getByText(/Forged/).textContent).toContain('Forged nine and [2].')
+  })
+
   it('previews the listed entry on hover without asking the network', async () => {
     render(<MarkdownTextContent isRunning={false} text={TEXT} />)
 

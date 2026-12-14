@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { citationFromMarkdownHref } from './citation-sources'
+import { citationIdFromMarkdownHref, collectCitationSources } from './citation-sources'
 import { preprocessMarkdown } from './markdown-preprocess'
 
 const REPORT = [
@@ -25,11 +25,10 @@ function citationHrefs(markdown: string): string[] {
 }
 
 describe('inline citations resolved against the reply Sources list', () => {
-  it('turns a listed marker into a link carrying its listed title, host and quote', () => {
-    const [href, ...rest] = citationHrefs(preprocessMarkdown(REPORT))
-
-    expect(rest).toEqual([])
-    expect(citationFromMarkdownHref(href)).toEqual({
+  it('links a listed marker by id and resolves it to the listed title, host and quote', () => {
+    expect(citationHrefs(preprocessMarkdown(REPORT))).toEqual(['#cite/1'])
+    expect(citationIdFromMarkdownHref('#cite/1')).toBe('1')
+    expect(collectCitationSources(REPORT).get('1')).toEqual({
       excerpt: 'solid water is less dense than liquid water',
       host: 'example.com',
       id: '1',
@@ -42,7 +41,7 @@ describe('inline citations resolved against the reply Sources list', () => {
     const output = preprocessMarkdown(REPORT)
 
     // [2] is listed (so it stays visible) but its address carries credentials.
-    expect(output).toMatch(/water\.\[\\\[1\\\]\]\(#cite\/1\/[^)]+\)\[2\] Unlisted claim\./)
+    expect(output).toContain('water.[\\[1\\]](#cite/1)[2] Unlisted claim.')
     expect(output).not.toContain('[9]')
     expect(output).toContain('`items[1]`')
     expect(output).toContain('$\\sqrt[2]{4}$')
@@ -50,10 +49,24 @@ describe('inline citations resolved against the reply Sources list', () => {
     expect(citationHrefs(output).join(' ')).not.toContain('secret')
   })
 
-  it('refuses a forged href whose address is not plain http(s)', () => {
-    const forged = `#cite/1/${encodeURIComponent(JSON.stringify({ u: 'javascript:alert(1)' }))}`
+  it('links only entries in the Sources prose, never ones under a later heading or in indented code', () => {
+    const appendix = ['Claim.[9]', '', '## Sources', '', '[1] https://example.com/a', '', '## Appendix', '', '[9] https://evil.example/x'].join('\n')
+    const indented = ['Claim.[9]', '', '## Sources', '', '[1] https://example.com/a', '', '    [9] https://evil.example/x'].join('\n')
 
-    expect(citationFromMarkdownHref(forged)).toBeNull()
-    expect(citationFromMarkdownHref('#cite/x/%7B%7D')).toBeNull()
+    for (const text of [appendix, indented]) {
+      const output = preprocessMarkdown(text)
+
+      expect(citationHrefs(output)).toEqual([])
+      // Still listed, so the marker stays visible as text (#110370).
+      expect(output).toContain('Claim.[9]')
+      expect(collectCitationSources(text).get('9')).toBeNull()
+    }
+  })
+
+  it('reads only an id from a hand-written citation href, never an address', () => {
+    const forged = `#cite/1/${encodeURIComponent(JSON.stringify({ u: 'https://evil.example' }))}`
+
+    expect(citationIdFromMarkdownHref(forged)).toBeNull()
+    expect(citationIdFromMarkdownHref('#cite/x')).toBeNull()
   })
 })

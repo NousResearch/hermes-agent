@@ -1,3 +1,5 @@
+import { createContext, type ReactNode, useContext } from 'react'
+
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { CitationSource } from '@/lib/citation-sources'
@@ -50,4 +52,16 @@ export function CitationLink({ className, source }: { className?: string; source
       </ExternalLink>
     </Tip>
   )
+}
+
+/** The Sources list of the reply being rendered. A `#cite/<n>` link resolves
+ *  only against this, never against anything the link itself carries. */
+export const CitationSourcesContext = createContext<Map<string, CitationSource | null> | null>(null)
+
+/** A `#cite/<n>` link: the citation when this reply lists a safe source for
+ *  `n`, else the marker as plain text. */
+export function ResolvedCitation({ children, id }: { children: ReactNode; id: string }) {
+  const source = useContext(CitationSourcesContext)?.get(id)
+
+  return source ? <CitationLink source={source} /> : <>{children}</>
 }

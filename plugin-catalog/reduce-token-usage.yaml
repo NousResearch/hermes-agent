@@ -1,0 +1,27 @@
+name: reduce-token-usage
+repo: https://github.com/ziadelboshy/hermes-reduce-token-usage
+sha: "6dce4bb3073ea59f40eba9ceffb5c081be67c1c4"
+description: "Measures where your tokens go and what each saving rule would save net of the follow-up calls it causes, then lets you enforce, rule by rule, only the ones that pay off: summarise big terminal output, clamp or block whole-file reads of big files, and add one-time wrap-up notes to very long chats (subagents have their own mode and higher levels and get warnings only, never a stop). Every rule starts in observe mode (logs only, changes nothing). A report tool, a bundled guide skill and a Desktop Token usage page rank the rules by projected weekly net saving; settings change through a Settings -> Plugins page or a two-step agent tool gated by Hermes' approval prompt (the prompt shows exactly the change written). Disclosure — no network calls, no subprocesses, no telemetry; reads hook arguments (tool arguments, every tool result, terminal output, per-call token usage, the conversation history passed before a turn) and, for big_read, the size and line count of a local file a whole-file read targets (counted only under 20 MB, network paths skipped); writes app-wide settings in the root Hermes home's plugin-data, a per-profile metadata-only event log up to ~30 MB (sizes, counts, ids, model/provider, rule actions, first word of a flagged command, flagged file paths; never output text, file contents, prompts or full commands), and in enforce mode a force-redacted copy of each summarised output under the profile's cache/scratch (own files pruned after 24 h / 200 MB); in enforce mode it rewrites what the model sees of long terminal output, clamps whole-file reads (a cat becomes head -n), and adds notes to tool results."
+maintainer: ziadelboshy
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ziadelboshy/hermes-reduce-token-usage#readme
+version: "0.1.0"
+title: "Reduce Token Usage"
+platforms: []
+known_issues:
+  - "Savings are estimates in token-equivalents from character counts and cache weights, not bills."
+capabilities:
+  provides_tools:
+    - token_usage_report
+    - token_usage_settings
+  provides_hooks:
+    - pre_tool_call
+    - transform_tool_result
+    - transform_terminal_output
+    - pre_llm_call
+    - post_api_request
+    - post_compaction
+  provides_middleware: []
+  requires_env: []

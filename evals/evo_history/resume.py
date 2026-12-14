@@ -5,13 +5,14 @@ import path, overriding ``PYTHONPATH``) with an isolated ``HOME``; this file may
 
     run-in-hermes-env python resume.py build NEW_DIR        # once: burst stress, long alternating, 500 short sessions
     taskset -c N run-in-hermes-env python resume.py measure NEW_DIR      # base and head checkouts, interleave AB/BA
-    taskset -c N run-in-hermes-env python resume.py replay BASE_TREE NEW_DIR/state.db [--fetch] [--model]
+    taskset -c N run-in-hermes-env python resume.py replay BASE_TREE HEAD_TREE NEW_DIR/state.db [--fetch] [--model]
 
 ``measure`` prints one JSON line per case (ms and a full-result hash, which must match across trees).
-``replay`` decodes each short session's active rows with BASE_TREE's decoder and this tree's, checks the ordered
-projections match, and reports CPU time; ``--fetch`` includes the warm SELECT, ``--model`` decodes the
-model-history projection instead of the display one, ``--control`` compares this tree with itself (A/A).
-Only aggregates are printed, so ``replay`` is safe to point at a private state.db; BASE_TREE's module is executed.
+``replay`` loads the row decoder from BASE_TREE and HEAD_TREE by file path (its imports resolve against the running
+checkout), decodes each short session's active rows with both, checks the ordered projections match, and reports CPU
+time; ``--fetch`` includes the warm SELECT, ``--model`` decodes the model-history projection instead of the display
+one, ``--control`` compares HEAD_TREE with itself (A/A). Only aggregates are printed, so ``replay`` is safe to point
+at a private state.db; both trees' decoder modules are executed.
 """
 import argparse
 import gc
@@ -65,15 +66,19 @@ def measure(home: Path):
         store.close()
 
 
-def replay(base: Path, db: Path, limit=500, repeats=6, control=False, fetch=False, model=False):
-    from persistence.sqlite.conversation._store import messages as head
-    logging.disable(logging.CRITICAL)
-    spec = importlib.util.spec_from_file_location("before", base / "persistence/sqlite/conversation/_store/messages.py")
+def _decoder(tree: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, tree / "persistence/sqlite/conversation/_store/messages.py")
     if spec is None or spec.loader is None:
-        raise ValueError("Cannot load baseline")
-    old = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(old)
-    old = head if control else old
+        raise ValueError(f"Cannot load the decoder from {tree}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def replay(base: Path, head_tree: Path, db: Path, limit=500, repeats=6, control=False, fetch=False, model=False):
+    logging.disable(logging.CRITICAL)
+    head = _decoder(head_tree, "head_decoder")
+    old = head if control else _decoder(base, "base_decoder")
     if old._CONVERSATION_ROW_COLUMNS != head._CONVERSATION_ROW_COLUMNS:
         raise ValueError("Incompatible columns")
 
@@ -122,6 +127,7 @@ if __name__ == "__main__":
         sub.add_parser(name).add_argument("home", type=Path)
     rp = sub.add_parser("replay")
     rp.add_argument("base", type=Path, help="Trusted base checkout; its decoder module is executed")
+    rp.add_argument("head_tree", type=Path, help="Trusted head checkout; its decoder module is executed")
     rp.add_argument("db", type=Path)
     rp.add_argument("--limit", type=int, default=500)
     rp.add_argument("--repeats", type=int, default=6)

@@ -12,6 +12,7 @@ from sqlite_support import schema_not_built
 
 from .._backend import SQLiteStore, register_repository
 from ._errors import refusals
+from ._store.portability import cron_job_run_usage
 
 __all__ = ["SQLiteUsageAnalytics"]
 
@@ -297,6 +298,11 @@ class SQLiteUsageAnalytics:
                 if not schema_not_built(exc):
                     raise
                 return []  # a store from before the task dimension
+
+    def cron_job_run_usage(self, job_id: str, *, started_after: float) -> list[dict[str, JsonValue]]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return cron_job_run_usage(holder, job_id, started_after)
 
     # ── insights reads ────────────────────────────────────────────────────────
 

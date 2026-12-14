@@ -235,6 +235,10 @@ class UsageAnalytics(Protocol):
         """Per-call usage rows with a task of the sessions grouped by (``model``, ``task``, ``billing_provider``), ordered by input plus output tokens descending, ties unordered: the four token sums, ``estimated_cost``, ``sessions`` (distinct), ``api_calls`` and ``last_used_at``. ``[]`` on a store that predates the task dimension."""
         ...
 
+    def cron_job_run_usage(self, job_id: str, *, started_after: float) -> list[dict[str, JsonValue]]:
+        """One row per agent run of a cron job (the sessions ``SessionRepository.list_cron_job_runs`` names), oldest first, its usage summed over the run's compression continuations, delegates and auxiliary calls: ``session_id``, ``started_at``, ``ended_at`` and ``end_reason`` (the main chain's newest session's), ``model``, ``billing_provider``, ``tokens`` (input, output and cache), ``api_calls``, ``cost_usd`` and ``cost_kind``: ``none`` (no model call), ``included`` (a plan or free route), ``actual``, ``estimated``, or ``unknown`` (some part unpriced; ``cost_usd`` is then None, never a guessed 0)."""
+        ...
+
     # ── insights reads: sessions started at or after ``started_since`` ────────
 
     def insight_sessions(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:

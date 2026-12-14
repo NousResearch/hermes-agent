@@ -299,6 +299,7 @@ def test_asides_a_voice_turn_ended_before_taking_come_back_as_one_turn(tmp_path,
     """Two steers land as the voice turn finishes: they come back joined as one turn. It is a spoken
     turn, flagged ``voice_aside`` (the Desktop keeps speaking the turn it continues), only when every
     part was said aloud; a typed part makes the joined turn typed. A different next turn is neither."""
+    from agent.interrupt_compat import reopen_steer
     from agent.turn_finalizer import _settle_leftover_steer
     from agent.voice_turn_route import VOICE_ASIDE_NOTE, VOICE_TURN_NOTE
 
@@ -309,8 +310,9 @@ def test_asides_a_voice_turn_ended_before_taking_come_back_as_one_turn(tmp_path,
         agent = _agent(home, main.base_url)
         history = None
         for next_turn in ("a typed question", None):
+            reopen_steer(agent)
             for aside, voice in zip(asides, voices):
-                agent.steer(aside, **({"voice": voice} if voice else {}))
+                assert agent.steer(aside, voice=voice) is True
             result: dict = {}
             _settle_leftover_steer(agent, result)
             assert result["pending_steer"] == "\n".join(asides)

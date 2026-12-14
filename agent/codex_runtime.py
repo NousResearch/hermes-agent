@@ -515,11 +515,11 @@ def _close_codex_session(agent) -> None:
 
 
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
-    """(user_interrupted, interrupt_message); clears the agent-level interrupt so a hard
-    stop cannot poison the next turn (mirrors the conversation-loop finalizer)."""
+    """Report the interrupt. In an open steer window the turn wrapper clears it atomically
+    with the Stop decision; standalone callers still clear it here."""
     interrupted = bool(active and getattr(agent, "_interrupt_requested", False))
     message = getattr(agent, "_interrupt_message", None) if interrupted else None
-    if interrupted:
+    if interrupted and getattr(agent, "_steer_sealed", None) is not False:
         agent.clear_interrupt()
     return interrupted, message
 

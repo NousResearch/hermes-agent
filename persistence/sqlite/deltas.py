@@ -60,7 +60,10 @@ from typing import Iterable, Optional
 
 from utils import mtime_is_racy
 
-logger = logging.getLogger(__name__)
+# Log under the state-store name, like every other persistence/sqlite module: per-component
+# log views (``hermes logs --component state``) select by logger name, and no component
+# prefix covers ``persistence.*`` (law pinned by tests/persistence_sqlite/test_logger_names.py).
+logger = logging.getLogger("hermes_state")
 
 DELTAS_FILENAME = "session_deltas.db"
 

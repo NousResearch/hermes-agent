@@ -54,6 +54,10 @@ VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
 IMAGE_HOSTS = ("raw.githubusercontent.com", "github.com")
 IMAGE_HOST_SUFFIX = ".githubusercontent.com"
 MAX_SCREENSHOTS = 6
+# Mirrors scripts/validate_plugin_catalog.py::is_starter_prompt: clients stage these verbatim as an
+# editable composer draft, so the feed never carries more, longer or multi-line ones.
+MAX_STARTER_PROMPTS = 3
+MAX_STARTER_PROMPT_CHARS = 240
 # Forges whose raw-file URL scheme the site knows; ``readme: true`` on any other host is ignored.
 _FORGE_REPO_RE = re.compile(r"^https://(github\.com|gitlab\.com)/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
 _SLUG_RE = re.compile(r"[^a-z0-9._-]+")
@@ -110,6 +114,18 @@ def _screenshots(raw, file_name: str, entry: str) -> list[str]:
     if len(shots) != len(_str_list(raw)):
         _log(f"{file_name} ({entry}): dropping screenshots off GitHub hosts")
     return shots[:MAX_SCREENSHOTS]
+
+
+def _starter_prompts(raw, file_name: str, entry: str) -> list[str]:
+    candidates = raw if isinstance(raw, list) else []
+    prompts = [
+        p.strip()
+        for p in candidates
+        if isinstance(p, str) and p.strip() and len(p.strip()) <= MAX_STARTER_PROMPT_CHARS and not any(c in p for c in "\r\n")
+    ]
+    if len(prompts) != len(candidates) or (raw is not None and not isinstance(raw, list)):
+        _log(f"{file_name} ({entry}): dropping starter_prompts that are not short single lines")
+    return prompts[:MAX_STARTER_PROMPTS]
 
 
 def _str_list(value) -> list[str]:
@@ -272,6 +288,7 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "version": _cosmetic(raw.get("version"), VERSION_RE.match, path.name, name, "version"),
             "image": _cosmetic(raw.get("image"), _is_allowed_image_url, path.name, name, "image"),
             "screenshots": _screenshots(raw.get("screenshots"), path.name, name),
+            "starterPrompts": _starter_prompts(raw.get("starter_prompts"), path.name, name),
             # README renders by default from the pinned commit; `readme: false` opts an entry out.
             "readme": raw.get("readme") is not False and bool(readme_url(repo, sha, subdir)),
             "readmeUrl": readme_url(repo, sha, subdir) if raw.get("readme") is not False else "",

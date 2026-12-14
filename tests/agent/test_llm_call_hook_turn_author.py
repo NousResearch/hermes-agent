@@ -17,6 +17,7 @@ HOOKS = ("pre_llm_call", "post_llm_call")
 def _agent(author):
     return SimpleNamespace(
         _parent_session_id=None, _persist_disabled=False, _turn_author=author, _user_id="",
+        _iters_since_skill=0, _turns_since_memory=0, _skill_nudge_interval=0, _memory_nudge_interval=0,
         model="test/model", platform="telegram", session_id="session-1",
     )
 

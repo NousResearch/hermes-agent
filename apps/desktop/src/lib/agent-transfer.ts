@@ -65,6 +65,8 @@ export class TransferRestoreError extends Error {
 
 export const cloudDashboardKey = (url?: string | null) => (url ?? '').trim().replace(/\/+$/, '').toLowerCase()
 
+export class TransferTargetChanged extends Error {}
+
 /** A Hermes Cloud agent hosts one profile. */
 export const cloudEndpoint = (connectionId: string): TransferEndpoint => ({ connectionId, profile: 'default' })
 
@@ -104,7 +106,7 @@ async function retry<T>(work: () => Promise<T>, timing: TransferTiming, signal?:
     try {
       return await work()
     } catch (error) {
-      if (isFinal(error)) {
+      if (error instanceof TransferTargetChanged || isFinal(error)) {
         throw error
       }
 
@@ -150,7 +152,7 @@ export async function waitForAction(
     } catch (error) {
       failures += 1
 
-      if (failures > tolerateFailures) {
+      if (error instanceof TransferTargetChanged || failures > tolerateFailures) {
         throw error
       }
 
@@ -480,6 +482,9 @@ export async function transferAgent(
       }
     )
   } catch (error) {
+    if (error instanceof TransferTargetChanged) {
+      throw error
+    }
     throw new TransferRestoreError(errorText(error), undoArchive)
   }
 

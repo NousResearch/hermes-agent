@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
-import { $agentTransfers, startTransfer } from '@/store/agent-transfer'
+import { $agentTransfers, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
 import {
   base64Bytes,
@@ -161,14 +161,69 @@ const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
 
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
 
-it('prevents overlapping restores when different dashboards resolve to the same saved connection', async () => {
-  const agent: DesktopCloudAgent = {
-    dashboardGatewayState: 'active',
-    dashboardUrl: 'https://old.cloud.example',
-    id: 'old',
-    name: 'Original',
-    status: 'running'
+const agent: DesktopCloudAgent = {
+  dashboardGatewayState: 'active',
+  dashboardUrl: 'https://old.cloud.example',
+  id: 'old',
+  name: 'Original',
+  status: 'running'
+}
+
+function savedGateway() {
+  const row = { id: 'saved', kind: 'cloud', label: 'Original', url: agent.dashboardUrl }
+  vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [row] }) } } })
+  return row
+}
+
+it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
+  const row = savedGateway()
+  const backend = fakeBackends(new Uint8Array(2), { importFails: action === 'Retry' })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+    const result = await backend.request(owner, req)
+    if (action === 'mid-upload' && req.path === '/api/ops/transfer/chunk') {
+      row.url = 'https://two.cloud.example'
+    }
+    return result
+  })
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent)
+    await vi.runAllTimersAsync()
+    if (action !== 'mid-upload') {
+      expect(current().status.kind).toBe(action === 'Retry' ? 'failed' : 'done')
+      backend.calls.length = 0
+      row.label = 'Renamed'
+      if (action !== 'label') {
+        row.url = 'https://two.cloud.example'
+      }
+      if (action === 'Retry') {
+        retryTransfer(current())
+      } else {
+        void undoAgentTransfer(current())
+      }
+      await vi.runAllTimersAsync()
+    }
+    const writes = backend.calls.filter(({ req }) =>
+      ['/api/ops/transfer/restore', '/api/ops/import'].includes(req.path)
+    )
+    expect(writes).toHaveLength(action === 'label' ? 1 : 0)
+    if (action !== 'label') {
+      expect(current().status.kind).toBe('failed')
+    }
+    if (action === 'Retry' || action === 'Undo') {
+      expect(current().points.get(agent.id)?.archive).toBe('/cloud/pre-transfer.zip')
+    }
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
   }
+})
+
+it('prevents overlapping restores when different dashboards resolve to the same saved connection', async () => {
+  savedGateway()
   const backend = fakeBackends(new Uint8Array(2))
   const polls: TransferEndpoint[] = []
   vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
@@ -186,6 +241,7 @@ it('prevents overlapping restores when different dashboards resolve to the same 
     expect(backend.calls.filter(({ req }) => req.path === '/api/ops/transfer/restore')).toHaveLength(1)
     expect(polls).toEqual([cloudEndpoint('saved')])
   } finally {
+    vi.unstubAllGlobals()
     vi.useRealTimers()
     $agentTransfers.set({})
     vi.mocked(transferRequest).mockReset()

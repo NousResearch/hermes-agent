@@ -8,7 +8,9 @@ import {
   transferAgent,
   type TransferEndpoint,
   type TransferProgress,
+  type TransferRequestFn,
   type TransferResult,
+  TransferTargetChanged,
   type UndoLedger,
   undoTransfer
 } from '@/lib/agent-transfer'
@@ -83,6 +85,22 @@ function publish(operation: Operation, status: TransferStatus) {
   }
 }
 
+// Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
+function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
+  const expected = reservationUrl(operation.agent.dashboardUrl)
+  return async (owner, request) => {
+    if (owner === target) {
+      const registry = await window.hermesDesktop?.connections?.list()
+      const row = registry?.connections.find(connection => connection.id === target.connectionId)
+      if (!expected || row?.kind !== 'cloud' || reservationUrl(row.url) !== expected) {
+        throw new TransferTargetChanged()
+      }
+    }
+    operation.controller.signal.throwIfAborted()
+    return transferRequest(owner, request)
+  }
+}
+
 async function run(flow: Flow, previous?: TransferStatus) {
   if ($busyTransferTargets.get().activity(flow.agent, flow.target)) {
     return
@@ -113,7 +131,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
       }
     }
     const result = await transferAgent(
-      transferRequest,
+      boundRequest(operation, target),
       source,
       target,
       progress => publish(operation, { kind: 'working', progress }),
@@ -171,7 +189,9 @@ export async function undoAgentTransfer(operation: Operation) {
   const undo: Operation = { ...operation, controller: new AbortController(), status: { kind: 'undoing' } }
   $agentTransfers.setKey(key, undo)
   try {
-    await undoTransfer(transferRequest, point.target, point.archive, line => publish(undo, { kind: 'undoing', line }))
+    await undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
+      publish(undo, { kind: 'undoing', line })
+    )
     if ($agentTransfers.get()[key]?.controller !== undo.controller) {
       return
     }

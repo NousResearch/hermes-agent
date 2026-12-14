@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import { useI18n } from '@/i18n'
 import type { BackupTransferTranslations } from '@/i18n/types_backup_transfer'
-import { type TransferEndpoint, transferErrorMessage } from '@/lib/agent-transfer'
+import { type TransferEndpoint, transferErrorMessage, TransferTargetChanged } from '@/lib/agent-transfer'
 import { openExternalLink } from '@/lib/external-link'
 import {
   backup,
@@ -268,7 +268,7 @@ function doneBody(
 
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const redesign = usePortalShell()
   const key = transferKey(owner)
   const operation = useStore($agentTransfers, { keys: [key] })[key]
@@ -407,7 +407,9 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         return null
       }
       const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
-      const message = transferErrorMessage(phase.error)
+      const message = phase.error instanceof TransferTargetChanged
+        ? `${t.prompts.reconnect}: ${phase.agent.name}`
+        : transferErrorMessage(phase.error)
       return (
         <Outcome
           actions={[

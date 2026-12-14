@@ -89,6 +89,12 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
 
+    # Opt-in (auth.require_paid_route_acceptance): refuse an unaccepted paid route before the swap.
+    from agent.route_acceptance import enforce as enforce_paid_route_acceptance
+    enforce_paid_route_acceptance(
+        role="fallback", provider=provider, model=model, base_url=base_url, api_mode=api_mode,
+        credential=getattr(client, "api_key", None) or getattr(client, "auth_token", None))
+
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url

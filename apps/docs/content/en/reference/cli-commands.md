@@ -786,38 +786,60 @@ login with HTTP 401, the command refreshes that same pool entry once and retries
 
 Before a session sends anything, `--routes` shows who pays for every route it could use: the primary
 model, the delegation worker (`delegation.*`, or "same as primary" when it inherits) and each
-`fallback_providers` entry. Every route is resolved with the same resolvers a session uses, and no
-inference or usage request is sent.
+`fallback_providers` entry. Routes follow the session's own rules (a `provider:model` default is decoded
+the way startup decodes it, a worker inherits the parent's provider and key unless `delegation.*` pins
+its own, `model.openai_runtime: codex_app_server` hands payment to the app-server's own login), but they
+are read from stored settings only: no inference, usage or catalog request is sent, no login is
+refreshed and nothing is written.
 
 ```bash
 hermes usage --routes                       # table + what a plan limit does
 hermes usage --routes --json                # one JSON document
 hermes usage --routes --expect 3f2a9c1b07de # exit 3 if anything changed since that preview
+hermes usage --routes --accept 3f2a9c1b07de # accept the paying accounts in that preview
 ```
 
 | Pays | Meaning |
 |------|---------|
 | `Plan (included)` | A plan seat: the Nous plan, a ChatGPT (Codex) login, Claude Pro/Max OAuth, other OAuth logins. |
-| `Per token (API)` | An API key on a provider with a published price list (OpenRouter, the OpenAI, Anthropic or Google APIs). |
+| `Per token (API)` | An API key on the provider's own host with a published price list (OpenRouter, the OpenAI, Anthropic or Google APIs). |
 | `Not billed (local)` | A local endpoint or a `:free` model. |
-| `Unknown` | A custom endpoint or a plan sold as an API key: Hermes makes no claim. An Anthropic route that did not resolve is also unknown, since the credential decides between seat and key. |
+| `Unknown` | A custom endpoint, a relay in front of a vendor, a plan sold as an API key, or the Codex app-server's own login: Hermes makes no claim. An Anthropic route that did not resolve is also unknown, since the credential decides between seat and key. |
 
-The **Account** column is the credential-pool label (for example `OPENROUTER_API_KEY` for a key ingested from the environment, else the source name) of the
-entry the route would use; keys are never printed. A route without usable credentials is `unavailable` with
-the resolver's reason.
+The **Account** column names the credential source (for example `OPENROUTER_API_KEY`, or a pool label for a
+login) of each route; keys are never printed. A route without usable credentials is `unavailable` with the
+reason.
 
 **At a plan limit** says, per route, what enforces the limit and what happens next, as far as Hermes knows:
 a Nous plan's *Keep going on credits* account setting decides whether credits pay, and a Nous plan limit never
 switches routes; another plan seat's overage is set with that vendor, and its rate limit moves the turn to
-the next ready fallback (the primary is tried again at the start of each turn); a per-token route has no
-plan allowance, and any spending cap lives on the provider account. When the first ready fallback after a
-plan-seat primary bills per token, a `!` line says that a plan limit moves the turn onto per-token billing
-without asking.
+the next ready fallback, where later turns stay while the primary's cooldown lasts; a per-token route has no
+plan allowance, and any spending cap lives on the provider account. When the fallback a plan-seat primary
+would land on may bill (fallbacks that repeat the primary's own backend are skipped, as in chat), a `!` line
+names it.
 
-The preview ends with a 12-character fingerprint of everything shown, the credential behind each account
-included (as a digest, never the key). `--expect <fingerprint>` exits `3` and names both fingerprints on stderr
-once any route, account, billing class or availability differs, so a script can refuse to run on a route
-nobody reviewed.
+The preview ends with a 12-character fingerprint of everything shown, each route's endpoint and the
+credential behind each account included (as a digest, never the key). `--expect <fingerprint>` exits `3` and
+names both fingerprints on stderr once any route, endpoint, account, billing class or availability differs,
+so a script can refuse to run on a route nobody reviewed.
+
+#### Requiring acceptance before paid usage
+
+With `auth.require_paid_route_acceptance: true` in `config.yaml` (off by default), a primary, delegation
+worker or fallback route whose billing is `Per token (API)` or `Unknown` is refused before its first model
+request until its paying account is accepted:
+
+```bash
+hermes usage --routes                        # review; such routes read "refused until accepted"
+hermes usage --routes --accept 3f2a9c1b07de  # accept the accounts in exactly that preview
+```
+
+`--accept` takes the fingerprint you reviewed and refuses (exit `3`) if the routes changed since. Acceptance
+is bound to the paying account (a digest of the key or login label, else the endpoint) and is stored per
+profile in `paid_route_acceptance.json`; a different key, login or endpoint is refused again until accepted.
+A refused primary or worker ends the turn with the reason; a refused fallback is skipped with a notice and
+the chain moves on. Plan-included and local routes never ask. Side tasks on `auxiliary.*` routes
+(compression, titles, vision) are not covered by this setting.
 
 ## `hermes status`
 

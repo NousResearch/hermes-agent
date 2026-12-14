@@ -818,6 +818,21 @@ With the switch off Hermes never reads or refreshes those files: the `claude_cod
 
 A provider plugin that drives Claude Code itself (for example the Claude Code subscription provider) takes over Claude Code's login while it is enabled: the built-in `anthropic` provider then stops borrowing it, so it no longer shows as signed in through that login or bills requests to it, and `hermes auth list` says which plugin uses it. To keep the built-in `anthropic` provider as well, give it a login of its own with `hermes auth add anthropic`; disabling the plugin brings the borrowing back.
 
+### Accepting paid routes before use [#paid-route-acceptance]
+
+To make sure no route bills an account you did not approve, turn on:
+
+```yaml
+auth:
+  require_paid_route_acceptance: true   # default: false
+```
+
+A primary, delegation-worker or fallback route that bills per token (an API key on a metered provider) or on
+terms Hermes cannot see (a custom endpoint or relay) is then refused before its first model request until you
+accept its paying account with `hermes usage --routes --accept <fingerprint>` (see
+[Which account pays](../reference/cli-commands.md#which-account-pays-hermes-usage---routes)). Plan-included and
+local routes never ask. A changed key, login or endpoint counts as a new account and is refused again.
+
 ### What Each Sandbox Filters
 
 | Sandbox | Default Filter | Passthrough Override |

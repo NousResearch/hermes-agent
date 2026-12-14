@@ -1702,6 +1702,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # to device code when that port is busy. `hermes auth add openai-codex --browser` opts in
         # for one login without changing this key.
         "codex_login_flow": "device_code",
+        # Refuse a primary, delegation-worker or fallback route that may bill per request (an API key on a
+        # metered provider, or an endpoint whose billing Hermes cannot see) until its payer was accepted
+        # with `hermes usage --routes --accept`. Plan-included and local routes never ask. Off by default.
+        "require_paid_route_acceptance": False,
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium

@@ -73,6 +73,78 @@ def test_preview_separates_who_pays_and_a_changed_account_invalidates_it(capsys)
     assert preview_fingerprint(rows) != first
 
 
+def _home(config: str, env: dict[str, str], monkeypatch=None) -> dict:
+    """Write the profile; with ``monkeypatch``, also export ``env`` the way CLI startup loads .env."""
+    home = get_hermes_home()
+    for key, value in env.items():
+        if monkeypatch is not None:
+            monkeypatch.setenv(key, value)
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    (home / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    return load_config_readonly()
+
+
+def _state(home) -> dict:
+    return {p.name: p.read_bytes() for p in home.iterdir() if p.is_file() and not p.name.endswith(".lock")}
+
+
+def test_preview_follows_the_session_route_rules_and_touches_nothing(monkeypatch):
+    """Startup decoding, worker inheritance and fallback dedup decide the payer; building it sends and writes nothing."""
+    from hermes_cli import auth_codex
+
+    monkeypatch.setattr(auth_codex, "_probe_codex_pool_entry_quota_restored",
+                        lambda entry: pytest.fail("a preview must not ask the Codex usage endpoint"))
+    env = {"ANTHROPIC_TOKEN": _OAUTH, "OPENROUTER_API_KEY": _OR_KEY}
+    # model.provider openrouter + `anthropic:<model>`: chat decodes it to the Anthropic seat.
+    rows = build_route_preview(_home("model: {provider: openrouter, default: 'anthropic:claude-sonnet-4-6'}\n", env,
+                                     monkeypatch))
+    assert (rows[0].provider, rows[0].model, rows[0].billing) == ("anthropic", "claude-sonnet-4-6", RouteBilling.INCLUDED)
+    # Fallback 1 repeats the failed primary, which chat skips: the plan limit lands on the paid fallback 2.
+    before = _state(get_hermes_home())
+    rows = build_route_preview(_home(
+        "model: {provider: anthropic, default: claude-sonnet-4-6}\nfallback_providers:\n"
+        "  - {provider: anthropic, model: claude-sonnet-4-6}\n  - {provider: openrouter, model: openai/gpt-5.5}\n", env))
+    assert getattr(paid_crossing(rows), "role", None) == "fallback 2"
+    # A free primary with a paid delegation.model: the worker inherits the route but pays for its model.
+    rows = build_route_preview(_home(
+        "model: {provider: openrouter, default: 'qwen/qwen3-coder:free'}\ndelegation: {model: openai/gpt-5.5}\n", env))
+    assert (rows[0].billing, rows[1].billing) == (RouteBilling.FREE, RouteBilling.METERED)
+    # Same model and key at another remote endpoint is another payer: the reviewed preview no longer matches.
+    fb = "fallback_providers:\n  - {provider: custom, model: m, base_url: 'https://%s.example.test/v1', api_key: sk-x}\n"
+    one = preview_fingerprint(build_route_preview(_home(fb % "one", env)))
+    assert one != preview_fingerprint(build_route_preview(_home(fb % "two", env)))
+    after = {k: v for k, v in _state(get_hermes_home()).items() if k not in ("config.yaml", ".env")}
+    before = {k: v for k, v in before.items() if k not in ("config.yaml", ".env")}
+    assert after == before, f"the preview wrote {sorted(k for k in after.keys() | before.keys() if after.get(k) != before.get(k))}"
+
+
+def test_paid_route_is_refused_until_its_payer_is_accepted(capsys):
+    """auth.require_paid_route_acceptance: refuse an unaccepted paying account; accept binds to that account only."""
+    from agent.route_acceptance import refusal
+    from hermes_cli.subcommands.usage import cmd_usage
+
+    gated = "auth: {require_paid_route_acceptance: true}\n" + _CONFIG
+    config = _home(gated, {"ANTHROPIC_TOKEN": _OAUTH, "OPENROUTER_API_KEY": _OR_KEY})
+    paid = dict(role="fallback", provider="openrouter", model="openai/gpt-5.5", base_url="", credential=_OR_KEY)
+    assert refusal(**paid, config=config)
+    # The plan seat and the local route never ask.
+    assert refusal(role="model", provider="anthropic", model="claude-sonnet-4-6", base_url="", credential=_OAUTH,
+                   config=config) is None
+    assert refusal(role="fallback", provider="custom", model="qwen3-coder", base_url="http://127.0.0.1:8099/v1",
+                   credential="", config=config) is None
+    _, doc = _preview(capsys)
+    assert cmd_usage(argparse.Namespace(routes=True, json=False, expect=None, accept="000000000000", provider=None)) == 3
+    assert refusal(**paid, config=config), "a stale preview must not be accepted"
+    capsys.readouterr()
+    assert cmd_usage(argparse.Namespace(routes=True, json=False, expect=None, accept=doc["fingerprint"],
+                                        provider=None)) == 0
+    assert refusal(**paid, config=config) is None
+    # Another key under the same variable is another payer.
+    assert refusal(**{**paid, "credential": _OR_KEY + "-other"}, config=config)
+    # The setting off (the default): nothing is refused.
+    assert refusal(**{**paid, "credential": "sk-or-v1-new"}, config=_home(_CONFIG, {})) is None
+
+
 @pytest.mark.parametrize(("provider", "model", "base_url", "expected"), [
     ("nous", "hermes-4-405b", "", RouteBilling.INCLUDED),
     ("openai-codex", "gpt-5.5", "", RouteBilling.INCLUDED),
@@ -80,6 +152,8 @@ def test_preview_separates_who_pays_and_a_changed_account_invalidates_it(capsys)
     ("openrouter", "deepseek/deepseek-r1:free", "", RouteBilling.FREE),
     ("custom", "qwen3-coder", "http://127.0.0.1:8099/v1", RouteBilling.FREE),
     ("custom", "qwen3-coder", "https://llm.example.test/v1", RouteBilling.UNKNOWN),
+    # A relay in front of a vendor bills on its own terms: the vendor's price list proves nothing.
+    ("anthropic", "claude-sonnet-4-6", "https://relay.example.test/anthropic", RouteBilling.UNKNOWN),
 ])
 def test_billing_class_never_claims_more_than_the_route_proves(provider, model, base_url, expected):
     assert route_billing(provider, model, base_url) is expected

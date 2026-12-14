@@ -142,6 +142,12 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if isinstance(value, str) and value else ""
 
 
+def credential_digest(credential: Any) -> str:
+    """Digest of a usable credential; a placeholder (``no-key-required``) identifies no payer."""
+    from hermes_cli.auth import has_usable_secret
+    return _digest(credential) if has_usable_secret(credential) else ""
+
+
 def payer_key(provider: str, credential_digest: str, endpoint: str = "") -> str:
     """Stable id of who pays: provider + credential (or seat label) digest, else the endpoint."""
     basis = credential_digest or endpoint
@@ -167,6 +173,11 @@ def _stored_route(request: dict[str, Any]) -> dict[str, Any]:
     provider = str(request.get("requested") or "").strip().lower()
     base_url = str(request.get("explicit_base_url") or "")
     explicit_key = request.get("explicit_api_key")
+    if provider in ("", "auto") and not base_url:
+        # No provider configured: name the one auto-detection picks (env keys, then logins), then read
+        # that provider's stored status like any other; resolving the runtime would seed its pool.
+        from hermes_cli.auth import resolve_provider
+        provider = resolve_provider("auto")
     if _has_status_builder(provider):
         if explicit_key:
             return {"provider": provider, "base_url": base_url, "api_key": explicit_key,
@@ -212,7 +223,7 @@ def _row(role: str, model: str, route: dict[str, Any], config: dict[str, Any], *
         billing, account = RouteBilling.UNKNOWN, "Codex app-server login"
         note = "model.openai_runtime is codex_app_server: the app-server's own login pays; Hermes cannot see which."
         api_key, route = "", {**route, "seat": "codex-app-server"}
-    digest = _digest(api_key) or _digest(route.get("seat"))
+    digest = credential_digest(api_key) or _digest(route.get("seat"))
     return RoutePreviewRow(
         role=role, provider=provider, model=model, billing=billing, account=account if available else "",
         available=available, reason=str(route.get("reason") or ""), inherits_primary=inherits,

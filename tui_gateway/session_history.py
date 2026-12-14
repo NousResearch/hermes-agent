@@ -86,30 +86,37 @@ def _persist_turn_message(user_text: str, attachments: list[str], run_message: A
 
 _MEDIA_HINT_RE = re.compile(r"\[(Audio|Video) attached at: ([^\n\]|]+?)(?: \| [^\n\]]*)?\]")
 _MEDIA_NOTE_RE = re.compile(r"\[The user attached (an audio file|a video) at: ([^\n\]]+)\]")
+# The messaging/owner text-mode note (gateway/run_inbound.py::_prepend_inbound_media_file_notes).
+_INBOUND_MEDIA_NOTE_RE = re.compile(
+    r"\[The user sent (an audio file|a video) attachment: '[^\n]*?'\. It is saved at: ([^\n]+?)\. "
+    r"Its content is not inlined here\.[^\n]*\]")
 _IMAGE_NOTE_RE = re.compile(r"\[The user attached an image: ([^\n\]]+)\]")
 _MEDIA_CAPTIONS = frozenset({"What's in this attachment?", "What do you see in this image?"})
 
 
 def _user_media_display_text(content: Any) -> str | None:
     """Display form of a user turn that carried audio or video: the caption plus one
-    ``[audio: name]`` / ``[video: name]`` / ``@image:`` line per attachment. Hint lines, path notes,
-    video group labels and media payloads never reach the transcript. None when no clip is attached."""
+    ``[Audio|Video attached at: <path>]`` hint / ``@image:`` line per attachment. The hint keeps the
+    path, so Desktop renders a player after a reload and the TUI labels it ``[audio: name]`` with its
+    own note parser; text-mode path notes become the same hint, and video group labels and media
+    payloads never reach the transcript. None when no clip is attached."""
     if isinstance(content, list):
         first = content[0] if content and isinstance(content[0], dict) else {}
         text = first.get("text") if first.get("type") == "text" else None
     else:
         text = content
-    if not isinstance(text, str) or not (_MEDIA_HINT_RE.search(text) or _MEDIA_NOTE_RE.search(text)):
+    if not isinstance(text, str) or not (_MEDIA_HINT_RE.search(text) or _MEDIA_NOTE_RE.search(text)
+                                         or _INBOUND_MEDIA_NOTE_RE.search(text)):
         return None
     from agent.context_references import format_reference_value
     caption: list[str] = []
     labels: list[str] = []
     for line in text.split("\n"):
         stripped = line.strip()
-        if m := _MEDIA_HINT_RE.fullmatch(stripped):
-            labels.append(f"[{m[1].lower()}: {Path(m[2]).name}]")
-        elif m := _MEDIA_NOTE_RE.fullmatch(stripped):
-            labels.append(f"[{'audio' if 'audio' in m[1] else 'video'}: {Path(m[2]).name}]")
+        if _MEDIA_HINT_RE.fullmatch(stripped):
+            labels.append(stripped)
+        elif m := (_MEDIA_NOTE_RE.fullmatch(stripped) or _INBOUND_MEDIA_NOTE_RE.fullmatch(stripped)):
+            labels.append(f"[{'Audio' if 'audio' in m[1] else 'Video'} attached at: {m[2].strip()}]")
         elif m := _IMAGE_HINT_RE.fullmatch(stripped):
             labels.append(f"@image:{format_reference_value(m[1])}")
         elif _IMAGE_NOTE_RE.fullmatch(stripped) or stripped.startswith("[Examine it with the vision_analyze tool"):

@@ -29,6 +29,14 @@ export interface BackendStartFailureContext {
    */
   attemptedRemote: boolean
   /**
+   * True when the local canonical gateway had already booted in this process
+   * and is re-attaching after its cached descriptor went stale (e.g. a clean
+   * systemd/launchd restart of `hermes-gateway`). Transient failures while the
+   * external service restarts must stay retryable instead of latching
+   * `backendStartFailure` until app relaunch (#162473).
+   */
+  canonicalReattach?: boolean
+  /**
    * True when the boot that just failed was a supervisor-owned respawn after
    * an unexpected primary exit, not an initial or user-driven start.
    */
@@ -41,13 +49,12 @@ export interface BackendStartFailureContext {
  * failures (they are transient and must stay retryable so recovery paths work
  * without an app restart).
  *
- * A supervisor-owned respawn never latches either: it already has its own
- * bounded crash-loop budget, so a pre-ready child exit must not become a
- * permanent local boot latch before that budget can run. Initial and
- * user-driven starts keep the fail-closed latch.
+ * A supervisor-owned respawn or a post-boot local canonical gateway reattach
+ * never latches either: initial and user-driven starts keep the fail-closed
+ * latch, while a transient failure mid-restart must remain retryable.
  */
 export function shouldLatchBackendStartFailure(context: BackendStartFailureContext): boolean {
-  return !context.attemptedRemote && !context.supervisorRecovery
+  return !context.attemptedRemote && !context.supervisorRecovery && !context.canonicalReattach
 }
 
 export interface RemoteReauthFailureContext {

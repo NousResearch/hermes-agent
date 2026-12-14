@@ -296,10 +296,10 @@ class SharedMetricsStore:
 
     def update_rollup_state(
         self, state_key: str,
-        update: Callable[[dict[str, Any] | None], tuple[dict[str, Any], list[tuple[str, dict, dict, str]]]],
+        update: Callable[[dict[str, Any] | None], tuple[dict[str, Any], list[tuple[str, dict, dict, str] | tuple[str, dict, dict, str, int]]]],
     ) -> None:
         """Read-modify-write one JSON rollup state and record the ``(metric, dimensions, resource,
-        period_start)`` rows ``update`` closes, in one write transaction: every process of the profile
+        period_start[, amount])`` rows (an amount only for ``SUM_METRICS``) ``update`` closes, in one write transaction: every process of the profile
         serializes here, so a closed period is emitted exactly once. Rows the contract rejects are
         dropped (never retried) so one bad row cannot wedge the rollup. A busy store defers the update
         to the next write (it then runs with that write's clock)."""
@@ -307,7 +307,7 @@ class SharedMetricsStore:
 
     def _update_rollup_state(
         self, connection: sqlite3.Connection, state_key: str,
-        update: Callable[[dict[str, Any] | None], tuple[dict[str, Any], list[tuple[str, dict, dict, str]]]],
+        update: Callable[[dict[str, Any] | None], tuple[dict[str, Any], list[tuple[str, dict, dict, str] | tuple[str, dict, dict, str, int]]]],
     ) -> None:
         row = connection.execute(
             "SELECT value FROM telemetry_state WHERE key = ?", (state_key,)
@@ -320,11 +320,12 @@ class SharedMetricsStore:
         valid = [
             r for r in rows
             if counter_dimensions_are_valid(r[0], r[1]) and client_resource_is_valid(r[2])
+            and (len(r) == 4 or r[4] == 1 or (r[0] in SUM_METRICS and type(r[4]) is int and r[4] > 1))
         ]
         if valid:
             self._install_id(connection)
-        for metric_name, dimensions, resource, period_start in valid:
-            self._record_counter_in_transaction(connection, metric_name, dimensions, resource, period_start)
+        for metric_name, dimensions, resource, period_start, *amount in valid:
+            self._record_counter_in_transaction(connection, metric_name, dimensions, resource, period_start, *amount)
         connection.execute(
             "INSERT INTO telemetry_state(key, value) VALUES (?, ?)"
             " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -350,23 +351,40 @@ class SharedMetricsStore:
 
     def record_counter_once_per_day(self, metric_name: str, dimensions: dict[str, str], resource: dict[str, str]) -> bool:
         """Count at most once per UTC day per dimension set, whatever the surface (``surface`` is
-        attribution of the first one that day). One state row per dimension set, overwritten daily."""
+        attribution of the first one that day). The latch is one state row per (dimension set, day),
+        so a write is judged only against its own day: a write queued behind another writer, or a
+        clock that jumps either way (within the local history), never counts a day twice or skips one. Rows older than the
+        local history are pruned. True when this call recorded the row; a queued write returns
+        False and lands with the next write or at exit."""
         self._validate_counter(metric_name, dimensions, resource)
-        now = _utc_now()
-        today = now.date().isoformat()
-        key = f"{_DAILY_ONCE_STATE_PREFIX}{metric_name}:" + _compact_json(
+        today = _utc_now().date()
+        base = f"{_DAILY_ONCE_STATE_PREFIX}{metric_name}:" + _compact_json(
             {k: v for k, v in dimensions.items() if k != "surface"})
-        with self._write() as connection:
-            changed = connection.execute(
-                "INSERT INTO telemetry_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE"
-                " SET value = excluded.value WHERE telemetry_state.value != excluded.value",
-                (key, today),
-            ).rowcount
-            if not changed:
-                return False
-            self._install_id(connection)
-            self._record_counter_in_transaction(connection, metric_name, dimensions, resource, today)
-        return True
+        recorded: list[bool] = []
+
+        def write(connection: sqlite3.Connection) -> None:
+            day = today.isoformat()
+            cutoff = (today - timedelta(days=_LOCAL_HISTORY_RETENTION_DAYS)).isoformat()
+            # Older builds kept one overwritten latch per dimension set: carry its day over, then drop
+            # it with the days past the local history.
+            connection.execute(
+                "INSERT OR IGNORE INTO telemetry_state(key, value)"
+                " SELECT ? || '@' || value, value FROM telemetry_state WHERE key = ?", (base, base),
+            )
+            connection.execute(
+                "DELETE FROM telemetry_state WHERE key = ? OR (key > ? AND key < ? AND value < ?)",
+                (base, f"{base}@", f"{base}@\uffff", cutoff),
+            )
+            if connection.execute(
+                "INSERT OR IGNORE INTO telemetry_state(key, value) VALUES (?, ?)", (f"{base}@{day}", day),
+            ).rowcount:
+                self._install_id(connection)
+                self._record_counter_in_transaction(connection, metric_name, dimensions, resource, day)
+                recorded.append(True)
+
+        # A store another writer holds keeps the write queued instead of losing the day's row.
+        self._write_or_defer(write)
+        return bool(recorded)
     # ---- end v5 signals ----
 
     def _latched(self, prefix: str) -> frozenset[str]:

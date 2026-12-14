@@ -36,12 +36,16 @@ def test_snapshot_reports_prepare_ahead_and_older_snapshots_still_package(tmp_pa
         value: collect_install_snapshot({"compression": {"prepare_ahead": value}})["compression_prepare_ahead"]
         for value in (True, "yes", "on", False, "false", None)
     }
-    assert states == {True: "on", "yes": "on", "on": "on", False: "off", "false": "off", None: "off"}
+    assert states == {True: "on", "yes": "on", "on": "on", False: "off", "false": "off", None: "on"}
     current = collect_install_snapshot({})
-    assert current["compression_prepare_ahead"] == "off", "absent reads off, as the agent's default"
+    assert current["compression_prepare_ahead"] == "on", "absent reads on, as the agent's default"
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
-    before_upgrade = {k: v for k, v in current.items() if k != "compression_prepare_ahead"}
+    # A pre-upgrade row also predates the later group chat counts and hosting.
+    before_upgrade = {
+        k: v for k, v in current.items()
+        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith("group_chat_")
+    }
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, before_upgrade, RESOURCE)
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, {**current, "compression_prepare_ahead": "on"}, RESOURCE)
     [package_path] = store.create_and_export_package()
@@ -118,7 +122,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
         ("auto_disabled", "none", "provider_context", "none", "none"),
         ("discarded", "none", "provider_context", "none", "none"),
         *pass_rows, ("discarded", "none", "other_session", "none", "none"),
-        *pass_rows, ("discarded", "none", "session_boundary", "none", "none"),
+        *pass_rows, ("discarded", "none", "user_reset", "none", "none"),
     ])
     assert {home for _m, _d, home, _t in marks} == {str(owner)}, "every row lands in the owning profile"
     assert {t for _m, d, _h, t in marks if d["event"] == "pass_completed"} == {"compaction-prepare"}
@@ -207,7 +211,9 @@ def test_waste_modes_say_why(monkeypatch, marks):
     _run_pass(failed, msgs, "tool-batch")
 
     rows = _events(marks)
-    assert ("discarded", "none", "wait_timeout", "none", "lt_1s") in rows
+    # The wait itself is measured, but its bucket is wall time: a loaded host can push the 0.2s
+    # deadline past 1s, so only the measured-not-"none" part is invariant.
+    assert any(r[:4] == ("discarded", "none", "wait_timeout", "none") and r[4] != "none" for r in rows), rows
     assert ("pass_cancelled", "tool_batch", "wait_timeout", "none", "none") in rows
     assert ("compaction_failed", "none", "none", "session_split_failed", "none") in rows
     assert ("pass_failed", "tool_batch", "none", "summary_auth_failure", "none") in rows

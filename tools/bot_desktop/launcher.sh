@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hermes Bot Desktop — one headless Xfce desktop per Hermes profile, served over RFB.
 #
-# Spawned by tools/bot_desktop/runtime.py with HERMES_BD_* variables set. Runs TigerVNC's Xvnc
+# Spawned by bots/desktop/runtime.py with HERMES_BD_* variables set. Runs TigerVNC's Xvnc
 # (X server + RFB server in one process; damage-driven, resizable via SetDesktopSize) listening on a
 # 0600 Unix socket only, then a minimal Xfce started component-wise under a private dbus session.
 #
@@ -132,6 +132,13 @@ sed -i "s|HERMES_BD_WALLPAPER_PLACEHOLDER|$HERMES_BD_WALLPAPER|" "$X/xfce4-deskt
 # Own panel layout (a layout on disk also suppresses the first-run "Welcome to the panel" dialog):
 # top bar = menu · tasks · tray · clock; bottom dock = only launchers whose program exists on this
 # host, the browser pinned to the one the bot drives so a human lands in the bot's own browser profile.
+# The Browser icon is the browser's own logo (Chromium ships product_logo_48.png beside its binary): the
+# Xfce icon theme has no `internet-web-browser`, so the named icon draws as a blank window.
+browser_icon=internet-web-browser
+if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]]; then
+  logo="$(dirname "$(readlink -f "$HERMES_BD_BROWSER_EXEC")")/product_logo_48.png"
+  [[ -r "$logo" ]] && browser_icon="$logo"
+fi
 if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   L="$XDG_CONFIG_HOME/xfce4/panel"; mkdir -p "$L"
   dock_ids=(); n=20
@@ -148,7 +155,7 @@ if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   # The bot's browser: runtime.py resolves the executable the agent's browser runs plus the profile's
   # persistent user-data-dir, so a human taking over lands in the bot's own cookie jar.
   [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]] && \
-    add_launcher "Browser" internet-web-browser "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
+    add_launcher "Browser" "$browser_icon" "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
     echo "$n" > "$L/.hermes-browser-launcher"
   add_launcher "Files" system-file-manager "thunar"
   add_launcher "Text Editor" accessories-text-editor "mousepad"
@@ -244,7 +251,8 @@ fi
 if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" && -r "$L/.hermes-browser-launcher" ]]; then
   bn="$(cat "$L/.hermes-browser-launcher")"
   d="$L/launcher-$bn/hermes.desktop"
-  [[ -f "$d" ]] && sed -i "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" "$d"
+  [[ -f "$d" ]] && sed -i -e "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" \
+    -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
 fi
 
 # Tests seed the config tree on a fake PATH and stop here (no X server needed).
@@ -256,7 +264,7 @@ fi
 # same-UID processes, the bot's own terminal tool included, are inside that boundary by design).
 # -SendCutText=0: watchers must never receive the holder's clipboard; -AcceptCutText stays on so
 # paste INTO the screen keeps working. -MaxCutText caps a client cut-text at 256 KiB — the same bound
-# the bridge enforces (tools/bot_desktop/rfb_filter.py _MAX_CUT_TEXT); keep the two in sync.
+# the bridge enforces (bots/desktop/rfb_filter.py _MAX_CUT_TEXT); keep the two in sync.
 Xvnc "$DISPLAY" -geometry "$GEOM" -depth "$DEPTH" -dpi 96 \
   -rfbport -1 -rfbunixpath "$HERMES_BD_SOCKET" -rfbunixmode 0600 \
   -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize -FrameRate 30 -SendCutText=0 -MaxCutText 262144 \
@@ -274,6 +282,49 @@ xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 || { echo "Xvnc did not become read
 setxkbmap -display "$DISPLAY" us 2>/dev/null || true   # RFB keysyms + xdotool assume a known layout
 xsetroot -display "$DISPLAY" -solid '#1c1f29' 2>/dev/null || true
 xset -display "$DISPLAY" s off -dpms s noblank 2>/dev/null || true
+
+# ---- idle self-stop: the screen outlives the gateway that started it (a restarted gateway re-attaches),
+# so it must also stop itself when no gateway ever comes back. bots/desktop/idle_watch.py applies the
+# gateway watcher's own rule (bot_desktop.idle_stop_minutes; never while a human is using the screen) once per
+# run and prints the seconds until the next check; nothing stays resident in between. runtime.py passes the
+# install's command for it, shell-quoted (the launcher's pid is appended); skipped when it passed none (the
+# sandbox-hosted screen, whose sandbox lifetime bounds it).
+WATCH_PID=
+if [[ -n "${HERMES_BD_IDLE_CMD:-}" ]]; then
+  # A start is use: stamp it now, or an activity file left by an earlier screen could make the first check
+  # stop this one before runtime.py stamps it.
+  touch "$(dirname "$HERMES_BD_ENV_FILE")/activity"
+  # The TERM trap ends this loop at once when the screen goes down (stop()'s group signal or the EXIT trap
+  # below). Both the check and the sleep run in the background and are waited on, because `wait` is
+  # interruptible: a `$(check)` would defer the trap until the check returns, while a check that is itself
+  # stopping the screen waits for this group to empty, so every self-stop would sit out stop()'s grace and
+  # end in SIGKILL with start.lock held. The check is in a session of its own and finishes the stop alone.
+  # Sleep first: a screen just started cannot be idle, so the first check is due a window from now
+  # (runtime.py passes that delay), not while Xfce is still coming up.
+  (
+    # Not under the launcher's `set -e`: a sleep or check killed from outside (a stray pkill, the OOM killer)
+    # makes `wait` fail, and that must cost at most one slow retry, not the self-stop for the rest of the screen's life.
+    set +e
+    sleeper=
+    trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+    out="$(dirname "$HERMES_BD_ENV_FILE")/idle-watch.out"
+    delay="${HERMES_BD_IDLE_FIRST_DELAY:-300}"
+    while :; do
+      [[ "$delay" =~ ^[0-9]+$ ]] || delay=300
+      sleep "$delay" & sleeper=$!
+      # Killed (status > 128): check now. A sleep that cannot sleep at all would spin the check: give up.
+      wait "$sleeper" || (( $? > 128 )) || { echo "idle self-stop: sleep failed; off for this screen" >&2; exit 0; }
+      sleeper=
+      kill -0 "$$" 2>/dev/null || exit 0
+      eval "set -- $HERMES_BD_IDLE_CMD"
+      HERMES_HOME="$HERMES_BD_HOME" "$@" "$$" >"$out" &
+      if wait "$!"; then delay=$(<"$out"); else delay=300; fi  # broken check: retry slowly
+      [[ -n "$delay" ]] || exit 0  # it stopped the screen
+    done
+  ) &
+  WATCH_PID=$!
+fi
+trap 'kill "$XVNC_PID" $WATCH_PID 2>/dev/null || true' EXIT
 
 # ---- private session bus + Xfce components (no xfce4-session) ----
 # dbus-run-session scopes the bus to this subshell: no leaked dbus-daemons on restart. The env file

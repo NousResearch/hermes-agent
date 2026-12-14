@@ -14,14 +14,17 @@ order it saw; a stale view raises :class:`PortfolioConflict` and changes nothing
 
 from __future__ import annotations
 
+import math
 import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Iterator, Optional
 
+from hermes_cli.goals.forecast import Forecast, Observation, project
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
 KINDS = ("goal", "idea")
@@ -52,6 +55,19 @@ CREATE TABLE IF NOT EXISTS goal_links (
     session_id TEXT NOT NULL,
     linked_at REAL NOT NULL,
     PRIMARY KEY (goal_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS goal_targets (
+    goal_id TEXT PRIMARY KEY,
+    target REAL NOT NULL,
+    unit TEXT NOT NULL DEFAULT '',
+    set_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal_observations (
+    goal_id TEXT NOT NULL,
+    on_date TEXT NOT NULL,
+    value REAL NOT NULL,
+    recorded_at REAL NOT NULL,
+    PRIMARY KEY (goal_id, on_date)
 );
 CREATE TABLE IF NOT EXISTS goal_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +111,15 @@ class TrackedGoal:
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """A goal's numeric target and the dated values the user recorded toward it."""
+
+    target: Optional[float]
+    unit: str
+    observations: tuple[Observation, ...]
 
 
 @dataclass(frozen=True)
@@ -382,3 +407,56 @@ def history(goal_id: str) -> list[GoalEvent]:
         goal = _row(conn, goal_id)
         return [GoalEvent(r["at"], r["action"], r["detail"]) for r in conn.execute(
             "SELECT at, action, detail FROM goal_events WHERE goal_id = ? ORDER BY seq", (goal.id,))]
+
+
+def _number(value: float, what: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise PortfolioError(f"The {what} must be a number.") from None
+    if not math.isfinite(number):
+        raise PortfolioError(f"The {what} must be a finite number.")
+    return number
+
+
+def _fmt(value: float) -> str:
+    return f"{value:g}"
+
+
+def set_target(goal_id: str, target: float, *, unit: str = "") -> TrackedGoal:
+    """Give a goal a measurable target (``unit`` is a label only: no conversion, no account link)."""
+    number = _number(target, "target")
+    label = " ".join(str(unit or "").split())
+    with _db(write=True) as conn:
+        goal = _row(conn, goal_id)
+        conn.execute("INSERT OR REPLACE INTO goal_targets VALUES (?, ?, ?, ?)", (goal.id, number, label, time.time()))
+        _event(conn, goal.id, "target", f"{_fmt(number)} {label}".strip())
+        return goal
+
+
+def observe(goal_id: str, value: float, *, on: date) -> TrackedGoal:
+    """Record the value on a date; a second value for the same date replaces the first."""
+    number = _number(value, "value")
+    if on > date.today():
+        raise PortfolioError("An observation cannot be dated in the future.")
+    with _db(write=True) as conn:
+        goal = _row(conn, goal_id)
+        conn.execute("INSERT OR REPLACE INTO goal_observations VALUES (?, ?, ?, ?)",
+                     (goal.id, on.isoformat(), number, time.time()))
+        _event(conn, goal.id, "observed", f"{_fmt(number)} on {on.isoformat()}")
+        return goal
+
+
+def measurement(goal_id: str) -> Measurement:
+    with _db(write=False) as conn:
+        goal = _row(conn, goal_id)
+        row = conn.execute("SELECT target, unit FROM goal_targets WHERE goal_id = ?", (goal.id,)).fetchone()
+        obs = tuple(Observation(date.fromisoformat(r["on_date"]), r["value"]) for r in conn.execute(
+            "SELECT on_date, value FROM goal_observations WHERE goal_id = ? ORDER BY on_date", (goal.id,)))
+    return Measurement(row["target"] if row else None, row["unit"] if row else "", obs)
+
+
+def forecast(goal_id: str) -> Forecast:
+    """When the recorded pace reaches the target, as a range; see :mod:`hermes_cli.goals.forecast`."""
+    measured = measurement(goal_id)
+    return project(measured.observations, measured.target)

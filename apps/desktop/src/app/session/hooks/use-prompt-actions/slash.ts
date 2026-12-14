@@ -30,6 +30,7 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { confirm } from '@/store/confirm'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -60,7 +61,7 @@ import {
   setYoloActive
 } from '@/store/session'
 import { isSessionOwnerRoute } from '@/store/session-request-router'
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import {
   applyWakeStartResult,
   applyWakeStatus,
@@ -702,6 +703,47 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
               : undefined
           )
+        },
+        // `/delete` removes the chat this composer points at — the sidebar row's
+        // own delete verb, typed. Never mints a session: a bare draft has nothing
+        // to delete, and a running turn is refused (stop it first). The delegate
+        // owns the whole teardown (interrupt -> close -> fenced delete ->
+        // rollback -> fresh draft when the deleted chat was selected), so this
+        // handler only resolves the target, guards, and asks.
+        delete: async ({ sessionHint }) => {
+          const tileStoredId = sessionHint ? $sessionStates.get()[sessionHint]?.storedSessionId : undefined
+          const storedSessionId = tileStoredId ?? initialStoredId
+
+          if (!storedSessionId) {
+            notify({ kind: 'info', message: translateNow('promptNotices.desktopCommands.deleteNothing') })
+
+            return
+          }
+
+          const busy = sessionHint
+            ? Boolean($sessionStates.get()[sessionHint]?.busy)
+            : busyRef.current
+
+          if (busy) {
+            notify({ kind: 'warning', message: translateNow('promptNotices.desktopCommands.deleteBusy') })
+
+            return
+          }
+
+          const row = $sessions.get().find(session => session.id === storedSessionId)
+          const title = row ? sessionTitle(row) : translateNow('sidebar.row.untitledPlaceholder')
+
+          void confirm({
+            busyLabel: translateNow('sidebar.row.deleting'),
+            confirmLabel: translateNow('common.delete'),
+            description: translateNow('sidebar.row.deleteDesc', title),
+            destructive: true,
+            doneLabel: translateNow('sidebar.row.deleted'),
+            onConfirm: async () => {
+              await sessionTileDelegate()?.deleteSession(storedSessionId)
+            },
+            title: translateNow('sidebar.row.deleteTitle')
+          })
         },
         // Desktop owns the active turn, while the historical slash worker
         // only stops background terminal processes. Interrupt the exact chat

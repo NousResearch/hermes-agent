@@ -44,5 +44,7 @@ export const enDesktopCommands: DesktopCommandNotices = {
     '/import installs a profile on the gateway host, which is not this machine. Run `hermes profile import <archive>` on that host.',
   timestampsUsage: 'usage: /timestamps [on|off|status]',
   timestampsOn: 'Timestamps: on (this window; set display.timestamps in config.yaml to keep it)',
-  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)'
+  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)',
+  deleteBusy: 'Stop the current reply before deleting this chat.',
+  deleteNothing: 'This chat has no saved session yet — nothing to delete.'
 }

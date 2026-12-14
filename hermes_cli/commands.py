@@ -124,6 +124,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[snapshot [list|create [label]|restore <id>|prune [N]] | export [profile] [-o out.tar.gz] | import <archive.tar.gz> [--name <name>]]",
                subcommands=("snapshot", "export", "import"), argument_mode="mixed",
                desktop_subcommands=("export", "import")),
+    CommandDef("delete", "Delete this chat session and start a fresh one", "Session"),
     CommandDef("stop", "Interrupt the running turn and stop this session's background subagents and processes",
                "Session",
                busy_policy="interrupt_then_dispatch", busy_handler="stop"),

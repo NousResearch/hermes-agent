@@ -47,15 +47,29 @@ def _make_cli(env_overrides=None, config_overrides=None, **kwargs):
         "prompt_toolkit.formatted_text": MagicMock(),
         "prompt_toolkit.auto_suggest": MagicMock(),
     }
+    before = set(sys.modules)
+    imported: dict = {}
     try:
         with patch.dict(sys.modules, prompt_toolkit_stubs), \
              patch.dict("os.environ", clean_env, clear=False):
-            import cli as _cli_mod
-            _cli_mod = importlib.reload(_cli_mod)
-            with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
-                 patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
-                return _cli_mod.HermesCLI(**kwargs)
+            try:
+                import cli as _cli_mod
+                _cli_mod = importlib.reload(_cli_mod)
+                with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
+                     patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
+                    return _cli_mod.HermesCLI(**kwargs)
+            finally:
+                imported = {name: mod for name, mod in sys.modules.items() if name not in before}
     finally:
+        # patch.dict drops every module first imported under the stubs (e.g. hermes_cli.model_switch),
+        # but the import also bound it on its parent package. Left there, a later test's
+        # ``from hermes_cli import model_switch`` patches that orphan while the code under test
+        # re-imports a fresh copy by name and never sees the patch. Unbind them too.
+        for name, mod in imported.items():
+            parent, _, child = name.rpartition(".")
+            package = sys.modules.get(parent)
+            if package is not None and name not in sys.modules and vars(package).get(child) is mod:
+                delattr(package, child)
         # The reload above re-executed cli.py while prompt_toolkit was stubbed
         # with MagicMocks, permanently rebinding cli's module globals
         # (``_pt_print``, ``_PT_ANSI``, …) to those mocks. ``patch.dict``
@@ -390,8 +404,8 @@ class TestHistoryDisplay:
 
 
 
-    def test_sessions_command_no_args_lists_recent_sessions(self, capsys):
-        """/sessions with no args prints the recent-sessions table (TUI parity).
+    def test_resume_command_no_args_lists_recent_sessions(self, capsys):
+        """/resume with no args prints the recent-sessions table (TUI parity).
 
         Regression test: `sessions` was registered in the central command
         registry and surfaced by /help and tab-completion, but the classic
@@ -412,7 +426,7 @@ class TestHistoryDisplay:
 
         # Drive it through the public dispatcher to also lock in the
         # process_command wiring, not just the handler in isolation.
-        cli.process_command("/sessions")
+        cli.process_command("/resume")
         output = capsys.readouterr().out
 
         assert "Unknown command" not in output
@@ -421,8 +435,8 @@ class TestHistoryDisplay:
         assert "20260401_201329_d85961" in output
 
 
-    def test_sessions_with_target_delegates_to_resume(self):
-        """/sessions <id_or_title> behaves identically to /resume <id_or_title>.
+    def test_resume_with_target_dispatches_to_resume(self):
+        """/resume <id_or_title> reaches the resume handler with its target.
 
         We intercept `_handle_resume_command` rather than the full resume
         machinery (which would otherwise require simulating an entire session
@@ -430,7 +444,7 @@ class TestHistoryDisplay:
         """
         cli = _make_cli()
         with patch.object(cli, "_handle_resume_command") as mock_resume:
-            cli.process_command("/sessions Checking Running Hermes Agent")
+            cli.process_command("/resume Checking Running Hermes Agent")
 
         mock_resume.assert_called_once_with(
             "/resume Checking Running Hermes Agent"
@@ -815,7 +829,8 @@ class TestPluginToolsetStartupValidation:
         printed: list[str] = []
         stub._console_print = printed.append
         monkeypatch.setattr(_cli_mod, "CLI_CONFIG", {"agent": {}})
-        for name in ("get_plugin_toolset_keys_nowait", "discover_plugins", "get_plugin_manager"):
+        for name in ("get_plugin_toolset_keys_nowait", "get_plugin_toolset_view_nowait", "discover_plugins",
+                     "get_plugin_manager"):
             monkeypatch.setattr(f"hermes_cli.plugins.{name}", lambda *_a: pytest.fail("probed plugins"))
         stub._init_toolsets(["terminal", "voice_stack", "voice_stak"])
         assert printed == []

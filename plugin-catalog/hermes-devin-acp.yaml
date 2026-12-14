@@ -1,0 +1,21 @@
+name: hermes-devin-acp
+repo: https://github.com/raffr85/hermes-devin-acp
+subdir: hermes_plugin/devin-acp
+sha: bc462808e4549824a963c4845bafe2612fe77195
+title: Devin ACP
+description: "Use the models of your Devin subscription as a Hermes model provider. Hermes drives the Devin CLI over ACP stdio (`devin acp`), the CLI keeps its own login, and the model picker lists what `devin models list` reports for your account. Disclosure — each model turn spawns the local Devin CLI (`devin acp --model <model>`, found on PATH or set with HERMES_DEVIN_ACP_COMMAND / DEVIN_CLI_PATH; arguments via HERMES_DEVIN_ACP_ARGS) in Hermes's working directory and hands it the conversation; setup runs `devin auth status` and the model picker runs `devin models list`. The CLI talks to Cognition's servers under your Devin account and uses your plan's quota or credits. The plugin stores and reads no credentials, makes no network calls of its own and sends no telemetry. Every CLI call (model turns, `devin auth status` and `devin models list`) gets Hermes' environment minus its always-stripped secrets (bot, GitHub and infrastructure tokens), so model-provider keys in it reach the CLI. Devin's ACP file reads and writes stay in the working directory under Hermes' file-safety rules, Hermes cancels every ACP permission request, and the plugin approves nothing; commands the Devin CLI runs without asking follow Devin's own permission settings and run with your user's permissions. Independent community plugin, not affiliated with Cognition."
+maintainer: raffr85
+tier: community
+category: models
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/raffr85/hermes-devin-acp#readme
+version: "0.3.2"
+readme: false
+platforms:
+  - linux
+  - macos
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

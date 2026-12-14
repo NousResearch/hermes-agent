@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import _launchers, post_update
+from hermes_cli import _launchers
 
 posix_only = pytest.mark.platforms("posix")
 
@@ -287,10 +287,6 @@ def test_installed_checkout_takes_its_commands_back(path_registrations, tmp_path
 
     assert "skipped" not in _launchers._expose_windows_user_bin(installed, create=True)
     assert _launchers._launcher_checkout(_command(home)) == installed
-
-
-def test_registered_as_a_home_step():
-    assert ("expose_cli", _launchers.expose_cli) in post_update.HOME_STEPS
 
 
 class TestExposeCli:

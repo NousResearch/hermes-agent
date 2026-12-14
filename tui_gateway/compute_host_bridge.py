@@ -7,6 +7,8 @@ from __future__ import annotations
 import contextlib
 import threading
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -29,9 +31,12 @@ def _turn_isolation_enabled(cfg: dict | None = None) -> bool:
 def _session_uses_compute_host(session: dict, cfg: dict | None = None) -> bool:
     # Routes lazy sessions whose AIAgent was never built in-process; already-built
     # sessions keep the in-process path unless a prior isolated turn marked host ownership.
+    # A chat whose Desktop declared the user's computer stays in-process: the device route and its
+    # declaring socket live here, and a compute worker could neither reach nor offer them.
     return _turn_isolation_enabled(cfg) and (
         bool(session.get("_compute_host_active"))
-        or (session.get("agent") is None and session.get("agent_ready") is not None))
+        or (session.get("agent") is None and session.get("agent_ready") is not None
+            and not user_device_sidecar.declares_device(session.get("transport"))))
 
 
 def _get_compute_host_supervisor(cfg: dict | None = None):
@@ -55,6 +60,8 @@ def _compute_host_turn_frame(
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
+        # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
+        attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -77,6 +84,7 @@ def _compute_host_turn_frame(
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
+        "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
         "queued_prompt_generation": queued_prompt_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
@@ -352,7 +360,10 @@ def _submit_prompt_to_compute_host(
     with session["history_lock"]:
         session["_compute_host_active"] = True
         if image_paths is None:
-            session["attached_images"] = []
+            # Only what this frame carried: a paste staged while it dispatched waits for the next turn.
+            for key in ("attached_images", "attached_media"):
+                sent = set(frame.get(key) or ())
+                session[key] = [p for p in session.get(key) or () if p not in sent]
     return _ok(rid, {"status": "streaming", "turn_isolation": True})
 
 

@@ -8,6 +8,10 @@ from pathlib import Path
 import pytest
 
 import pm
+# pm.client binds ``is_runtime`` at import. Left to the tests' ``pm.ensure_environment`` patch (pm's
+# lazy attribute) it is first imported while ``_in_pm_runtime`` fakes ``is_runtime``, and keeps answering
+# "inside the runtime" for every later file in the same process.
+import pm.client
 from pm import cli, runtime
 
 PROJECT = Path(cli.__file__).resolve().parents[1]

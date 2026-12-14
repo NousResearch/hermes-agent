@@ -7,12 +7,6 @@ import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
-import { modeBound } from '@/store/interface-mode'
-
-import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
-import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
-import { $activeGatewayProfile } from './profile'
-import { stampSessionPrBranch } from './pull-requests'
 import {
   anchorFor,
   diffRevision,
@@ -21,7 +15,13 @@ import {
   type ReviewSide,
   revisionNewBlob,
   selectionDiffRows
-} from './review-comment-anchors'
+} from '@/lib/review-comment-anchors'
+import { modeBound } from '@/store/interface-mode'
+
+import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
+import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
+import { $activeGatewayProfile } from './profile'
+import { stampSessionPrBranch } from './pull-requests'
 import {
   $reviewViewedMarks,
   adoptReviewViewed,

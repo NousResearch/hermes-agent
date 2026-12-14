@@ -1,4 +1,4 @@
-import { type DiffLine, parseDiff } from '@/components/chat/diff-lines'
+import { type DiffLine, parseDiff } from '@/lib/diff-parse'
 
 // Revision identity for review-pane state (line comments, viewed marks).
 //

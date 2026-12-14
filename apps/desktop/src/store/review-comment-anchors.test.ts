@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
+import { anchorFor, reanchor } from '@/lib/review-comment-anchors'
 
 import {
   $reviewCommentDraft,
@@ -19,7 +20,6 @@ import {
   startReviewComment,
   verifyReviewComments
 } from './review'
-import { anchorFor, reanchor } from './review-comment-anchors'
 import { $currentCwd } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))

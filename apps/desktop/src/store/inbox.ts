@@ -32,6 +32,7 @@ import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import { whenSessionDisplayed } from '@/store/session-unread-remote'
 
 export interface InboxItem {
   session_id: string
@@ -42,11 +43,28 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  /** The review fields and `archived` are absent from an older backend (no review controls then). */
+  archived?: boolean
+  reviewed?: boolean
+  review_revision?: number
+  needs_review?: boolean
 }
 
 interface InboxListResponse {
   items: InboxItem[]
+  /** Counts over every kept result (an older backend: over the newest 200). */
   unread_count: number
+  needs_review_count?: number
+  retained_count?: number
+  /** The next page's `before`; null on the last page, absent from an older backend. */
+  next_cursor?: null | string
+}
+
+interface InboxReviewResponse {
+  session_id: string
+  reviewed: boolean
+  revision: number
+  applied: boolean
 }
 
 interface InboxReadResponse {
@@ -66,6 +84,11 @@ const BACKSTOP_POLL_MS = 60_000
 
 export const $inboxItems = atom<InboxItem[]>([])
 export const $inboxUnreadCount = atom(0)
+export const $inboxNeedsReviewCount = atom(0)
+/** How many results the backend keeps for this Inbox; null from an older backend. */
+export const $inboxRetainedCount = atom<null | number>(null)
+/** Set while older results remain beyond the loaded pages. */
+export const $inboxHasOlder = atom(false)
 /** False until a backend answers `inbox.list`; false again on -32601 (older
  *  backend). Hides the sidebar entry rather than showing a dead page. */
 export const $inboxAvailable = atom(false)
@@ -81,9 +104,26 @@ interface ScopeState {
   settled: null | Set<string>
   /** session_id -> unread value we wrote and have not seen confirmed. */
   pendingWrites: Map<string, boolean>
+  /** session_id -> the review the backend answered and no list page has shown yet. */
+  pendingReviews: Map<string, Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>>
+  /** Older pages loaded past the newest one, kept across refreshes, and the cursor after them. */
+  older: InboxItem[]
+  olderCursor: null | string
+  /** The newest page's own cursor (where Older starts when nothing older is loaded yet). */
+  headCursor: null | string
 }
 
-let state: ScopeState = { scope: '', settled: null, pendingWrites: new Map() }
+const emptyState = (scope: string): ScopeState => ({
+  scope,
+  settled: null,
+  pendingWrites: new Map(),
+  pendingReviews: new Map(),
+  older: [],
+  olderCursor: null,
+  headCursor: null
+})
+
+let state: ScopeState = emptyState('')
 // Only one window per app raises new-result alerts; peers just mirror the list.
 let announces = true
 let inFlight: null | Promise<void> = null
@@ -113,9 +153,12 @@ function enterScope(scope: string): void {
     return
   }
 
-  state = { scope, settled: null, pendingWrites: new Map() }
+  state = emptyState(scope)
   $inboxItems.set([])
   $inboxUnreadCount.set(0)
+  $inboxNeedsReviewCount.set(0)
+  $inboxRetainedCount.set(null)
+  $inboxHasOlder.set(false)
   $inboxLoaded.set(false)
   $inboxLoadError.set(false)
 }
@@ -143,8 +186,26 @@ function announce(fresh: InboxItem[]): void {
   })
 }
 
+/** A listed item with the reviews we wrote and no page has confirmed yet (a page read before the
+ *  write landed must not repaint the old decision). */
+function withPendingReview(item: InboxItem): InboxItem {
+  const written = state.pendingReviews.get(item.session_id)
+
+  if (!written) {
+    return item
+  }
+
+  if ((item.review_revision ?? 0) >= (written.review_revision ?? 0)) {
+    state.pendingReviews.delete(item.session_id)
+
+    return item
+  }
+
+  return { ...item, ...written }
+}
+
 function commit(response: InboxListResponse): void {
-  const items = (response.items ?? []).map(item => {
+  const items = (response.items ?? []).map(withPendingReview).map(item => {
     const written = state.pendingWrites.get(item.session_id)
 
     if (written === undefined) {
@@ -182,8 +243,15 @@ function commit(response: InboxListResponse): void {
   }
 
   state.settled = new Set([...(state.settled ?? []), ...finished.map(item => item.session_id)])
-  $inboxItems.set(items)
+  state.headCursor = response.next_cursor ?? null
+  const listed = new Set(items.map(item => item.session_id))
+  // Older pages stay loaded under a refreshed newest page (a result that moved up is shown once).
+  state.older = state.older.filter(item => !listed.has(item.session_id))
+  $inboxItems.set([...items, ...state.older])
+  $inboxHasOlder.set(Boolean(state.older.length ? state.olderCursor : state.headCursor))
   $inboxUnreadCount.set(Math.max(0, unreadCount))
+  $inboxNeedsReviewCount.set(response.needs_review_count ?? 0)
+  $inboxRetainedCount.set(response.retained_count ?? null)
   $inboxAvailable.set(true)
   $inboxLoaded.set(true)
   $inboxLoadError.set(false)
@@ -251,6 +319,7 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
   }
 
   $inboxItems.set(items.map((item, i) => (i === index ? { ...item, unread } : item)))
+  state.older = state.older.map(item => (item.session_id === sessionId ? { ...item, unread } : item))
   $inboxUnreadCount.set(Math.max(0, $inboxUnreadCount.get() + (unread ? 1 : -1)))
 
   return true
@@ -281,6 +350,99 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
     paintUnread(sessionId, read)
     throw error
   }
+}
+
+/** Load the next page of older results under the loaded ones (an older backend has none). */
+export async function loadOlderInbox(): Promise<void> {
+  const { connectionId, profile, scope } = currentScope()
+  const before = state.older.length ? state.olderCursor : state.headCursor
+
+  if (state.scope !== scope || !before) {
+    return
+  }
+
+  const response = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+    before,
+    limit: INBOX_LIST_LIMIT
+  })
+
+  if (!isLive(scope)) {
+    return
+  }
+
+  const shown = new Set($inboxItems.get().map(item => item.session_id))
+  const fresh = (response.items ?? []).map(withPendingReview).filter(item => !shown.has(item.session_id))
+
+  state.older = [...state.older, ...fresh]
+  state.olderCursor = response.next_cursor ?? null
+  $inboxItems.set([...$inboxItems.get(), ...fresh])
+  $inboxHasOlder.set(Boolean(state.olderCursor))
+}
+
+function paintReview(sessionId: string, review: Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>) {
+  const before = $inboxItems.get().find(item => item.session_id === sessionId)
+
+  if (!before) {
+    return
+  }
+
+  const patch = (item: InboxItem) => (item.session_id === sessionId ? { ...item, ...review } : item)
+  $inboxItems.set($inboxItems.get().map(patch))
+  state.older = state.older.map(patch)
+
+  if (before.needs_review !== review.needs_review) {
+    $inboxNeedsReviewCount.set(Math.max(0, $inboxNeedsReviewCount.get() + (review.needs_review ? 1 : -1)))
+  }
+}
+
+/** Mark a finished result Reviewed (or reopen it): paint now, write `inbox.review` with the revision
+ *  the row showed, then show what the backend kept. A decision another client already superseded comes
+ *  back unapplied and the row shows the newer one; a refused write rolls the paint back. */
+export async function reviewInboxItem(sessionId: string, reviewed: boolean): Promise<void> {
+  const { connectionId, profile, scope } = currentScope()
+  const item = $inboxItems.get().find(row => row.session_id === sessionId)
+
+  if (state.scope !== scope || !item || item.running || item.review_revision === undefined) {
+    return
+  }
+
+  const shown = { needs_review: item.needs_review, review_revision: item.review_revision, reviewed: item.reviewed }
+  paintReview(sessionId, { needs_review: !reviewed, review_revision: item.review_revision, reviewed })
+
+  try {
+    const response = await requestGatewayForAgent<InboxReviewResponse>(connectionId, profile, 'inbox.review', {
+      revision: item.review_revision,
+      reviewed,
+      session_id: sessionId
+    })
+
+    if (!isLive(scope)) {
+      return
+    }
+
+    const kept = { needs_review: !response.reviewed, review_revision: response.revision, reviewed: response.reviewed }
+    state.pendingReviews.set(sessionId, kept)
+    paintReview(sessionId, kept)
+  } catch (error) {
+    if (!isLive(scope)) {
+      return
+    }
+
+    paintReview(sessionId, shown)
+    throw error
+  }
+}
+
+/** The Inbox's read receipt: written once the run's transcript is on screen, never at the click, and
+ *  only in the profile and connection it was opened from (a switch meanwhile drops it). */
+export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
+  const opened = currentScope().scope
+
+  whenSessionDisplayed(sessionId, () => {
+    if (currentScope().scope === opened) {
+      markInboxItemRead(sessionId).catch(onError)
+    }
+  })
 }
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on
@@ -360,12 +522,15 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 
 /** @internal Tests: forget scope, baseline and in-flight bookkeeping. */
 export function _resetInboxForTests(): void {
-  state = { scope: '', settled: null, pendingWrites: new Map() }
+  state = emptyState('')
   inFlight = null
   rerunRequested = false
   announces = true
   $inboxItems.set([])
   $inboxUnreadCount.set(0)
+  $inboxNeedsReviewCount.set(0)
+  $inboxRetainedCount.set(null)
+  $inboxHasOlder.set(false)
   $inboxAvailable.set(false)
   $inboxLoaded.set(false)
   $inboxLoadError.set(false)

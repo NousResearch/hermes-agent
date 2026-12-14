@@ -19,4 +19,18 @@ export interface InboxCopy {
   /** Alert title when several results landed at once. */
   newResultsTitle: (count: number) => string
   newResultsBody: string
+  /** Chip on a finished result nobody has marked reviewed yet (reading it does not). */
+  needsReview: string
+  /** Row action: record the review decision. */
+  markReviewed: string
+  /** Row action on a reviewed result: back to Needs review. */
+  reopen: string
+  reviewFailed: string
+  /** Chip on a result whose run was archived; it stays in the Inbox. */
+  archived: string
+  /** Button under the list that loads the next page of older results. */
+  older: string
+  olderFailed: string
+  /** Counts over every result the Inbox keeps, not only the loaded rows. */
+  summary: (unread: number, needsReview: number, kept: number) => string
 }

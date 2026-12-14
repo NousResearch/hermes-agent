@@ -14,5 +14,14 @@ export const zhInbox: InboxCopy = {
   refreshing: '正在刷新…',
   markReadFailed: '无法将结果标记为已读',
   newResultsTitle: (count: number) => `${count} 条新的定时任务结果`,
-  newResultsBody: '打开收件箱查看。'
+  newResultsBody: '打开收件箱查看。',
+  needsReview: '待审阅',
+  markReviewed: '标记为已审阅',
+  reopen: '重新打开',
+  reviewFailed: '无法保存审阅状态',
+  archived: '已归档',
+  older: '显示更早的结果',
+  olderFailed: '无法加载更早的结果',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} 条未读 · ${needsReview} 条待审阅 · 共保留 ${kept} 条`
 }

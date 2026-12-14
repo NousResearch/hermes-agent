@@ -15,5 +15,14 @@ export const frInbox: InboxCopy = {
   refreshing: 'Actualisation…',
   markReadFailed: 'Impossible de marquer le résultat comme lu',
   newResultsTitle: (count: number) => `${count} nouveaux résultats de tâches planifiées`,
-  newResultsBody: 'Ouvrez la boîte de réception pour les lire.'
+  newResultsBody: 'Ouvrez la boîte de réception pour les lire.',
+  needsReview: 'À examiner',
+  markReviewed: 'Marquer comme examiné',
+  reopen: 'Rouvrir',
+  reviewFailed: "Impossible d'enregistrer l'examen",
+  archived: 'Archivé',
+  older: 'Afficher les résultats plus anciens',
+  olderFailed: 'Impossible de charger les résultats plus anciens',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} non lus · ${needsReview} à examiner · ${kept} conservés`
 }

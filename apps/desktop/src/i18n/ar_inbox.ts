@@ -15,5 +15,14 @@ export const arInbox: InboxCopy = {
   refreshing: 'جارٍ التحديث…',
   markReadFailed: 'تعذّر تعليم النتيجة كمقروءة',
   newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام المجدولة`,
-  newResultsBody: 'افتح صندوق الوارد لقراءتها.'
+  newResultsBody: 'افتح صندوق الوارد لقراءتها.',
+  needsReview: 'بحاجة إلى مراجعة',
+  markReviewed: 'وضع علامة تمت المراجعة',
+  reopen: 'إعادة الفتح',
+  reviewFailed: 'تعذّر حفظ المراجعة',
+  archived: 'مؤرشف',
+  older: 'عرض النتائج الأقدم',
+  olderFailed: 'تعذّر تحميل النتائج الأقدم',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} غير مقروءة · ${needsReview} بحاجة إلى مراجعة · ${kept} محفوظة`
 }

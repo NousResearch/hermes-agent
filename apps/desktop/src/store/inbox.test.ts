@@ -1,8 +1,10 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { dispatchNativeNotification, notify, requestGatewayForAgent } = vi.hoisted(() => ({
+const { dispatchNativeNotification, displayed, notify, requestGatewayForAgent } = vi.hoisted(() => ({
   dispatchNativeNotification: vi.fn(),
+  // session id -> the callbacks waiting for that chat's transcript to be on screen
+  displayed: new Map<string, () => void>(),
   notify: vi.fn(),
   requestGatewayForAgent: vi.fn()
 }))
@@ -14,6 +16,13 @@ vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
 vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
+vi.mock('@/store/session-unread-remote', () => ({
+  whenSessionDisplayed: (id: string, then: () => void) => {
+    displayed.set(id, then)
+
+    return () => displayed.delete(id)
+  }
+}))
 
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -21,14 +30,19 @@ import { $gatewayState } from '@/store/session'
 
 import {
   $inboxAvailable,
+  $inboxHasOlder,
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxNeedsReviewCount,
   $inboxUnreadCount,
   _resetInboxForTests,
   type InboxItem,
+  loadOlderInbox,
   markInboxItemRead,
+  markInboxItemReadOnceDisplayed,
   refreshInbox,
+  reviewInboxItem,
   watchInbox
 } from './inbox'
 
@@ -61,6 +75,7 @@ beforeEach(() => {
   dispatchNativeNotification.mockReset()
   notify.mockReset()
   requestGatewayForAgent.mockReset()
+  displayed.clear()
 })
 
 describe('inbox store', () => {
@@ -217,5 +232,87 @@ describe('inbox store', () => {
     await refreshInbox()
     expect($inboxLoadError.get()).toBe(false)
     expect($inboxItems.get()).toHaveLength(1)
+  })
+
+  it('writes the read receipt only once the opened run is on screen, and never after a switch', async () => {
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    const onError = vi.fn()
+
+    markInboxItemReadOnceDisplayed('a', onError)
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1) // only the list: nothing written at the click
+    expect($inboxItems.get().find(row => row.session_id === 'a')?.unread).toBe(true)
+
+    requestGatewayForAgent.mockResolvedValueOnce({ session_id: 'a', unread: false })
+    displayed.get('a')?.()
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.read', {
+      read: true,
+      session_id: 'a'
+    })
+
+    // A switch to another profile before the transcript shows: the same id there stays untouched.
+    markInboxItemReadOnceDisplayed('b', onError)
+    $activeGatewayProfile.set('work')
+    serveList([item('b')])
+    await refreshInbox()
+    displayed.get('b')?.()
+    expect(requestGatewayForAgent).not.toHaveBeenCalledWith('local', 'work', 'inbox.read', expect.anything())
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('pages older results under the loaded ones and keeps them through a refresh', async () => {
+    requestGatewayForAgent.mockResolvedValueOnce({
+      items: [item('c'), item('b')],
+      needs_review_count: 3,
+      next_cursor: 'cursor-b',
+      retained_count: 3,
+      unread_count: 3
+    })
+    await refreshInbox()
+    expect($inboxHasOlder.get()).toBe(true)
+
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [item('a')], next_cursor: null, unread_count: 3 })
+    await loadOlderInbox()
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', {
+      before: 'cursor-b',
+      limit: 200
+    })
+    expect($inboxItems.get().map(row => row.session_id)).toEqual(['c', 'b', 'a'])
+    expect($inboxHasOlder.get()).toBe(false)
+
+    // A new result lands: the newest page refreshes, the older page stays below it, nothing repeats.
+    requestGatewayForAgent.mockResolvedValueOnce({
+      items: [item('d'), item('c')],
+      next_cursor: 'cursor-c',
+      unread_count: 4
+    })
+    await refreshInbox()
+    expect($inboxItems.get().map(row => row.session_id)).toEqual(['d', 'c', 'a'])
+  })
+
+  it('shows the review the backend kept, and rolls a refused one back', async () => {
+    const reviewable = (id: string) => item(id, { needs_review: true, review_revision: 0, reviewed: false })
+    requestGatewayForAgent.mockResolvedValueOnce({
+      items: [reviewable('a'), reviewable('b')],
+      needs_review_count: 2,
+      unread_count: 0
+    })
+    await refreshInbox()
+
+    // Another client reviewed and reopened 'a' meanwhile: our revision-0 decision is not applied.
+    requestGatewayForAgent.mockResolvedValueOnce({ applied: false, reviewed: false, revision: 2, session_id: 'a' })
+    await reviewInboxItem('a', true)
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.review', {
+      revision: 0,
+      reviewed: true,
+      session_id: 'a'
+    })
+    expect($inboxItems.get()[0]).toMatchObject({ needs_review: true, review_revision: 2, reviewed: false })
+    expect($inboxNeedsReviewCount.get()).toBe(2)
+
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('offline'))
+    await expect(reviewInboxItem('b', true)).rejects.toThrow('offline')
+    expect($inboxItems.get()[1]).toMatchObject({ needs_review: true, reviewed: false })
+    expect($inboxNeedsReviewCount.get()).toBe(2)
   })
 })

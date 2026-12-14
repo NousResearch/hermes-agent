@@ -15,5 +15,14 @@ export const esInbox: InboxCopy = {
   refreshing: 'Actualizando…',
   markReadFailed: 'No se pudo marcar el resultado como leído',
   newResultsTitle: (count: number) => `${count} resultados nuevos de tareas programadas`,
-  newResultsBody: 'Abre la bandeja de entrada para leerlos.'
+  newResultsBody: 'Abre la bandeja de entrada para leerlos.',
+  needsReview: 'Pendiente de revisar',
+  markReviewed: 'Marcar como revisado',
+  reopen: 'Reabrir',
+  reviewFailed: 'No se pudo guardar la revisión',
+  archived: 'Archivado',
+  older: 'Mostrar resultados anteriores',
+  olderFailed: 'No se pudieron cargar los resultados anteriores',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} sin leer · ${needsReview} por revisar · ${kept} guardados`
 }

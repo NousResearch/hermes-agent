@@ -15,5 +15,14 @@ export const deInbox: InboxCopy = {
   refreshing: 'Wird aktualisiert…',
   markReadFailed: 'Ergebnis konnte nicht als gelesen markiert werden',
   newResultsTitle: (count: number) => `${count} neue Ergebnisse geplanter Jobs`,
-  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.'
+  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.',
+  needsReview: 'Prüfung offen',
+  markReviewed: 'Als geprüft markieren',
+  reopen: 'Wieder öffnen',
+  reviewFailed: 'Prüfung konnte nicht gespeichert werden',
+  archived: 'Archiviert',
+  older: 'Ältere Ergebnisse anzeigen',
+  olderFailed: 'Ältere Ergebnisse konnten nicht geladen werden',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} ungelesen · ${needsReview} zu prüfen · ${kept} gespeichert`
 }

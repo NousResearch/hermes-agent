@@ -14,5 +14,14 @@ export const jaInbox: InboxCopy = {
   refreshing: '更新中…',
   markReadFailed: '結果を既読にできませんでした',
   newResultsTitle: (count: number) => `スケジュール済みジョブの新しい結果が ${count} 件あります`,
-  newResultsBody: '受信トレイを開いて確認してください。'
+  newResultsBody: '受信トレイを開いて確認してください。',
+  needsReview: '要確認',
+  markReviewed: '確認済みにする',
+  reopen: '再オープン',
+  reviewFailed: '確認状態を保存できませんでした',
+  archived: 'アーカイブ済み',
+  older: '以前の結果を表示',
+  olderFailed: '以前の結果を読み込めませんでした',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `未読 ${unread} 件 · 要確認 ${needsReview} 件 · 保存 ${kept} 件`
 }

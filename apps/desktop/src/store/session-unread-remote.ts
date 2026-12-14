@@ -23,7 +23,17 @@ import { atom } from 'nanostores'
 
 import { setSessionUnreadRemote } from '@/hermes'
 
-import { $cronSessions, $messagingSessions, $sessions, ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import {
+  $activeSessionId,
+  $cronSessions,
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessions,
+  ownerLookupSessionRows,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
@@ -78,8 +88,61 @@ export async function markSessionUnread(storedId: string, unread: boolean): Prom
   }
 }
 
-/** Opening a session clears its persisted unread flag (auto-mark-read).
- *  Best-effort: a failed PATCH is healed by the next honest refresh. */
+// An open that never shows its transcript (gateway gone, resume refused) stops waiting after this.
+const DISPLAY_WAIT_MS = 60_000
+const displayWaiters = new Map<string, () => void>()
+
+/** Run `then` once `storedId` is on screen: selected AND bound to a live runtime, which a resume
+ *  sets only after its transcript loaded (a warm cache or an already-open chat counts at once). An
+ *  open that fails, is abandoned for another chat, or times out never runs it, so a read receipt
+ *  waits for the transcript instead of the click. One waiter per id; returns its cancel. */
+export function whenSessionDisplayed(storedId: string, then: () => void): () => void {
+  displayWaiters.get(storedId)?.()
+  let armed = false
+  let done = false
+
+  // Judged a microtask later: a resume selects the chat a beat before it drops the previous
+  // chat's runtime, and that beat must not read as this chat being on screen.
+  const check = () =>
+    queueMicrotask(() => {
+      const selected = $selectedStoredSessionId.get()
+
+      if (done) {
+        return
+      }
+
+      if (selected === storedId && $activeSessionId.get()) {
+        cancel()
+        then()
+      } else if (selected === storedId) {
+        armed = true
+      } else if (armed && selected) {
+        // Left for another chat before this one loaded.
+        cancel()
+      }
+    })
+
+  const unsubscribers = [$selectedStoredSessionId.listen(check), $activeSessionId.listen(check)]
+  const timer = setTimeout(() => cancel(), DISPLAY_WAIT_MS)
+
+  function cancel() {
+    done = true
+    unsubscribers.forEach(unsubscribe => unsubscribe())
+    clearTimeout(timer)
+
+    if (displayWaiters.get(storedId) === cancel) {
+      displayWaiters.delete(storedId)
+    }
+  }
+
+  displayWaiters.set(storedId, cancel)
+  check()
+
+  return cancel
+}
+
+/** Opening a session clears its persisted unread flag (auto-mark-read) once its transcript is on
+ *  screen (`whenSessionDisplayed`). Best-effort: a failed PATCH is healed by the next honest refresh. */
 export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   const row = rowFor(storedId)
 

@@ -17,12 +17,18 @@ import { useI18n } from '@/i18n'
 import { MINUTE, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
+  $inboxHasOlder,
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxNeedsReviewCount,
+  $inboxRetainedCount,
+  $inboxUnreadCount,
   type InboxItem,
-  markInboxItemRead,
-  refreshInbox
+  loadOlderInbox,
+  markInboxItemReadOnceDisplayed,
+  refreshInbox,
+  reviewInboxItem
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -78,6 +84,23 @@ export function InboxView(props: InboxViewProps) {
   const profile = useStore($activeGatewayProfile)
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const hasOlder = useStore($inboxHasOlder)
+  const unreadCount = useStore($inboxUnreadCount)
+  const needsReviewCount = useStore($inboxNeedsReviewCount)
+  const retainedCount = useStore($inboxRetainedCount)
+
+  const loadOlder = async () => {
+    setLoadingOlder(true)
+
+    try {
+      await loadOlderInbox()
+    } catch (error) {
+      notifyError(error, copy.olderFailed)
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
 
   const refresh = async () => {
     setRefreshing(true)
@@ -96,18 +119,23 @@ export function InboxView(props: InboxViewProps) {
   }, [])
 
   // The sidebar's door for an untagged (active-profile) row: an explicit
-  // resume, then focus it wherever it already is or load it into main.
+  // resume, then focus it wherever it already is or load it into main. The
+  // read receipt waits for the transcript: an open that never shows it (a
+  // dropped connection, a profile switch) leaves the result unread.
   const open = (item: InboxItem) => {
+    if (item.unread) {
+      markInboxItemReadOnceDisplayed(item.session_id, error => notifyError(error, copy.markReadFailed))
+    }
+
     openCronRun(inboxRun(item, profile), id => {
       forgetSessionOwnerHintsForSession(id)
       requestSessionResume(id)
       openSession(id, navigate)
     })
-
-    if (item.unread) {
-      markInboxItemRead(item.session_id).catch(error => notifyError(error, copy.markReadFailed))
-    }
   }
+
+  const review = (item: InboxItem, reviewed: boolean) =>
+    reviewInboxItem(item.session_id, reviewed).catch(error => notifyError(error, copy.reviewFailed))
 
   const portal = usePortalShell()
 
@@ -152,9 +180,14 @@ export function InboxView(props: InboxViewProps) {
       </div>
     ) : (
       <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
+        {retainedCount !== null && (
+          <p className="mx-auto max-w-3xl px-4 pt-1 pb-1 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
+            {copy.summary(unreadCount, needsReviewCount, retainedCount)}
+          </p>
+        )}
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.map(item => (
-            <li key={item.session_id}>
+            <li className="relative" key={item.session_id}>
               <RowButton
                 className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                 onClick={() => open(item)}
@@ -182,18 +215,51 @@ export function InboxView(props: InboxViewProps) {
                         {copy.running}
                       </Badge>
                     )}
+                    {item.needs_review && (
+                      <Badge size="xs" variant="outline">
+                        {copy.needsReview}
+                      </Badge>
+                    )}
+                    {item.archived && (
+                      <Badge size="xs" variant="muted">
+                        {copy.archived}
+                      </Badge>
+                    )}
                     <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
                       {relativeTime(item.delivered_at * 1000, now, locale)}
                     </span>
                   </span>
-                  <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
+                  <span
+                    className={cn(
+                      'line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)',
+                      item.review_revision !== undefined && !item.running && 'pr-28'
+                    )}
+                  >
                     {item.preview || copy.noPreview}
                   </span>
                 </span>
               </RowButton>
+              {item.review_revision !== undefined && !item.running && (
+                <Button
+                  className="absolute right-3 bottom-2.5"
+                  onClick={() => void review(item, !item.reviewed)}
+                  size="xs"
+                  variant={item.reviewed ? 'ghost' : 'outline'}
+                >
+                  {item.reviewed ? copy.reopen : copy.markReviewed}
+                </Button>
+              )}
             </li>
           ))}
         </ul>
+        {hasOlder && (
+          <div className="mx-auto flex max-w-3xl justify-center px-3 pb-4">
+            <Button disabled={loadingOlder} onClick={() => void loadOlder()} size="sm" variant="ghost">
+              {loadingOlder ? <TitlebarIcon name="loading" spinning /> : null}
+              {copy.older}
+            </Button>
+          </div>
+        )}
       </div>
     )
 

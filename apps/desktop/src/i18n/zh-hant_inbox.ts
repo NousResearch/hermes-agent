@@ -14,5 +14,14 @@ export const zhHantInbox: InboxCopy = {
   refreshing: '正在重新整理…',
   markReadFailed: '無法將結果標記為已讀',
   newResultsTitle: (count: number) => `${count} 則新的排程工作結果`,
-  newResultsBody: '開啟收件匣查看。'
+  newResultsBody: '開啟收件匣查看。',
+  needsReview: '待審閱',
+  markReviewed: '標記為已審閱',
+  reopen: '重新開啟',
+  reviewFailed: '無法儲存審閱狀態',
+  archived: '已封存',
+  older: '顯示較早的結果',
+  olderFailed: '無法載入較早的結果',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} 則未讀 · ${needsReview} 則待審閱 · 共保留 ${kept} 則`
 }

@@ -862,16 +862,26 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 // Resolve and open `profile`'s socket WITHOUT changing the active gateway.
 // Shared global-remote profiles intentionally return the primary socket plus a
 // request-scope flag; dedicated local/remote profiles use their pooled socket.
+type ProfileRoute = { gateway: HermesGateway | null; key: string; release: () => void; scopeProfile: boolean }
+
+// The primary profile's route needs no lookup: answered without an await (see retainGatewayForSessionTurnNow).
+function primaryProfileRoute(profile: string): null | ProfileRoute {
+  const key = normKey(profile)
+
+  return key === g.primaryProfile ? { gateway: g.primaryGateway, key, release: () => undefined, scopeProfile: false } : null
+}
+
 async function gatewayForProfile(
   profile: string,
   leaseRequest = false,
   spawnPriority: SpawnPriority = 'background'
-): Promise<{ gateway: HermesGateway | null; key: string; release: () => void; scopeProfile: boolean }> {
+): Promise<ProfileRoute> {
   const key = normKey(profile)
   const noRelease = () => undefined
+  const primary = primaryProfileRoute(key)
 
-  if (key === g.primaryProfile) {
-    return { gateway: g.primaryGateway, key, release: noRelease, scopeProfile: false }
+  if (primary) {
+    return primary
   }
 
   // sharedPrimaryRoute is itself a dial into main (it joins the primary's boot), so a
@@ -961,7 +971,7 @@ export async function requestGatewayForProfile<T>(
   signal?: AbortSignal,
   { spawnPriority = 'background' }: { spawnPriority?: SpawnPriority } = {}
 ): Promise<T> {
-  const route = await gatewayForProfile(profile, true, spawnPriority)
+  const route = primaryProfileRoute(profile) ?? (await gatewayForProfile(profile, true, spawnPriority))
 
   try {
     if (!route.gateway) {
@@ -1356,11 +1366,14 @@ const turnExecutionAuthorities = new Map()
  * 20-second orphan guard then interrupts it as `client_gone`. Hold one lease per
  * (route, runtime session) until message.complete/session.info settles the turn.
  */
-export async function retainGatewayForSessionTurn(
+/** The turn's lease when nothing has to be dialed or retained for it (the primary route, or a
+ *  lease another submit already holds), else null. Synchronous so a prompt can go on the wire in
+ *  the Enter task: an await here yields to the optimistic render scheduled just before it. */
+export function retainGatewayForSessionTurnNow(
   connectionId: null | string,
   profile: string,
   sessionId: string
-): Promise<() => void> {
+): (() => void) | null {
   // Primary events do not flow through a Secondary's terminal-event listener.
   // Registering a no-op lease here would leave a phantom key that can suppress
   // the real hold if this route is later re-homed as a secondary.
@@ -1368,8 +1381,7 @@ export async function retainGatewayForSessionTurn(
     return () => undefined
   }
 
-  const scope = registryBackendScopeKey(connectionId, normKey(profile))
-  const key = turnLeaseKey(scope, sessionId)
+  const key = turnLeaseKey(registryBackendScopeKey(connectionId, normKey(profile)), sessionId)
 
   cancelTurnLeaseRelease(key)
 
@@ -1377,9 +1389,22 @@ export async function retainGatewayForSessionTurn(
   // still retained. The existing lease owns that turn; the extra submit must
   // not replace or release it. The no-op means "another caller owns the
   // shared lease", not "this caller acquired a separately releasable lease".
-  if (g.turnLeases.has(key)) {
-    return () => undefined
+  return g.turnLeases.has(key) ? () => undefined : null
+}
+
+export async function retainGatewayForSessionTurn(
+  connectionId: null | string,
+  profile: string,
+  sessionId: string
+): Promise<() => void> {
+  const held = retainGatewayForSessionTurnNow(connectionId, profile, sessionId)
+
+  if (held) {
+    return held
   }
+
+  const scope = registryBackendScopeKey(connectionId, normKey(profile))
+  const key = turnLeaseKey(scope, sessionId)
 
   const releaseRoute = await retainGatewayForAgent(connectionId, profile, { userTurn: true })
 

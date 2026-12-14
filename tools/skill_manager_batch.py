@@ -340,8 +340,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         finally:
             _smt._skill_gate_bypass.reset(token)
             if rollback_failed:
-                # Keep the snapshots so the operator can still recover by hand.
-                logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
+                # Keep the snapshots so the operator can still recover by hand. Snapshot dirs are
+                # index-named now, so log which locator each index holds.
+                kept = {snap.name: nm for nm, (_, snap, _, _) in snapshots.items() if snap is not None}
+                logger.warning("skill_manage batch rollback failed, snapshots kept at %s (%s)", snap_root, kept)
             else:
                 shutil.rmtree(snap_root, ignore_errors=True)
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or

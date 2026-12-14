@@ -26,13 +26,12 @@ import {
   textPart
 } from '@/lib/chat-messages'
 import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
-import { isLocalSentImage } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
-import { resendableRefs } from './resend-refs'
+import { localResendPaths, resendableRefs } from './resend-refs'
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
@@ -313,7 +312,8 @@ async function uploadRetryImages(
   requestGateway: RequestGateway,
   sessionId: string,
   storedSessionId: null | string | undefined,
-  paths: readonly string[]
+  paths: readonly string[],
+  localPaths: ReadonlySet<string> = new Set()
 ): Promise<{ mime: string; path: string }[]> {
   if (!paths.length) {
     return []
@@ -337,7 +337,7 @@ async function uploadRetryImages(
     // own FS route (local bridge or `/api/fs/read-data-url`) instead of assuming
     // this client can see the path. A dropped file whose upload never staged it is
     // on this machine: read it here first.
-    const previewUrl = isLocalSentImage(path)
+    const previewUrl = localPaths.has(path)
       ? await readDesktopFileDataUrlLocalFirst(path)
       : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
@@ -484,7 +484,13 @@ export async function runRewindSubmit(
       return
     }
 
-    imageAttachments = await uploadRetryImages(requestGateway, targetId, recovery?.storedSessionId, imagePaths)
+    imageAttachments = await uploadRetryImages(
+      requestGateway,
+      targetId,
+      recovery?.storedSessionId,
+      imagePaths,
+      localResendPaths(attachmentRefs)
+    )
     canonicalImagesStaged = true
   }
 

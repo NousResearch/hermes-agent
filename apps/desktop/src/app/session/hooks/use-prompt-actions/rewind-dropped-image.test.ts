@@ -107,6 +107,19 @@ describe('resending a turn with a dropped image', () => {
     expect(params.attachments).toEqual([{ mime: 'image/png', path: '/profile/images/again.png' }])
   })
 
+  it('reads a staged path through the gateway even when another turn dropped a local file at that path', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/images/again.png', mime_type: 'image/png' })
+
+    // A failed local drop elsewhere shares the path of this hydrated, gateway-side image ref.
+    sentAttachmentRefs([dropped('/srv/shared/chart.png')])
+    await resend(['@image:/srv/shared/chart.png'])
+
+    expect(readDesktopFileDataUrl).toHaveBeenCalledWith('/srv/shared/chart.png', expect.anything())
+    expect(readDesktopFileDataUrlLocalFirst).not.toHaveBeenCalled()
+  })
+
   it('keeps the turn attachments on an edit and a restore, which re-run the same turn', () => {
     const refs = ['@image:/profile/images/shot.png', '@file:/tmp/brief.pdf']
     const messages = [row('u1', 'user', 'what is this?', { attachmentRefs: refs }), row('a1', 'assistant', 'a chart')]

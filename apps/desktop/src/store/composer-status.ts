@@ -20,7 +20,6 @@ import {
   $liveWorkRosterRoutes,
   hasAmbiguousRosterRoute,
   noteEventFed,
-  noteLiveWorkEvent,
   rosterLiveIds,
   rosterSaysIdle,
   sessionsWithHydratedProjects
@@ -140,7 +139,6 @@ $backgroundStatusBySession.listen((statusItems, previous) => {
     }
 
     const writtenAt = backgroundSnapshotWrittenAt(items) ?? 0
-    noteLiveWorkEvent(writtenAt)
     holdBackgroundRows(storedIdForRuntime(runtimeId), running, writtenAt)
   }
 })

@@ -40,7 +40,7 @@ def _make_phase_runner(monkeypatch, events):
     monkeypatch.setattr("agent.subagents.background.interrupt_all", lambda *a, **k: 0)
     monkeypatch.setattr(
         "terminal_backends.lifecycle.cleanup_all_environments",
-        lambda: events.append(("cleanup_envs", threading.current_thread())),
+        lambda **kwargs: events.append(("cleanup_envs", threading.current_thread())),
     )
     monkeypatch.setattr(
         "browser.session_lifecycle.cleanup_all_browsers",
@@ -89,3 +89,43 @@ async def test_post_interrupt_kill_preserves_phase_order(monkeypatch):
     probe = asyncio.Event()
     asyncio.get_running_loop().call_soon(probe.set)
     await asyncio.wait_for(probe.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_env_cleanup_receives_deadline_and_worker_cap(monkeypatch):
+    """The sweep must hand the env cleaner the caller's deadline and the 3-worker cap."""
+    events: list = []
+    _make_phase_runner(monkeypatch, events)
+    captured: dict = {}
+
+    def _fake_cleanup_all(deadline=None, max_workers=1):
+        captured.update(deadline=deadline, max_workers=max_workers)
+        return 0
+
+    monkeypatch.setattr(
+        "terminal_backends.lifecycle.cleanup_all_environments", _fake_cleanup_all
+    )
+
+    await GatewayShutdownMixin._stop_kill_tool_subprocesses_off_loop(
+        "final-cleanup", env_cleanup_deadline=123.5
+    )
+
+    assert captured == {"deadline": 123.5, "max_workers": 3}
+
+
+def test_env_cleanup_deadline_tracks_leash_budget():
+    """Deadline = watchdog leash − elapsed − reserve; a spent budget is 'now' (skip all)."""
+    import gateway.run_shutdown as rs
+
+    runner, _adapter = make_restart_runner()
+    runner._restart_drain_timeout = 10.0
+    leash = rs._effective_watchdog_leash(runner)
+
+    now = time.monotonic()
+    deadline = rs._env_cleanup_deadline(runner, elapsed=1.0)
+    assert deadline - now == pytest.approx(
+        leash - 1.0 - rs._ENV_CLEANUP_RESERVE_S, abs=0.5
+    )
+
+    # Spent budget: the sweep must skip everything rather than overrun the leash.
+    assert rs._env_cleanup_deadline(runner, elapsed=leash + 5.0) <= time.monotonic()

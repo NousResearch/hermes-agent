@@ -198,12 +198,18 @@ def _owner(turn):
     return getattr(turn, "_approval_owner", None)
 
 
+def _turn_route(turn) -> Optional[SessionDeviceRoute]:
+    """The route the turn's agent is built for, read once per turn (``None`` pinned too)."""
+    if not hasattr(turn, "_user_device_route"):
+        owner = _owner(turn)
+        turn._user_device_route = session_route(owner[0], owner[1]) if owner is not None else None
+    return turn._user_device_route
+
+
 def turn_device(turn) -> Optional[Mapping[str, Any]]:
-    """The descriptor the turn's agent is built for (``None``: no device, or not a session turn)."""
-    owner = _owner(turn)
-    if owner is None:
-        return None
-    route = session_route(owner[0], owner[1])
+    """The descriptor the turn's agent is built for (``None``: no device, or not a session turn).
+    The cache signature, the build and :func:`bind_turn` see the same device."""
+    route = _turn_route(turn)
     return route.descriptor if route is not None else None
 
 
@@ -213,13 +219,21 @@ def turn_device_fingerprint(turn) -> str:
 
 def bind_turn(turn):
     """Route the turn's ``device="user"`` calls (task key ``ctx.session_id``) to its session's
-    device; returns the token :func:`release_turn` takes (``None`` when there is no device)."""
+    device; returns the token :func:`release_turn` takes (``None`` when there is no device).
+    Another computer that took the chat over since the agent was built gets nothing this turn:
+    the agent describes the first one."""
     owner = _owner(turn)
     route = session_route(owner[0], owner[1]) if owner is not None else None
     task_id = str(getattr(getattr(turn, "_ctx", None), "session_id", "") or (owner[1] if owner else ""))
     if route is None or not task_id:
         return None
+    if hasattr(turn, "_user_device_route") and _device_id(turn._user_device_route) != _device_id(route):
+        return None
     return bind_turn_route(task_id, route)
+
+
+def _device_id(route: Optional[SessionDeviceRoute]):
+    return route.descriptor.get("device_id") if route is not None else None
 
 
 def release_turn(token) -> None:

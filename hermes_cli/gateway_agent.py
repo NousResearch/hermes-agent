@@ -65,15 +65,27 @@ def _stats_from_snapshot_usage(usage) -> dict | None:
     return stats
 
 
+class ClipRefused(ValueError):
+    """An attached clip ``_stage_clip`` will not read (missing, not a regular file, over the cap)."""
+
+
 _CLIP_HINT_RE = re.compile(r"^\[(Audio|Video) attached at: (.+?)(?: \| [^\]\n]*)?\]$")
 
 
-def _split_clip_parts(parts):
-    """``(clip_paths, remaining_parts)``: the audio/video files named by hint lines in the text parts, and
-    the parts without those hints and without each clip's pre-built parts (``input_audio`` parts; a
-    video's group = its ``[Video frames from …]`` label and the parts after it up to the next text part)."""
+def _split_clip_parts(parts, trusted=()):
+    """``(clip_paths, remaining_parts)``: the audio/video files the user attached (*trusted*: the CLI's own
+    attachment list, never the prompt text) whose hint lines appear in the text parts, and the parts
+    without those hints and without each clip's pre-built parts (``input_audio`` parts; a video's group =
+    its ``[Video frames from …]`` label and the parts after it up to the next text part). A hint line
+    naming any other path is the user's own text: it stays and nothing is staged for it."""
     from agent.media_input import AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX
+    trusted = {str(p) for p in trusted or ()}
     clips, kept, in_group = [], [], False
+
+    def attached(line):
+        m = _CLIP_HINT_RE.match(line)
+        return m[2] if m and m[2] in trusted else None
+
     for part in parts:
         if not isinstance(part, dict):
             continue
@@ -84,8 +96,8 @@ def _split_clip_parts(parts):
             if in_group:
                 continue
             lines = text.splitlines()
-            clips += [m[2] for m in map(_CLIP_HINT_RE.match, lines) if m]
-            part = {**part, "text": "\n".join(ln for ln in lines if not _CLIP_HINT_RE.match(ln))}
+            clips += [p for p in map(attached, lines) if p and p not in clips]
+            part = {**part, "text": "\n".join(ln for ln in lines if not attached(ln))}
         elif in_group or kind in AUDIO_PART_TYPES:
             continue
         kept.append(part)
@@ -93,10 +105,22 @@ def _split_clip_parts(parts):
 
 
 def _stage_clip(connection, session_id, path):
-    """One clip file staged on the owner as ``{path, mime}`` (bytes read here, locally)."""
+    """One clip file staged on the owner as ``{path, mime}`` (bytes read here, locally). Only a regular,
+    readable file under the owner's media cap is read; anything else is a failed turn, not an upload."""
     import base64
+    import os
+    import stat
     from pathlib import Path
+    from tui_gateway.prompt_attachments import _MEDIA_ATTACH_BYTES_MAX_BYTES
     clip = Path(path)
+    try:
+        info = os.stat(clip)
+    except OSError as exc:
+        raise ClipRefused(f"attached file {clip.name} cannot be read: {exc.strerror or exc}") from None
+    if not stat.S_ISREG(info.st_mode) or not os.access(clip, os.R_OK):
+        raise ClipRefused(f"attached file {clip.name} is not a readable regular file")
+    if info.st_size > _MEDIA_ATTACH_BYTES_MAX_BYTES:
+        raise ClipRefused(f"attached file {clip.name} is over the {_MEDIA_ATTACH_BYTES_MAX_BYTES // 2**20} MiB limit")
     staged = connection.call("media.attach_bytes", session_id=session_id, filename=clip.name,
                              content_base64=base64.b64encode(clip.read_bytes()).decode("ascii"))
     return {"path": staged["path"], "mime": staged["mime"]}
@@ -822,6 +846,11 @@ class GatewayAgent:
         if taken and self._turn_route is None:
             self._turn_route, self._turn_reasoning = taken
 
+    def set_turn_attachments(self, paths):
+        """The local files the user attached to the next turn (main's composer / ``--image`` list): the
+        only files ``_stage_content_parts`` may read and upload. Replaced on every turn main builds."""
+        self._turn_attachment_paths = tuple(str(p) for p in paths or ())
+
     def _stage_content_parts(self, parts):
         """``[{type: text}, {type: image_url, image_url: {url: data:...}}, ...]`` -> (text, attachments): each
         image is staged on the owner with ``image.attach_bytes`` (bytes read here, locally, by main's
@@ -830,8 +859,10 @@ class GatewayAgent:
 
         An audio file or video (``[Audio|Video attached at: <path> | …]`` hint) is staged as the original
         FILE with ``media.attach_bytes``: the owner's native-media route builds frames + soundtrack from
-        it. Its pre-built parts (an ``input_audio`` part; a video's labelled group) are not sent."""
-        clips, parts = _split_clip_parts(parts)
+        it. Its pre-built parts (an ``input_audio`` part; a video's labelled group) are not sent. Only a
+        file main attached this turn (``set_turn_attachments``) is staged: a hint line typed in the prompt
+        is text, never an upload."""
+        clips, parts = _split_clip_parts(parts, getattr(self, "_turn_attachment_paths", ()))
         texts, attachments = [], []
         for part in parts:
             if not isinstance(part, dict):
@@ -882,6 +913,9 @@ class GatewayAgent:
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
                 return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
+            except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
+                self._give_back_turn_route()
+                return self._failed(history, user_message, f"{exc}; nothing was sent.")
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.

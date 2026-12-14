@@ -1052,8 +1052,14 @@ def _merge_gateway_notes(
         else None
     )
     if isinstance(_gw_turn_content, list):
-        _stamp_typed_ask_once(agent, messages[current_turn_user_idx])
-        append_notes_to_multimodal_content(_gw_turn_content, _turn_notes)
+        from copy import deepcopy
+        from agent.session_persistence import refresh_persist_user_anchor
+
+        turn_user_msg = messages[current_turn_user_idx]
+        _stamp_typed_ask_once(agent, turn_user_msg)
+        previous_content = deepcopy(_gw_turn_content)
+        if append_notes_to_multimodal_content(_gw_turn_content, _turn_notes):
+            refresh_persist_user_anchor(agent, turn_user_msg, previous_content)
         return plugin_user_context
     return (
         plugin_user_context + "\n\n" + _turn_notes if plugin_user_context else _turn_notes

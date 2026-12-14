@@ -130,10 +130,36 @@ def test_a_multimodal_row_still_takes_its_list_override_after_appended_context()
     from agent.turn_context import _append_multimodal_context
 
     _append_multimodal_context(agent, messages[1], "", "PLUGIN-CTX", preflight_compressed=False)
-    assert len(messages[1]["content"]) > len(content) - 1
+    assert "PLUGIN-CTX" in messages[1]["content"][-1]["text"]
     agent._apply_persist_user_message_override(messages)
 
     assert messages[1]["content"] == [{"type": "text", "text": ask}]
+
+
+def test_gateway_notes_preserve_only_the_original_image_turns_override():
+    from copy import deepcopy
+
+    from agent.turn_context import _append_multimodal_context, _merge_gateway_notes
+
+    clean = [{"type": "text", "text": "what is this?"},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    for rewritten in (True, False):
+        parts = deepcopy(clean)
+        parts.insert(1, {"type": "text", "text": "[barge-in note]"})
+        row = {"role": "user", "content": parts}
+        agent = _agent(0, deepcopy(clean))
+        agent._gateway_turn_context_notes = "GATEWAY NOTE"
+        note_persist_user_anchor(agent, [row])
+        if rewritten:
+            parts[0]["text"] = "<summary>KEEP</summary>"
+
+        context = _merge_gateway_notes(agent, [row], 0, "", "")
+        _append_multimodal_context(agent, row, "", context, preflight_compressed=False)
+        assert row["content"][-1] == {"type": "text", "text": "GATEWAY NOTE"}
+        expected = deepcopy(parts) if rewritten else clean
+        agent._apply_persist_user_message_override([row])
+        assert row["content"] == expected
+
 
 def test_a_stale_merge_prefix_does_not_rescue_a_compacted_head():
     """The merge metadata outlives a row whose content the engine replaced: the recorded prefix is no

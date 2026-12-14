@@ -106,6 +106,149 @@ def test_in_place_tool_call_mutation_is_stale(row):
     assert ua.anchored_context_tokens(messages, anchor) is None
 
 
+def test_tool_calls_rows_never_rehashed_when_unchanged(monkeypatch):
+    """Unchanged tool_calls rows (including nested dicts/leaves) hit the memo with 0 hashes."""
+    messages = [{"role": "user", "content": "start"}]
+    for i in range(100):
+        messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": f"call_{i}",
+                "type": "function",
+                "index": i,
+                "function": {"name": "read_file", "arguments": f'{{"path":"f{i}.py"}}'},
+                "extra_content": {"google": {"thought_signature": f"sig-{i}"}},
+            }],
+        })
+        messages.append({"role": "tool", "tool_call_id": f"call_{i}", "content": "x" * 2000})
+    anchor = ua.capture_usage_anchor(50_000, 200, messages)
+    counter = _counter(monkeypatch)
+    for _ in range(5):
+        assert ua.anchored_context_tokens(messages, anchor) == 50_200
+        assert ua.anchored_reading(messages, anchor) == (50_200, "provider_usage")
+    assert counter.call_count == 0
+
+
+@pytest.mark.parametrize("mutate", [
+    pytest.param(lambda tcs: setitem(tcs[0]["function"], "arguments", '{"x":2}'), id="nested-arg-value"),
+    pytest.param(lambda tcs: setitem(tcs[0]["function"], "extra", "1"), id="nested-dict-add-key"),
+    pytest.param(lambda tcs: (delitem(tcs[0], "id"), setitem(tcs[0], "other", "call_1")), id="same-len-key-swap"),
+    pytest.param(lambda tcs: setitem(tcs[0], "index", True), id="int-to-bool-same-eq"),
+    pytest.param(lambda tcs: tcs.append({"id": "call_2"}), id="list-append"),
+    pytest.param(lambda tcs: tcs.pop(), id="list-pop"),
+    pytest.param(lambda tcs: setitem(tcs, 0, {**tcs[0], "id": "replaced"}), id="list-replace-dict"),
+    pytest.param(lambda tcs: setitem(tcs[0]["extra_content"]["google"], "thought_signature", "new"), id="deep-leaf"),
+])
+def test_tool_calls_in_place_mutations_invalidate(mutate):
+    messages = _messages(4)
+    messages[1]["tool_calls"] = [{
+        "id": "call_1",
+        "type": "function",
+        "index": 1,
+        "function": {"name": "bash", "arguments": '{"x":1}'},
+        "extra_content": {"google": {"thought_signature": "sig"}},
+    }]
+    anchor = ua.capture_usage_anchor(100, 10, messages)
+    assert ua._anchor_matches(messages, anchor)
+    mutate(messages[1]["tool_calls"])
+    assert not _full_match(messages, anchor)
+    assert ua.anchored_context_tokens(messages, anchor) is None
+
+
+def test_tool_calls_unmemoizable_shapes_fall_back_to_rehash(monkeypatch):
+    """Deep nesting, non-string dict keys, or non-plain objects fall back safely to hashing."""
+    deep: dict = {"leaf": "ok"}
+    for _ in range(8):
+        deep = {"next": deep}
+    for bad_tc in ([deep], [{1: "non-str-key"}], [{"obj": object()}]):
+        messages = _messages(4)
+        messages[1]["tool_calls"] = bad_tc
+        anchor = ua.capture_usage_anchor(100, 10, messages)
+        counter = _counter(monkeypatch)
+        assert ua.anchored_context_tokens(messages, anchor) == 110
+        assert any(call.args[0] is messages[1] for call in counter.call_args_list)
+
+
+def test_anchored_reading_preserves_anchor_memo(monkeypatch):
+    messages = _messages(20)
+    anchor = ua.capture_usage_anchor(10_000, 100, messages)
+    counter = _counter(monkeypatch)
+    assert ua.anchored_reading(messages, anchor) == (10_100, "provider_usage")
+    messages.append({"role": "user", "content": "follow up"})
+    reading = ua.anchored_reading(messages, anchor)
+    assert reading is not None
+    assert reading[1] == "provider_usage_plus_estimate"
+    assert reading[0] > 10_100
+    assert counter.call_count == 0
+    # Validation still rejects malformed anchors via _serialize.
+    bad = ua._Anchor({**anchor, "prompt_tokens": 0})
+    assert ua.anchored_reading(messages, bad) is None
+
+
+def test_context_breakdown_hits_anchor_memo(monkeypatch):
+    """agent/context_breakdown.py calls anchored_reading(); live anchors must not re-hash."""
+    from agent import context_breakdown as cb
+
+    messages = _messages(20)
+    anchor = ua.capture_usage_anchor(10_000, 100, messages)
+    agent = SimpleNamespace(
+        _turn_base_usage_anchor=anchor,
+        _usage_anchor=anchor,
+        tools=[],
+        model="test-model",
+        context_compressor=SimpleNamespace(context_length=100_000, last_prompt_tokens=1),
+    )
+    monkeypatch.setattr("agent.system_prompt.build_system_prompt_parts", lambda _a: {"stable": "", "volatile": "", "context": ""})
+    monkeypatch.setattr("agent.prompt_cache_clock.cache_window_payload", lambda _a: None)
+    counter = _counter(monkeypatch)
+    payload = cb.compute_session_context_breakdown(agent, messages)
+    assert payload["context_used"] == 10_100
+    assert payload["context_source"] == "provider_usage"
+    assert counter.call_count == 0
+
+
+def test_capture_seeded_from_prior_is_linear_across_tool_rounds(monkeypatch):
+    """Seeding capture_usage_anchor from the prior anchor hashes each row once, not O(N^2)."""
+    messages = [{"role": "user", "content": "solve task"}]
+    counter = _counter(monkeypatch)
+    anchor = None
+    for r in range(1, 26):
+        if anchor is not None:
+            assert ua.anchored_context_tokens(messages, anchor) is not None
+            assert ua.anchored_reading(messages, anchor) is not None
+        anchor = ua.capture_usage_anchor(1_000 + r * 100, 50, messages, prior=anchor)
+        assert anchor is not None
+        messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": f"call_{r}", "type": "function", "function": {"name": "bash", "arguments": f'{{"i":{r}}}'}}],
+        })
+        messages.append({"role": "tool", "tool_call_id": f"call_{r}", "content": f"out {r}"})
+    # Captured through round 25 (1 user + 24 * 2 tool rows = 49 priced rows); each hashed exactly once.
+    assert counter.call_count == 49
+    # Verify byte-identical anchor fields compared with an unseeded capture.
+    unseeded = ua.capture_usage_anchor(1_000 + 25 * 100, 50, messages[:49])
+    assert dict(anchor) == dict(unseeded)
+
+
+def test_capture_seeded_from_prior_detects_in_place_edits_and_truncation():
+    messages = _messages(6)
+    messages[1]["tool_calls"] = [{"id": "c1", "function": {"name": "bash", "arguments": "{}"}}]
+    prior = ua.capture_usage_anchor(1_000, 10, messages)
+    messages[0]["content"] = "rewritten"
+    messages[1]["tool_calls"][0]["function"]["arguments"] = '{"edited":true}'
+    messages.append({"role": "user", "content": "appended"})
+    assert dict(ua.capture_usage_anchor(2_000, 20, messages, prior=prior)) == dict(
+        ua.capture_usage_anchor(2_000, 20, messages)
+    )
+    # Truncation (e.g. rewind/compaction) with a longer prior must also match unseeded capture.
+    shorter = messages[:3]
+    assert dict(ua.capture_usage_anchor(500, 5, shorter, prior=prior)) == dict(
+        ua.capture_usage_anchor(500, 5, shorter)
+    )
+
+
 def test_multimodal_content_is_always_rehashed(monkeypatch):
     messages = _messages(4)
     messages[0]["content"] = [{"type": "text", "text": "image caption"}]
@@ -176,15 +319,24 @@ def test_randomized_edit_scripts_match_full_hash(seed):
     for _ in range(40):
         if len(messages) < 3:
             messages = _messages(8)
-            messages[1]["tool_calls"] = []
-            anchor = ua.capture_usage_anchor(100, 10, messages)
-        op = rng.choice(("append", "edit", "replace", "mutate", "truncate"))
+            messages[1]["tool_calls"] = [{"id": "call", "function": {"arguments": "{}"}}]
+            anchor = ua.capture_usage_anchor(100, 10, messages, prior=anchor)
+        op = rng.choice(("append", "edit", "replace", "mutate", "mutate_nested", "truncate", "recapture"))
         index = rng.randrange(len(messages))
+        if op == "recapture":
+            seeded = ua.capture_usage_anchor(100, 10, messages, prior=anchor)
+            assert dict(seeded) == dict(ua.capture_usage_anchor(100, 10, messages))
+            anchor = seeded
+            continue
         edits = {
             "append": lambda: messages.append({"role": "user", "content": "next"}),
             "edit": lambda: setitem(messages[index], "content", f"edit {rng.randrange(100)}"),
             "replace": lambda: setitem(messages, index, deepcopy(messages[index])),
             "mutate": lambda: messages[1].setdefault("tool_calls", []).append({"id": f"call-{index}"}),
+            "mutate_nested": lambda: (
+                setitem(messages[1]["tool_calls"][0].setdefault("function", {}), "arguments", f'{{"n":{rng.randrange(100)}}}')
+                if messages[1].get("tool_calls") else None
+            ),
             "truncate": lambda: delitem(messages, slice(index, None)),
         }
         edits[op]()

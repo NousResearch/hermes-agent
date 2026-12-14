@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ResponseTurns } from './realtime-socket-turns'
+import { ResponseTurns, type TurnKind } from './realtime-socket-turns'
 
 describe('ResponseTurns', () => {
   beforeEach(() => {
@@ -77,4 +77,31 @@ describe('ResponseTurns', () => {
 
     expect(io.create).toHaveBeenCalledTimes(1)
   })
+
+  it.each<[TurnKind, TurnKind]>([
+    ['close', 'nudge'],
+    ['nudge', 'close']
+  ])(
+    'two turns waiting for the slot (%s, then %s) both run, each instruction right before its own response',
+    (first, second) => {
+      const log: string[] = []
+      const io = { create: () => log.push('create'), say: vi.fn() }
+      const turns = new ResponseTurns(io)
+
+      turns.speak('Last sentence of the answer.', true)
+      turns.responseCreated('say')
+      turns.requestResponse(first, () => log.push(`note:${first}`))
+      turns.requestResponse(second, () => log.push(`note:${second}`))
+      // Nothing is sent while the slot is busy.
+      expect(log).toEqual([])
+
+      turns.responseDone('say')
+      turns.responseCreated('r1')
+      turns.responseDone('r1')
+      turns.responseCreated('r2')
+      turns.responseDone('r2')
+
+      expect(log).toEqual([`note:${first}`, 'create', `note:${second}`, 'create'])
+    }
+  )
 })

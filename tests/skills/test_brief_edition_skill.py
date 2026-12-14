@@ -57,9 +57,12 @@ class Fixture:
             src["check"] = [sys.executable, str(self.root / "check.py"), str(self.fail_flag(name))]
         return src
 
-    def edition(self, *sources, name="morning"):
+    def edition(self, *sources, name="morning", approve=True):
         path = self.root / f"{name}.edition.json"
         path.write_text(json.dumps({"name": name, "sources": list(sources)}), encoding="utf-8")
+        if approve and sources:
+            rc, _, err = _run(self.home, "approve", "--edition", path)
+            assert rc == 0, err
         return path
 
     def template(self, name, body):
@@ -101,6 +104,39 @@ def test_edition_compiles_only_chosen_sources_and_names_the_failed_one(tmp_path)
     edition.write_text(json.dumps(chats), encoding="utf-8")
     rc, _, err = _run(fx.home, "preview", "--edition", edition)
     assert rc == 2 and "sessions" in err                             # chats are not a source
+
+
+def test_unapproved_or_malformed_sources_never_pass_as_a_quiet_day(tmp_path):
+    fx = Fixture(tmp_path)
+    tasks = fx.source("tasks", "kanban", _tasks("Approve the Q1 budget"))
+    edition = fx.edition(tasks, approve=False)
+    rc, _, err = _run(fx.home, "preview", "--edition", edition)
+    assert rc == 2 and "approve" in err and "kanban" in err          # the read list is shown first
+    assert fx.runs() == []                                           # and nothing ran
+
+    big = tmp_path / "big.txt"
+    big.write_text("x" * (3 * 1024 * 1024), encoding="utf-8")
+    edition = fx.edition(
+        tasks,
+        fx.source("calendar", "calendar", {"error": {"code": 401, "message": "invalid_grant"}}),
+        fx.source("feed", "items", [{"title": "ok"}, "not a row"]),
+        {"name": "huge", "kind": "lines", "file": str(big)},
+    )
+    rc, out, err = _run(fx.home, "preview", "--edition", edition)
+    assert rc == 0, err
+    assert "Quiet day" not in out
+    assert "calendar FAILED" in out and "feed FAILED" in out and "huge FAILED" in out
+    assert "tasks ok (1)" in out and "Approve the Q1 budget" in out  # healthy sources still show
+
+    alone = fx.edition(fx.source("cal", "calendar", {"error": "unauthorized"}), name="cal")
+    rc, out, err = _run(fx.home, "preview", "--edition", alone)
+    assert rc == 0 and "cal FAILED" in out and "Quiet day" not in out and "incomplete" in out
+
+    grown = dict(json.loads(edition.read_text()))
+    grown["sources"].append({"name": "notes", "kind": "lines", "file": str(big)})
+    edition.write_text(json.dumps(grown), encoding="utf-8")
+    rc, _, err = _run(fx.home, "preview", "--edition", edition)
+    assert rc == 2 and "notes" in err                                # a changed list needs approval
 
 
 def test_decision_budget_quiet_day_and_urgent_overflow(tmp_path):
@@ -163,3 +199,78 @@ def test_rehearse_compares_templates_on_one_snapshot_and_revocation_clears_it(tm
     assert rc == 2 and "mail" in err
     assert not (fx.home / "briefs" / "morning" / "snapshot.json").exists()
     assert fx.runs() == ["mail"]
+
+
+def test_rule_values_are_checked_before_preview_or_adoption(tmp_path):
+    fx = Fixture(tmp_path)
+    edition = fx.edition(fx.source("tasks", "kanban", _tasks("pear", "Approve the budget")))
+    good = fx.template("good", {"decide": [{"keywords": ["approve"]}]})
+    assert _run(fx.home, "adopt", "--edition", edition, "--template", good)[0] == 0
+    saved = fx.home / "briefs" / "morning" / "template.json"
+    before = saved.read_text()
+
+    for bad in ({"decide": [{"keywords": "approve"}]}, {"urgent": [{"min_priority": "2"}]},
+                {"decide": [{"due_within_hours": True}]}, {"urgent": [{"urgent": "yes"}]}):
+        path = fx.template("bad", bad)
+        rc, out, err = _run(fx.home, "preview", "--edition", edition, "--template", path)
+        assert rc == 2 and "Traceback" not in err and not out, (bad, err)
+        rc, _, err = _run(fx.home, "adopt", "--edition", edition, "--template", path)
+        assert rc == 2, (bad, err)
+        assert saved.read_text() == before                          # the adopted template stays
+
+
+def test_rehearsal_keys_items_by_source_and_snapshots_fail_closed(tmp_path):
+    fx = Fixture(tmp_path)
+    watch, other = tmp_path / "watch.txt", tmp_path / "other.txt"
+    watch.write_text("Alpha\n", encoding="utf-8")
+    other.write_text("Beta\n", encoding="utf-8")
+    edition = fx.edition({"name": "watch", "kind": "lines", "file": str(watch)},
+                         {"name": "other", "kind": "lines", "file": str(other)})
+    pick_a = fx.template("a", {"decide": [{"sources": ["watch"]}]})
+    pick_b = fx.template("b", {"decide": [{"sources": ["other"]}]})
+    assert _run(fx.home, "snapshot", "--edition", edition, "--ttl-hours", "1")[0] == 0
+    rc, out, err = _run(fx.home, "rehearse", "--edition", edition, "--template", pick_a,
+                        "--template", pick_b)
+    assert rc == 0, err
+    assert "Added (1)" in out and "[other] Beta" in out
+    assert "Dropped (1)" in out and "[watch] Alpha" in out
+
+    snap = fx.home / "briefs" / "morning" / "snapshot.json"
+    stale = dict(json.loads(snap.read_text()), expires_at="2026-01-01T00:00:00+00:00")
+    snap.write_text(json.dumps(stale), encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(SCRIPT), "preview", "--edition", str(edition),
+                           "--from-snapshot", "--now", "2020-01-01T00:00:00+00:00"],
+                          capture_output=True, text=True, encoding="utf-8", check=False,
+                          env={"HERMES_HOME": str(fx.home), "PATH": "", "SYSTEMROOT": ""})
+    assert proc.returncode == 2 and not snap.exists()                # --now cannot extend a snapshot
+
+    assert _run(fx.home, "snapshot", "--edition", edition, "--ttl-hours", "1")[0] == 0
+    other.unlink()                                                   # a file source vanished
+    rc, _, err = _run(fx.home, "rehearse", "--edition", edition, "--template", pick_a,
+                      "--template", pick_b)
+    assert rc == 2 and "other" in err and not snap.exists()
+
+    mail = fx.edition(fx.source("mail", "gmail", []), name="mail")
+    rc, _, err = _run(fx.home, "snapshot", "--edition", mail)
+    assert rc == 2 and "check" in err                                # protected data needs a probe
+
+    src = fx.source("mail", "gmail", [], check=True)
+    src["check"] = [str(tmp_path / "no-such-check")]
+    mail = fx.edition(src, name="mail")
+    assert _run(fx.home, "snapshot", "--edition", mail)[0] == 0
+    msnap = fx.home / "briefs" / "mail" / "snapshot.json"
+    data = json.loads(msnap.read_text())
+    rc, _, err = _run(fx.home, "preview", "--edition", mail, "--from-snapshot")
+    assert rc == 2 and "Traceback" not in err and not msnap.exists()  # unrunnable check = lapsed
+
+    msnap.write_text(json.dumps(data), encoding="utf-8")
+    mail.write_text(json.dumps({"name": "mail", "sources": []}), encoding="utf-8")
+    rc, _, err = _run(fx.home, "rehearse", "--edition", mail, "--template", pick_a,
+                      "--template", pick_b)
+    assert rc == 2 and not msnap.exists()                            # last source removed
+
+    msnap.write_text(json.dumps(data), encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(SCRIPT), "forget", "--name", "mail"],
+                          capture_output=True, text=True, encoding="utf-8", check=False,
+                          env={"HERMES_HOME": str(fx.home), "PATH": "", "SYSTEMROOT": ""})
+    assert proc.returncode == 0 and not msnap.exists()

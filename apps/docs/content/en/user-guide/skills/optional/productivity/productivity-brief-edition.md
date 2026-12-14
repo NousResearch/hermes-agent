@@ -34,8 +34,8 @@ The following is the complete skill definition that Hermes loads when this skill
 Compile one finite brief from a small set of sources the user chose (mail, calendar, open
 tasks, a watchlist), under a decision budget the user can tune: a maximum number of items,
 what counts as a decision, what is filtered and a one-line quiet day. Failed sources and
-urgent items stay visible outside the cap. It never schedules anything, never reads chats or
-session history, and never acts on what it finds.
+urgent items stay visible outside the cap. It reads only a source list the user approved,
+never schedules anything, never reads chats or session history, and never acts on what it finds.
 
 ## When to Use
 
@@ -62,34 +62,46 @@ Run everything through `terminal`. `$SKILL` is this skill's directory, `$GW` the
 
 1. Agree the sources with the user (at most eight) and write the edition file with
    `write_file`. Start from `templates/edition.example.json`; only list what the user named.
-2. Preview: `python3 $SKILL/scripts/edition.py preview --edition morning.json`.
-3. Tune the budget: copy `templates/short.template.json`, adjust, preview with `--template`.
-4. Optional rehearsal (ask first: it stores a copy of the fetched source output):
+2. Show the user what will be read, and approve it only once they agree:
+   `python3 $SKILL/scripts/edition.py approve --edition morning.json` (it prints each source's
+   exact command or file). Nothing is read before this; any edit to a source needs a new approval.
+3. Preview: `python3 $SKILL/scripts/edition.py preview --edition morning.json`.
+4. Tune the budget: copy `templates/short.template.json`, adjust, preview with `--template`.
+5. Optional rehearsal (ask first: it stores a copy of the fetched source output):
    `snapshot --ttl-hours 12`, then `rehearse --template current.json --template stricter.json`.
-5. `adopt --template stricter.json` saves the chosen template; `forget` deletes the snapshot.
+6. `adopt --template stricter.json` saves the chosen template; `forget` deletes the snapshot.
 
 ## Quick Reference
 
 ```
+edition.py approve  --edition E                           # print what E reads, record approval
 edition.py preview  --edition E [--template T] [--from-snapshot]
 edition.py snapshot --edition E [--ttl-hours 24]          # opt-in, max 72 h, file mode 0600
 edition.py rehearse --edition E --template A --template B  # snapshot only, no fetch
 edition.py adopt    --edition E --template T              # saves T as the edition's template
-edition.py forget   --edition E                           # delete the snapshot
+edition.py forget   --edition E | --name N                # delete the snapshot
 ```
 
 Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [argv...]?, "role"?}`.
 Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
 `items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?}]`), `lines` (one interest per line).
 Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
-list, never a shell line. `check` is a cheap access probe such as `setup.py --check`.
+list, never a shell line. `check` is an access probe that must reach the service: Gmail and
+Calendar sources need one before a snapshot (`setup.py --check-live`; plain `--check` only
+reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
+strings for `sources`/`roles`/`kinds`/`labels`/`keywords`/`from_contains`, a number for
+`due_within_hours`, a whole number for `min_priority`, `true`/`false` for `urgent`; anything
+else is refused and an already adopted template stays in place.
 
 Template keys: `max_items` (cap on decisions), `max_watch` (cap on watchlist lines),
 `decide`, `urgent` and `exclude` (lists of rules), `quiet_day` (sentence). A rule matches when
 all its keys match: `sources`, `roles`, `kinds`, `labels`, `keywords`, `from_contains`,
 `due_within_hours`, `min_priority`, `urgent`; an exclude rule's `name` is its tally label.
 
-State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.json`).
+State lives in `<HERMES_HOME>/briefs/<edition>/` (`approved.json`, `template.json`,
+`snapshot.json`). Source output is capped at 2 MB (error text at 64 KB) while it is read;
+output that is not the adapter's shape (an API error object, a non-object row) fails that
+source by name instead of reading as an empty, quiet day.
 
 ## Procedure
 
@@ -98,7 +110,8 @@ State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.jso
    has no adapter for them and refuses unknown kinds. Gmail example source:
    `{"name": "mail", "kind": "gmail", "run": ["python3", "$GW/scripts/google_api.py", "gmail",
    "search", "is:unread newer_than:1d", "--max", "50"], "check": ["python3",
-   "$GW/scripts/setup.py", "--check"]}` (expand `$GW` to the real path in the file).
+   "$GW/scripts/setup.py", "--check-live"]}` (expand `$GW` to the real path in the file).
+   Run `approve`, read its list back to the user, and fix the file if they object.
 2. **Preview and read it back to the user as-is.** The first line names every source with
    its item count or `FAILED (reason)`. A failed source is information: say which one and
    what fixes it (for Google, re-run the `google-workspace` setup); do not guess its content.
@@ -109,7 +122,8 @@ State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.jso
 4. **Rehearse two versions on identical input** when the user wants to compare. Get consent
    for the snapshot, take it once, then `rehearse` as often as needed: output lists Added,
    Dropped and Reranked decisions and B's full preview, and no source is fetched. If
-   `rehearse` refuses because access lapsed, a source changed or the snapshot expired, the
+   `rehearse` refuses because access lapsed (or could not be checked), a source changed, a
+   source file is gone or the snapshot expired (real clock; `--now` does not extend it), the
    snapshot has already been deleted: fix access and take a new one.
 5. **Save only the chosen template** with `adopt`, then `forget` the snapshot unless the
    user wants to keep rehearsing. Offer, never create, a recurring job.
@@ -117,6 +131,8 @@ State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.jso
 ## Pitfalls
 
 - Writing a shell string in `run`: refused. Use an argv list.
+- Running `approve` without showing the user its list: approval is the user's choice of what
+  gets read, not a formality to clear the refusal.
 - Summarising a FAILED source from memory or an older brief. Report the failure.
 - Treating the watchlist as decisions: `interests` sources show under Watchlist unless a
   `decide` rule picks them.
@@ -127,7 +143,8 @@ State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.jso
 
 ## Verification
 
-- [ ] The edition lists only sources the user named; the preview's first line covers each.
+- [ ] The edition lists only sources the user named and approved; the preview's first line
+      covers each.
 - [ ] Every item line carries its source tag and a link or reference.
 - [ ] A quiet day is one line with counts; failures and urgent overflow are never hidden.
 - [ ] Rehearsal used an existing snapshot (the output says no source was fetched).

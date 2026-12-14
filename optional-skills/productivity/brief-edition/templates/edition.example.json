@@ -7,14 +7,14 @@
       "kind": "calendar",
       "run": ["python3", "/path/to/google-workspace/scripts/google_api.py", "calendar", "list",
               "--start", "2026-12-14T00:00:00", "--end", "2026-12-15T00:00:00"],
-      "check": ["python3", "/path/to/google-workspace/scripts/setup.py", "--check"]
+      "check": ["python3", "/path/to/google-workspace/scripts/setup.py", "--check-live"]
     },
     {
       "name": "mail",
       "kind": "gmail",
       "run": ["python3", "/path/to/google-workspace/scripts/google_api.py", "gmail", "search",
               "is:unread newer_than:1d", "--max", "50"],
-      "check": ["python3", "/path/to/google-workspace/scripts/setup.py", "--check"]
+      "check": ["python3", "/path/to/google-workspace/scripts/setup.py", "--check-live"]
     },
     {
       "name": "tasks",

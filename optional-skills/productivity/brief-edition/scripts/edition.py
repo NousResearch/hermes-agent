@@ -9,14 +9,23 @@ output contract live in code, not in the model's judgement:
   Calendar output from the google-workspace skill, ``hermes kanban list
   --json``, a JSON item list, a plain-text watchlist). Nothing else is read:
   there is no adapter for chats or sessions.
+* The trust boundary is the user's approval of the exact source list. A kind
+  only names a parser; the ``run`` argv and ``file`` path are what gets read,
+  so ``approve`` prints them and records their digest outside the edition file.
+  ``preview`` and ``snapshot`` refuse to read anything until the current list
+  is approved, and any edit to a source needs a new approval.
+* Source output is bounded while it is read (2 MB of output, 64 KB of error
+  text). Output that is not the adapter's shape fails that source by name.
 * A template is the brief's decision budget: ``max_items``, the rules that
   make an item a decision, the rules that make it urgent, exclusions (tallied
   by name), and a quiet-day sentence. Urgent items and failed sources are
   shown outside the cap; overflow is counted, never silently dropped.
-* ``snapshot`` (opt-in) stores one fetch with an expiry so ``rehearse`` can
-  compare two templates on identical input without fetching again. A snapshot
-  is deleted before use when it expired, when a source changed or left the
-  edition, or when a source's ``check`` command says access lapsed.
+* ``snapshot`` (opt-in) stores one fetch with an expiry (wall clock, never
+  ``--now``) so ``rehearse`` can compare two templates on identical input
+  without fetching again. Gmail and Calendar sources need a ``check`` command
+  that calls the remote service. A snapshot is deleted before use when it
+  expired, a source changed or left the edition, a file source is gone, or a
+  ``check`` fails, is missing or times out.
 * ``adopt`` saves only the chosen template. Nothing here schedules a job.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
@@ -32,15 +41,17 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 MAX_SOURCES = 8
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 SOURCE_TIMEOUT = 60
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ROLES = ("inbox", "schedule", "commitments", "interests")
-RULE_KEYS = {"name", "sources", "roles", "kinds", "labels", "keywords", "from_contains",
-             "due_within_hours", "min_priority", "urgent"}
+# Kinds whose snapshot holds account data: a snapshot needs a remote access check.
+PROTECTED_KINDS = ("gmail", "calendar")
 DEFAULT_TEMPLATE = {
     "max_items": 5,
     "max_watch": 3,
@@ -63,6 +74,14 @@ def _home() -> Path:
 
 def _state_dir(edition: dict) -> Path:
     return _home() / "briefs" / edition["name"]
+
+
+def _shown(path: Path) -> str:
+    """Path for display, with the home directory folded to ``~``."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _read_json(path: str | Path, what: str):
@@ -102,25 +121,60 @@ def _check_source(src, seen: set) -> dict:
     return dict(src, role=role)
 
 
-def load_edition(path: str) -> dict:
-    data = _read_json(path, "edition")
+def _edition_name(data) -> str:
     if not isinstance(data, dict) or not NAME_RE.match(str(data.get("name", ""))):
         raise Refused("edition needs a 'name' of lowercase letters, digits, '-' or '_'")
+    return data["name"]
+
+
+def load_edition(path: str, *, min_sources: int = 1) -> dict:
+    """Read and check an edition. ``min_sources=0`` lets a snapshot reader see
+    that every source left, so it can delete the snapshot instead of refusing."""
+    data = _read_json(path, "edition")
+    _edition_name(data)
     sources = data.get("sources")
-    if not isinstance(sources, list) or not 1 <= len(sources) <= MAX_SOURCES:
+    if not isinstance(sources, list) or not min_sources <= len(sources) <= MAX_SOURCES:
         raise Refused(f"edition needs 1 to {MAX_SOURCES} sources")
     seen: set = set()
     return {"name": data["name"], "title": str(data.get("title") or f"{data['name']} edition"),
             "sources": [_check_source(s, seen) for s in sources]}
 
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_words(value) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(v, str) and v.strip() for v in value))
+
+
+# rule key -> (value check, what the value must be)
+RULE_VALUES = {
+    "name": (lambda v: isinstance(v, str) and bool(v.strip()), "a label"),
+    "sources": (_is_words, "a list of strings"),
+    "roles": (_is_words, "a list of strings"),
+    "kinds": (_is_words, "a list of strings"),
+    "labels": (_is_words, "a list of strings"),
+    "keywords": (_is_words, "a list of strings"),
+    "from_contains": (_is_words, "a list of strings"),
+    "due_within_hours": (lambda v: _is_number(v) and v >= 0, "a number of hours"),
+    "min_priority": (lambda v: isinstance(v, int) and not isinstance(v, bool), "a whole number"),
+    "urgent": (lambda v: isinstance(v, bool), "true or false"),
+}
+
+
 def _check_rules(rules, field: str) -> list[dict]:
     if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
         raise Refused(f"template '{field}' must be a list of rule objects")
     for rule in rules:
-        unknown = set(rule) - RULE_KEYS
+        unknown = set(rule) - set(RULE_VALUES)
         if unknown:
             raise Refused(f"template '{field}' rule has unknown keys: {', '.join(sorted(unknown))}")
+        for key, value in rule.items():
+            valid, want = RULE_VALUES[key]
+            if not valid(value):
+                raise Refused(f"template '{field}' rule '{key}' must be {want}, got {value!r}")
     return rules
 
 
@@ -155,42 +209,98 @@ def _last_line(text: str, *, first: bool = False) -> str:
     return (lines[0 if first else -1] if lines else "no error output")[:200]
 
 
-def _failure(proc: subprocess.CompletedProcess) -> str:
+def _failure(returncode: int, stdout: str, stderr: str) -> str:
     # A traceback ends with the error; a tool's own message leads with it.
-    text = proc.stderr if proc.stderr.strip() else proc.stdout
-    return f"exit {proc.returncode}: {_last_line(text, first='Traceback' not in text)}"
+    text = stderr if stderr.strip() else stdout
+    return f"exit {returncode}: {_last_line(text, first='Traceback' not in text)}"
 
 
-def _run_argv(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", stdin=subprocess.DEVNULL,
-                          timeout=SOURCE_TIMEOUT, check=False)
+class TooLarge(Exception):
+    """Source output passed MAX_OUTPUT_BYTES while it was being read."""
+
+
+def _pump(stream, limit: int, out: dict, key: str, proc=None) -> None:
+    """Read ``stream`` keeping at most ``limit`` bytes. Past the limit, kill
+    ``proc`` (source output) or keep draining and drop the rest (error text)."""
+    data = bytearray()
+    while chunk := stream.read(65536):
+        room = limit - len(data)
+        if len(chunk) > room:
+            data += chunk[:max(room, 0)]
+            if proc is not None:
+                out["over"] = True
+                proc.kill()
+                break
+            continue
+        data += chunk
+    out[key] = bytes(data).decode("utf-8", errors="replace")
+
+
+def _run_argv(argv: list[str]) -> tuple[int, str, str]:
+    """Run argv with bounded output; raise TooLarge, OSError or TimeoutExpired."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    got: dict = {"stdout": "", "stderr": ""}
+    pumps = [threading.Thread(target=_pump, daemon=True,
+                              args=(proc.stdout, MAX_OUTPUT_BYTES, got, "stdout", proc)),
+             threading.Thread(target=_pump, daemon=True,
+                              args=(proc.stderr, MAX_ERROR_BYTES, got, "stderr"))]
+    for t in pumps:
+        t.start()
+    try:
+        returncode = proc.wait(timeout=SOURCE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        for t in pumps:
+            t.join(timeout=5)
+    if got.get("over"):
+        raise TooLarge
+    return returncode, got["stdout"], got["stderr"]
+
+
+def _read_file(path: str) -> str:
+    with Path(path).expanduser().open("rb") as fh:
+        data = fh.read(MAX_OUTPUT_BYTES + 1)
+    if len(data) > MAX_OUTPUT_BYTES:
+        raise TooLarge
+    return data.decode("utf-8")
 
 
 def fetch(src: dict) -> dict:
     """Read one source; failures come back as data so the brief can name them."""
     try:
         if "file" in src:
-            raw = Path(src["file"]).expanduser().read_text(encoding="utf-8")
+            raw = _read_file(src["file"])
         else:
-            proc = _run_argv(src["run"])
-            if proc.returncode != 0:
-                return {"ok": False, "error": _failure(proc)}
-            raw = proc.stdout
+            returncode, raw, err = _run_argv(src["run"])
+            if returncode != 0:
+                return {"ok": False, "error": _failure(returncode, raw, err)}
+    except TooLarge:
+        return {"ok": False, "error": "output larger than 2 MB"}
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {_last_line(str(exc))}"}
-    if len(raw.encode("utf-8")) > MAX_OUTPUT_BYTES:
-        return {"ok": False, "error": "output larger than 2 MB"}
     return {"ok": True, "raw": raw}
 
 
 def _json_list(raw: str) -> list:
+    """A JSON list of objects, or an object wrapping one under ``items``/``tasks``.
+    Anything else (an API error object, a stray string row) fails the source."""
     data = json.loads(raw)
     if isinstance(data, dict):
-        data = data.get("items") or data.get("tasks") or []
+        wrapped = [k for k in ("items", "tasks") if isinstance(data.get(k), list)]
+        if not wrapped:
+            keys = ", ".join(sorted(map(str, data))[:4]) or "none"
+            raise ValueError(f"expected a JSON list, got an object (keys: {keys})")
+        data = data[wrapped[0]]
     if not isinstance(data, list):
         raise ValueError("expected a JSON list")
-    return [row for row in data if isinstance(row, dict)]
+    for n, row in enumerate(data, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"row {n} is {type(row).__name__}, not an object")
+    return data
 
 
 def _parse_due(value) -> dt.datetime | None:
@@ -221,7 +331,7 @@ def _calendar(raw: str) -> list[dict]:
 
 def _kanban(raw: str) -> list[dict]:
     return [{"id": r.get("id", ""), "title": r.get("title") or "(untitled task)",
-             "priority": r.get("priority") or 0, "labels": [r.get("status", "")],
+             "priority": r.get("priority") or 0, "labels": [str(r.get("status") or "")],
              "detail": r.get("assignee") or "", "ref": f"kanban:{r.get('id', '')}"}
             for r in _json_list(raw) if r.get("status") not in ("done", "archived")]
 
@@ -250,6 +360,16 @@ ADAPTERS = {
 }
 
 
+def _check_row(n: int, row: dict) -> dict:
+    labels = row.get("labels")
+    if not (isinstance(labels, list) and all(isinstance(x, str) for x in labels)):
+        raise ValueError(f"row {n}: labels must be a list of strings")
+    if not (isinstance(row.get("priority", 0), int) and not isinstance(row.get("priority"), bool)):
+        raise ValueError(f"row {n}: priority must be a whole number")
+    row["title"], row["id"] = str(row["title"]), str(row["id"])
+    return row
+
+
 def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
     """Turn fetched raw output into items plus one status row per source."""
     items, status = [], []
@@ -257,7 +377,8 @@ def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
         got = fetched[src["name"]]
         if got["ok"]:
             try:
-                rows = ADAPTERS[src["kind"]][0](got["raw"])
+                rows = [_check_row(n, dict({"labels": []}, **row))
+                        for n, row in enumerate(ADAPTERS[src["kind"]][0](got["raw"]), 1)]
             except (ValueError, TypeError, AttributeError) as exc:
                 got = {"ok": False, "error": f"unreadable {src['kind']} output: {_last_line(str(exc))}"}
         if not got["ok"]:
@@ -372,7 +493,14 @@ def render(edition: dict, tpl: dict, result: dict, status: list[dict], now: dt.d
         return f"{tpl['quiet_day']} Read {read} items from {len(status)} sources; filtered {_filtered_text(result)}.\n"
     out = [f"{edition['title']} — {now.strftime('%Y-%m-%d')}",
            "Sources: " + " · ".join(_source_text(s) for s in status), ""]
-    out += _decision_lines(result, tpl["max_items"]) if result["total"] else [tpl["quiet_day"]]
+    if result["total"]:
+        out += _decision_lines(result, tpl["max_items"])
+    elif failed:
+        # Not a quiet day: a source that did not answer may hold the decisions.
+        out.append(f"No decisions from the sources that answered; {len(failed)} failed "
+                   "(named above), so this brief may be incomplete.")
+    else:
+        out.append(tpl["quiet_day"])
     if result["watch"]:
         out += ["", f"Watchlist ({len(result['watch'])})"] + [f"- {_line(w)}" for w in result["watch"]]
         if result["watch_held"]:
@@ -400,9 +528,20 @@ def _write_private(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def take_snapshot(edition: dict, ttl_hours: float, now: dt.datetime) -> dict:
+def _wall_clock() -> dt.datetime:
+    # Snapshot lifetime always runs on the real clock; --now only moves due windows.
+    return dt.datetime.now(dt.UTC)
+
+
+def take_snapshot(edition: dict, ttl_hours: float) -> dict:
     if not 0 < ttl_hours <= 72:
         raise Refused("--ttl-hours must be more than 0 and at most 72")
+    unchecked = [s["name"] for s in edition["sources"]
+                 if s["kind"] in PROTECTED_KINDS and "check" not in s]
+    if unchecked:
+        raise Refused(f"source {unchecked[0]!r} needs a 'check' command that calls the service "
+                      "(for Google: setup.py --check-live) before its data can be snapshotted")
+    now = _wall_clock()
     snap = {"edition": edition["name"], "created_at": now.isoformat(),
             "expires_at": (now + dt.timedelta(hours=ttl_hours)).isoformat(),
             "sources": {s["name"]: dict(fetch(s), digest=_digest(s)) for s in edition["sources"]}}
@@ -415,9 +554,23 @@ def _discard(path: Path, why: str):
     raise Refused(f"{why}; the snapshot was deleted. Run `snapshot` again to rehearse.")
 
 
-def _snapshot_problem(edition: dict, snap: dict, now: dt.datetime) -> str | None:
+def _access_problem(src: dict) -> str | None:
+    if "file" in src and not os.access(Path(src["file"]).expanduser(), os.R_OK):
+        return f"source {src['name']!r} file is gone or unreadable"
+    if "check" not in src:
+        return None
+    try:
+        returncode, _, _ = _run_argv(src["check"])
+    except (OSError, subprocess.TimeoutExpired, TooLarge) as exc:
+        return f"access to source {src['name']!r} could not be checked ({type(exc).__name__})"
+    if returncode != 0:
+        return f"access to source {src['name']!r} lapsed (check exit {returncode})"
+    return None
+
+
+def _snapshot_problem(edition: dict, snap: dict) -> str | None:
     expires = _parse_due(snap.get("expires_at"))
-    if expires is None or expires <= now:
+    if expires is None or expires <= _wall_clock():
         return "the snapshot expired"
     stored = snap.get("sources") or {}
     current = {s["name"]: s for s in edition["sources"]}
@@ -428,14 +581,13 @@ def _snapshot_problem(edition: dict, snap: dict, now: dt.datetime) -> str | None
         if name not in stored or stored[name].get("digest") != _digest(src):
             return f"source {name!r} changed since the snapshot"
     for src in edition["sources"]:
-        if "check" in src:
-            proc = _run_argv(src["check"])
-            if proc.returncode != 0:
-                return f"access to source {src['name']!r} lapsed (check exit {proc.returncode})"
+        problem = _access_problem(src)
+        if problem:
+            return problem
     return None
 
 
-def load_snapshot(edition: dict, now: dt.datetime) -> dict:
+def load_snapshot(edition: dict) -> dict:
     path = _snapshot_path(edition)
     if not path.is_file():
         raise Refused("no snapshot for this edition; snapshots are opt-in, run `snapshot` first")
@@ -443,34 +595,72 @@ def load_snapshot(edition: dict, now: dt.datetime) -> dict:
         snap = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         _discard(path, "the snapshot is unreadable")
-    problem = _snapshot_problem(edition, snap, now)
+    problem = _snapshot_problem(edition, snap)
     if problem:
         _discard(path, problem)
     return snap
 
 
+# ── approval of the source list ───────────────────────────────────────────
+
+def _reads(edition: dict) -> list[str]:
+    out = []
+    for s in edition["sources"]:
+        what = f"file {s['file']}" if "file" in s else "run " + " ".join(s["run"])
+        out.append(f"  {s['name']} ({s['kind']}): {what}")
+        if "check" in s:
+            out.append(f"    access check: {' '.join(s['check'])}")
+    return out
+
+
+def _sources_digest(edition: dict) -> str:
+    return hashlib.sha256(json.dumps(edition["sources"], sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def require_approved(edition: dict) -> None:
+    path = _state_dir(edition) / "approved.json"
+    try:
+        approved = json.loads(path.read_text(encoding="utf-8")).get("sources_digest")
+    except (OSError, ValueError, AttributeError):
+        approved = None
+    if approved != _sources_digest(edition):
+        raise Refused("this source list is not approved. Show the user what it reads, then run "
+                      "`approve` once they agree:\n" + "\n".join(_reads(edition)))
+
+
 # ── commands ──────────────────────────────────────────────────────────────
 
-def _fetched(edition: dict, args, now: dt.datetime) -> dict:
+def _fetched(edition: dict, args) -> dict:
     if getattr(args, "from_snapshot", False):
-        return load_snapshot(edition, now)["sources"]
+        return load_snapshot(edition)["sources"]
+    require_approved(edition)
     return {s["name"]: fetch(s) for s in edition["sources"]}
 
 
-def cmd_preview(args, now: dt.datetime) -> int:
+def cmd_approve(args, now: dt.datetime) -> int:
     edition = load_edition(args.edition)
+    target = _state_dir(edition) / "approved.json"
+    _write_private(target, json.dumps({"sources_digest": _sources_digest(edition)}) + "\n")
+    print("\n".join([f"Approved {len(edition['sources'])} sources for {edition['name']}; "
+                      "only these are read:"] + _reads(edition)))
+    return 0
+
+
+def cmd_preview(args, now: dt.datetime) -> int:
+    edition = load_edition(args.edition, min_sources=0 if args.from_snapshot else 1)
     tpl, _ = load_template(args.template, edition)
-    items, status = collect(edition, _fetched(edition, args, now))
+    items, status = collect(edition, _fetched(edition, args))
     sys.stdout.write(render(edition, tpl, compose(items, tpl, now), status, now))
     return 0
 
 
 def cmd_snapshot(args, now: dt.datetime) -> int:
     edition = load_edition(args.edition)
-    snap = take_snapshot(edition, args.ttl_hours, now)
+    require_approved(edition)
+    snap = take_snapshot(edition, args.ttl_hours)
     ok = sum(1 for s in snap["sources"].values() if s["ok"])
     print(f"Snapshot of {ok}/{len(snap['sources'])} sources saved until {snap['expires_at']} "
-          f"at {_snapshot_path(edition)}.")
+          f"at {_shown(_snapshot_path(edition))}.")
     return 0
 
 
@@ -478,28 +668,33 @@ def _visible(result: dict) -> list[dict]:
     return result["shown"] + result["over_urgent"]
 
 
+def _key(item: dict) -> tuple[str, str]:
+    # Identity is (source, id): display refs such as "line 1" repeat across sources.
+    return item["source"], item["id"]
+
+
 def _diff_lines(a: list[dict], b: list[dict]) -> list[str]:
-    pos_a = {d["ref"]: i for i, d in enumerate(a, 1)}
-    pos_b = {d["ref"]: i for i, d in enumerate(b, 1)}
-    added = [d for d in b if d["ref"] not in pos_a]
-    dropped = [d for d in a if d["ref"] not in pos_b]
+    pos_a = {_key(d): i for i, d in enumerate(a, 1)}
+    pos_b = {_key(d): i for i, d in enumerate(b, 1)}
+    added = [d for d in b if _key(d) not in pos_a]
+    dropped = [d for d in a if _key(d) not in pos_b]
     # Reranked = order changed among items both briefs show, so a drop alone moves nothing.
-    common_a = [d["ref"] for d in a if d["ref"] in pos_b]
-    common_b = [d["ref"] for d in b if d["ref"] in pos_a]
-    moved = [d for d in b if d["ref"] in pos_a
-             and common_a.index(d["ref"]) != common_b.index(d["ref"])]
+    common_a = [_key(d) for d in a if _key(d) in pos_b]
+    common_b = [_key(d) for d in b if _key(d) in pos_a]
+    moved = [d for d in b if _key(d) in pos_a
+             and common_a.index(_key(d)) != common_b.index(_key(d))]
     out = [f"Added ({len(added)})"] + [f"+ {_line(d)}" for d in added]
     out += [f"Dropped ({len(dropped)})"] + [f"- {_line(d)}" for d in dropped]
     out += [f"Reranked ({len(moved)})"]
-    out += [f"~ {_line(d)} (#{pos_a[d['ref']]} -> #{pos_b[d['ref']]})" for d in moved]
+    out += [f"~ {_line(d)} (#{pos_a[_key(d)]} -> #{pos_b[_key(d)]})" for d in moved]
     return out
 
 
 def cmd_rehearse(args, now: dt.datetime) -> int:
-    edition = load_edition(args.edition)
+    edition = load_edition(args.edition, min_sources=0)
     if len(args.template) != 2:
         raise Refused("rehearse compares exactly two templates: --template A --template B")
-    snap = load_snapshot(edition, now)
+    snap = load_snapshot(edition)
     runs = []
     for path in args.template:
         tpl, label = load_template(path, edition)
@@ -522,22 +717,23 @@ def cmd_adopt(args, now: dt.datetime) -> int:
     check_template(data)
     target = _state_dir(edition) / "template.json"
     _write_private(target, json.dumps(data, indent=2) + "\n")
-    print(f"Adopted {Path(args.template).name} as the template for {edition['name']} ({target}). "
+    print(f"Adopted {Path(args.template).name} as the template for {edition['name']} ({_shown(target)}). "
           "No job was scheduled.")
     return 0
 
 
 def cmd_forget(args, now: dt.datetime) -> int:
-    edition = load_edition(args.edition)
-    path = _snapshot_path(edition)
+    # Deleting needs only the edition's name, so it works after every source is removed.
+    name = args.name or _edition_name(_read_json(args.edition, "edition"))
+    path = _snapshot_path({"name": _edition_name({"name": name})})
     existed = path.is_file()
     path.unlink(missing_ok=True)
     print("Snapshot deleted." if existed else "No snapshot to delete.")
     return 0
 
 
-COMMANDS = {"preview": cmd_preview, "snapshot": cmd_snapshot, "rehearse": cmd_rehearse,
-            "adopt": cmd_adopt, "forget": cmd_forget}
+COMMANDS = {"approve": cmd_approve, "preview": cmd_preview, "snapshot": cmd_snapshot,
+            "rehearse": cmd_rehearse, "adopt": cmd_adopt, "forget": cmd_forget}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -545,8 +741,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in COMMANDS:
         p = sub.add_parser(name)
-        p.add_argument("--edition", required=True, help="edition JSON file")
-        p.add_argument("--now", help="ISO time to treat as now (default: current time)")
+        if name == "forget":
+            which = p.add_mutually_exclusive_group(required=True)
+            which.add_argument("--edition", help="edition JSON file")
+            which.add_argument("--name", help="edition name (no file needed)")
+        else:
+            p.add_argument("--edition", required=True, help="edition JSON file")
+        p.add_argument("--now", help="ISO time for due windows (default: current time); "
+                                     "snapshot expiry always uses the real clock")
         if name in ("preview", "adopt"):
             p.add_argument("--template", required=name == "adopt", help="template JSON file")
         if name == "preview":

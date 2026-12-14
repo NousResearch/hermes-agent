@@ -103,9 +103,15 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
     if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in ("supports_audio", "audio")):
         return cfg
-    main_model = str(model_cfg.get("default") or "").strip().lower()
+    from hermes_cli.model_normalize import normalize_model_for_provider
+
+    main_model = str(model_cfg.get("default") or "").strip()
     main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
-    same_model = not main_model or main_model == (model or "").strip().lower()
+
+    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``)
+        return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower()
+
+    same_model = not main_model or _norm(main_model) == _norm(model or "")
     same_provider = not main_provider or main_provider in {_canonical_provider(p) for p in (provider, requested_provider) if p}
     if same_model and same_provider:
         return cfg
@@ -155,9 +161,12 @@ def decide_media_input_mode(
     if configured != "auto":
         return configured
     if kind == "video":
-        from agent.image_routing import decide_image_input_mode
+        # Frames go to the model itself whenever it sees; an auxiliary.vision backend is
+        # an image-description route and never decides where a video goes.
+        from agent.image_routing import _lookup_supports_vision
 
-        return decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+        extra = {"requested_provider": requested_provider} if requested_provider else {}
+        return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
     if kind == "audio":
         verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider)
         return "native" if verdict is True else "text"

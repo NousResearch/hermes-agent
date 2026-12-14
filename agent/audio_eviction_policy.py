@@ -99,19 +99,18 @@ class _Clip(NamedTuple):
 
 def _clips(api_messages: list) -> list[_Clip]:
     """Every audio part, oldest first, timed by ``media_input.audio_parts_seconds`` (the context
-    estimate's source too). The key is the whole-payload digest plus its occurrence number, so a
-    re-sent identical clip is its own occurrence and distinct clips never collide."""
+    estimate's source too). The key is the whole-payload digest plus its occurrence number counted
+    from the NEWEST copy, so a re-sent identical clip is its own occurrence, distinct clips never
+    collide, and compaction dropping older copies never renumbers a surviving one onto a retired key."""
+    found = [(i, j, seconds, known, audio_payload_digest(parts[j]))
+             for i, msg in enumerate(api_messages) if (parts := _parts(msg))
+             for j, seconds, known in audio_parts_seconds(parts)]
     seen: Counter[str] = Counter()
     clips: list[_Clip] = []
-    for i, msg in enumerate(api_messages):
-        parts = _parts(msg)
-        if not parts:
-            continue
-        for j, seconds, known in audio_parts_seconds(parts):
-            digest = audio_payload_digest(parts[j])
-            seen[digest] += 1
-            clips.append(_Clip(i, j, f"{digest}#{seen[digest]}", seconds, known))
-    return clips
+    for i, j, seconds, known, digest in reversed(found):
+        seen[digest] += 1
+        clips.append(_Clip(i, j, f"{digest}#{seen[digest]}", seconds, known))
+    return clips[::-1]
 
 
 def audio_part_seconds(part: Any) -> float:

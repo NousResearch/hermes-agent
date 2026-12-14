@@ -160,3 +160,23 @@ def test_context_estimate_and_audio_budget_share_one_duration():
     # The turn's hint states the probed 8 minutes; the budget and the token estimate both use it.
     assert clip.known and clip.seconds == 480
     assert mi.audio_context_tokens(msg) == 480 * 10
+
+
+def test_main_audio_override_survives_the_runtime_model_name_cleanup():
+    """``model.default: custom/x`` runs as ``x``; its supports_audio still applies to it."""
+    from agent.media_input import decide_media_input_mode
+
+    cfg = {"model": {"provider": "custom", "default": "custom/audio-model", "supports_audio": True,
+                     "base_url": "http://127.0.0.1:9/v1"}}
+    assert decide_media_input_mode("audio", "custom", "audio-model", cfg, api_mode="chat_completions") == "native"
+
+
+def test_video_goes_to_a_seeing_main_model_even_with_an_auxiliary_vision_backend(monkeypatch):
+    """auxiliary.vision describes images; it never decides where a video goes."""
+    from agent import image_routing
+    from agent.media_input import decide_media_input_mode
+
+    monkeypatch.setattr(image_routing, "_lookup_supports_vision", lambda *a, **k: True)
+    cfg = {"auxiliary": {"vision": {"provider": "nous", "model": "google/gemini-3.8-flash"}}}
+    assert image_routing.decide_image_input_mode("openai-api", "gpt-6.3-astra", cfg) == "text"
+    assert decide_media_input_mode("video", "openai-api", "gpt-6.3-astra", cfg, api_mode="codex_responses") == "native"

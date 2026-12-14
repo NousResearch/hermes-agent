@@ -914,8 +914,7 @@ class GatewayAgent:
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
                 return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
             except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
-                self._give_back_turn_route()
-                return self._failed(history, user_message, f"{exc}; nothing was sent.")
+                return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.

@@ -147,3 +147,14 @@ def test_sess_building_does_not_wait_but_sess_does(session, monkeypatch):
 
     server._sess({"session_id": sid}, "rid-sess")
     assert waited == ["rid-sess"]
+
+
+def test_detach_drops_one_copy_when_the_same_clip_is_attached_twice(session):
+    """Two chips for the same file: deleting one keeps the other's clip queued."""
+    sid, record = session
+    record["attached_media"] = ["/a/clip.mp4", "/a/clip.mp4"]
+
+    response = call("image.detach", {"session_id": sid, "path": "/a/clip.mp4"})
+
+    assert response["result"]["detached"] is True
+    assert record["attached_media"] == ["/a/clip.mp4"]

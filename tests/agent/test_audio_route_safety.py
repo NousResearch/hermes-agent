@@ -171,3 +171,24 @@ def test_distinct_clips_with_equal_length_and_silent_ends_are_distinct_occurrenc
     # The latch holds per occurrence: the next request keeps A's newest copy and retires nothing new.
     again, count = retire_outbound_audio(history, retired_keys, budget_seconds=600)
     assert count == 2 and again[2]["content"][1]["type"] == "input_audio"
+
+
+def test_compaction_dropping_older_copies_keeps_the_surviving_clip():
+    """Retired older copies of one recording never retire the newest copy once compaction drops them."""
+    from agent.audio_eviction_policy import retire_outbound_audio
+
+    clip = {"type": "input_audio", "input_audio": {"data": "QUJD" * 4000, "format": "mp3"}}
+
+    def turn(n):
+        return {"role": "user", "content": [{"type": "text", "text": f"turn {n}"}, dict(clip)]}
+
+    retired: set[str] = set()
+    history = [turn(1), turn(2), turn(3)]
+    seconds = sum(1 for _ in history)  # every copy costs the same; budget fits exactly one
+    from agent.media_input import audio_parts_seconds
+    one = next(s for _j, s, _k in audio_parts_seconds(history[0]["content"]))
+    _, count = retire_outbound_audio(history, retired, budget_seconds=one * 1.5)
+    assert count == 2 and seconds == 3
+    compacted = [history[-1]]  # compaction summarised the two older turns away
+    out, count = retire_outbound_audio(compacted, retired, budget_seconds=one * 1.5)
+    assert count == 0 and out[0]["content"][1]["type"] == "input_audio"

@@ -1266,10 +1266,13 @@ def _(rid, params: dict) -> dict:
     # A deleted composer chip drops its file from whichever queue holds it: images or audio/video clips.
     before = len(images := session.setdefault("attached_images", []))
     session["attached_images"] = [path for path in images if path != raw]
-    clips = session.get("attached_media") or []
-    session["attached_media"] = [path for path in clips if path != raw]
+    clips = list(session.get("attached_media") or [])
+    clip_hit = raw in clips
+    if clip_hit:  # one chip, one clip: the same file attached twice keeps its other chip's copy
+        del clips[len(clips) - 1 - clips[::-1].index(raw)]
+    session["attached_media"] = clips
     return _ok(rid, {
-        "detached": len(session["attached_images"]) != before or len(session["attached_media"]) != len(clips),
+        "detached": len(session["attached_images"]) != before or clip_hit,
         "count": len(session["attached_images"])})
 
 

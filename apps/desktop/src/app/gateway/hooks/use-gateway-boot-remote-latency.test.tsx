@@ -127,6 +127,35 @@ it('boot starts the config and session-list reads during the WebSocket handshake
   expect(calls).toEqual({ config: [false], sessions: [false] })
 })
 
+async function bootThenDrop(code?: number) {
+  const revalidate = (window as unknown as { hermesDesktop: { revalidateConnection: ReturnType<typeof vi.fn> } })
+    .hermesDesktop.revalidateConnection
+
+  FakeWebSocket.openDelayMs = 0
+  bootHarness()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect($desktopBoot.get().running).toBe(false)
+  revalidate.mockClear()
+
+  await act(async () => {
+    FakeWebSocket.instances.at(-1)?.drop(code)
+    await vi.advanceTimersByTimeAsync(1_000)
+  })
+  expect($gatewayState.get()).toBe('open')
+
+  return revalidate.mock.calls.length
+}
+
+it('a server-sent 1011 close redials without first re-probing the endpoint that just answered', async () => {
+  expect(await bootThenDrop(1011)).toBe(0)
+})
+
+it('a link that died without a close frame is still re-probed before the redial', async () => {
+  expect(await bootThenDrop()).toBe(1)
+})
+
 async function bootThenBlip(nextEpoch: string) {
   FakeWebSocket.openDelayMs = 0
   FakeWebSocket.readyPayload = { replay_epoch: 'proc-1' }

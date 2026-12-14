@@ -58,9 +58,10 @@ export class FakeWebSocket {
   }
 
   // Force-drop an open socket, as a sleeping laptop / restarted remote would.
-  drop() {
+  // `code` = a close frame the server sent (e.g. 1011); none = the link died (1006).
+  drop(code?: number) {
     this.readyState = FakeWebSocket.CLOSED
-    this.emit('close', {})
+    this.emit('close', code === undefined ? {} : { code, reason: '' })
   }
 
   send(data: string) {

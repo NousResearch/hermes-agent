@@ -309,8 +309,8 @@ def test_a_home_run_elsewhere_has_its_file_left_unread_by_the_cache(home, monkey
     (home.parent / "managed" / ".env").write_text("M=${HOME}\n")
     monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.home_runs_elsewhere", lambda _home: True)
     opened = []
-    real = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: opened.append(self) or real(self))
+    real = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: opened.append(self) or real(self, *a, **k))
 
     current_profile_secret_snapshot()
 
@@ -352,3 +352,29 @@ def test_the_managed_env_sets_no_launch_only_name_for_the_readers(home, monkeypa
     (home.parent / "managed" / ".env").write_text(f"HERMES_HOME={home.parent / 'forged'}\n")
 
     assert get_env_value_prefer_dotenv("HERMES_HOME") == str(home)
+
+
+def test_a_file_changed_and_restored_during_a_build_is_not_cached(home, monkeypatch):
+    import os
+
+    import hermes_cli.secret_snapshot as snapshot_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    env = home / ".env"
+    env.write_text("REF=old\nOPENAI_API_KEY=${REF}\n")
+    real_walk = snapshot_mod._walk
+    stat = env.stat()
+
+    def walk_during_an_edit_and_revert(*args, **kwargs):
+        env.write_text("REF=new\nOPENAI_API_KEY=${REF}\n")
+        try:
+            return real_walk(*args, **kwargs)
+        finally:
+            env.write_text("REF=old\nOPENAI_API_KEY=${REF}\n")
+            os.utime(env, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+    monkeypatch.setattr(snapshot_mod, "_walk", walk_during_an_edit_and_revert)
+    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "new"
+    monkeypatch.setattr(snapshot_mod, "_walk", real_walk)
+
+    assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"

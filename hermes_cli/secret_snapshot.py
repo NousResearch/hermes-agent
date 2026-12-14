@@ -20,6 +20,7 @@ process loaded from them is already in the launch env a caller passes.
 from __future__ import annotations
 
 import enum
+import os
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -178,16 +179,19 @@ def _current_inputs(home: Path, *, routed: bool, owned: bool) -> tuple[dict[Laye
     managed_dir = get_managed_dir()
     elsewhere = profiles_run_elsewhere.home_runs_elsewhere(home)  # that backend's file: never opened here
     # The files' bytes, not their parsed dicts: a name assigned twice resolves an earlier template line
-    # against its first value, which a last-wins dict no longer holds.
+    # against its first value, which a last-wins dict no longer holds. Their change time and inode too: a file
+    # changed during the walk and changed back before the second check matches on bytes alone.
     return layers, (routed, owned, *(tuple(layers[layer].items()) for layer in PROFILE_SECRET_PRECEDENCE),
-                    elsewhere, None if elsewhere else _file_bytes(home / ".env"),
-                    _file_bytes(managed_dir / ".env") if managed_dir else None,
+                    elsewhere, None if elsewhere else _file_state(home / ".env"),
+                    _file_state(managed_dir / ".env") if managed_dir else None,
                     tuple(dotenv_template_lookup(home).items()))
 
 
-def _file_bytes(path: Path) -> Optional[bytes]:
+def _file_state(path: Path) -> Optional[tuple[int, int, bytes]]:
     try:
-        return path.read_bytes()
+        with path.open("rb") as handle:
+            stat = os.fstat(handle.fileno())
+            return stat.st_mtime_ns, stat.st_ino, handle.read()
     except OSError:
         return None
 

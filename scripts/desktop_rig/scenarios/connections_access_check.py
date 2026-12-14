@@ -1,14 +1,14 @@
-"""Connections drawer: test a connected app's access as one chosen account, then draft from it.
+"""Connections drawer: test a connected app's access as one chosen account, then draft an unsent reply.
 
 The rig home has no Nous identity, so the scenario answers the page's connector reads and the
-access-check RPCs (`connectors.checks`, `connectors.check`) at the window's gateway client, in the
-generated contract's shapes, for a Gmail app with two signed-in accounts (`work`, `home`) and a
-Google Drive app with no read-only test. Nothing touches a real account and no item content exists:
-the check answers carry a status only, like the real handler. Every other RPC (new chat, composer)
-reaches the leg's real backend. Records, per stage, the Access card text:
+access-check RPCs (`connectors.checks`, `connectors.check`, `connectors.draft`) at the window's
+gateway client, in the generated contract's shapes. The app is Gmail with two signed-in accounts
+(`work`, `home`), and Google Drive with no single-item read. Nothing touches a real account. The check answers carry a
+status only, like the real handler; the draft text is a fixed rig string, labelled as staged in the PR.
+Every other RPC reaches the leg's real backend. Records, per stage, the Access card text:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/connections_access_check.py --run <id> \\
-        --expect "<head>.form_run_disabled=True" --expect "<head>.ok_status=ok"
+        --expect "<head>.form_run_disabled=True" --expect "<head>.ok_status=ok" --expect "<head>.draft_state=unsent"
 
 With ``RIG_VIDEO=1`` in the environment the head leg's flow is also screencast to
 ``<run>/shots/<leg>-check-flow/`` (JPEG frames + timestamps) for an MP4.
@@ -47,14 +47,18 @@ def _tool(slug, name, facet):
 
 TOOLS = {
     "gmail": [_tool("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", "Fetch message by ID", "read"),
+              _tool("GMAIL_LIST_MESSAGES", "List messages", "read"),
               _tool("GMAIL_SEND_EMAIL", "Send email", "write")],
     "googledrive": [_tool("GOOGLEDRIVE_UPLOAD_FILE", "Upload file", "write")],
 }
 
 NAMES = {"gmail": "Gmail", "googledrive": "Google Drive"}
 
-# What the real handler answers for each app: Gmail is on Hermes' read-only list, Drive is not.
-READ_TOOLS = {"gmail": ["GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"], "googledrive": []}
+# What the real handler answers: Gmail has one single-item read; Drive has none.
+ITEM_TOOLS = {"gmail": [{"argument": "message_id", "tool": "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"}], "googledrive": []}
+
+# Staged, labelled in the PR: the rig has no real mailbox and no real model behind the draft.
+DRAFT = "Hi Sam,\n\nThanks for the agenda. Friday at 10 works for me; I will bring the Q4 numbers.\n\nBest,\nAlex"
 
 STAGE = """(async () => {
   const gw = await import('/src/store/gateway.ts')
@@ -67,10 +71,23 @@ STAGE = """(async () => {
     proto.request = function (method, params, ...rest) {
       const rig = window.__rigCheck
       const now = Date.now() / 1000
-      window.__rigRecords ??= { gmail: { home: { account: 'home', expires_at: now - 86400, last_checked_at: now - 2 * 86400,
-        last_status: 'ok', last_success_at: now - 2 * 86400 } } }
-      const record = (account, status, success) => ({ account, expires_at: success ? success + 86400 : null,
-        last_checked_at: now, last_status: status, last_success_at: success })
+      // home's last success is two days old; ca_rig_old_work is a removed account that was also named "work".
+      window.__rigRecords ??= { gmail: {
+        ca_rig_home: { account: 'home', connection_id: 'ca_rig_home', expires_at: now - 86400,
+          last_checked_at: now - 2 * 86400, last_status: 'ok', last_success_at: now - 2 * 86400 },
+        ca_rig_old_work: { account: 'work', connection_id: 'ca_rig_old_work', expires_at: now + 86000,
+          last_checked_at: now - 400, last_status: 'ok', last_success_at: now - 400 } } }
+      const alias = id => (rig.accounts[params.slug] ?? []).find(a => a.connection_id === id)?.alias ?? null
+      const check = answer => {
+        window.__rigCheckCalls = [...(window.__rigCheckCalls ?? []), { method, ...params }]
+        const app = (window.__rigRecords[params.slug] ??= {})
+        const prior = app[params.connection_id]?.last_success_at ?? null
+        const success = answer.status === 'ok' ? now : prior
+        app[params.connection_id] = { account: alias(params.connection_id), connection_id: params.connection_id,
+          expires_at: success ? success + 86400 : null, last_checked_at: now, last_status: answer.status, last_success_at: success }
+        return { account: alias(params.connection_id), answered_by: answer.answered_by, message: '', status: answer.status,
+          record: app[params.connection_id] }
+      }
       const answers = {
         'connectors.list': () => ({ available: true, connectors: rig.apps.map(connector => ({ connected: true,
           connection_status: 'active', connector, enabled: true, gateway_disabled_tools: [], status_reason: null })) }),
@@ -81,22 +98,18 @@ STAGE = """(async () => {
           layers: [{ body: { mode: 'unrestricted' }, kind: 'member', revision: 'rig' }] }),
         'connectors.tools': () => ({ connector: params.slug, etag: 'rig', fetched_at: now, source: 'network', stale: false,
           toolkit_version: 'rig', tools: rig.tools[params.slug] ?? [] }),
-        // Like the real store: per app and account, the last check and the last success, never content.
-        'connectors.checks': () => ({ read_tools: rig.readTools[params.slug] ?? [],
+        // Like the real store: per app and connection id, the last check and the last success, never content.
+        'connectors.checks': () => ({ item_tools: rig.itemTools[params.slug] ?? [],
           records: Object.values(window.__rigRecords[params.slug] ?? {}) }),
-        'connectors.check': () => {
-          window.__rigCheckCalls = [...(window.__rigCheckCalls ?? []), params]
-          const answer = rig.answer
-          const key = params.account ?? ''
-          const app = (window.__rigRecords[params.slug] ??= {})
-          const success = answer.status === 'ok' ? now : (app[key]?.last_success_at ?? null)
-          app[key] = record(key, answer.status, success)
-          return { answered_by: answer.answered_by, message: '', status: answer.status, record: app[key] }
+        'connectors.check': () => check(rig.answer),
+        'connectors.draft': () => {
+          const result = check(rig.draftAnswer ?? rig.answer)
+          return { check: result, draft: result.status === 'ok' ? rig.draft : null, draft_failed: false }
         }
       }
       const answer = answers[method]
       if (!answer) return real.call(this, method, params, ...rest)
-      return new Promise((resolve, reject) => { try { resolve(answer()) } catch (e) { reject(e) } })
+      return new Promise((resolve, reject) => setTimeout(() => { try { resolve(answer()) } catch (e) { reject(e) } }, 350))
     }
     proto.__rigCheckWrapped = true
   }
@@ -112,11 +125,13 @@ SHEET = """document.querySelector('[data-slot="connection-sheet"]')"""
 CARD = f"""[...({SHEET}?.querySelectorAll('section') ?? [])].find(s => s.querySelector('h3')?.innerText.trim() === 'Access')"""
 ACCESS = f"(() => {{ const c = {CARD}; return c ? c.innerText.trim() : null }})()"
 CLOSE = f"""{SHEET}?.querySelector('button[aria-label="Close"]')?.click()"""
+STATUS = f"({CARD})?.querySelector('[data-check-status]')?.dataset.checkStatus ?? null"
+ITEM = "Item ID (message_id)"
 
 
-def _state(answer):
-    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": ["gmail", "googledrive"], "names": NAMES,
-                       "readTools": READ_TOOLS, "tools": TOOLS})
+def _state(answer, draft_answer=None):
+    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": ["gmail", "googledrive"], "draft": DRAFT,
+                       "draftAnswer": draft_answer, "itemTools": ITEM_TOOLS, "names": NAMES, "tools": TOOLS})
 
 
 def _card_button(leg, label: str, timeout: float = 20) -> None:
@@ -127,16 +142,23 @@ def _card_button(leg, label: str, timeout: float = 20) -> None:
     time.sleep(0.6)
 
 
-def _type(leg, aria: str, text: str) -> None:
+def _type(leg, aria: str, text: str, clear: bool = False) -> None:
     leg.click(selector=f'input[aria-label="{aria}"]')
+    if clear:
+        leg.eval(f"""document.querySelector('input[aria-label="{aria}"]').select()""")
     leg.cdp("Input.insertText", text=text)
-    time.sleep(0.3)
+    time.sleep(0.4)
 
 
-def _open_app(leg, slug: str, answer) -> None:
+def _consent(leg) -> None:
+    leg.eval(f"({CARD})?.querySelector('[role=checkbox]')?.click()")
+    time.sleep(0.4)
+
+
+def _open_app(leg, slug: str, answer, draft_answer=None) -> None:
     leg.eval(CLOSE)
     time.sleep(0.8)
-    leg.record(f"{slug}_stage", leg.eval(STAGE % {"state": _state(answer)}))
+    leg.record(f"{slug}_stage", leg.eval(STAGE % {"state": _state(answer, draft_answer)}))
     name = NAMES[slug]
     mark = (f"[...document.querySelectorAll('.conn-app-trigger')].find(e => e.innerText.includes({json.dumps(name)}))"
             f"?.setAttribute('data-rig-app', {json.dumps(slug)})")
@@ -148,15 +170,13 @@ def _open_app(leg, slug: str, answer) -> None:
     time.sleep(1.2)
 
 
-def _run_check(leg, account: str, field: str, value: str) -> None:
+def _run_check(leg, account: str, item: str) -> None:
     _card_button(leg, "Test access…")
     _card_button(leg, account)
-    _type(leg, "Item field (for example message_id)", field)
-    _type(leg, "Item ID", value)
-    leg.eval(f"({CARD})?.querySelector('[role=checkbox]')?.click()")
-    time.sleep(0.4)
+    _type(leg, ITEM, item)
+    _consent(leg)
     _card_button(leg, "Run test")
-    leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-check-status]'))()", 20, "check result")
+    leg.wait_for(f"(() => !!({STATUS}))()", 20, "check result")
     time.sleep(0.8)
 
 
@@ -203,62 +223,93 @@ class _Screencast:
         return len(self._frames)
 
 
+def _check_and_draft(leg) -> None:
+    """The head flow: pick home, name one item, consent, read, edit (result drops), read again, draft."""
+    _card_button(leg, "Test access…")
+    _consent(leg)
+    leg.record("form_run_disabled", leg.eval(
+        f"[...(({CARD})?.querySelectorAll('button') ?? [])].find(b => b.innerText.trim() === 'Run test')?.disabled"))
+    leg.shot("gmail-form-no-account")
+    _card_button(leg, "home")
+    _type(leg, ITEM, "rig-msg-1")
+    leg.record("consent_after_edit", leg.eval(f"({CARD})?.querySelector('[role=checkbox]')?.getAttribute('aria-checked')"))
+    _consent(leg)
+    _card_button(leg, "Run test")
+    leg.wait_for(f"(() => !!({STATUS}))()", 20, "check result")
+    time.sleep(1.0)
+    leg.record("ok_status", leg.eval(STATUS))
+    leg.record("ok_request", leg.eval("JSON.stringify(window.__rigCheckCalls?.at(-1) ?? null)"))
+    leg.record("ok_access", leg.eval(ACCESS))
+    leg.shot("gmail-check-ok")
+
+    # Editing the item drops the result: a draft can only come from the item that was read.
+    _type(leg, ITEM, "rig-msg-9", clear=True)
+    time.sleep(0.6)
+    leg.record("edited_status", leg.eval(STATUS))
+    leg.shot("gmail-check-edited")
+    _type(leg, ITEM, "rig-msg-1", clear=True)
+    _consent(leg)
+    _card_button(leg, "Run test")
+    leg.wait_for(f"(() => !!({STATUS}))()", 20, "check result again")
+    time.sleep(0.8)
+
+    _card_button(leg, "Draft a reply as home")
+    leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-draft]'))()", 20, "draft")
+    time.sleep(1.2)
+    leg.record("draft_state", leg.eval(f"({CARD})?.querySelector('[data-draft]')?.dataset.draft"))
+    leg.record("draft_request", leg.eval("JSON.stringify(window.__rigCheckCalls?.at(-1) ?? null)"))
+    leg.record("draft_text", leg.eval(f"({CARD})?.querySelector('[data-draft] textarea')?.value ?? null"))
+    leg.record("draft_send_buttons", leg.eval(
+        f"[...(({CARD})?.querySelectorAll('button') ?? [])].filter(b => /^Send/.test(b.innerText.trim())).length"))
+    leg.record("draft_access", leg.eval(ACCESS))
+    leg.shot("gmail-draft-unsent")
+
+
 def run(leg):
     leg.switch_machine(None)
     leg.goto("/")
     leg.dismiss_first_run()
     leg.click("Connections", timeout=60)
 
-    # Drive: no read-only test, refused before anything is sent.
+    # Drive: no single-item read, refused before anything is sent.
     _open_app(leg, "googledrive", {"status": "ok", "answered_by": None})
     leg.record("drive_access", leg.eval(ACCESS))
     leg.shot("drive-no-check")
 
-    # Gmail: two signed-in accounts; home's last success is two days old.
+    # Gmail: two signed-in accounts; home's last success is two days old, and a removed account
+    # that was also called "work" left a fresh success that the current work account must not inherit.
     _open_app(leg, "gmail", {"status": "ok", "answered_by": "home"})
     leg.record("gmail_access", leg.eval(ACCESS))
+    leg.record("work_line", leg.eval(f"({CARD})?.querySelector('[data-check-account=\"ca_rig_work\"]')?.innerText ?? null"))
     leg.shot("gmail-access")
     if leg.eval(ACCESS) is None or "Test access" not in (leg.eval(ACCESS) or ""):
         return  # a build without the check: the before leg stops at its drawer
     cast = _Screencast(leg, leg.out_dir / f"{leg.name}-check-flow") if os.environ.get("RIG_VIDEO") else None
     time.sleep(1.0)
-    _card_button(leg, "Test access…")
-    leg.eval(f"({CARD})?.querySelector('[role=checkbox]')?.click()")
-    time.sleep(0.6)
-    leg.record("form_run_disabled", leg.eval(
-        f"[...(({CARD})?.querySelectorAll('button') ?? [])].find(b => b.innerText.trim() === 'Run test')?.disabled"))
-    leg.shot("gmail-form-no-account")
-    _card_button(leg, "home")
-    _type(leg, "Item field (for example message_id)", "message_id")
-    _type(leg, "Item ID", "rig-msg-1")
-    time.sleep(0.8)
-    _card_button(leg, "Run test")
-    leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-check-status]'))()", 20, "check result")
-    time.sleep(1.2)
-    leg.record("ok_status", leg.eval(f"({CARD})?.querySelector('[data-check-status]')?.dataset.checkStatus"))
-    leg.record("ok_request", leg.eval("JSON.stringify(window.__rigCheckCalls?.at(-1) ?? null)"))
-    leg.record("ok_access", leg.eval(ACCESS))
-    leg.shot("gmail-check-ok")
-    _card_button(leg, "Draft a reply as home")
-    leg.wait_for("""(async () => { const c = await import('/src/store/composer.ts');
-        return c.$composerDraft.get().includes('connector_alias home') })()""", 20, "draft in composer")
-    time.sleep(2.0)
-    leg.record("draft_text", leg.eval("(async () => (await import('/src/store/composer.ts')).$composerDraft.get())()"))
-    leg.shot("draft-unsent")
-    if cast:
-        leg.record("video_frames", cast.stop())
+    _check_and_draft(leg)
 
-    # A read another account answered: never counted, never switched.
+    # A read another account answered: never counted, never switched, no draft offered.
     leg.click("Connections", timeout=30)
     _open_app(leg, "gmail", {"status": "wrong_account", "answered_by": "work"})
-    _run_check(leg, "home", "message_id", "rig-msg-1")
-    leg.record("wrong_status", leg.eval(f"({CARD})?.querySelector('[data-check-status]')?.dataset.checkStatus"))
+    _run_check(leg, "home", "rig-msg-1")
+    leg.record("wrong_status", leg.eval(STATUS))
     leg.record("wrong_access", leg.eval(ACCESS))
     leg.shot("gmail-check-wrong-account")
 
-    # A sign-in the provider refused for this account: the missing permission and only its own repair.
-    _open_app(leg, "gmail", {"status": "not_signed_in", "answered_by": None})
-    _run_check(leg, "work", "message_id", "rig-msg-2")
-    leg.record("denied_status", leg.eval(f"({CARD})?.querySelector('[data-check-status]')?.dataset.checkStatus"))
-    leg.record("denied_access", leg.eval(ACCESS))
-    leg.shot("gmail-check-denied")
+    # A read that returned no item proves nothing.
+    _open_app(leg, "gmail", {"status": "empty", "answered_by": "work"})
+    _run_check(leg, "work", "rig-msg-2")
+    leg.record("empty_status", leg.eval(STATUS))
+    leg.shot("gmail-check-empty")
+
+    # The check worked, but the account lost its sign-in before the draft: no draft, no other account.
+    _open_app(leg, "gmail", {"status": "ok", "answered_by": "home"}, {"status": "not_signed_in", "answered_by": None})
+    _run_check(leg, "home", "rig-msg-1")
+    _card_button(leg, "Draft a reply as home")
+    leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-draft]'))()", 20, "draft blocked")
+    time.sleep(1.0)
+    leg.record("blocked_state", leg.eval(f"({CARD})?.querySelector('[data-draft]')?.dataset.draft"))
+    leg.record("blocked_access", leg.eval(ACCESS))
+    leg.shot("gmail-draft-blocked")
+    if cast:
+        leg.record("video_frames", cast.stop())

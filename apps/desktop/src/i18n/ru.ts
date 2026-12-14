@@ -3140,6 +3140,7 @@ export const ruOverrides = {
       criterionLabel: 'Критерий',
       pauseGoal: 'Приостановить цель',
       resumeGoal: 'Возобновить цель',
+      continueGoal: turns => `Продолжить ещё на ${turns} ходов`,
       resumeNow: 'Возобновить сейчас',
       clearGoal: 'Очистить цель',
       clearGoalConfirmTitle: 'Очистить цель?',

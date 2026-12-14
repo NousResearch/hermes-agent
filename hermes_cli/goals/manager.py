@@ -1195,6 +1195,8 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
 
 # Paused goals stay paused until the user resumes them; every surface's paused row names this.
 GOAL_RESUME_HINT = "/goal resume to continue"
+# A budget pause's paused_reason starts with this; Desktop's Continue button keys on it (goal-display-state.ts).
+BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 # A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
@@ -1293,7 +1295,9 @@ class GoalManager:
             # Nothing else restarts this pause: name the way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
+            hint = (f"/goal continue for {s.max_turns} more turns"
+                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
+            return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"
         return f"Goal ({s.status}, {meta}): {s.goal}"
@@ -1363,9 +1367,12 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
-    def resume(self, *, reset_budget: bool = True) -> Optional[GoalState]:
+    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
+        """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default)."""
         if not self._state:
             return None
+        if max_turns:
+            self._state.max_turns = int(max_turns)
         self._state.status = "active"
         self._state.paused_reason = None
         self._state.clear_wait()   # resuming starts fresh
@@ -1675,9 +1682,9 @@ class GoalManager:
 
     def _budget_pause(self, state: GoalState, verdict: str, reason: str, note: str = "") -> dict[str, Any]:
         return self._pause_decision(
-            f"turn budget exhausted ({state.turns_used}/{state.max_turns})", verdict, reason,
+            f"{BUDGET_PAUSE_PREFIX} ({state.turns_used}/{state.max_turns})", verdict, reason,
             f"⏸ Goal paused — {state.turns_used}/{state.max_turns} turns used{note}. "
-            "Use /goal resume to keep going, or /goal clear to stop.",
+            f"Use /goal continue for {state.max_turns} more turns (or /goal continue <N>), or /goal clear to stop.",
         )
 
     def start_blocker_verify(self) -> dict[str, Any]:

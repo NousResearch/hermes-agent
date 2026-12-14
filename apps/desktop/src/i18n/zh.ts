@@ -3786,6 +3786,7 @@ export const zhOverrides = {
       criterionLabel: '条件',
       pauseGoal: '暂停目标',
       resumeGoal: '恢复目标',
+      continueGoal: turns => `再继续 ${turns} 轮`,
       resumeNow: '立即恢复',
       clearGoal: '清除目标',
       clearGoalConfirmTitle: '清除目标？',

@@ -350,6 +350,39 @@ describe('ComposerStatusStack session-control UI', () => {
     })
   })
 
+  it('offers a goal that ran out of turns another round from the card, not only a generic resume', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+
+    mockRunSessionControlAction.mockResolvedValue({
+      display: null,
+      message: 'Continue toward goal: ship it',
+      notice: null,
+      output: null,
+      type: 'send'
+    })
+
+    $sessionControlBySession.set({
+      [SID]: mockEntry({
+        snapshot: sampleSnapshot({
+          goal: sampleGoal({ max_turns: 50, paused_reason: 'turn budget exhausted (50/50)', status: 'paused', turns_used: 50 })
+        })
+      })
+    })
+
+    renderStack(SID, { onSubmit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue for 50 more turns' }))
+
+    await waitFor(() => {
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.resume', undefined)
+      expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: ship it', { displayKind: 'hidden', sessionId: SID })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
+    expect(await screen.findByRole('menuitem', { name: 'Continue for 50 more turns' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /resume goal/i })).toBeNull()
+  })
+
   // 21. continuation failure when onSubmit returns false
   it('reports continuation failure when onSubmit returns false or is missing', async () => {
     const onSubmit = vi.fn().mockResolvedValue(false)

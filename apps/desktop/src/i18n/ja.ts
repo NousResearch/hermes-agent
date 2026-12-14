@@ -2935,6 +2935,7 @@ export const jaOverrides = {
       criterionLabel: '基準',
       pauseGoal: 'ゴールを一時停止',
       resumeGoal: 'ゴールを再開',
+      continueGoal: turns => `さらに ${turns} ターン続ける`,
       resumeNow: '今すぐ再開',
       clearGoal: 'ゴールをクリア',
       clearGoalConfirmTitle: 'ゴールをクリアしますか？',

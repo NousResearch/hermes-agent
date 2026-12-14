@@ -280,6 +280,7 @@ export const zhHantChat = {
       criterionLabel: '條件',
       pauseGoal: '暫停目標',
       resumeGoal: '繼續目標',
+      continueGoal: turns => `再繼續 ${turns} 輪`,
       resumeNow: '立即繼續',
       clearGoal: '清除目標',
       clearGoalConfirmTitle: '清除目標？',

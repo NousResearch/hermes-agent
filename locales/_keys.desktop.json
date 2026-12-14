@@ -7124,6 +7124,7 @@
     "statusStack.control.continuationBusy",
     "statusStack.control.continuationFailed",
     "statusStack.control.continuationQueued",
+    "statusStack.control.continueGoal",
     "statusStack.control.contractBoundaries",
     "statusStack.control.contractConstraints",
     "statusStack.control.contractOutcome",

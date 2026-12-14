@@ -1,0 +1,394 @@
+"""Native audio and video for user turns, on models that take them (GPT-6.3 Astra and peers).
+
+Every surface (CLI, TUI, Desktop/Webapp, messaging gateway) hands attached file paths to
+:func:`build_native_media_parts`, the same seam images use (``image_routing.build_native_content_parts``).
+
+Wire shape, verified live against each route that serves GPT-6.3 Astra:
+
+* **Audio** becomes one Chat Completions ``input_audio`` part (``{"data": <base64>, "format": "wav"|"mp3"}``).
+  OpenRouter and the Nous Portal take it verbatim; the Responses converter
+  (``codex_responses_adapter._input_audio_part``) rewrites it to ``input_audio.audio_url`` for the
+  OpenAI API and the ChatGPT Codex backend. The OpenAI API's own Chat Completions route rejects audio,
+  which never matters here: official OpenAI hosts always run on Responses.
+* **Video** becomes uniformly sampled, timestamped JPEG frames plus the soundtrack as ``input_audio``.
+  That is the one shape every route accepts: the Codex backend rejects the ``video_read`` tool and
+  ``input_video`` parts, and neither aggregator serves video input for this model.
+
+:func:`decide_media_input_mode` picks ``native`` or ``text`` per kind, like images: ``agent.audio_input_mode``
+/ ``agent.video_input_mode`` (``auto`` | ``native`` | ``text``) and, in ``auto``, the model's catalog
+(config ``supports_audio`` override → models.dev → Nous Portal catalog). ``text`` keeps each surface's
+existing behaviour (a path note the agent can hand to a tool; voice notes still go through STT).
+
+Limits come from OpenAI's audio guide: 20 minutes per recording and 50 MiB per inline data URL.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+logger = logging.getLogger(__name__)
+
+AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".weba", ".aiff", ".aif", ".amr"})
+VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp", ".wmv", ".flv", ".webm"})
+# Containers that hold either; ffprobe's stream list decides.
+_AMBIGUOUS_EXTENSIONS = frozenset({".webm", ".mp4", ".ogg", ".3gp", ".mkv"})
+
+_VALID_MODES = frozenset({"auto", "native", "text"})
+# Wires whose converters carry ``input_audio``; Anthropic/Bedrock/app-server have no audio part.
+_AUDIO_API_MODES = frozenset({"", "chat_completions", "codex_responses"})
+
+MAX_AUDIO_SECONDS = 20 * 60
+# Base64 inflates by 4/3; 36 MiB raw stays under the 50 MiB inline data-URL cap with the prefix.
+_MAX_INLINE_AUDIO_BYTES = 36 * 1024 * 1024
+_PASSTHROUGH_FORMATS = {".wav": "wav", ".mp3": "mp3"}
+_MAX_FRAMES = 32
+_MAX_FPS = 2.0
+_SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
+_FFMPEG_TIMEOUT = 120.0
+_AUDIO_CONTEXT_TOKENS_PER_SECOND = 10  # "about 600 tokens of context per minute" (OpenAI audio guide)
+
+
+class MediaUnavailable(Exception):
+    """A clip cannot be sent natively; ``str(exc)`` is a short reason fit for the user and the model."""
+
+
+@dataclass(frozen=True)
+class PreparedMedia:
+    """Wire parts for one attachment plus the one-line hint naming it in the turn's text part."""
+
+    kind: str
+    path: str
+    parts: list[dict[str, Any]]
+    hint: str
+
+
+@dataclass(frozen=True)
+class _Probe:
+    duration: Optional[float]
+    has_video: bool
+    has_audio: bool
+
+
+# ── Capability ─────────────────────────────────────────────────────────────
+
+
+def _coerce_mode(raw: Any) -> str:
+    mode = raw.strip().lower() if isinstance(raw, str) else ""
+    return mode if mode in _VALID_MODES else "auto"
+
+
+def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+    """True/False when audio-input capability is known for the route, None when unknown.
+
+    Order: config ``supports_audio`` (``model.``, ``providers.<p>.models.<m>.``, legacy
+    ``custom_providers``) → the Nous Portal catalog for ``nous`` → models.dev.
+    """
+    from agent import image_routing as ir
+
+    override = ir._supports_vision_override(cfg, provider, model, requested_provider=requested_provider,
+                                            keys=("supports_audio", "audio"))
+    if override is not None:
+        return override
+    canonical = ir._canonical_provider(provider)
+    if not canonical or not model:
+        return None
+    if canonical == "nous":
+        from hermes_cli.models_reasoning_caps import nous_model_accepts
+
+        return nous_model_accepts(model, "audio", allow_fetch=True)
+    from agent.model_metadata import strip_codex_context_variant_suffix
+    from agent.models_dev import get_model_info
+
+    info = get_model_info(canonical, strip_codex_context_variant_suffix(model) if canonical == "openai-codex" else model)
+    return None if info is None else info.supports_audio_input()
+
+
+def decide_media_input_mode(
+    kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], *,
+    requested_provider: str = "", api_mode: str = "",
+) -> str:
+    """``"native"`` or ``"text"`` for an ``audio`` or ``video`` attachment this turn.
+
+    Video goes native when the model takes images natively (frames are images); whether its
+    soundtrack rides along is the separate ``audio`` decision. A route whose wire has no audio
+    part (Anthropic, Bedrock, a Codex app-server) is ``text`` for audio whatever the catalog says.
+    """
+    agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+    configured = _coerce_mode(agent_cfg.get(f"{kind}_input_mode") if isinstance(agent_cfg, dict) else None)
+    if api_mode == "codex_app_server" or (kind == "audio" and (api_mode or "") not in _AUDIO_API_MODES):
+        return "text"
+    if configured != "auto":
+        return configured
+    if kind == "video":
+        from agent.image_routing import decide_image_input_mode
+
+        return decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+    if kind == "audio":
+        verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider)
+        return "native" if verdict is True else "text"
+    return "text"
+
+
+# ── Classification ─────────────────────────────────────────────────────────
+
+
+def _resolve_ffmpeg_tool(name: str) -> Optional[str]:
+    from hermes_platform.resolver import locate_command
+
+    cmd = locate_command(name).command
+    return cmd[0] if cmd else None
+
+
+def _run(cmd: list[str], *, timeout: float = _FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
+    from terminal_backends.local import build_subprocess_env
+
+    return subprocess.run(cmd, check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=build_subprocess_env())
+
+
+def _probe(path: Path) -> _Probe:
+    """Duration and stream kinds via ffprobe; unknown duration and suffix-guessed streams without it."""
+    ffprobe = _resolve_ffmpeg_tool("ffprobe")
+    suffix = path.suffix.lower()
+    guess = _Probe(None, suffix in VIDEO_EXTENSIONS and suffix != ".webm", suffix in AUDIO_EXTENSIONS)
+    if not ffprobe:
+        return guess
+    try:
+        proc = _run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,disposition",
+                     "-of", "json", str(path)], timeout=20.0)
+        data = json.loads(proc.stdout.decode("utf-8", "replace") or "{}") if proc.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return guess
+    streams = [s for s in data.get("streams") or [] if isinstance(s, dict)]
+    if not streams:
+        return guess
+    # Cover art in an audio file is a one-frame "video" stream flagged attached_pic.
+    video = any(s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic") for s in streams)
+    try:
+        duration = float((data.get("format") or {}).get("duration") or 0) or None
+    except (TypeError, ValueError):
+        duration = None
+    return _Probe(duration, video, any(s.get("codec_type") == "audio" for s in streams))
+
+
+def media_kind(path: str | Path) -> Optional[str]:
+    """``"audio"``, ``"video"`` or None for a local file, by suffix; containers that carry either
+    (``.webm``, ``.mp4``, ``.ogg``…) are settled by their streams."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+        return None
+    if suffix in _AMBIGUOUS_EXTENSIONS and p.is_file():
+        probe = _probe(p)
+        if probe.has_video:
+            return "video"
+        if probe.has_audio:
+            return "audio"
+    return "audio" if suffix in AUDIO_EXTENSIONS else "video"
+
+
+def split_media_paths(paths: Iterable[str]) -> tuple[list[str], list[str], list[str]]:
+    """``(other, audio, video)`` paths, order kept."""
+    other: list[str] = []
+    audio: list[str] = []
+    video: list[str] = []
+    for raw in paths:
+        kind = media_kind(raw)
+        (audio if kind == "audio" else video if kind == "video" else other).append(raw)
+    return other, audio, video
+
+
+# ── Preparation ────────────────────────────────────────────────────────────
+
+
+def _fmt_duration(seconds: Optional[float]) -> str:
+    if seconds is None:
+        return "length unknown"
+    s = round(seconds)
+    return f"{seconds:.1f}s" if seconds < 60 else f"{s // 60}m{s % 60:02d}s"
+
+
+def _require_ffmpeg() -> str:
+    ffmpeg = _resolve_ffmpeg_tool("ffmpeg")
+    if not ffmpeg:
+        raise MediaUnavailable("ffmpeg is not installed, so the clip could not be prepared")
+    return ffmpeg
+
+
+def _encode_audio(ffmpeg: str, src: Path, out_dir: Path, *, seek: Optional[float] = None) -> tuple[bytes, str]:
+    """Soundtrack/clip as mono MP3 (64 kbps), falling back to 16 kHz WAV when the build lacks an MP3 encoder."""
+    head = [ffmpeg, "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "1"]
+    for fmt, tail in (("mp3", ["-ar", "24000", "-b:a", "64k", "-f", "mp3"]), ("wav", ["-ar", "16000", "-f", "wav"])):
+        out = out_dir / f"audio.{fmt}"
+        try:
+            proc = _run([*head, "-t", str(MAX_AUDIO_SECONDS), *tail, str(out)])
+        except subprocess.TimeoutExpired as exc:
+            raise MediaUnavailable("audio conversion timed out") from exc
+        if proc.returncode == 0 and out.is_file() and out.stat().st_size > 1024:
+            return out.read_bytes(), fmt
+    raise MediaUnavailable("ffmpeg could not decode the audio")
+
+
+def _audio_part(raw: bytes, fmt: str) -> dict[str, Any]:
+    if len(raw) > _MAX_INLINE_AUDIO_BYTES:
+        raise MediaUnavailable("the audio is over the 50 MiB inline limit")
+    return {"type": "input_audio", "input_audio": {"data": base64.b64encode(raw).decode("ascii"), "format": fmt}}
+
+
+def prepare_audio(path: str | Path) -> PreparedMedia:
+    """One ``input_audio`` part for an audio file. WAV/MP3 under the size cap pass through untouched;
+    anything else is converted to MP3. Raises :class:`MediaUnavailable` past 20 minutes or on failure."""
+    p = Path(path)
+    _check_readable(p)
+    probe = _probe(p)
+    if probe.duration is not None and probe.duration > MAX_AUDIO_SECONDS:
+        raise MediaUnavailable(f"the clip is {_fmt_duration(probe.duration)}, over the model's 20-minute limit")
+    fmt = _PASSTHROUGH_FORMATS.get(p.suffix.lower())
+    if fmt and p.stat().st_size <= _MAX_INLINE_AUDIO_BYTES:
+        part = _audio_part(p.read_bytes(), fmt)
+    else:
+        with tempfile.TemporaryDirectory(prefix="hermes_audio_") as td:
+            part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)))
+    return PreparedMedia("audio", str(path), [part], f"[Audio attached at: {path} | {_fmt_duration(probe.duration)}]")
+
+
+def _check_readable(p: Path) -> None:
+    if not p.is_file():
+        raise MediaUnavailable("the file is missing")
+    try:
+        from agent.file_safety import raise_if_read_blocked
+
+        raise_if_read_blocked(str(p))
+    except ValueError as exc:
+        raise MediaUnavailable(str(exc)) from exc
+    except ImportError:
+        pass
+
+
+def _extract_frames(ffmpeg: str, src: Path, out_dir: Path, duration: Optional[float]) -> tuple[list[dict[str, Any]], float]:
+    fps = _MAX_FPS if not duration else min(_MAX_FPS, _MAX_FRAMES / duration)
+    pattern = str(out_dir / "frame_%04d.jpg")
+    for vf in (f"fps={fps:.6g},{_SCALE_FILTER}", _SCALE_FILTER):  # sub-frame clips: take the first frame
+        try:
+            _run([ffmpeg, "-v", "error", "-y", "-i", str(src), "-vf", vf, "-frames:v", str(_MAX_FRAMES), "-q:v", "4", pattern])
+        except subprocess.TimeoutExpired as exc:
+            raise MediaUnavailable("frame extraction timed out") from exc
+        frames = sorted(out_dir.glob("frame_*.jpg"))
+        if frames:
+            return [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode("ascii")}}
+                    for f in frames], fps
+    raise MediaUnavailable("ffmpeg could not decode any video frames")
+
+
+def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
+    """Uniformly sampled JPEG frames (≤ 32, ≤ 2 fps, ≤ 768 px) plus, when *include_audio* and the
+    file has a soundtrack, the soundtrack as one ``input_audio`` part. The hint states the sampling
+    so the model can place what it sees and hears in time."""
+    p = Path(path)
+    _check_readable(p)
+    ffmpeg = _require_ffmpeg()
+    probe = _probe(p)
+    with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
+        frames, fps = _extract_frames(ffmpeg, p, Path(td), probe.duration)
+        sound = "no soundtrack"
+        audio: list[dict[str, Any]] = []
+        if probe.has_audio and not include_audio:
+            sound = "soundtrack not sent (this model does not take audio)"
+        elif probe.has_audio and probe.duration is not None and probe.duration > MAX_AUDIO_SECONDS:
+            sound = "soundtrack not sent (over the model's 20-minute audio limit)"
+        elif probe.has_audio:
+            try:
+                audio = [_audio_part(*_encode_audio(ffmpeg, p, Path(td)))]
+                sound = "soundtrack attached as audio"
+            except MediaUnavailable as exc:
+                sound = f"soundtrack not sent ({exc})"
+    step = 1.0 / fps
+    last = (len(frames) - 1) * step
+    sampling = f"{len(frames)} frame{'s' if len(frames) != 1 else ''} in order, one every {step:.2g}s from t=0s to t={last:.1f}s"
+    hint = f"[Video attached at: {path} | {_fmt_duration(probe.duration)}, {sampling}, {sound}]"
+    return PreparedMedia("video", str(path), [*frames, *audio], hint)
+
+
+# ── Turn assembly ──────────────────────────────────────────────────────────
+
+_DEFAULT_MEDIA_CAPTION = "What's in this attachment?"
+
+
+def build_native_media_parts(
+    user_text: str,
+    image_paths: Iterable[str] = (),
+    *,
+    audio_paths: Iterable[str] = (),
+    video_paths: Iterable[str] = (),
+    video_audio: bool = True,
+    image_urls: Optional[list[str]] = None,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """``content`` for a user turn with images, audio and video. Images go through
+    :func:`agent.image_routing.build_native_content_parts`; each clip adds a hint line to the one text
+    part and its parts after the images. Returns ``(parts, skipped)`` with ``skipped`` as
+    ``(path, reason)`` for every attachment that could not be sent, so the caller can say why."""
+    from agent.image_routing import build_native_content_parts
+
+    prepared: list[PreparedMedia] = []
+    skipped: list[tuple[str, str]] = []
+    jobs = [(a, lambda x: prepare_audio(x)) for a in audio_paths]
+    jobs += [(v, lambda x: prepare_video(x, include_audio=video_audio)) for v in video_paths]
+    for raw, prep in jobs:
+        try:
+            prepared.append(prep(raw))
+        except MediaUnavailable as exc:
+            skipped.append((str(raw), str(exc)))
+    parts, bad_images = build_native_content_parts(user_text, list(image_paths), image_urls)
+    skipped += [(p, "the image could not be read") for p in bad_images]
+    if not prepared:
+        return parts, skipped
+    hints = "\n".join(m.hint for m in prepared)
+    if parts:  # [text, *images]; with images the text already ends in their hint block
+        rest = parts[1:]
+        sep = "\n" if rest else "\n\n"
+        head = {"type": "text", "text": f"{parts[0]['text']}{sep}{hints}"}
+    else:
+        head, rest = {"type": "text", "text": f"{_DEFAULT_MEDIA_CAPTION}\n\n{hints}"}, []
+    return [head, *rest, *(part for m in prepared for part in m.parts)], skipped
+
+
+def audio_part_context_tokens(part: Any) -> int:
+    """Rough context cost of one audio part from its payload size (OpenAI: ~600 tokens per minute).
+    WAV is priced as 16 kHz mono and everything else as 64 kbps, so higher-rate files overcount,
+    the safe direction for a compaction trigger. Never prices the base64 text itself."""
+    if not isinstance(part, dict):
+        return 0
+    payload = part.get("input_audio")
+    data, fmt = "", ""
+    if isinstance(payload, dict):
+        data, fmt = str(payload.get("data") or ""), str(payload.get("format") or "")
+    elif isinstance(part.get("audio_url"), str):
+        url = part["audio_url"]
+        fmt = "wav" if url.startswith("data:audio/wav") else "mp3"
+        data = url.split(",", 1)[-1]
+    raw_bytes = len(data) * 3 // 4
+    bytes_per_second = 32_000 if fmt == "wav" else 8_000
+    return max(1, raw_bytes // bytes_per_second) * _AUDIO_CONTEXT_TOKENS_PER_SECOND if data else 0
+
+
+__all__ = [
+    "AUDIO_EXTENSIONS",
+    "MAX_AUDIO_SECONDS",
+    "VIDEO_EXTENSIONS",
+    "MediaUnavailable",
+    "PreparedMedia",
+    "audio_part_context_tokens",
+    "build_native_media_parts",
+    "decide_media_input_mode",
+    "lookup_supports_audio",
+    "media_kind",
+    "prepare_audio",
+    "prepare_video",
+    "split_media_paths",
+]

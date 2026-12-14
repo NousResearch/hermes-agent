@@ -71,6 +71,28 @@ def test_cold_calls_reuse_one_executor_and_probe_only_misses(counted):
     assert _CountingPool.submitted == 6
 
 
+@pytest.mark.platforms("linux")
+def test_forked_child_can_warm_new_roots(counted):
+    import signal
+
+    git_probe.warm_roots(["/repo/a", "/repo/b"])
+    parent_pool = git_probe._warm_executor()
+    with git_probe._warm_pool_lock, git_probe._cache._lock:
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(15)  # Bound a deadlock if a parent lock or pool survives.
+            status = 1
+            try:
+                counted.clear()
+                git_probe.warm_roots(["/repo/c", "/repo/d"])
+                if len(counted) == 4 and git_probe._warm_executor() is not parent_pool:
+                    status = 0
+            finally:
+                os._exit(status)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert git_probe._warm_executor() is parent_pool
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="thread nice is Linux-only")
 def test_background_pool_threads_run_niced():
     from tui_gateway import methods_projects

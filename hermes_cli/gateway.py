@@ -3404,11 +3404,8 @@ def systemd_install(
     _prepare_service_launcher(system=system, run_as_user=run_as_user)
     unit_path.write_text(new_unit, encoding="utf-8")
 
-    if not system and gateway_systemd_fallback.install_deferred(unit_path):
-        return
-    _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
-    if enable_on_startup:
-        _run_systemctl(["enable", get_service_name()], system=system, check=True, timeout=30)
+    if not gateway_systemd_fallback.reload_and_enable(unit_path, system=system, enable=enable_on_startup):
+        return  # user bus unreachable: unit left on disk, not enabled yet
 
     print()
     print(f"✓ {scope_label.capitalize()} service {'installed and enabled' if enable_on_startup else 'installed'}!")
@@ -3500,8 +3497,9 @@ def _require_service_installed(action: str, system: bool = False) -> None:
 
 @gateway_service_owner.service_operation()
 def systemd_start(system: bool = False):
-    if (system := gateway_systemd_fallback.start_preamble_or_detach(system)) is None:
+    if (scope := gateway_systemd_fallback.start_preamble_or_detach(system)) is None:
         return  # user bus unreachable: started a detached gateway instead
+    system = scope
     gateway_service_owner.refuse_foreign_systemd_unit("start", system)
     # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; the unit is guaranteed to exist here.
     refresh_systemd_unit_if_needed(system=system)

@@ -90,6 +90,17 @@ def install_deferred(unit_path: Path) -> bool:
     return False
 
 
+def reload_and_enable(unit_path: Path, *, system: bool, enable: bool) -> bool:
+    """``systemd_install``'s daemon-reload (+ enable): False when a user-scope install was deferred."""
+    from hermes_cli import gateway as gw
+    if not system and install_deferred(unit_path):
+        return False
+    gw._run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
+    if enable:
+        gw._run_systemctl(["enable", gw.get_service_name()], system=system, check=True, timeout=30)
+    return True
+
+
 def start_preamble_or_detach(system: bool) -> bool | None:
     """``systemd_start``'s scope preamble; ``None`` once a detached gateway was started instead.
     Same policy as launchd on macOS 26+ (``_launchd_degrade_or_raise``): a host whose service manager

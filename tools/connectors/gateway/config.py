@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from hermes_cli.config_store import ConfigStore
+from hermes_cli.config_store import ConfigLayer, ConfigStore
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +26,6 @@ __all__ = [
 MAX_CALLS_PER_DISPATCH = 10
 
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
-
-
-DISABLED_CONNECTORS_KEY = "tools.connectors.disabled_connectors"
 
 
 @dataclass(frozen=True)
@@ -61,11 +58,23 @@ def connector_allowed(connector: Any) -> bool:
 
 
 def set_connector_allowed(connector: str, allowed: bool) -> None:
-    """Turn one hosted app on or off for the active profile only."""
+    """Turn one hosted app on or off for the active profile only. The read and the write share the
+    config mutation lock, so two switches at once cannot drop each other's entry. A bare
+    ``tools.connectors: false`` is kept as ``enabled: false``, never widened to the enabled default."""
+    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK  # health: allow PLC0415 -- config backend stays off this module's import path
+
     slug = connector.strip().lower()
-    off = set(load_config().disabled_connectors)
-    off.discard(slug) if allowed else off.add(slug)
-    ConfigStore.active().set_key(DISABLED_CONNECTORS_KEY, sorted(off))
+    with CONFIG_MUTATION_LOCK:
+        config = load_config()
+        off = set(config.disabled_connectors)
+        off.discard(slug) if allowed else off.add(slug)
+        store = ConfigStore.active()
+        tools = store.read(ConfigLayer.RAW, readonly=True).get("tools")
+        raw = tools.get("connectors") if isinstance(tools, dict) else None
+        if isinstance(raw, dict):
+            store.set_key("tools.connectors.disabled_connectors", sorted(off))
+        else:
+            store.set_key("tools.connectors", {"enabled": config.enabled, "disabled_connectors": sorted(off)})
 
 
 def _coerce_bool(value: Any, fallback: bool) -> bool:

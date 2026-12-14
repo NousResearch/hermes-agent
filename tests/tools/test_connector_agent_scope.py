@@ -9,6 +9,7 @@ import hermes_scope
 import hermes_yaml as yaml
 
 from tools.connectors.gateway.client import ConnectorClient
+from tools.connectors.gateway.files import execute_with_files
 from tools.connectors.gateway.merge import partition_calls
 
 
@@ -61,7 +62,7 @@ def test_app_off_for_one_agent_is_hidden_and_refused_there_only(tmp_path):
     with hermes_scope.push_state(home=personal):
         transport = _Transport(search, executed, listing)
         found = _client(transport).search([{"use_case": "mail"}])
-        results = _client(transport).execute(plans)
+        results = execute_with_files(_client(transport), list(plans), None)
         rows = _client(transport).list_connectors()
     assert list(found["schemas"]) == ["NOTION_SEARCH"]
     assert found["results"][0]["tools"] == ["NOTION_SEARCH"] and found["results"][0]["connectors"] == ["notion"]
@@ -73,7 +74,7 @@ def test_app_off_for_one_agent_is_hidden_and_refused_there_only(tmp_path):
     with hermes_scope.push_state(home=work):
         transport = _Transport(search, executed, executed)
         found = _client(transport).search([{"use_case": "mail"}])
-        results = _client(transport).execute(plans)
+        results = execute_with_files(_client(transport), list(plans), None)
     assert set(found["schemas"]) == {"GMAIL_SEND_EMAIL", "NOTION_SEARCH"}
     assert [r["error"] for r in results] == [None, None]
     assert [body["call"]["connector"] for body in transport.sent[1:]] == ["gmail", "notion"]
@@ -121,3 +122,41 @@ def test_desktop_app_switch_writes_this_agent_and_never_turns_it_off_account_wid
     assert switch("gmail", False) == ["gmail"] and writes == []  # off: this agent only
     assert switch("gmail", True) == [] and writes == []  # on: the account already allows it
     assert switch("slack", True) == [] and writes[0]["disabledConnectors"] == []  # lifts an older account-wide off
+
+    # A failed lift leaves this agent's opt-out in place.
+    switch("slack", False)
+    monkeypatch.setattr(Portal, "set_policy", lambda self, body: (_ for _ in ()).throw(
+        __import__("tools.connectors.gateway.errors", fromlist=["x"]).ToolGatewayError("down", code="HTTP_503")))
+    with hermes_scope.push_state(home=home):
+        reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "connectors.policy.set", "params": {
+            "change": {"type": "connector", "connector": "slack", "enabled": True},
+            "expected_revision": "01J0000000000000000000000A"}})
+    assert "error" in reply
+    assert yaml.safe_load(open(f"{home}/config.yaml"))["tools"]["connectors"]["disabled_connectors"] == ["slack"]
+
+
+def test_switch_keeps_connectors_off_and_concurrent_switches_keep_every_entry(tmp_path):
+    import threading
+
+    from tools.connectors.gateway.config import load_config, set_connector_allowed
+
+    home = tmp_path / "off"
+    home.mkdir()
+    (home / "config.yaml").write_text(yaml.safe_dump({"tools": {"connectors": False}}))
+    with hermes_scope.push_state(home=str(home)):
+        set_connector_allowed("gmail", False)
+        assert load_config().enabled is False and load_config().disabled_connectors == {"gmail"}
+
+    apps = [f"app{n}" for n in range(16)]
+
+    def turn_off(app):
+        with hermes_scope.push_state(home=str(home)):
+            set_connector_allowed(app, False)
+
+    threads = [threading.Thread(target=turn_off, args=(app,)) for app in apps]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    with hermes_scope.push_state(home=str(home)):
+        assert load_config().disabled_connectors == {"gmail", *apps}

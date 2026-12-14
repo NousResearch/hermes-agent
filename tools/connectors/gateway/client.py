@@ -34,7 +34,7 @@ from tools.managed_gateway_identity import CallRef, connector_headers, log_conne
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ConnectorClient", "Transport", "return_to_args"]
+__all__ = ["ConnectorClient", "Transport", "agent_off", "agent_off_result", "return_to_args"]
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXECUTE_TIMEOUT_SECONDS = 60.0
@@ -148,7 +148,7 @@ class ConnectorClient:
             wire.CONNECTOR_SCHEMAS_PATH, body, timeout=SCHEMAS_TIMEOUT_SECONDS
         )
         found = self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
-        off = _agent_off()
+        off = agent_off()
         found["schemas"] = {slug: schema for slug, schema in found["schemas"].items()
                             if str(schema.get("connector", "")).lower() not in off}
         return found
@@ -307,15 +307,7 @@ class ConnectorClient:
 
         Each call is its own single-call request; a failure status with an error body is that call's
         error entry. A gateway that predates the single-call form gets the legacy array once and is
-        remembered for the process. An app turned off for this profile is answered here, unsent."""
-        off = _agent_off()
-        allowed = [plan for plan in planned if plan.connector.lower() not in off]
-        ran = iter(self._execute_allowed(allowed, return_to=return_to, op=op) if allowed else ())
-        return [next(ran) if plan.connector.lower() not in off else _agent_off_result(plan) for plan in planned]
-
-    def _execute_allowed(
-        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
-    ) -> list[dict[str, Any]]:
+        remembered for the process."""
         origin = self._endpoint_resolver()
         if origin and origin in _LEGACY_EXECUTE_ORIGINS:
             return self._execute_legacy(planned, return_to=return_to, op=op)
@@ -533,14 +525,14 @@ def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSing
     return entry
 
 
-def _agent_off() -> frozenset[str]:
+def agent_off() -> frozenset[str]:
     """Hosted apps the active profile has turned off. The account (its connections and portal policy)
     is shared by every profile on it; this is the per-agent layer, applied to everything the gateway
-    returns and to every call before it is sent."""
+    returns and, in ``files.execute_with_files``, to every call before its files are staged or it is sent."""
     return load_config().disabled_connectors
 
 
-def _agent_off_result(plan: PlannedCall) -> dict[str, Any]:
+def agent_off_result(plan: PlannedCall) -> dict[str, Any]:
     return {"data": None, "error": {
         "code": "CONNECTOR_OFF_FOR_AGENT", "connector": plan.connector,
         "message": f"The {plan.connector} app is turned off for this agent, so it cannot be used here.",
@@ -550,7 +542,7 @@ def _agent_off_result(plan: PlannedCall) -> dict[str, Any]:
 
 
 def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
-    if not (off := _agent_off()):
+    if not (off := agent_off()):
         return found
     schemas = {slug: schema for slug, schema in found.get("schemas", {}).items()
                if str(schema.get("connector", "")).lower() not in off}
@@ -566,7 +558,7 @@ def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mask_listed(item: dict[str, Any]) -> dict[str, Any]:
-    if str(item.get("connector", "")).lower() in _agent_off():
+    if str(item.get("connector", "")).lower() in agent_off():
         item["enabled"] = False
     return item
 

@@ -43,5 +43,14 @@ export const enApproval: ApprovalCopy = {
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.'
+  },
+  runsOn: {
+    device: 'Runs on your computer',
+    deviceHint: 'Through this app, outside the computer or sandbox the agent runs in. Approve only what you want done on this computer.',
+    ssh: 'Runs on the agent’s SSH host',
+    docker: 'Runs in the agent’s Docker container',
+    sandbox: 'Runs in the agent’s cloud sandbox',
+    other: name => `Runs in the agent’s ${name} environment`,
+    agentHint: 'Where the agent runs, not on your computer.'
   }
 }

@@ -111,6 +111,37 @@ describe('PendingApprovalStack', () => {
     expect(screen.queryByText(/plugin approval rule/)).toBeNull()
   })
 
+  it('says which machine a command runs on: your computer is never drawn like the agent’s sandbox', () => {
+    const card = (runs_on: unknown) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      setApprovalRequest({
+        command: 'rm -rf ~/scratch',
+        description: 'dangerous command',
+        sessionId: 'sess-1',
+        ...approvalKindFields({ command: 'rm -rf ~/scratch', runs_on })
+      })
+      render(<PendingApprovalStack />)
+
+      return document.querySelector('[data-slot="tool-approval-runs-on"]')
+    }
+
+    const onDevice = card('device')
+    expect(onDevice?.getAttribute('data-runs-on')).toBe('device')
+    expect(onDevice?.textContent).toContain('Runs on your computer')
+    expect(onDevice?.textContent).toContain('outside the computer or sandbox the agent runs in')
+
+    const onSsh = card('ssh')
+    expect(onSsh?.textContent).toContain('Runs on the agent’s SSH host')
+    expect(onSsh?.textContent).not.toContain('your computer ·')
+
+    // The agent's own machine, an older backend and a value that is not a backend name draw no line.
+    expect(card('local')).toBeNull()
+    expect(card(undefined)).toBeNull()
+    expect(card('device\u202e · evil')).toBeNull()
+  })
+
   it('keeps showing the real command for ordinary dangerous-command approvals', () => {
     setRequest('chmod -R 777 /tmp/x')
     render(<PendingApprovalStack />)

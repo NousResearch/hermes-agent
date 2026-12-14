@@ -369,6 +369,15 @@ export const zhHantAssistant = {
       device: {
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。'
+      },
+      runsOn: {
+        device: '在你的電腦上執行',
+        deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',
+        ssh: '在代理的 SSH 主機上執行',
+        docker: '在代理的 Docker 容器中執行',
+        sandbox: '在代理的雲端沙盒中執行',
+        other: name => `在代理的 ${name} 環境中執行`,
+        agentHint: '在代理執行的地方執行，而不是你的電腦。'
       }
     },
     clarify: {

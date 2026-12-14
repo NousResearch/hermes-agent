@@ -20,7 +20,8 @@ stops the export (exit 2) because the snapshot is not self-consistent.
 
 After writing, each output is reopened and its link targets compared with
 the report's sources and links (``verified`` per format). Output is JSON;
-``<stem>.export.json`` beside the outputs records the same result.
+``<stem>.export.json`` beside the outputs records the same result, naming
+files relative to that folder.
 """
 from __future__ import annotations
 
@@ -307,8 +308,12 @@ def export(source, out_dir, formats, require_all=False):
     stem = os.path.splitext(os.path.basename(source))[0]
     result["outputs"] = _build(report, raw, source, out_dir, stem, ready, soffice)
     result["ok"] = all(o.get("verified") for o in result["outputs"].values())
+    # The record sits beside the files it describes, so it names them relative to
+    # that folder: it stays true when the folder moves and shows no host paths.
+    record = {**result, "source": os.path.basename(source),
+              "outputs": {f: {**o, "path": os.path.basename(o["path"])} for f, o in result["outputs"].items()}}
     with open(os.path.join(out_dir, stem + ".export.json"), "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2)
+        json.dump(record, fh, indent=2)
     return result, 0 if result["ok"] else 1
 
 

@@ -57,6 +57,8 @@ def test_word_keeps_table_links_and_repeated_citation(tmp_path):
     assert links["tables"] == 1
     md = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
     assert md == REPORT
+    record = json.loads((tmp_path / "out" / "report.export.json").read_text(encoding="utf-8"))
+    assert record["source"] == "report.md" and record["outputs"]["docx"]["path"] == "report.docx"
 
 
 @pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("libreoffice")),

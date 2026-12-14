@@ -122,4 +122,14 @@ def _drive(leg, report: Path) -> None:
         leg.hold(3.0)
         leg.shot("reopened")
         leg.record("reopened_pdf", True)
+
+    # The export's own reopen check: every format's link targets, read back from the written files.
+    check = out / f"{report.stem}.export.json"
+    if check.exists():
+        leg.record("verified", ",".join(f"{k}={v.get('verified')}" for k, v in
+                                        json.loads(check.read_text(encoding="utf-8"))["outputs"].items()))
+        open_in_preview(leg, check)
+        leg.wait_for(f"""document.body.innerText.includes({json.dumps('link_targets')})""", 60, "the export check")
+        leg.hold(3.0)
+        leg.shot("verified")
     time.sleep(0.2)

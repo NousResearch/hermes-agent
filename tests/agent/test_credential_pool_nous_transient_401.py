@@ -30,6 +30,18 @@ def _seed(hermes_home, token: str, refresh_token: str) -> None:
                      scope=auth_mod.DEFAULT_NOUS_SCOPE, expires_at=_future(3000), expires_in=3000)
 
 
+def _peer_rotates(hermes_home, token: str) -> None:
+    """Another process rotated the grant: the store's invoke JWT is also its agent key, on the
+    canonical Nous route (the route a real Portal refresh persists)."""
+    import json
+    _setup_nous_auth(hermes_home, access_token=token, refresh_token="rt-peer", scope=auth_mod.DEFAULT_NOUS_SCOPE,
+                     expires_at=_future(3500), expires_in=3500, agent_key=token, agent_key_expires_at=_future(3500))
+    path = hermes_home / "auth.json"
+    store = json.loads(path.read_text())
+    store["providers"]["nous"]["inference_base_url"] = auth_mod.DEFAULT_NOUS_INFERENCE_URL
+    path.write_text(json.dumps(store))
+
+
 def _count_refresh_posts(monkeypatch) -> list[str]:
     posts: list[str] = []
 
@@ -69,8 +81,8 @@ class _Agent:
     log_prefix = ""
     _interrupt_requested = False
 
-    def __init__(self, api_key: str) -> None:
-        self.api_key = api_key
+    def __init__(self, api_key: str, base_url: str = "https://inference.example.com/v1") -> None:
+        self.api_key, self.base_url = api_key, base_url  # default: the fixture store's own route
         self.swapped: list[str] = []
 
     def _is_entitlement_failure(self, *_a) -> bool:
@@ -78,6 +90,7 @@ class _Agent:
 
     def _swap_credential(self, entry) -> bool:
         self.api_key = entry.runtime_api_key
+        self.base_url = entry.runtime_base_url or self.base_url
         self.swapped.append(entry.runtime_api_key)
         return True
 
@@ -143,9 +156,7 @@ def test_a_401_retries_at_once_with_a_key_a_peer_rotated_into_the_store(tmp_path
 
     assert _on_401()[0] is True and len(posts) == 1  # the episode's one forced refresh
     rotated = _invoke_jwt(seconds=3500)
-    # A peer process rotates the grant; a real store carries the invoke JWT as its agent key too.
-    _setup_nous_auth(hermes_home, access_token=rotated, refresh_token="rt-peer", scope=auth_mod.DEFAULT_NOUS_SCOPE,
-                     expires_at=_future(3500), expires_in=3500, agent_key=rotated, agent_key_expires_at=_future(3500))
+    _peer_rotates(hermes_home, rotated)
     assert _on_401()[0] is True
 
     assert agent.api_key == rotated, "the retry must use the key the store holds now"
@@ -169,8 +180,7 @@ def test_a_store_that_keeps_changing_gets_bounded_fast_retries_and_a_stop_ends_t
     agent = _Agent(entry.runtime_api_key)
 
     def _store(key):
-        _setup_nous_auth(hermes_home, access_token=key, refresh_token="rt-peer", scope=auth_mod.DEFAULT_NOUS_SCOPE,
-                         expires_at=_future(3500), expires_in=3500, agent_key=key, agent_key_expires_at=_future(3500))
+        _peer_rotates(hermes_home, key)
 
     def _on_401():
         return _recover_auth_failure(
@@ -197,6 +207,34 @@ def test_a_store_that_keeps_changing_gets_bounded_fast_retries_and_a_stop_ends_t
     assert outcomes[-1] is False, f"a flipping store kept the episode alive: {outcomes}"
     assert sum(fast[:-1]) <= 2, f"more than two immediate retries in one episode: {fast}"
     assert len(waits) == 3 and len(posts) == 1
+
+
+def test_a_401_retry_never_moves_the_key_to_a_non_nous_stored_route(tmp_path, monkeypatch):
+    """The store's row carries a non-canonical inference URL (the fixture's example host): neither
+    the immediate nor the delayed retry may send the agent's key there."""
+    from agent import credential_auth_recovery
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+    monkeypatch.delenv("NOUS_INFERENCE_BASE_URL", raising=False)
+    _seed(hermes_home, _invoke_jwt(seconds=3000), "rt-seed")
+    pool = load_pool("nous")
+    (entry,) = pool.entries()
+    monkeypatch.setattr(credential_auth_recovery, "_interruptible_wait", lambda *_a: True)
+    canonical = "https://inference-api.nousresearch.com/v1"
+    agent = _Agent(entry.runtime_api_key, base_url=canonical)
+    agent._auth_pool_refresh_counts = {("nous", entry.id): {"refreshes": 1, "waits": 0, "last": time.monotonic()}}
+    rotated = _invoke_jwt(seconds=3500)
+    _setup_nous_auth(hermes_home, access_token=rotated, refresh_token="rt-peer", scope=auth_mod.DEFAULT_NOUS_SCOPE,
+                     expires_at=_future(3500), expires_in=3500, agent_key=rotated, agent_key_expires_at=_future(3500))
+
+    for _ in range(2):  # the immediate path, then the delayed one
+        _recover_auth_failure(
+            agent, pool, status_code=401, has_retried_429=False,
+            error_context={"message": "authentication required"}, api_key_hint=agent.api_key,
+            credential_id=entry.id, rotate_and_swap=lambda *_a: False)
+
+    assert agent.base_url == canonical, f"the key moved to the stored route {agent.base_url}"
 
 
 def test_a_served_response_does_not_hand_back_the_spent_nous_refresh(tmp_path, monkeypatch):

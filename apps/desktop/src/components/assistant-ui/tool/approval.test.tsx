@@ -16,6 +16,7 @@ import {
   sessionApprovalRequests,
   setApprovalRequest
 } from '@/store/prompts'
+import { $routeRequest, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId } from '@/store/session'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -116,6 +117,17 @@ describe('PendingApprovalStack', () => {
     render(<PendingApprovalStack />)
 
     expect(screen.getByText('chmod -R 777 /tmp/x')).toBeTruthy()
+  })
+
+  it('says which policy asked and links to where saved approvals are managed', () => {
+    const why = 'Asked because approvals are set to Manual and no saved approval for this chat or profile covers this.'
+    setApprovalRequest({ command: 'rm -rf build', description: 'recursive delete', sessionId: 'sess-1', why })
+    $activeSessionId.set('sess-1')
+    render(<PendingApprovalStack />)
+
+    expect(screen.getByText(why, { exact: false })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Safety settings' }))
+    expect($routeRequest.get()?.path).toBe(SAFETY_SETTINGS_ROUTE)
   })
 
   it('falls back to the description when a request carries no command at all', () => {

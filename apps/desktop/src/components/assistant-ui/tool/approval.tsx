@@ -51,6 +51,7 @@ import {
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -610,6 +611,14 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
         <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">
           {details}
         </pre>
+      )}
+      {request.why && (
+        <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
+          {request.why}{' '}
+          <Button onClick={() => requestRoute(SAFETY_SETTINGS_ROUTE)} size="inline" variant="link">
+            {copy.openSafetySettings}
+          </Button>
+        </p>
       )}
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">

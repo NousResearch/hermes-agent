@@ -56,17 +56,24 @@ _PATH_CHARS = r"[^\s'\"<>()\[\]]"
 _PATH_TAIL = r"(?:" + _PATH_CHARS + r"*[^\s'\"<>()\[\].,;:!?])?"
 # Any absolute local path, whatever its root: ``~/x``, ``/any/root/x`` (two or
 # more segments, so ``and/or`` and URL paths, which follow a word character,
-# never match), ``C:\x`` or ``C:/x``, and ``\\server\share``.  A root-relative
-# markdown link target (``](/docs/x)``) is left alone.
+# never match), ``C:\x`` or ``C:/x``, and ``\\server\share``.
 _ABS_PATH_RE = re.compile(
-    r"(?<![\w.:/\\~])(?<!\]\()(?:"
+    r"(?<![\w.:/\\~])(?:"
     r"~[/\\]" + _PATH_TAIL
     + r"|/[^\s/'\"<>()\][]+/" + _PATH_TAIL
     + r"|[A-Za-z]:[\\/]" + _PATH_TAIL
     + r"|\\\\[^\s\\'\"<>()\[\]]+\\" + _PATH_TAIL
     + r")"
 )
-_URL_RE = re.compile(r"https?://[^\s\"'<>)\]}]+")
+_FILE_URI_RE = re.compile(r"(?<![\w.])file:" + _PATH_TAIL, re.IGNORECASE)
+# A markdown link or image whose target is local keeps only its label: the
+# target means nothing to a reader of the shared copy and names the author's disk.
+_LOCAL_LINK_RE = re.compile(
+    r"!?\[([^\[\]\n]*)\]\(\s*<?(?:[~/\\]|[A-Za-z]:[\\/]|file:)[^()\s>]*>?(?:\s+\"[^\"\n]*\")?\s*\)",
+    re.IGNORECASE,
+)
+# Any scheme case; a citation marker right after a URL is never part of it.
+_URL_RE = re.compile(r"https?://(?:(?!\[\d{1,4}\])[^\s\"'<>)\]}])+", re.IGNORECASE)
 
 
 def _today() -> str:
@@ -225,14 +232,19 @@ def resolve_claim(data: dict[str, Any], claim_id: str, by: int, reason: str | No
 
 
 def redact_text(text: str) -> str:
-    """Reader-safe text: URLs lose credentials and secret query values, and
-    every absolute local path becomes ``[local path]``."""
-    masked = _URL_RE.sub(lambda m: redact_url(m.group(0)), text or "")
+    """Reader-safe text: local link targets drop to their label, URLs lose
+    credentials and secret query values, and every ``file:`` URI or absolute
+    local path becomes ``[local path]``."""
+    masked = _LOCAL_LINK_RE.sub(lambda m: m.group(1), text or "")
+    masked = _URL_RE.sub(lambda m: redact_url(m.group(0)), masked)
+    masked = _FILE_URI_RE.sub("[local path]", masked)
     return _ABS_PATH_RE.sub("[local path]", masked)
 
 
 def redact_url(url: str) -> str:
     parts = urlsplit(url)
+    if parts.scheme == "file":
+        return "[local path]"
     if not parts.scheme.startswith("http"):
         return _ABS_PATH_RE.sub("[local path]", url)
     pairs = parse_qsl(parts.query, keep_blank_values=True)

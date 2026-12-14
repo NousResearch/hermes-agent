@@ -1,0 +1,90 @@
+"""Inbound audio files and videos ride the turn natively when the model takes them (per-session buffer)."""
+
+import struct
+import wave
+from types import SimpleNamespace
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource, build_session_key
+
+
+def _make_runner(modes) -> GatewayRunner:
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="fake")})
+    runner.adapters = {}
+    runner._model = "gpt-6.3-astra"
+    runner._base_url = None
+    runner._decide_image_input_mode = lambda **_: "native"
+    runner._decide_media_input_modes = lambda **_: modes
+    return runner
+
+
+def _source(chat_id: str) -> SessionSource:
+    return SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="private", user_name=f"u-{chat_id}")
+
+
+def _event(source, path, mime, mtype) -> MessageEvent:
+    return MessageEvent(text="what is in it?", message_type=mtype, source=source, media_urls=[path], media_types=[mime])
+
+
+@pytest.mark.asyncio
+async def test_native_audio_and_video_buffer_per_session_and_skip_path_note():
+    from gateway.run_inbound_native_media import consume_native_media
+
+    runner = _make_runner(("native", "native"))
+    a, b = _source("chat-a"), _source("chat-b")
+    text_a = await runner._prepare_inbound_message_text(
+        event=_event(a, "/tmp/a.wav", "audio/wav", MessageType.AUDIO), source=a, history=[])
+    text_b = await runner._prepare_inbound_message_text(
+        event=_event(b, "/tmp/b.mp4", "video/mp4", MessageType.VIDEO), source=b, history=[])
+
+    assert "audio file attachment" not in text_a and "video attachment" not in text_b
+    assert consume_native_media(runner, build_session_key(a)) == {"audio": ["/tmp/a.wav"], "video": [], "video_audio": True}
+    assert consume_native_media(runner, build_session_key(b)) == {"audio": [], "video": ["/tmp/b.mp4"], "video_audio": True}
+    assert consume_native_media(runner, build_session_key(a)) == {}  # one-shot
+
+
+@pytest.mark.asyncio
+async def test_text_mode_keeps_path_notes_and_voice_notes_never_buffer():
+    from gateway.run_inbound_native_media import consume_native_media
+
+    runner = _make_runner(("text", "text"))
+    src = _source("chat-a")
+    text = await runner._prepare_inbound_message_text(
+        event=_event(src, "/tmp/a.mp4", "video/mp4", MessageType.VIDEO), source=src, history=[])
+    assert "[The user sent a video attachment" in text
+    assert consume_native_media(runner, build_session_key(src)) == {}
+
+
+def _wav(path, seconds=0.5):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", 0) for _ in range(int(16000 * seconds))))
+    return str(path)
+
+
+def test_turn_content_carries_audio_and_notes_skipped_clip(tmp_path):
+    from gateway.run_inbound_native_media import native_media_run_content
+
+    sent = []
+    adapter = SimpleNamespace(send=lambda chat, text, metadata=None: sent.append(text) or "coro")
+    turn = SimpleNamespace(
+        _ctx=SimpleNamespace(source=_source("chat-a"), _status_thread_metadata=None),
+        _runner=SimpleNamespace(_delivery_adapter_for=lambda _s: adapter,
+                                _prepend_inbound_media_file_notes=GatewayRunner._prepend_inbound_media_file_notes),
+        _schedule=lambda coro, _msg: None,
+    )
+    good, missing = _wav(tmp_path / "ok.wav"), str(tmp_path / "gone.mp4")
+    parts = native_media_run_content(turn, "listen", [], {"audio": [good], "video": [missing], "video_audio": True})
+
+    assert isinstance(parts, list) and parts[0]["type"] == "text"
+    assert f"[Audio attached at: {good} |" in parts[0]["text"]
+    assert "[The user sent a video attachment" in parts[0]["text"] and "gone.mp4: the file is missing" in parts[0]["text"]
+    assert [p["input_audio"]["format"] for p in parts if p["type"] == "input_audio"] == ["wav"]
+    assert len(sent) == 1 and "gone.mp4" in sent[0]

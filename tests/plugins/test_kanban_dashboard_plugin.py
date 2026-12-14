@@ -181,6 +181,18 @@ def test_create_worktree_task_with_blank_path_inherits_board_default_workdir(cli
     assert r.json()["task"]["workspace_path"] == str(repo.resolve())
 
 
+def test_create_dir_task_with_blank_path_inherits_board_default_workdir(client, tmp_path):
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    kb.create_board("dir-default", default_workdir=str(workdir))
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=dir-default",
+        json={"title": "blank dir path", "workspace_kind": "dir", "workspace_path": "   "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"] == str(workdir)
+
+
 def test_create_worktree_task_with_blank_path_and_no_default_is_422(client):
     r = client.post(
         "/api/plugins/kanban/tasks",

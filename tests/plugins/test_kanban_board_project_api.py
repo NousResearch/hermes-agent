@@ -129,6 +129,16 @@ def test_pathless_worktree_task_with_project_is_accepted(client, project):
     assert r.json()["task"]["workspace_path"].startswith(project["primary_path"])
 
 
+def test_blank_path_worktree_task_with_project_is_accepted(client, project):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "blank path", "workspace_kind": "worktree", "project_id": project["id"],
+              "workspace_path": "  "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"].startswith(project["primary_path"])
+
+
 def test_pathless_worktree_task_on_scoped_board_is_accepted(client, project):
     client.post(
         "/api/plugins/kanban/boards",

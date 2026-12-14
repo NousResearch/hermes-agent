@@ -64,14 +64,14 @@ Starter files: `templates/listing-worksheet.json`, `templates/travel-worksheet.j
 | Report section | Rule |
 |---|---|
 | Exact matches | Every constraint passes. |
-| Needs information | Nothing fails, something is unknown. |
-| Alternatives relaxing only X | Misses one flexible constraint X; the gap is quoted. |
+| Needs information | Something is unknown; nothing else fails, or only one flexible limit (its gap is shown beside the missing fact). |
+| Alternatives relaxing only X | Misses one flexible constraint X, everything else verified; the gap is quoted. |
 | Excluded | A required constraint fails, two flexible ones fail, or it is a repost. |
 
 | Itinerary status | Counted as |
 |---|---|
 | `confirmed` with `receipt.reference` | Confirmed, calendar `STATUS:CONFIRMED`. |
-| `confirmed` without a receipt | `unverified`; tentative until a receipt is shown. |
+| `confirmed` without a receipt | `unverified`; tentative until a receipt is shown. A blank or placeholder reference (`n/a`, `pending`) counts as none. |
 | `quoted` / `held` | Tentative and labelled in the calendar title. |
 | quote or hold past its expiry | Left out of totals and the calendar until refreshed. |
 

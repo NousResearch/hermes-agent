@@ -84,6 +84,74 @@ def test_listing_repost_and_out_of_radius_are_excluded_and_unknown_battery_stays
     assert "i'll take it" not in text and "deposit" not in text
 
 
+def test_duplicate_identity_keeps_unicode_follows_linked_keys_and_earliest_utc_post(tmp_path):
+    sheet = {
+        "goal": "Used items",
+        "constraints": [{"id": "budget", "attribute": "price", "op": "<=", "value": 1000, "kind": "required"}],
+        # A text value against a numeric preference ranks nothing; it must not stop the report.
+        "preferences": [{"attribute": "mileage", "op": "<=", "value": 100}],
+        "candidates": [
+            {"id": "bike", "title": "自行车", "seller": "李", "price": 300, "attributes": {"mileage": "not stated"}},
+            {"id": "flat", "title": "公寓", "seller": "李", "price": 900},
+            # 10:00+02:00 is 08:00 UTC, an hour before first's 09:00 UTC: it is the original.
+            {"id": "first", "title": "Road bike", "seller": "kim", "price": 400, "fingerprint": "IMG-1",
+             "posted_at": "2027-01-01T09:00:00+00:00"},
+            {"id": "early", "title": "Road bike (photo)", "price": 400, "fingerprint": "IMG-1",
+             "posted_at": "2027-01-01T10:00:00+02:00"},
+            {"id": "relist", "title": "Road bike!", "seller": "Kim", "price": 380,
+             "posted_at": "2027-01-02T09:00:00+00:00"},
+        ],
+    }
+    proc = _run("shortlist.py", "evaluate", str(_write(tmp_path, "s.json", sheet)), "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    out = {c["id"]: c for c in json.loads(proc.stdout)["candidates"]}
+    assert out["bike"]["status"] == "exact" and out["flat"]["status"] == "exact"
+    assert out["bike"]["score"] == 0
+    assert out["early"]["status"] == "exact"
+    assert out["first"]["duplicate_of"] == "early"
+    # relist shares only first's seller+title; first is itself a repost of early.
+    assert out["relist"]["duplicate_of"] == "early"
+
+
+def test_hard_radius_compares_the_unrounded_distance(tmp_path):
+    sheet = {
+        "goal": "Nearby bike",
+        "origin": {"lat": 0, "lon": 0},
+        "constraints": [{"id": "radius", "attribute": "distance_km", "op": "<=", "value": 25, "kind": "required"}],
+        "candidates": [
+            {"id": "edge", "title": "Just outside", "lat": 0, "lon": 0.2251},  # 25.03 km
+            {"id": "near", "title": "Inside", "lat": 0, "lon": 0.2},  # 22.2 km
+        ],
+    }
+    report = json.loads(_run("shortlist.py", "evaluate", str(_write(tmp_path, "s.json", sheet)),
+                             "--format", "json").stdout)
+    out = {c["id"]: c for c in report["candidates"]}
+    assert out["near"]["status"] == "exact"
+    assert out["edge"]["status"] == "excluded"
+    assert "25.03 km" in out["edge"]["reasons"][0]
+
+
+def test_alternative_with_a_missing_required_fact_is_not_a_qualified_alternative(tmp_path):
+    trip = {
+        "goal": "Family weekend cabin",
+        "constraints": [
+            {"id": "refundable", "attribute": "refundable", "op": "==", "value": True, "kind": "required"},
+            {"id": "budget", "attribute": "total_price", "op": "<=", "value": 900, "kind": "flexible", "unit": "USD"},
+        ],
+        "candidates": [{"id": "pines", "title": "Pines cabin", "attributes": {"total_price": 1040}}],
+    }
+    sheet = _write(tmp_path, "trip.json", trip)
+    report = json.loads(_run("shortlist.py", "evaluate", str(sheet), "--format", "json").stdout)
+    assert report["alternatives"]["budget"] == []
+    assert report["needs_info"] == ["pines"]
+    row = report["candidates"][0]
+    assert row["unknown"] and "refundable" in row["unknown"][0]
+    assert "140 USD over the limit" in row["gap"]
+    md = _run("shortlist.py", "evaluate", str(sheet)).stdout
+    needs = md.split("## Needs information")[1].split("##")[0]
+    assert "pines" in needs and "refundable" in needs and "140 USD over the limit" in needs
+
+
 def test_travel_exact_set_stays_empty_and_alternatives_relax_one_constraint(tmp_path):
     watch = tmp_path / "price-watches" / "cabin.json"
     watch.parent.mkdir()
@@ -181,3 +249,33 @@ def test_itinerary_refreshes_totals_keeps_unconfirmed_status_and_blocks_false_co
                    "--now", "2027-03-02T09:00:00+00:00")
     assert refused.returncode == 2 and "card_number" in refused.stderr
     assert "4111" not in refused.stdout + refused.stderr
+
+
+def test_blank_receipt_stays_unverified_and_dst_night_uses_elapsed_time(tmp_path):
+    trip = {"items": [
+        {"id": "show", "kind": "event", "title": "Theatre", "status": "confirmed",
+         "start": "2027-03-06T19:30", "start_tz": "America/New_York",
+         "end": "2027-03-06T22:00", "end_tz": "America/New_York",
+         "receipt": {"reference": "   ", "source": "email"}},
+        {"id": "pending", "kind": "event", "title": "Tour", "status": "confirmed",
+         "start": "2027-03-07T10:00", "start_tz": "America/New_York",
+         "end": "2027-03-07T12:00", "end_tz": "America/New_York",
+         "receipt": {"reference": "n/a"}},
+        # Clocks jump 02:00 -> 03:00 that night: 01:30 -> 03:30 local is 60 minutes.
+        {"id": "night", "kind": "transfer", "title": "Night bus", "status": "quoted",
+         "start": "2027-03-14T01:30", "start_tz": "America/New_York",
+         "end": "2027-03-14T03:30", "end_tz": "America/New_York"},
+    ]}
+    ics = tmp_path / "c.ics"
+    proc = _run("itinerary.py", str(_write(tmp_path, "t.json", trip)), "--now", "2027-03-01T00:00:00+00:00",
+                "--format", "json", "--ics", str(ics), "--confirmed-only")
+    assert proc.returncode == 0, proc.stderr
+    items = {i["id"]: i for i in json.loads(proc.stdout)["items"]}
+    assert items["show"]["effective_status"] == "unverified" and items["show"]["receipt"] is None
+    assert items["pending"]["effective_status"] == "unverified"
+    assert "STATUS:CONFIRMED" not in ics.read_text(encoding="utf-8")
+    assert items["night"]["duration_minutes"] == 60
+
+    trip["items"] = [dict(trip["items"][2], end="2027-03-14T01:20")]
+    bad = _run("itinerary.py", str(_write(tmp_path, "bad.json", trip)), "--now", "2027-03-01T00:00:00+00:00")
+    assert bad.returncode == 2 and "ends before it starts" in bad.stderr

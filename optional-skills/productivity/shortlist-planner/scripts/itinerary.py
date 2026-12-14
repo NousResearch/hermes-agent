@@ -11,8 +11,9 @@ end, end_tz (local wall times + IANA zones), price {amount, fees, currency},
 quote_expires / hold_expires / refund_deadline (ISO 8601 with offset),
 verify_url, receipt {reference, source}.
 
-Status rules: "confirmed" counts only with a receipt reference; otherwise it is
-reported as "unverified". An expired quote or lapsed hold leaves the totals and
+Status rules: "confirmed" counts only with a receipt reference that names
+something (not blank, not a placeholder such as "n/a" or "pending"); otherwise it
+is reported as "unverified". An expired quote or lapsed hold leaves the totals and
 the calendar until refreshed. Only receipt-backed items become STATUS:CONFIRMED
 calendar events; the rest are TENTATIVE and say so in their title.
 """
@@ -34,6 +35,8 @@ FORBIDDEN_KEY = re.compile(
     r"national_id|date_of_birth|dob|iban|account_number|password)$",
     re.IGNORECASE,
 )
+# A receipt reference that names nothing is no evidence of a booking.
+PLACEHOLDER_REFERENCES = {"n/a", "na", "none", "null", "unknown", "tbd", "tba", "pending", "todo", "?", "-", "x"}
 TITLE_PREFIX = {
     "unverified": "[NOT CONFIRMED - no receipt] ",
     "quoted": "[QUOTED - not booked] ",
@@ -82,13 +85,24 @@ def _local(item: dict, which: str) -> datetime:
     return naive.replace(tzinfo=zone)
 
 
+def _receipt_reference(item: dict) -> str | None:
+    receipt = item.get("receipt")
+    reference = receipt.get("reference") if isinstance(receipt, dict) else None
+    if not isinstance(reference, str):
+        return None
+    reference = reference.strip()
+    if not re.search(r"\w", reference) or reference.casefold() in PLACEHOLDER_REFERENCES:
+        return None
+    return reference
+
+
 def _effective_status(item: dict, now: datetime) -> tuple[str, list[str]]:
     status = item.get("status")
     if status not in STATUSES:
         raise ItineraryError(f"{item['id']}: status must be one of {sorted(STATUSES)}")
     notes = []
     if status == "confirmed":
-        if not (item.get("receipt") or {}).get("reference"):
+        if _receipt_reference(item) is None:
             return "unverified", ["marked confirmed but no receipt reference: treat as unbooked until one is shown"]
         return "confirmed", notes
     if status == "quoted" and item.get("quote_expires"):
@@ -109,7 +123,9 @@ def build(itinerary: dict, now: datetime) -> dict:
         if "id" not in item:
             raise ItineraryError("every item needs an id")
         start, end = _local(item, "start"), _local(item, "end")
-        if end <= start:
+        # Same-zone aware datetimes compare by wall clock; elapsed time needs UTC.
+        start_utc, end_utc = start.astimezone(UTC), end.astimezone(UTC)
+        if end_utc <= start_utc:
             raise ItineraryError(f"{item['id']}: ends before it starts (check end_tz and the date)")
         status, notes = _effective_status(item, now)
         price = item.get("price") or {}
@@ -132,14 +148,14 @@ def build(itinerary: dict, now: datetime) -> dict:
             "status": item["status"], "effective_status": status,
             "start_local": start.strftime("%a %d %b %Y %H:%M %Z"),
             "end_local": end.strftime("%a %d %b %Y %H:%M %Z"),
-            "start_utc": start.astimezone(UTC).isoformat(),
-            "end_utc": end.astimezone(UTC).isoformat(),
+            "start_utc": start_utc.isoformat(),
+            "end_utc": end_utc.isoformat(),
             "day_offset": (end.date() - start.date()).days,
-            "duration_minutes": int((end - start).total_seconds() // 60),
+            "duration_minutes": int((end_utc - start_utc).total_seconds() // 60),
             "all_in": all_in, "currency": currency,
             "refund_deadline": item.get("refund_deadline"),
             "verify_url": item.get("verify_url"),
-            "receipt": (item.get("receipt") or {}).get("reference"),
+            "receipt": _receipt_reference(item),
             "notes": notes,
         })
     rows.sort(key=lambda r: r["start_utc"])

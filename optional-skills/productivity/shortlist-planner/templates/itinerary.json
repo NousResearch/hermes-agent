@@ -40,6 +40,23 @@
       "verify_url": "https://example.com/hotel/quote"
     },
     {
+      "id": "car",
+      "kind": "rental",
+      "title": "Compact car",
+      "status": "held",
+      "start": "2027-03-07T09:00",
+      "start_tz": "America/New_York",
+      "end": "2027-03-08T09:00",
+      "end_tz": "America/New_York",
+      "price": {
+        "amount": 96,
+        "fees": 18,
+        "currency": "USD"
+      },
+      "hold_expires": "2027-03-04T18:00:00-05:00",
+      "verify_url": "https://example.com/car/hold"
+    },
+    {
       "id": "show",
       "kind": "event",
       "title": "Theatre",

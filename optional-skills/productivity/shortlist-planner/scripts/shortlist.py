@@ -27,6 +27,7 @@ import json
 import math
 import re
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 UNKNOWN_VALUES = {None, "", "unknown", "?", "n/a", "unverified"}
@@ -64,8 +65,8 @@ def _value(candidate: dict, attribute: str, origin: dict | None):
     elif attribute in candidate and attribute not in {"attributes", "evidence"}:
         raw = candidate[attribute]
     elif attribute == DERIVED_DISTANCE and origin and "lat" in candidate and "lon" in candidate:
-        km = _haversine_km(origin["lat"], origin["lon"], candidate["lat"], candidate["lon"])
-        return round(km, 1), "straight-line"
+        # Unrounded: a limit is compared against the real distance, rounding is display only.
+        return _haversine_km(origin["lat"], origin["lon"], candidate["lat"], candidate["lon"]), "straight-line"
     else:
         raw = None
     if isinstance(raw, str) and raw.strip().lower() in UNKNOWN_VALUES:
@@ -81,17 +82,28 @@ def _fmt(value, unit: str | None) -> str:
     return f"{value} {unit}".strip() if unit else str(value)
 
 
+def _comparable(value, op: str) -> bool:
+    """A missing value, or text against a numeric limit, cannot be compared."""
+    if value is None:
+        return False
+    return op not in NUMERIC_OPS or (isinstance(value, (int, float)) and not isinstance(value, bool))
+
+
 def _check(candidate: dict, constraint: dict, origin: dict | None) -> dict:
     op = constraint["op"]
     value, note = _value(candidate, constraint["attribute"], origin)
     unit = constraint.get("unit") or ("km" if constraint["attribute"] == DERIVED_DISTANCE else None)
     if value is None:
         return {"result": "unknown", "value": None, "reason": f"{constraint['id']}: {constraint['attribute']} unknown"}
-    if op in NUMERIC_OPS and not isinstance(value, (int, float)):
+    if not _comparable(value, op):
         return {"result": "unknown", "value": value,
                 "reason": f"{constraint['id']}: {constraint['attribute']} is not a number ({value!r})"}
     ok = OPS[op](value, constraint["value"])
-    shown = _fmt(value, unit) + (f" ({note})" if note else "")
+    display = value
+    if isinstance(value, float):
+        # One decimal reads well; keep more where one decimal would print the limit itself.
+        display = round(value, 1) if round(value, 1) != constraint["value"] else round(value, 3)
+    shown = _fmt(display, unit) + (f" ({note})" if note else "")
     if ok:
         return {"result": "pass", "value": value, "reason": ""}
     reason = f"{constraint['id']}: {shown}, limit {op} {_fmt(constraint['value'], unit)}"
@@ -101,24 +113,44 @@ def _check(candidate: dict, constraint: dict, origin: dict | None) -> dict:
     return {"result": "fail", "value": value, "reason": reason, "gap": gap}
 
 
-def _norm_text(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+def _norm_text(text) -> str:
+    # Letters and digits of any script count; punctuation, case and spacing do not.
+    return re.sub(r"[\W_]+", " ", str(text or "").casefold()).strip()
 
 
 def _duplicate_key(candidate: dict) -> tuple[str, ...]:
+    """Identity keys; a key whose text normalises to nothing identifies nothing."""
     keys = []
-    if candidate.get("fingerprint"):
-        keys.append("fp:" + str(candidate["fingerprint"]).strip().lower())
-    if candidate.get("seller") and candidate.get("title"):
-        keys.append("st:" + _norm_text(candidate["seller"]) + "|" + _norm_text(candidate["title"]))
-    if candidate.get("description"):
-        keys.append("d:" + _norm_text(candidate["description"]))
+    fingerprint = _norm_text(candidate.get("fingerprint"))
+    if fingerprint:
+        keys.append("fp:" + fingerprint)
+    seller, title = _norm_text(candidate.get("seller")), _norm_text(candidate.get("title"))
+    if seller and title:
+        keys.append("st:" + seller + "|" + title)
+    description = _norm_text(candidate.get("description"))
+    if description:
+        keys.append("d:" + description)
     return tuple(keys)
 
 
+def _posted_order(candidate: dict) -> tuple:
+    """Sort key: parseable times by their UTC instant, then the rest in file order."""
+    try:
+        moment = datetime.fromisoformat(str(candidate.get("posted_at")))
+    except ValueError:
+        return (1, 0.0)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return (0, moment.timestamp())
+
+
 def _find_duplicates(candidates: list[dict]) -> dict[str, str]:
-    """Map a repost's id to the id of the earliest listing it repeats."""
-    ordered = sorted(enumerate(candidates), key=lambda p: (str(p[1].get("posted_at") or "~"), p[0]))
+    """Map a repost's id to the id of the earliest listing it repeats.
+
+    Every key a repost carries is linked to its original, so a later post that
+    shares only the repost's seller and title still resolves to that original.
+    """
+    ordered = sorted(enumerate(candidates), key=lambda p: (_posted_order(p[1]), p[0]))
     seen: dict[str, str] = {}
     dupes: dict[str, str] = {}
     for _, cand in ordered:
@@ -126,9 +158,8 @@ def _find_duplicates(candidates: list[dict]) -> dict[str, str]:
         original = next((seen[k] for k in keys if k in seen), None)
         if original:
             dupes[cand["id"]] = original
-            continue
         for k in keys:
-            seen[k] = cand["id"]
+            seen.setdefault(k, original or cand["id"])
     return dupes
 
 
@@ -136,18 +167,20 @@ def _preference_score(candidate: dict, preferences: list[dict], origin: dict | N
     score = 0.0
     for pref in preferences:
         value, _ = _value(candidate, pref["attribute"], origin)
-        if value is not None and OPS[pref["op"]](value, pref["value"]):
+        if _comparable(value, pref["op"]) and OPS[pref["op"]](value, pref["value"]):
             score += float(pref.get("weight", 1))
     return score
 
 
 def _classify(checks: dict[str, dict], kinds: dict[str, str]) -> tuple[str, str | None]:
+    """An unchecked constraint keeps a row in needs-info, even one that also misses a
+    flexible limit: an alternative only ever relaxes one limit with everything else verified."""
     failed = [cid for cid, c in checks.items() if c["result"] == "fail"]
     unknown = [cid for cid, c in checks.items() if c["result"] == "unknown"]
     if not failed:
         return ("needs-info" if unknown else "exact"), None
     if len(failed) == 1 and kinds[failed[0]] == "flexible":
-        return "alternative", failed[0]
+        return ("needs-info" if unknown else "alternative"), failed[0]
     return "excluded", None
 
 
@@ -190,12 +223,12 @@ def evaluate(sheet: dict, relax: str | None = None) -> dict:
                        reasons=[f"repost of {original['id']} ({original.get('title', '')})"])
         else:
             status, relaxed = _classify(checks, kinds)
-            if status == "alternative" and relax is not None and relaxed != relax:
+            if relaxed and relax is not None and relaxed != relax:
                 status = "excluded"
             row["status"] = status
             row["reasons"] = [c["reason"] for c in checks.values() if c["result"] == "fail"]
             row["unknown"] = [c["reason"] for c in checks.values() if c["result"] == "unknown"]
-            if relaxed and status == "alternative":
+            if relaxed and status != "excluded":
                 row["relaxes"] = relaxed
                 row["gap"] = checks[relaxed].get("gap") or checks[relaxed]["reason"]
         rows.append(row)
@@ -207,7 +240,8 @@ def evaluate(sheet: dict, relax: str | None = None) -> dict:
     alternatives: dict[str, list] = {}
     for cid, kind in kinds.items():
         if kind == "flexible" and (relax is None or cid == relax):
-            alternatives[cid] = sorted((r for r in rows if r.get("relaxes") == cid), key=rank)
+            alternatives[cid] = sorted(
+                (r for r in rows if r["status"] == "alternative" and r.get("relaxes") == cid), key=rank)
     return {
         "goal": sheet.get("goal", ""),
         "constraints": constraints,
@@ -233,7 +267,9 @@ def render_markdown(report: dict) -> str:
     lines += [f"- {cid}: {by_id[cid]['title']}" for cid in report["exact"]] or ["- none"]
     lines += ["", f"## Needs information ({len(report['needs_info'])})"]
     for cid in report["needs_info"]:
-        lines.append(f"- {cid}: {by_id[cid]['title']} (still unknown: {'; '.join(by_id[cid]['unknown'])})")
+        row = by_id[cid]
+        also = f"; also misses {row['relaxes']}: {row['gap']}" if row.get("relaxes") else ""
+        lines.append(f"- {cid}: {row['title']} (still unknown: {'; '.join(row['unknown'])}{also})")
     if not report["needs_info"]:
         lines.append("- none")
     for cid, alts in report["alternatives"].items():
@@ -261,12 +297,12 @@ def draft_inquiry(sheet: dict, candidate_id: str) -> str:
     for c in sheet.get("constraints", []):
         value, _ = _value(cand, c["attribute"], origin)
         label = c["attribute"].replace("_", " ")
-        if value is None:
+        if not _comparable(value, c["op"]):
             questions.append(f"Could you tell me the {label}? How was it checked?")
         elif c["attribute"] not in evidence and c["attribute"] not in {"price", DERIVED_DISTANCE}:
             questions.append(f"The listing says {label} is {_fmt(value, c.get('unit'))}. Do you have a photo or record that shows it?")
     for p in sheet.get("preferences", []):
-        if _value(cand, p["attribute"], origin)[0] is None:
+        if not _comparable(_value(cand, p["attribute"], origin)[0], p["op"]):
             questions.append(f"What is the {p['attribute'].replace('_', ' ')}?")
     questions.append("Is it still available, and is the listed price the full price?")
     lines = [f"Draft inquiry for {candidate_id}: {cand.get('title', '')}"]

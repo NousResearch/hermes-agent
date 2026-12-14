@@ -964,6 +964,8 @@ hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use
 
 Projects are human-named workspaces that can span multiple folders / repos. They anchor desktop session grouping, and a kanban task linked to a project (`hermes kanban create --project <slug>`, or a board bound to the project in the kanban dashboard) gets a deterministic worktree + branch under the project's primary folder by default (when the project has one). State is per-agent.
 
+A chat belongs to the project whose folder contains its working directory. A linked git worktree counts as part of the clone it was made from, wherever it lives (`git worktree add ../app-feature` included), so the project keeps naming those chats and removing the worktree changes nothing in the project. Project identity is local to this machine: another clone of the same remote is a separate folder and joins a project only through `add-folder`. When you move a project's folder, relink it with `hermes project add-folder <project> <new path> --primary`.
+
 | Subcommand | Description |
 |------------|-------------|
 | `create` | Create a new project. |

@@ -459,7 +459,16 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    <span className="relative my-2 block max-w-full" data-slot="aui_markdown-image" style={image.frameStyle}>
+    // The reserved frame is taller than a wide picture leaves it, so the empty
+    // band under the image is inside the click target that wraps it — a click on
+    // blank space opened the lightbox (#170030). The frame itself stays inert and
+    // the picture takes pointer events back, which also keeps the hover-revealed
+    // Save button working: hovering the image still marks the frame's subtree.
+    <span
+      className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
+      data-slot="aui_markdown-image"
+      style={image.frameStyle}
+    >
       {image.src ? (
         <ZoomableImage
           {...props}
@@ -467,7 +476,7 @@ function MarkdownImageContent({
           buttonClassName={framed ? 'flex h-full items-start' : undefined}
           className={cn(
             'm-0 block h-auto w-auto max-w-full rounded-lg object-scale-down shadow-[0_0.0625rem_0.125rem_color-mix(in_srgb,#000_4%,transparent),0_0.625rem_1.5rem_color-mix(in_srgb,#000_5%,transparent)]',
-            framed ? 'max-h-full' : 'max-h-(--image-preview-height)',
+            framed ? 'max-h-full pointer-events-auto' : 'max-h-(--image-preview-height)',
             className
           )}
           containerClassName={

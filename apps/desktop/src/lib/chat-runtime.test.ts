@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
+import { type ChatMessage, type ChatMessagePart, toChatMessages } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
+import type { SessionMessage } from '@/types/hermes'
 
 import {
   attachmentDisplayText,
@@ -210,6 +211,28 @@ describe('toRuntimeMessage timeline metadata', () => {
     })
 
     expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
+  })
+})
+
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A stored row whose reasoning is not text hydrates into a non-string part.
+    const [hydrated] = toChatMessages([
+      { content: 'reply', reasoning: { summary: 'why' }, role: 'assistant' }
+    ] as unknown as SessionMessage[])
+
+    const content = toRuntimeMessage(hydrated).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(hydrated.parts[1])
   })
 })
 

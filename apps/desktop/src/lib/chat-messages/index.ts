@@ -48,6 +48,7 @@ export {
   sealOpenToolParts,
   settlePendingClarifyToolCall,
   stripPendingClarifyProjectionForCache,
+  textFromUnknown,
   toolCallOwnerMessageId,
   toolEventOwnerMessageId,
   upsertToolPart,

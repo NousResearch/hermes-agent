@@ -1,15 +1,19 @@
 """API-only assembly of observed group context around the prepared current turn."""
 from typing import Any, Optional
 
+from gateway.message_timestamps import strip_leading_message_timestamps
 from gateway.session import defang_verified_sender_claims, wrap_with_verified_sender_note
 
 
 def _wrap_observed_text(text: str, prefix: str) -> str:
     # Inbound preparation has already defanged the current body. Only its leading
-    # gateway-authored note may survive; never extract a note from observed rows.
-    note, separator, body = text.partition("\n\n")
+    # gateway-authored note may survive (even after an optional gateway timestamp prefix);
+    # never extract a note from observed rows.
+    clean, _ = strip_leading_message_timestamps(text)
+    ts_prefix = text[: len(text) - len(clean)]
+    note, separator, body = clean.partition("\n\n")
     if separator and note.startswith("[Gateway-verified sender: ") and note.endswith("]") and "\n" not in note:
-        return wrap_with_verified_sender_note(prefix + body, note)
+        return wrap_with_verified_sender_note(prefix + ts_prefix + body, note)
     return prefix + text
 
 

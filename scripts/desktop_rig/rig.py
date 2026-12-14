@@ -234,6 +234,7 @@ def _start_leg(run: Run, leg: dict, node_env: dict) -> None:
     electron = run.spawn(f"{leg['name']}-electron", [
         leg["electron"], ".", "--no-sandbox", f"--user-data-dir={run.dir / 'legs' / leg['name'] / 'ud'}",
         "--ozone-platform=headless", f"--ozone-override-screen-size={width},{height}", "--disable-gpu",
+        f"--force-device-scale-factor={run.state.get('scale', 1.0)}",
     ], env=_electron_env(run, leg, node_env), cwd=desktop)
     leg["page_ws"] = _wait_page(leg["cdp_port"], leg["dev_server"], electron)
 
@@ -252,13 +253,13 @@ def _assign_ports(run: Run) -> None:
         leg["machines"] = [{**machine, "port": next(free), "token": secrets.token_hex(16)} for machine in machines]
 
 
-def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> Run:
+def up(legs: list[Named], machines: list[Named], machine_python: str | None, scale: float = 1.0) -> Run:
     names = [paths.slug(leg.label) for leg in legs]
     if len(set(names)) != len(names):
         raise SystemExit(f"leg labels must stay distinct once slugged (slot, shots): {names}")
     run_id = secrets.token_hex(3)
     run = Run(run_id, {"run": run_id, "created": time.time(), "procs": [], "legs": [], "machines": [], "ports": [],
-                       "timings": {}})
+                       "timings": {}, "scale": scale})
     run.dir.mkdir(parents=True)
     (run.dir / "logs").mkdir()
     paths.socket_dir(run_id).mkdir(mode=0o700)

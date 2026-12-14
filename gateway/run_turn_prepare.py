@@ -14,7 +14,7 @@ import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -42,6 +42,61 @@ _TIER_FROM_RUNNER = object()
 # Serializes a first contact's read-check-latch of the one-time profile-build offer (taken in the
 # worker thread). One process-wide lock: first contacts are rare and the latch is per install.
 _FIRST_CONTACT_CLAIM = threading.Lock()
+
+
+# One model/credential resolution per turn: the hygiene pre-check resolves off the event loop and
+# parks the result in the turn's context; the turn's worker (a copy of that context) takes it once.
+@dataclasses.dataclass(frozen=True)
+class _TurnRuntime:
+    session_key: Optional[str]
+    user_config: Any
+    policy_bound: bool  # a launch-policy route ignores user_config
+    at: float
+    model: str
+    runtime: dict
+    fallback: tuple
+    primary_auth_failure: Any
+
+
+_TURN_RUNTIME: ContextVar[Optional[_TurnRuntime]] = ContextVar("gateway_turn_runtime", default=None)
+# The hygiene check normally runs milliseconds before the worker; past this, resolve afresh.
+_TURN_RUNTIME_MAX_AGE_S = 30.0
+
+
+def _resolve_and_capture(runner, source, session_key, user_config) -> _TurnRuntime:
+    """Resolve in a worker thread, capturing the one-shot fallback notices the resolution records."""
+    from agent.primary_auth_fallback import take_pending_fallback, take_pending_primary_auth_failure
+    from gateway.session_policy import policy_for_source
+    model, runtime = runner._resolve_session_agent_runtime(
+        source=source, session_key=session_key, user_config=user_config)
+    policy_bound = False
+    with suppress(Exception):
+        policy_bound = source is not None and policy_for_source(runner, source) is not None
+    return _TurnRuntime(session_key, user_config, policy_bound, time.monotonic(), model, dict(runtime),
+                        take_pending_fallback(), take_pending_primary_auth_failure())
+
+
+async def resolve_turn_runtime_off_loop(runner, *, source, session_key, user_config) -> tuple[str, dict]:
+    """The hygiene pre-check's resolution: off the event loop (auth-store lock, config and pool
+    reads), remembered for this turn's worker."""
+    memo = await asyncio.to_thread(_resolve_and_capture, runner, source, session_key, user_config)
+    _TURN_RUNTIME.set(memo)
+    return memo.model, dict(memo.runtime)
+
+
+def resolve_turn_runtime(runner, *, source, session_key, user_config) -> tuple[str, dict]:
+    """The turn worker's resolution: reuse the one the hygiene check made for this same session and
+    config (restoring its one-shot fallback notices), else resolve afresh."""
+    memo = _TURN_RUNTIME.get()
+    _TURN_RUNTIME.set(None)
+    if (memo is not None and memo.session_key == session_key
+            and (memo.policy_bound or memo.user_config == user_config)
+            and time.monotonic() - memo.at < _TURN_RUNTIME_MAX_AGE_S):
+        from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
+        set_pending_fallback(*memo.fallback)
+        set_pending_primary_auth_failure(memo.primary_auth_failure)
+        return memo.model, dict(memo.runtime)
+    return runner._resolve_session_agent_runtime(source=source, session_key=session_key, user_config=user_config)
 
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:

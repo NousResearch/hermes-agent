@@ -34,6 +34,10 @@ function agentKey(value: unknown): string {
     : ''
 }
 
+/** A `message_agent` target's routing keys: up to a few comma-separated names fan out. */
+const targetKeys = (target: unknown): string[] =>
+  typeof target === 'string' ? target.split(',').map(agentKey).filter(Boolean) : []
+
 // A `message_agent` ack that queued nothing: the tool's refusal / failure statuses
 // (`bots/dm_coordination.py`, `bots/delivery_status.py`). `ambiguous` is left out on
 // purpose: the delivery may have landed, and a missed fold shows content.
@@ -122,7 +126,7 @@ export function dispatchedTo(
       if (
         part?.type === 'tool-call' &&
         part.toolName === 'message_agent' &&
-        keys.has(agentKey(part.args?.target)) &&
+        targetKeys(part.args?.target).some(key => keys.has(key)) &&
         reachedTarget(part.result, keys)
       ) {
         return true

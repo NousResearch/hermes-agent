@@ -393,10 +393,7 @@ TASK_COMPLETION_GUIDANCE = (
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
     "produce. Reporting a blocker honestly is always better than inventing a result.\n"
     "If an input you need is missing or empty, or two inputs conflict, and your tools cannot resolve it, say so "
-    "instead of guessing silently; do the parts that do not depend on it and name the part that waits.\n"
-    "Before you end a turn, check your answer against what the user wants now: a correction adjusts the task and "
-    "keeps the rest of it, a side question is a separate ask, a cancellation or redirect replaces the task. If a side "
-    "question or an error pulled you off course, go back and finish the task, or say plainly what is still open."
+    "instead of guessing silently; do the parts that do not depend on it and name the part that waits."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls

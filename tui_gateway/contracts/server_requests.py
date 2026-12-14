@@ -213,6 +213,10 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
+    # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
+    # wherever the agent itself runs. Absent on folder/site cards and from older backends.
+    runs_on: str | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}

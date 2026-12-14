@@ -222,6 +222,7 @@ class PendingApproval(OpenModel):
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None
+    runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
 
 
 class MessageReaction(OpenModel):

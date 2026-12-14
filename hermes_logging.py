@@ -1062,7 +1062,12 @@ def enable_profile_log_routing(profile_homes: Sequence[str | Path]) -> bool:
             _queue_listener = None
         replacement = []
         for existing in _queued_file_handlers:
-            if isinstance(existing, RotatingFileHandler):
+            # ``_hermes_profile_routable=False`` marks a stream that must stay whole: the
+            # ADR-293 perf raw log counts PER PROCESS (metrics never route), so routing its
+            # records per home silently scattered 87% of worker traffic out of the one file
+            # forensics greps (t_564409b9). Everything else keeps record-home routing (#97489).
+            if isinstance(existing, RotatingFileHandler) and getattr(
+                    existing, "_hermes_profile_routable", True):
                 replacement.append(_ProfileRoutingFileHandler(existing, homes))
                 _quietly(existing.close)
             else:
@@ -1096,8 +1101,14 @@ def _add_rotating_handler(
     backup_count: int,
     formatter: logging.Formatter,
     log_filter: Optional[logging.Filter] = None,
+    profile_routable: bool = True,
 ) -> None:
-    """Register a queued ``RotatingFileHandler`` for *path*; idempotent per resolved path."""
+    """Register a queued ``RotatingFileHandler`` for *path*; idempotent per resolved path.
+
+    ``profile_routable=False`` exempts the stream from profile-home routing — it stays a
+    single file in the process home forever (the ADR-293 perf raw log; see
+    :func:`enable_profile_log_routing`).
+    """
     resolved = path.resolve()
     for existing in _queued_file_handlers:
         # Already attached directly, or already covered by the profile router — for its default
@@ -1114,12 +1125,15 @@ def _add_rotating_handler(
     handler = _new_file_handler(
         path, level=level, max_bytes=max_bytes, backup_count=backup_count, formatter=formatter,
     )
+    # ``_hermes_profile_routable`` is read by enable_profile_log_routing when it converts
+    # static handlers into routers.
+    handler._hermes_profile_routable = profile_routable  # type: ignore[attr-defined]
     if log_filter is not None:
         handler.addFilter(log_filter)
     # Routing already on (a second home adopted earlier): a component log added now —
     # ``mode="gateway"`` after the fact — must route too, or it takes every home's records.
     routers = [h for h in _queued_file_handlers if isinstance(h, _ProfileRoutingFileHandler)]
-    if routers:
+    if routers and profile_routable:
         homes: set[Path] = set()
         for router in routers:
             homes.add(router._default_home)

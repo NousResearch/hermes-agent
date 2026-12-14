@@ -6,6 +6,11 @@ import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { purgeInFlightTurnJournals, resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
+import {
+  $backgroundRunningSessionIds,
+  $backgroundStatusBySession,
+  reconcileBackgroundProcesses
+} from '@/store/composer-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionStoredIdRotation,
@@ -46,6 +51,8 @@ import {
   setSessionTileDelegate,
   setZoneParkedTiles
 } from '@/store/session-states'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
 
 import { useSessionActions } from './use-session-actions'
@@ -1603,6 +1610,44 @@ describe('useSessionStateCache — cold runtime eviction', () => {
     clearAllSessionStates()
     setActiveSessionId(null)
     setSelectedStoredSessionId(null)
+    $subagentsBySession.set({})
+    $backgroundStatusBySession.set({})
+  })
+
+  it('keeps an evicted runtime bound to its stored chat while its subagent or process still runs', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={c => (cache = c)} selectedStoredSessionId={null} />)
+
+    const settle = (runtimeId: string, storedId: string) =>
+      cache.updateSessionState(
+        runtimeId,
+        s => ({
+          ...s,
+          messages: [{ id: `${runtimeId}-a`, parts: [{ text: runtimeId, type: 'text' }], role: 'assistant' }]
+        }),
+        storedId
+      )
+
+    act(() => {
+      settle('live-runtime', 'live-stored')
+      upsertSubagent('live-runtime', { goal: 'goal', status: 'running', subagent_id: 'sub' })
+      reconcileBackgroundProcesses('live-runtime', [{ session_id: 'proc', status: 'running' } as never])
+    })
+    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual(['live-stored'])
+    expect($backgroundRunningSessionIds.get()).toEqual(['live-stored'])
+
+    act(() => {
+      for (let i = 0; i < 24; i++) {
+        settle(`filler-${i}`, `filler-stored-${i}`)
+      }
+    })
+
+    // The transcript is released, but the sidebar keeps keying the running
+    // work by the stored chat instead of flipping to the bare runtime id.
+    expect(cache.sessionStateByRuntimeIdRef.current.has('live-runtime')).toBe(false)
+    expect(Object.keys($sessionSubagentSummaryById.get())).toEqual(['live-stored'])
+    expect($backgroundRunningSessionIds.get()).toEqual(['live-stored'])
+    expect($sessionStates.get()['live-runtime']?.messages).toEqual([])
   })
 
   it('drops evicted cold runtimes from the store and owner ledgers, keeping live ones', () => {

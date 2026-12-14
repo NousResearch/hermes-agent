@@ -1,8 +1,8 @@
 name: provider-lens
 title: Provider Lens
 repo: https://github.com/ChrisDOE7/hermes-provider-lens
-sha: 73efe54fb9df489fc7e6d5ee74d309e86c7cebc5
-version: "0.1.0"
+sha: 035c6c209e44777ca7d37ba7441f49e0201b2991
+version: "0.1.1"
 description: >-
   A Hermes Desktop status-bar chip that names the provider actually serving
   the focused chat (the payer, with (sub) or (API) where the provider ID says which, e.g. Claude (sub), ChatGPT (sub), OpenRouter (API)),
@@ -21,12 +21,13 @@ description: >-
 maintainer: ChrisDOE7
 tier: community
 category: desktop
-requires_hermes: ">=1.0.3"
+requires_hermes: ">=0.23.0"
 docs_url: https://github.com/ChrisDOE7/hermes-provider-lens#readme
+image: https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/cover.png
 screenshots:
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/73efe54fb9df489fc7e6d5ee74d309e86c7cebc5/docs/settings.png
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/73efe54fb9df489fc7e6d5ee74d309e86c7cebc5/docs/fallback-popup.png
-  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/73efe54fb9df489fc7e6d5ee74d309e86c7cebc5/docs/tooltip.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/settings.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/fallback-popup.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/tooltip.png
 platforms: []
 capabilities:
   provides_tools: []

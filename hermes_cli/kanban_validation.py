@@ -141,7 +141,7 @@ def _config_skills_cfg(home: Optional[Path]) -> dict:
     for candidate in (home / "config.yaml", home / "config.yml"):
         try:
             if candidate.is_file():
-                import yaml
+                import hermes_yaml as yaml
 
                 data = yaml.safe_load(candidate.read_text(encoding="utf-8-sig")) or {}
                 if isinstance(data, dict):

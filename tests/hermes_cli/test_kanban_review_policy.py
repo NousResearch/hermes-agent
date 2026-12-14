@@ -508,7 +508,7 @@ def test_stop_nudge_offers_no_request_review_on_a_disabled_card(
 def test_goal_loop_prompts_do_not_point_disabled_workers_at_request_review(
     board: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hermes_cli import goals
+    from hermes_cli.goals import kanban_loop as goals
 
     monkeypatch.setenv("HERMES_KANBAN_REVIEW_POLICY", "disabled")
     step = goals._goal_review_step()

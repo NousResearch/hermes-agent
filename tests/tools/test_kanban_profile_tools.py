@@ -356,7 +356,7 @@ def test_discover_is_scoped_to_the_hermes_home_root(board_env, tmp_path):
 def test_discover_schema_is_registered_with_no_required_arguments(board_env):
     from tools import kanban_tools as kt
     from tools.registry import registry
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
 
     schema = registry.get_schema("kanban_discover")
     assert schema is not None, "kanban_discover is not registered"

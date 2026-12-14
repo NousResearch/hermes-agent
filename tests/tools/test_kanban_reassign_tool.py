@@ -244,7 +244,7 @@ def test_reassign_is_orchestrator_only(board_env, monkeypatch):
 def test_reassign_is_registered_in_the_kanban_toolset(board_env):
     from tools import kanban_tools as kt
     from tools.registry import registry
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
 
     schema = registry.get_schema("kanban_reassign")
     assert schema is not None, "kanban_reassign is not registered"

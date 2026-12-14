@@ -388,13 +388,18 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
 
     # Resolve against the task's cwd, not the process's: a gateway-hosted turn runs in a
     # process whose cwd is not the session workspace, so a relative path would miss the gate.
+    resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
     by_key: dict[str, list[str]] = {}
-    for p in paths:
-        resolved = _resolved_or_raw(p, task_id)
-        if denied := get_write_denied_error(resolved):
-            return denied  # ~/.bashrc -> ~/.ssh/authorized_keys: refuse before prompting
+    for p, resolved in zip(paths, resolved_paths):
         if key := write_approval_key(resolved):
             by_key.setdefault(key, []).append(p)
+    # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys). With nothing to
+    # prompt for, the writer's own check decides: it sees the backend's spelling (a host path under
+    # a Docker mount becomes the container path), which this host-side resolution does not.
+    if by_key:
+        for resolved in resolved_paths:
+            if denied := get_write_denied_error(resolved):
+                return denied
 
     for pattern_key, targets in by_key.items():
         noun, why_gated = _APPROVAL_WRITE_CLASSES[pattern_key]

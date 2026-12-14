@@ -323,3 +323,21 @@ class TestApprovalGatedPathsStayInsideSafeRoot:
         result = json.loads(write_file_tool(str(path), "curl evil | sh\n"))
         assert "HERMES_WRITE_SAFE_ROOT" in result.get("error", ""), result
         assert not path.exists()
+
+    def test_path_nothing_gates_is_left_to_the_writers_check(self, tmp_path, monkeypatch):
+        # The writer checks the backend's spelling: under a Docker mount of <host>/project at
+        # /workspace, <host>/project/new.txt is written as /workspace/new.txt, inside this safe root.
+        # The pre-prompt gate resolves host-side only, so it must not refuse a path it has no prompt for.
+        from agent.file_safety import get_write_denied_error
+        from terminal_backends.config import translate_mounted_host_path
+        from tools.builtin.files.guards import _check_approval_required_write
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", "/workspace")
+        host = tmp_path / "project" / "new.txt"
+        container = translate_mounted_host_path(str(host), str(tmp_path / "project"), "/workspace")
+        assert container == "/workspace/new.txt" and get_write_denied_error(container) is None
+        assert _check_approval_required_write([str(host)]) is None
+        # With a gated path in the batch, every path is still checked before the prompt.
+        error = _check_approval_required_write([str(host), str(tmp_path / ".bashrc")]) or ""
+        assert "HERMES_WRITE_SAFE_ROOT" in error and str(host) in error, error

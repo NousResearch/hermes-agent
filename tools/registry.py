@@ -95,6 +95,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.code_execution_tool",
     "tools.computer_use_tool",
     "tools.connectors.tool",
+    "tools.continue_chat_tool",
     "tools.cronjob_tools",
     "tools.delegate_task_tool",
     "tools.discord_tool",

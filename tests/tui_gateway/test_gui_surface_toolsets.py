@@ -22,6 +22,7 @@ GUI_TOOLS = {
     "desktop_preview",
     "drive_preview",
     "close_terminal",
+    "continue_chat",
     "focus_pane",
     "read_terminal",
     "read_window_below",

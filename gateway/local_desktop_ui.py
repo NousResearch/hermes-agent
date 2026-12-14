@@ -28,6 +28,11 @@ session's ``workspace`` mutation (policy cwd, state.db row, terminal drop, ``ses
 committed at the turn boundary, where a policy mutation is allowed (``apply_pending_workspace``).
 ``create`` only creates, and a delegated child never moves its parent.
 
+``continue_chat`` (``tools/continue_chat_tool.py``) is the agent's own ``/continue``: the tool marks the
+chat (``pending_rollover``) and the drain runs the same fenced ``compress {'rollover': True}`` at the turn
+boundary (``apply_pending_rollover``), on the owning principal's behalf. Desktop chats only; a delegated
+child never rolls its parent.
+
 Card for ``manage_connections``: ``connection_callback`` publishes ``connection.request`` on the turn, and each later change of an operation is published as ``connection.update`` on the session that owns it (looked up by its session key, the route); the card answers through ``connection.respond`` (``gateway/session_connections.py``).
 """
 from __future__ import annotations
@@ -216,6 +221,52 @@ def _install_workspace_hook() -> None:
     set_project_workspace_callback(move)
 
 
+def _request_rollover(task_id):
+    """``continue_chat``'s request for a turn of ours: None when *task_id* is not one (another host's
+    session, a delegated child), False when its chat is gone, else ``"pending"``: the same fenced
+    rollover as ``/continue`` (``compress {'rollover': True}``) runs at the end of the turn
+    (``apply_pending_rollover``), after this reply is stored."""
+    key = str(task_id or "")
+    with _lock:
+        # Only the chat's own turn: a delegated child never rolls its parent (and never gets the tool).
+        route = _workspace_routes.get(key)
+    if route is None:
+        return None
+    authority, session_id, _session_key, _publish = route
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return False
+    from gateway.config import Platform
+    if live.source.platform != Platform.LOCAL:
+        return None  # only a local chat's drain runs the boundary: a messaging chat has no Desktop rollover
+    from gateway.session_local_recovery import local_adapter_map
+    policy = local_adapter_map(authority)[Platform.LOCAL].policies.get(live.source.chat_id)
+    # The owner refuses a rollover for anything but a Desktop receipt (platform ``desktop``, source ``gui``,
+    # or ``local`` after a peer refresh): a CLI/TUI chat on the gateway is refused here, before the boundary.
+    if policy is None or getattr(policy, "platform", None) != "desktop":
+        return None
+    live.pending_rollover = True
+    return "pending"
+
+
+def _install_rollover_hook() -> None:
+    """``set_rollover_callback`` for our turns; any other task goes to the callback this one wraps.
+    Re-wraps whenever another wiring replaced it, so install order does not matter."""
+    from tools.continue_chat_tool import get_rollover_callback, set_rollover_callback
+    previous = get_rollover_callback()
+    if getattr(previous, "_local_desktop_ui", False):
+        return
+
+    def request(task_id):
+        verdict = _request_rollover(task_id)
+        if verdict is None:
+            return previous(task_id) if previous is not None else False
+        return verdict
+
+    request._local_desktop_ui = True  # ty: ignore[missing-attribute]
+    set_rollover_callback(request)
+
+
 def _ask_result(turn, agent, method, params, timeout):
     """One structured server request; the viewer's ``result`` dict, or None when none answered."""
     from gateway.session_server_requests import ask_viewer_result
@@ -321,6 +372,7 @@ def wire(turn, agent):
         _install_process_sinks()
         _install_connection_hook()
         _install_workspace_hook()
+        _install_rollover_hook()
     except Exception:  # health: allow BLE001 -- the window bridges are optional; the turn must run
         logger.warning("Desktop UI sink install failed", exc_info=True)
     key = str(getattr(turn._ctx, "session_id", "") or owner[1])

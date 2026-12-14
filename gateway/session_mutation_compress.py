@@ -142,6 +142,39 @@ async def prepare_compress(authority, live, payload, prepared):
                 in_place=not rollover and is_truthy_value(options.get('in_place'), default=True))
 
 
+async def apply_pending_rollover(authority, ref, live):
+    """Run the rollover a ``continue_chat`` call asked for while its turn ran: the same fenced
+    ``compress {'rollover': True}`` as ``/continue``, on the owning principal's behalf. The drain calls
+    this at the turn boundary, under the claim gate and mutation lock, beside ``apply_pending_workspace``.
+    One request, one attempt: the flag is cleared first, re-armed only while a worker still runs, and
+    ``_rollover_awaits_input`` still turns a second request on the fresh segment into a no-op."""
+    import uuid
+    from gateway.session_mutations import write_mutation
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import MUTATION_GUARD_REFUSALS
+    requested, live.pending_rollover = live.pending_rollover, False
+    if not requested:
+        return
+    store = authority_persistence(authority)
+    try:
+        owner = await asyncio.to_thread(store.bindings.receipt, ref.session_id)
+        row = await asyncio.to_thread(store.sessions.get, ref.session_id)
+        params = {'session_id': ref.session_id, 'request_id': 'agent-rollover:' + uuid.uuid4().hex,
+                  'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+                  'operation': 'compress', 'payload': {'rollover': True}}
+        result = await write_mutation(authority, ref, params, None, principal_id=owner.principal_id)
+        if result.get('status') == 'noop':
+            logger.info('Agent rollover of %s changed nothing: %s', ref.session_id,
+                        (result.get('summary') or {}).get('headline'))
+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+        if getattr(exc, 'reason', 'session_busy') in ('session_busy', 'unknown_execution'):
+            live.pending_rollover = True  # a worker still runs: the next boundary
+        else:
+            logger.warning('Agent rollover of %s not committed: %s', ref.session_id, getattr(exc, 'reason', exc))
+    except Exception:  # health: allow BLE001 -- before the claim: escaping would kill or wedge the drain
+        logger.exception('Agent rollover of %s failed to commit', ref.session_id)
+
+
 _TYPED_BY_USER = frozenset({None, '', 'steer', 'skill_invocation'})
 
 

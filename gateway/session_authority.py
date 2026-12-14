@@ -100,6 +100,9 @@ class LiveSession:
     # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
     # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
     pending_workspace: str | None = None
+    # A ``continue_chat`` tool call asked to continue this chat in a fresh segment: the fenced
+    # ``compress {'rollover': True}`` runs at the next boundary (session_mutation_compress.py).
+    pending_rollover: bool = False
     # The background-review guard of a cold ``/refine`` (gateway/session_refine.py): its side agent is
     # per call, so the run token lives here; a second /refine joins it and the next turn cancels it.
     review: SimpleNamespace = field(default_factory=SimpleNamespace)
@@ -1455,6 +1458,8 @@ class SessionAuthority:
                 from gateway.session_mutation_policy import apply_pending_workspace
                 await apply_pending_workspace(self, ref, live)
                 await apply_deferred_pick(self, ref, live)
+                from gateway.session_mutation_compress import apply_pending_rollover
+                await apply_pending_rollover(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)

@@ -287,6 +287,8 @@ In an existing, idle Desktop chat, type `/continue`. Hermes writes a handoff che
 
 Unlike `/compress`, `/continue` requests a new segment even if you normally compress in place. Repeating it before you send another message does not open a second segment. If there is nothing to summarize or the checkpoint fails, the existing segment stays active. This command requires the canonical gateway.
 
+The agent can also continue the chat itself, for example when the context is getting long or you ask it to carry on in a fresh session. It finishes its reply, and when that turn ends the chat moves to a new segment exactly as `/continue` would: same handoff checkpoint, same title and pin, one row in the sidebar. You don't need to type anything. `/continue` remains the manual way to do it.
+
 #### Status bar
 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:

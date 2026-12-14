@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from math import copysign
 from typing import Any
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
@@ -134,7 +135,7 @@ def _msg_fingerprint(value: Any, pins: MemoPins | None = None) -> tuple:
     those through generators dominated the warm long-session walk). Each node starts at a position the
     decoder knows with a marker that is pairwise unequal to every other marker: a str leaf is its bare
     ``id()`` (an int, never 0 or 1, so never equal to False/True), None/True/False are themselves, other
-    nodes are a one-char tag ("i", "f", "d", "l", "t") followed by the value or the container length.
+    nodes are a short tag ("i", "f", "-0", "d", "l", "t") followed by the value or the container length.
     Equal keys therefore decode to equal structures over identical string objects. Pin strings as we emit their ids; a second
     walk could observe replacements and leave the original ids unprotected."""
     out: list = []
@@ -166,8 +167,8 @@ def _fp_into(value: Any, put: Any, pin: Any) -> None:
     elif t is int:
         put("i")
         put(value)
-    elif t is float:
-        put("f")
+    elif t is float:  # 0.0 == -0.0 but they print (and so price) differently
+        put("f" if value or copysign(1.0, value) > 0 else "-0")
         put(value)
     elif t is list or t is tuple:
         put("l" if t is list else "t")

@@ -1,4 +1,4 @@
-"""@-reference expansion (``@file:``, ``@folder:``, ``@diff``, ``@git:``, ``@url:`` + plugin prefixes)."""
+"""@-reference expansion (``@file:``, ``@folder:``, ``@diff``, ``@git:``, ``@url:``, ``@ref:`` + plugin prefixes)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from hermes_platform.resolver.git import inspect_git
 
 # --------------------------------------------------------------------------- Plugin context-reference
 # provider API (Issue #26193) ---------------------------------------------------------------------------
-BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
+BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url", "ref"})
 
 _context_reference_providers: dict[str, ContextReferenceProvider] = {}
 _context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
@@ -107,7 +107,7 @@ def get_context_reference_providers() -> dict[str, ContextReferenceProvider]:
 
 _QUOTED_REFERENCE_VALUE = r'(?:`[^`\n]+`|"[^"\n]+"|\'[^\'\n]+\')'
 REFERENCE_PATTERN = re.compile(
-    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
+    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url|ref):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
 )
 # Plugin fallback: any @<word>:<value> the built-in regex did not claim.
 _PLUGIN_REFERENCE_PATTERN = re.compile(
@@ -311,7 +311,7 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit, own_home=own_home)
+                          max_inline_tokens=hard_limit, own_home=own_home, saved_refs=plugins)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
@@ -356,9 +356,15 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None, saved_refs: bool = True,
 ) -> Expansion:
+    """``saved_refs=False`` (a bypass session, which reads no user state): ``@ref:`` attaches nothing."""
     try:
+        if ref.kind == "ref":
+            if not saved_refs:
+                return f"{ref.raw}: saved image references are off in this session", None
+            from agent.image_references import expand_reference
+            return expand_reference(ref.raw, ref.target)
         if ref.kind in ("file", "folder"):
             return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
                                           own_home=own_home)

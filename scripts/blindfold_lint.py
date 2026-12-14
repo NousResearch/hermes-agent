@@ -113,8 +113,17 @@ def double_guard(nodes: Nodes, turn: bool) -> Iterator[Site]:
             yield node.lineno, kind
 
 
+_DEFERRED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
 def _calls(stmts: list[ast.stmt]) -> Iterator[ast.Call]:
-    return (c for s in stmts for c in ast.walk(s) if isinstance(c, ast.Call))
+    """Calls these statements run; a nested def, lambda or class only defines its calls, so it is skipped."""
+    stack: list[ast.AST] = [s for s in stmts if not isinstance(s, _DEFERRED)]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call):
+            yield node
+        stack.extend(c for c in ast.iter_child_nodes(node) if not isinstance(c, _DEFERRED))
 
 
 def _arity(call: ast.Call) -> int:

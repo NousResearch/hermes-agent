@@ -357,7 +357,8 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
     words = arg.split()
     if [w.lower() for w in words[:1]] != ["mcp"]:
         return None
-    params = {"session_id": sid, **({"answer": words[1]} if len(words) > 1 else {})}
+    # The whole rest is the answer: a locale's confirm word may be several words ("ná bac").
+    params = {"session_id": sid, **({"answer": " ".join(words[1:])} if len(words) > 1 else {})}
     response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
     from agent.i18n import t
     # The reply is worded in the session profile's language.

@@ -143,17 +143,18 @@ def _word_choice(answer: str) -> Optional[Choice]:
 
 def typed_choice(raw: Any, allowed: Optional[Sequence[str]] = None) -> Optional[str]:
     """The choice a typed answer names: a word of ``approval.inputs.confirm_<choice>``. With *allowed*
-    (a numbered modal's choice ids, in row order), also a row number or an id itself, and only an allowed
-    choice; a bare chat reply has no rows, so a digit there answers nothing."""
+    (a numbered modal's choice ids, in row order), also an id itself or a row number, and only an allowed
+    choice; a bare chat reply has no rows, so a digit there answers nothing. An id wins over a row number:
+    a modal hands back its picked row's id, and billing preset ids are amounts (``"5"`` is $5, not row 5)."""
     answer = _answer(raw)
     if allowed is None:
         return _word_choice(answer)
+    if answer in allowed:
+        return answer
     if answer.isdecimal() and 0 < int(answer) <= len(allowed):
         return allowed[int(answer) - 1]
     choice = _word_choice(answer)
-    if choice in allowed:
-        return choice
-    return answer if answer in allowed else None
+    return choice if choice in allowed else None
 
 
 def gate_on(config: Any, key: str) -> bool:

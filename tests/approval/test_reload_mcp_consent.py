@@ -34,6 +34,8 @@ def _confirm_gate(on: bool) -> None:
     ("1", ["cancel", "yes"], "cancel"),  # a row number picks that modal's own row
     ("²", ["once", "always", "cancel"], None),  # a superscript is a digit to str.isdigit, not a row
     ("2", ["once", "cancel"], "cancel"),
+    ("5", ["5", "10", "25", "custom", "cancel"], "5"),  # an id wins: a picked $5 preset is not row 5 (cancel)
+    ("2", ["5", "10", "25", "custom", "cancel"], "10"),
     ("3", ["once", "cancel"], None),
     ("later", None, None),
 ])

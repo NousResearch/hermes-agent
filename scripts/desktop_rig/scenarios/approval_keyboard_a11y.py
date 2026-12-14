@@ -128,7 +128,7 @@ class Frames:
             return
         announced = [{"t": a["t"], "kind": "announce", "text": a["text"]} for a in self.leg.eval("window.__rigSpokenAt || []")]
         speech = sorted(self.speech + announced, key=lambda s: s["t"])
-        (self.dir / "index.json").write_text(json.dumps({"frames": self.index, "speech": speech}))
+        (self.dir / "index.json").write_text(json.dumps({"frames": self.index, "speech": speech}), encoding="utf-8")
 
 
 def _key(leg, key: str, code: str, vk: int, shift: bool = False) -> None:

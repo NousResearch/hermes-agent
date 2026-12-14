@@ -1130,7 +1130,9 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
         return [*sig, hit[1]]
     settled = _CTIME_IS_CHANGE_TIME and not mtime_is_racy(max(sig[0], sig[3]))
     version = list(file_cache_version(path, st, always_digest=True))
-    if settled:
+    # A read that failed hashes to "<ErrorName>" (``_file_digest``): never stored, so the next scan
+    # reads the file again instead of serving the placeholder until the signature changes.
+    if settled and not str(version[-1]).startswith("<"):
         seen[path] = (sig, version[-1])
     return version
 

@@ -145,3 +145,17 @@ def test_timestamp_preserving_rewrite_is_seen_under_windows_stat_contract(tmp_pa
     monkeypatch.setattr(pb, "_CTIME_IS_CHANGE_TIME", False)
     monkeypatch.setattr(pb, "file_signature", lambda st: (st.st_mtime_ns, st.st_size, st.st_ino, 0))
     _assert_timestamp_preserving_rewrite_is_seen(skills)
+
+
+def test_a_failed_skill_file_read_is_retried_on_the_next_scan(tmp_path, monkeypatch):
+    """A read that fails (EMFILE, a sharing violation) gives a placeholder digest for that scan only:
+    the next scan reads the settled file again and gets its real digest."""
+    import utils.files as uf
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "ops-a", "Alpha.")
+    monkeypatch.setattr(uf, "RACY_MTIME_WINDOW_NS", 0)
+    real_digest, failures = uf._file_digest, ["<OSError>"]
+    monkeypatch.setattr(uf, "_file_digest", lambda path: failures.pop() if failures else real_digest(path))
+    assert pb._build_skills_manifest(skills)["devops/ops-a/SKILL.md"][-1] == "<OSError>"
+    assert pb._build_skills_manifest(skills)["devops/ops-a/SKILL.md"][-1] == real_digest(
+        skills / "devops" / "ops-a" / "SKILL.md")

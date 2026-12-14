@@ -37,7 +37,7 @@ function requestContext(fragments: LiveTranscriptFragment[], utterance: number):
 export interface UtteranceHoldHost {
   /** The delegation Hermes is answering now; an aside goes to it. */
   activeDelegationId(): null | string
-  dropQueuedSpeech(): void
+  asideExpired(): void
   /** A hand-off GPT-Live promised and never opened now runs as `id` (see `heardVoice`). */
   delegationRecovered(id: string): void
   /** The session closed: nothing more is handed to the hook. */
@@ -146,9 +146,11 @@ export class LiveUtteranceHold {
       const active = this.host.activeDelegationId()
 
       if (request && active && !this.host.finalized()) {
-        // A stalled decision must not silence the call. Discard the uncertain reading rather
-        // than resuming it after the same maximum wait as a held delegation.
-        const timer = window.setTimeout(() => this.host.dropQueuedSpeech(), DELEGATION_HOLD_MAX_MS)
+        // Discard the uncertain reading, but later chunks still wait for any newer decision.
+        const timer = window.setTimeout(() => {
+          this.asideTimers.delete(timer)
+          this.host.asideExpired()
+        }, DELEGATION_HOLD_MAX_MS)
         this.asideTimers.add(timer)
 
         try {

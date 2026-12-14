@@ -591,9 +591,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.owner = owner
     this.utterances = new LiveUtteranceHold({
       activeDelegationId: () => this.activeDelegationId,
+      asideExpired: () => this.commentary.clear(),
       contextWindow: () => this.contextWindow(),
       delegationRecovered: id => this.delegationOpened(id),
-      dropQueuedSpeech: () => this.dropQueuedSpeech(),
       finalized: () => this.finalized,
       onDelegation: (id, context, options) => handlers.onDelegation(id, context, options)
     })

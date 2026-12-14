@@ -428,16 +428,11 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
   })
 
-  it.each([false, true])('holds the busy reply until aside refusal (intervening status: %s)', async status => {
+  async function busyReading(onAside: () => Promise<boolean>) {
     vi.useFakeTimers()
     const { delegates, sent, userSays, voiceSays } = liveChannel()
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
     const onSubmit = vi.fn()
-    const onAside = vi.fn(async () => {
-      await new Promise(resolve => window.setTimeout(resolve, status ? 4_000 : 800))
-
-      return false
-    })
     let text = ''
     const hook = renderHook(({ busy }) =>
       useVoiceLiveConversation({
@@ -466,6 +461,44 @@ describe('GPT-Live results handed over while it is reading', () => {
       text = 'First up is Paris. Paris reaches eleven degrees. Madrid'
       await vi.advanceTimersByTimeAsync(250)
       userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
+    })
+
+    return { append: (delta: string) => { text += delta }, onSubmit, said, userSays }
+  }
+
+  it('keeps new stream chunks held when the first of two pending corrections expires', async () => {
+    const onAside = vi.fn(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, 6_000))
+
+      return false
+    }).mockImplementationOnce(() => new Promise<boolean>(() => {}))
+    const { append, onSubmit, said, userSays } = await busyReading(onAside)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+      userSays('Actually, swap Madrid for Lisbon.', 6_000, 6_500)
+      // At +9700 the first decision expired (+9500), but the second refuses only at +10500.
+      await vi.advanceTimersByTimeAsync(6_700)
+      append(' reaches twelve degrees. Berlin')
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    expect(onAside).toHaveBeenCalledTimes(2)
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(said()).toEqual(['First up is Paris.'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(said()).toEqual(['First up is Paris.'])
+  })
+
+  it.each([false, true])('holds the busy reply until aside refusal (intervening status: %s)', async status => {
+    const onAside = vi.fn(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, status ? 4_000 : 800))
+
+      return false
+    })
+    const { onSubmit, said, userSays } = await busyReading(onAside)
+
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000)
       if (status) {
         userSays('How is it going?', 5_000, 5_500)

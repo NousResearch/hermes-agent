@@ -32,6 +32,7 @@ from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
+from approval.detection.docker_env_redirect import DOCKER_ENV_REDIRECT_DESCRIPTION, _DockerEnvRedirectMatcher
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
@@ -732,7 +733,14 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker\s+context\s+use\b', "docker context use (switches default daemon for future commands)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:--url|--connection|--identity)[=\s]+\S+', "podman with remote daemon redirect (--url/--connection/--identity)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:-r\b|--remote\b)', "podman remote mode (-r/--remote: remote daemon)"),
-    (r'\b(?:docker_host|docker_context|container_host|container_connection)=\S+', "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"),
+    # DOCKER_HOST/DOCKER_CONTEXT/CONTAINER_HOST/CONTAINER_CONNECTION assignments redirect the daemon the
+    # CLI talks to, but only when the shell RUNS them: as a command-prefix assignment (`DOCKER_HOST=x
+    # docker ps`), after a wrapper (`sudo env DOCKER_HOST=x docker ps`) or as an export/set argument.
+    # The previous positionless regex matched the TEXT anywhere, so a quoted echo/printf argument
+    # printing the variable (`echo "DOCKER_HOST=$DOCKER_HOST"` — a read-only diagnostic) was escalated
+    # to the approval gate (#169684). Structural matcher: fires only on the command-position words the
+    # tokenizer finds; the description (and thus the approval key) is unchanged.
+    (DOCKER_ENV_REDIRECT_DESCRIPTION, DOCKER_ENV_REDIRECT_DESCRIPTION),
     # Container lifecycle (docker.sock mounts let the agent stop/kill containers) always needs
     # consent. Global flags between docker/compose and the verb and the legacy `docker-compose`
     # binary are allowed so a flag can't slip past.
@@ -889,6 +897,7 @@ _CUSTOM_MATCHERS = {
     _WMIC_SHADOW_DELETE_DESCRIPTION: WmicShadowDeleteMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    DOCKER_ENV_REDIRECT_DESCRIPTION: _DockerEnvRedirectMatcher,
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)

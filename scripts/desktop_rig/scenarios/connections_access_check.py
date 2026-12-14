@@ -3,12 +3,15 @@
 The rig home has no Nous identity, so the scenario answers the page's connector reads and the
 access-check RPCs (`connectors.checks`, `connectors.check`, `connectors.draft`) at the window's
 gateway client, in the generated contract's shapes. The app is Gmail with two signed-in accounts
-(`work`, `home`), and Google Drive with no single-item read. Nothing touches a real account. The check answers carry a
+(`work`, `home`), Google Drive with no single-item read, Linear signed in with an empty tool list,
+and Notion with a named (`team`) and an unnamed account. Nothing touches a real account. The check answers carry a
 status only, like the real handler; the draft text is a fixed rig string, labelled as staged in the PR.
 Every other RPC reaches the leg's real backend. Records, per stage, the Access card text:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/connections_access_check.py --run <id> \\
-        --expect "<head>.form_run_disabled=True" --expect "<head>.ok_status=ok" --expect "<head>.draft_state=unsent"
+        --expect "<head>.form_run_disabled=True" --expect "<head>.ok_status=ok" --expect "<head>.draft_state=unsent" \\
+        --expect "<head>.wrong_item_status=wrong_item" --expect "<head>.blocked_stale_success=False" \\
+        --expect "<head>.ambiguous_status=ambiguous_account" --expect "<head>.linear_signed_in_empty=True"
 
 With ``RIG_VIDEO=1`` in the environment the head leg's flow is also screencast to
 ``<run>/shots/<leg>-check-flow/`` (JPEG frames + timestamps) for an MP4.
@@ -38,6 +41,21 @@ ACCOUNTS = {
          "created_at": "2026-12-01T00:00:00Z", "label": "Google Drive account", "status": "active",
          "updated_at": "2026-12-01T00:00:00Z"},
     ],
+    # Signed in, and the tool listing came back empty: neither healthy nor expired.
+    "linear": [
+        {"active": True, "alias": None, "connection_id": "ca_rig_linear", "connector": "linear",
+         "created_at": "2026-12-01T00:00:00Z", "label": "Linear account", "status": "active",
+         "updated_at": "2026-12-01T00:00:00Z"},
+    ],
+    # An unnamed account beside a named one: the gateway reports only names, so it cannot be traced.
+    "notion": [
+        {"active": False, "alias": "team", "connection_id": "ca_rig_team", "connector": "notion",
+         "created_at": "2026-12-01T00:00:00Z", "label": "Notion account", "status": "active",
+         "updated_at": "2026-12-01T00:00:00Z"},
+        {"active": True, "alias": None, "connection_id": "ca_rig_notion", "connector": "notion",
+         "created_at": "2026-12-03T00:00:00Z", "label": "Notion account", "status": "active",
+         "updated_at": "2026-12-03T00:00:00Z"},
+    ],
 }
 
 
@@ -51,12 +69,16 @@ TOOLS = {
               _tool("GMAIL_LIST_MESSAGES", "List messages", "read"),
               _tool("GMAIL_SEND_EMAIL", "Send email", "write")],
     "googledrive": [_tool("GOOGLEDRIVE_UPLOAD_FILE", "Upload file", "write")],
+    "linear": [],
+    "notion": [_tool("NOTION_RETRIEVE_PAGE", "Retrieve page", "read")],
 }
 
-NAMES = {"gmail": "Gmail", "googledrive": "Google Drive"}
+NAMES = {"gmail": "Gmail", "googledrive": "Google Drive", "linear": "Linear", "notion": "Notion"}
 
-# What the real handler answers: Gmail has one single-item read; Drive has none.
-ITEM_TOOLS = {"gmail": [{"argument": "message_id", "tool": "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"}], "googledrive": []}
+# What the real handler answers: Gmail, Linear and Notion each have one single-item read; Drive has none.
+ITEM_TOOLS = {"gmail": [{"argument": "message_id", "tool": "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"}], "googledrive": [],
+              "linear": [{"argument": "issue_id", "tool": "LINEAR_GET_LINEAR_ISSUE"}],
+              "notion": [{"argument": "page_id", "tool": "NOTION_RETRIEVE_PAGE"}]}
 
 # Staged, labelled in the PR: the rig has no real mailbox and no real model behind the draft.
 DRAFT = "Hi Sam,\n\nThanks for the agenda. Friday at 10 works for me; I will bring the Q4 numbers.\n\nBest,\nAlex"
@@ -131,7 +153,7 @@ ITEM = "Item ID (message_id)"
 
 
 def _state(answer, draft_answer=None):
-    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": ["gmail", "googledrive"], "draft": DRAFT,
+    return json.dumps({"accounts": ACCOUNTS, "answer": answer, "apps": list(NAMES), "draft": DRAFT,
                        "draftAnswer": draft_answer, "itemTools": ITEM_TOOLS, "names": NAMES, "tools": TOOLS})
 
 
@@ -171,10 +193,10 @@ def _open_app(leg, slug: str, answer, draft_answer=None) -> None:
     time.sleep(1.2)
 
 
-def _run_check(leg, account: str, item: str) -> None:
+def _run_check(leg, account: str, item: str, field: str = ITEM) -> None:
     _card_button(leg, "Test access…")
     _card_button(leg, account)
-    _type(leg, ITEM, item)
+    _type(leg, field, item)
     _consent(leg)
     _card_button(leg, "Run test")
     leg.wait_for(f"(() => !!({STATUS}))()", 20, "check result")
@@ -266,6 +288,15 @@ def _check_and_draft(leg) -> None:
     leg.shot("gmail-draft-unsent")
 
 
+def _signed_in_empty(leg, shot: str) -> None:
+    _open_app(leg, "linear", {"status": "ok", "answered_by": None})
+    access = leg.eval(ACCESS) or ""
+    leg.record("linear_access", access)
+    leg.record("linear_signed_in_empty", "Signed in" in access and "No tools found" in access
+               and "Connected" not in access and "sign in again" not in access)
+    leg.shot(shot)
+
+
 def run(leg):
     leg.switch_machine(None)
     leg.goto("/")
@@ -276,6 +307,9 @@ def run(leg):
     _open_app(leg, "googledrive", {"status": "ok", "answered_by": None})
     leg.record("drive_access", leg.eval(ACCESS))
     leg.shot("drive-no-check")
+
+    # Linear: a valid sign-in whose tool listing came back empty. Never expired, never healthy.
+    _signed_in_empty(leg, "linear-signed-in-no-tools")
 
     # Gmail: two signed-in accounts; home's last success is two days old, and a removed account
     # that was also called "work" left a fresh success that the current work account must not inherit.
@@ -303,14 +337,33 @@ def run(leg):
     leg.record("empty_status", leg.eval(STATUS))
     leg.shot("gmail-check-empty")
 
-    # The check worked, but the account lost its sign-in before the draft: no draft, no other account.
+    # An answer about another message proves nothing about the one named.
+    _open_app(leg, "gmail", {"status": "wrong_item", "answered_by": "home"})
+    _run_check(leg, "home", "rig-msg-3")
+    leg.record("wrong_item_status", leg.eval(STATUS))
+    leg.shot("gmail-check-wrong-item")
+
+    # The check worked, but the account lost its sign-in before the draft: no draft, no other account,
+    # and the newer failure replaces the earlier success line.
     _open_app(leg, "gmail", {"status": "ok", "answered_by": "home"}, {"status": "not_signed_in", "answered_by": None})
     _run_check(leg, "home", "rig-msg-1")
     _card_button(leg, "Draft a reply as home")
     leg.wait_for(f"(() => !!({CARD})?.querySelector('[data-draft]'))()", 20, "draft blocked")
     time.sleep(1.0)
     leg.record("blocked_state", leg.eval(f"({CARD})?.querySelector('[data-draft]')?.dataset.draft"))
-    leg.record("blocked_access", leg.eval(ACCESS))
+    blocked = leg.eval(ACCESS) or ""
+    leg.record("blocked_access", blocked)
+    leg.record("blocked_stale_success", "home read the item." in blocked)
     leg.shot("gmail-draft-blocked")
+
+    # Notion: the unnamed account beside "team" is refused before anything is read.
+    _open_app(leg, "notion", {"status": "ambiguous_account", "answered_by": None})
+    _run_check(leg, "Notion account", "59833787-2cf9-4fdf-8782-e53db20768a5", "Item ID (page_id)")
+    leg.record("ambiguous_status", leg.eval(STATUS))
+    leg.record("ambiguous_access", leg.eval(ACCESS))
+    leg.shot("notion-check-ambiguous")
+
+    # And the signed-in, empty-listing state on this head, in the recording.
+    _signed_in_empty(leg, "linear-signed-in-no-tools-flow")
     if cast:
         leg.record("video_frames", cast.stop())

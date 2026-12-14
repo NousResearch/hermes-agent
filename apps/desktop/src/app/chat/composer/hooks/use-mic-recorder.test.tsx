@@ -498,6 +498,42 @@ describe('a capture the OS ends under a take', () => {
     expect(recording).toMatchObject({ heardSpeech: true })
   })
 
+  it('a stop() in the gap before the ended take reaches onstop still gets the recording', async () => {
+    FakeMediaRecorder.deferStop = true
+    const { end, stream } = endableStream()
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce(stream)
+    const onCaptureEnded = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ onCaptureEnded, onSilence: vi.fn(), silenceLevel: 0.075, silenceMs: 1_250 })
+    })
+    act(() => meter.onLevel?.(0.4, 40_017))
+    act(end)
+
+    let recording: MicRecording | null = null
+    let settled = false
+
+    // The user (or the call's turn timeout) stops while the recorder's events are still queued.
+    const stopping = result.current.handle.stop().then(take => {
+      recording = take
+      settled = true
+    })
+
+    await flush()
+    expect(settled).toBe(false)
+
+    await act(async () => {
+      FakeMediaRecorder.pendingStops.splice(0).forEach(deliver => deliver())
+      await stopping
+    })
+
+    expect(recording).toMatchObject({ heardSpeech: true })
+    // The waiting stop took the take: no separate "capture ended" notice.
+    await flush()
+    expect(onCaptureEnded).not.toHaveBeenCalled()
+  })
+
   it('reads a shared conversation mic whose capture ended as failed, so the next take reopens the device', async () => {
     const { end, stream } = endableStream()
     const mic = await createSharedMic(stream, { uncancelled: Promise.resolve(null), voiceAudible: () => false })

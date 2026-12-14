@@ -1363,6 +1363,15 @@ export interface ConnectorAccountRow {
   updated_at: string
 }
 export type ConnectorAccountStatus = 'pending' | 'active' | 'failed' | 'expired' | 'revoked' | 'inactive'
+export interface ConnectorRetentionParams {
+  profile?: string | null
+  connector: string
+}
+export interface ConnectorRetentionResult {
+  conversations: number | null
+  memory_provider: string | null
+  plugins: string[]
+}
 export interface ConnectorAccountsRemoveParams {
   profile?: string | null
   connection_id: string
@@ -6958,6 +6967,8 @@ export interface RpcMethods {
   'connectors.policy.get': { params: ProfileParams; result: ConnectorPolicyGetResult }
   /** Apply one scoped member connector or tool-list policy change. */
   'connectors.policy.set': { params: ConnectorPolicySetParams; result: ConnectorPolicySetResult }
+  /** Where the scoped agent keeps what it already read from a connector once that app is disconnected. */
+  'connectors.retention': { params: ConnectorRetentionParams; result: ConnectorRetentionResult }
   /** The scoped profile's cached or current tool list for one connector. */
   'connectors.tools': { params: ConnectorToolsParams; result: ConnectorToolsResult }
   /** List/add/remove/pause/resume cron jobs in the (optionally profile-scoped) cron store. */
@@ -7463,6 +7474,7 @@ export const RPC_METHODS = [
   'connectors.operation.wake',
   'connectors.policy.get',
   'connectors.policy.set',
+  'connectors.retention',
   'connectors.tools',
   'cron.manage',
   'delegation.pause',

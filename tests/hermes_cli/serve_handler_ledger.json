@@ -7,7 +7,7 @@
   "rpc": {
    "authority": 125,
    "keep-host-wide": 1,
-   "undecided": 182
+   "undecided": 183
   },
   "websocket": {
    "undecided": 10
@@ -456,6 +456,7 @@
   {"current_path": "authority (session-owned); account-owned: legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.operation.wake", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.policy.get", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.policy.set", "kind": "rpc", "ref": "D3"},
+  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.retention", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.tools", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "cron.cancel", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "cron.manage", "kind": "rpc", "ref": "D3"},

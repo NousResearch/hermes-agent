@@ -216,6 +216,27 @@ method(
 )
 
 
+class ConnectorRetentionParams(ProfileParams):
+    connector: ConnectorSlug
+
+
+class ConnectorRetentionResult(Result):
+    # This agent's conversations that called the app's tools; None when it has no transcript store.
+    conversations: int | None
+    # The active external memory provider, which stores on its own side; None for built-in only.
+    memory_provider: str | None
+    # Enabled plugins whose hooks receive conversation content and may keep their own copy.
+    plugins: list[str]
+
+
+method(
+    "connectors.retention",
+    params=ConnectorRetentionParams,
+    result=ConnectorRetentionResult,
+    doc="Where the scoped agent keeps what it already read from a connector once that app is disconnected.",
+)
+
+
 class ConnectorAccountsRemoveParams(ProfileParams):
     connection_id: str = Field(min_length=1)
 

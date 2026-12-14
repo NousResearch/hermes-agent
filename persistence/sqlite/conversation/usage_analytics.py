@@ -312,6 +312,15 @@ class SQLiteUsageAnalytics:
     def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
         return self._insight_rows("_GET_SKILL_CALLS", started_since, source)
 
+    def sessions_calling_tools(self, *, name_prefix: str) -> int:
+        holder = self._store.holder()
+        with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
+            # The WHERE matches the partial assistant-calls index, so only rows that carry calls are read.
+            return conn.execute(
+                "SELECT COUNT(DISTINCT session_id) FROM messages"
+                " WHERE role = 'assistant' AND tool_calls IS NOT NULL AND instr(tool_calls, ?) > 0",
+                (name_prefix,)).fetchone()[0]
+
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:
         return self._insight_rows("_GET_MESSAGE_STATS", started_since, source)[0]
 

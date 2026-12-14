@@ -727,6 +727,24 @@
       }
     },
     {
+      "name": "connectors.retention",
+      "summary": "Where the scoped agent keeps what it already read from a connector once that app is disconnected.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectorRetentionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectorRetentionResult"
+        }
+      }
+    },
+    {
       "name": "connectors.tools",
       "summary": "The scoped profile's cached or current tool list for one connector.",
       "params": [
@@ -16482,6 +16500,74 @@
           "mode"
         ],
         "title": "ConnectorPolicyUnrestrictedBody",
+        "type": "object"
+      },
+      "ConnectorRetentionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "connector": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Connector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector"
+        ],
+        "title": "ConnectorRetentionParams",
+        "type": "object"
+      },
+      "ConnectorRetentionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "conversations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversations"
+          },
+          "memory_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Provider"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "conversations",
+          "memory_provider",
+          "plugins"
+        ],
+        "title": "ConnectorRetentionResult",
         "type": "object"
       },
       "ConnectorRow": {

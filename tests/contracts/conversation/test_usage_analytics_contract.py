@@ -404,6 +404,20 @@ def test_insight_skill_call_payloads_match_the_text_anywhere(backend, scope_a):
     assert skills(started_since=C, source="local") == []
 
 
+def test_sessions_calling_tools_counts_distinct_sessions_of_any_age(backend, scope_a):
+    store = backend.open(scope_a)
+    (calling,) = _reads(store, "sessions_calling_tools")
+    # CONTRACT: 0 on a store with no transcripts.
+    assert calling(name_prefix="skill_view") == 0
+    _seed_messages(backend, scope_a, store)
+    # CONTRACT: distinct sessions of any age whose assistant tool_calls text contains the prefix anywhere (a name inside
+    # another call's arguments included); a session with two matching rows counts once.
+    assert calling(name_prefix="skill_view") == 2
+    assert calling(name_prefix="skill_manage") == 1
+    assert calling(name_prefix="terminal") == 2
+    assert calling(name_prefix="connectors__nope__") == 0
+
+
 def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):
     store = backend.open(scope_a)
     (stats,) = _reads(store, "insight_message_stats")

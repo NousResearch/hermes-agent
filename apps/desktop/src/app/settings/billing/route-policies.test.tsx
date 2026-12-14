@@ -151,6 +151,17 @@ describe('RoutePolicies', () => {
     expect(screen.getAllByText('Unknown: any cap is set on that account').length).toBe(1)
   })
 
+  it('refreshes with the Keep going on credits toggle (the billing.state invalidation every billing change sends)', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPolicies({ ...cap('$50.00'), keep_going_on_credits: false }, client)
+    expect(await screen.findByText('Hermes waits for the reset (Keep going on credits is off)')).toBeTruthy()
+
+    answer(ROUTES, cap('$50.00')) // keep_going_on_credits: true
+    // keep-going-on-credits-row.tsx after a successful toggle:
+    await act(() => client.invalidateQueries({ queryKey: ['billing', 'state'] }))
+    expect(await screen.findByText('Credits pay (Keep going on credits is on)')).toBeTruthy()
+  })
+
   it("never shows another profile's routes or cap after a profile switch (A -> B -> A)", async () => {
     const { queryClient, invalidateProfileScopedQueries } = await import('@/lib/query-client')
     const { $activeProfile } = await import('@/store/profile')
@@ -159,7 +170,8 @@ describe('RoutePolicies', () => {
     $activeProfile.set('A')
     renderPolicies(cap('$50.00'), queryClient)
     expect(await screen.findByText('Monthly cap $50.00 ($1.00 spent)')).toBeTruthy()
-    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'A'] }).length).toBe(2)
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'A'] }).length).toBe(1)
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['billing', 'state', 'A'] }).length).toBe(1)
 
     // Profile B: one Nous route paid by its own login with a $9 cap.
     answer({ ...ROUTES, routes: [ROUTES.routes[0]] }, cap('$9.00'))
@@ -172,7 +184,8 @@ describe('RoutePolicies', () => {
     expect(screen.queryByText('Monthly cap $50.00 ($1.00 spent)')).toBeNull()
     expect(screen.queryByText('Not billed')).toBeNull() // A's local route is gone too
     // B reads under its own profile + gateway-generation keys; nothing of A's is served for it.
-    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'B'] }).length).toBe(2)
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['route-policies', 'B'] }).length).toBe(1)
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['billing', 'state', 'B'] }).length).toBe(1)
 
     answer(ROUTES, cap('$50.00'))
     act(() => {

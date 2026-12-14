@@ -49,7 +49,9 @@ function useOwnNousBilling(enabled: boolean): BillingStateResponse | undefined {
   const query = useQuery({
     enabled,
     queryFn: () => api.fetchBillingState(),
-    queryKey: [...routePoliciesKey(profile, gateway), 'own-nous-billing'],
+    // Under `['billing', 'state']`: every billing change (Keep going on credits, a top-up, a plan change)
+    // invalidates that prefix, so this read refreshes with the toggle; profile + gateway keep it per account.
+    queryKey: ['billing', 'state', profile, gateway],
     staleTime: 30_000
   })
 

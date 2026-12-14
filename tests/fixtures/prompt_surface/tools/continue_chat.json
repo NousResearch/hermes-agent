@@ -1,0 +1,9 @@
+{
+  "description": "Continue this chat in a fresh context once your current reply is done. Use when the context is getting long or the user asks to continue in a fresh session. Finish your reply normally after calling it. A handoff checkpoint (open work, the user's exact words, helper and Kanban card IDs, file paths) is written automatically; the chat keeps its title and pin. The result only says whether the request was queued; the chat shows whether it actually continued.",
+  "name": "continue_chat",
+  "parameters": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+  }
+}

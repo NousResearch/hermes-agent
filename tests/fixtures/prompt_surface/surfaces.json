@@ -197,12 +197,13 @@
       "stable": 1552,
       "volatile": 1269
     },
-    "tool_tokens": 10999,
+    "tool_tokens": 11146,
     "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
       "clarify",
+      "continue_chat",
       "delegate_task",
       "execute_code",
       "manage_connections",

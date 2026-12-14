@@ -161,6 +161,18 @@ _warm_pool: ThreadPoolExecutor | None = None
 _warm_pool_lock = threading.Lock()
 
 
+def _reset_after_fork() -> None:
+    # Parent workers cannot release inherited locks or signal outstanding probes.
+    global _warm_pool, _warm_pool_lock, _cache
+    _warm_pool = None
+    _warm_pool_lock = threading.Lock()
+    _cache = _RootCache()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
+
+
 def _warm_executor() -> ThreadPoolExecutor:
     """One lazy bounded probe pool for every warm call (was a fresh pool per call)."""
     global _warm_pool

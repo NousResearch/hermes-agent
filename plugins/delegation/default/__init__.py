@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from agent.delegation_provider import DelegationProvider
 
-_NAMED_ROUTE_ONLY = frozenset({"service_tier", "instructions", "toolsets"})
+_NAMED_ROUTE_ONLY = frozenset({"service_tier", "instructions", "toolsets", "role"})
 
 
 class DefaultDelegationProvider(DelegationProvider):

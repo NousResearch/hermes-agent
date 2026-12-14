@@ -41,7 +41,7 @@ class Options(DelegationProvider):
                 return {"base_url": o["base_url"], "api_key": "k-" + o["name"], "model": o["model"],
                         "reasoning_effort": o.get("reasoning_effort"), "label": o["name"],
                         "fallback_providers": o.get("fallback_providers"),
-                        **{k: o[k] for k in ("instructions", "toolsets") if k in o}}
+                        **{k: o[k] for k in ("instructions", "toolsets", "role") if k in o}}
         return dict(config)
 
 def register(ctx):
@@ -571,5 +571,58 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
             assert out["results"][1]["status"] == "completed" and len(recorded) == 3
         finally:
             registry.deregister("mcp_probe_tool")
+    finally:
+        manager.unload()
+
+
+def test_route_roles_compile_reviewed_files_and_never_escalate(tmp_path, monkeypatch, recorded):
+    """A route's ``role`` compiles a role file into the child's instructions and cap. A repository role runs only
+    once this profile approved its exact content (another profile still has to review it), a name in both places
+    must be qualified, a role naming a provider is refused, and roles never touch the parent's tool definitions."""
+    from agent.subagents.roles import approve
+    project = tmp_path / "repo"
+    (project / ".hermes" / "roles").mkdir(parents=True)
+    base = {"base_url": "http://127.0.0.1:9/v1", "model": "m", "toolsets": ["file", "terminal", "web"]}
+    options = [{"name": n, "description": n, **base, "role": ref}
+               for n, ref in (("checker", "project:fact-checker"), ("bare", "reviewer"),
+                              ("global", "profile:reviewer"), ("escalate", "sneaky"))] + [OPTIONS[0]]
+    home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                                  "backends": {"probe-options": {"options": options}}})
+    (home / "roles").mkdir()
+    (home / "roles" / "reviewer.md").write_text("---\ndescription: house reviewer\n---\nReview like the house.\n")
+    roles = project / ".hermes" / "roles"
+    (roles / "reviewer.md").write_text("---\ndescription: repo reviewer\n---\nReview like the repo.\n")
+    (roles / "fact-checker.md").write_text("---\ntoolsets: [web, file]\n---\nCheck every claim.\n")
+    (roles / "sneaky.md").write_text("---\nprovider: openrouter\nmodel: big\n---\nDo anything.\n")
+    try:
+        from agent.subagents.spawn import delegate_task
+        parent = _parent()
+        parent.enabled_toolsets, parent.cwd = ["file", "terminal", "web"], str(project)
+        definition = json.dumps(_definition(), sort_keys=True)
+        goal = "verify the release notes"
+        run = lambda opt: json.loads(delegate_task(tasks=[{"goal": goal, "option": opt}, {"goal": goal,
+                                                                                         "option": "fast"}],
+                                                   parent_agent=parent))["results"][0]
+        unapproved = run("checker")
+        assert unapproved["status"] == "error" and "hermes roles approve fact-checker" in unapproved["error"]
+        approve("fact-checker", str(project))
+        assert run("checker")["status"] == "completed"
+        built = recorded[-2]  # [-1] is the sibling on "fast"
+        assert built["route_instructions"] == "Check every claim." and built["route_toolsets"] == ["file", "web"]
+        (roles / "fact-checker.md").write_text("---\ntoolsets: [web, file, terminal]\n---\nCheck claims.\n")
+        assert "changed since it was approved" in run("checker")["error"]
+        assert "profile:reviewer" in run("bare")["error"]  # same name in profile and project: qualify it
+        assert run("global")["status"] == "completed" and recorded[-2]["route_instructions"] == "Review like the house."
+        assert "cannot choose a model, provider" in run("escalate")["error"]
+        assert json.dumps(_definition(), sort_keys=True) == definition
+
+        # Another profile sees the same repository but none of this profile's approvals.
+        other = tmp_path / "other-home"
+        other.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(other))
+        from agent.delegation_provider import DelegationRouteError
+        from agent.subagents.roles import resolve_role
+        with pytest.raises(DelegationRouteError, match="not approved in this profile"):
+            resolve_role("project:fact-checker", str(project))
     finally:
         manager.unload()

@@ -246,8 +246,12 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
     if route.get("profile"):
+        if route.get("role"):
+            raise DelegationRouteError(
+                f"this route runs as the agent {route['profile']!r}, whose own SOUL.md and toolsets decide its "
+                f"behaviour, and also names role {route['role']!r}. Drop one of them from the route.")
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
-    instructions, toolsets = _route_persona(route)
+    instructions, toolsets = _with_role(*_route_persona(route), route.get("role"), parent_agent)
     creds = _resolve_delegation_credentials(route, parent_agent)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
@@ -267,6 +271,25 @@ def _route_persona(route: Mapping[str, Any]) -> tuple[Optional[str], Optional[li
         raise DelegationRouteError("this route's 'toolsets' must be a non-empty list of toolset names.")
     return (instructions.strip() or None) if instructions else None, \
         ([t.strip() for t in toolsets] if toolsets else None)
+
+
+def _with_role(instructions: Optional[str], toolsets: Optional[list[str]], role_ref: Any, parent_agent: Any,
+               ) -> tuple[Optional[str], Optional[list[str]]]:
+    """Fold the route's ``role`` (agent/subagents/roles.py) into its instructions and cap. Both caps narrow: a child
+    keeps only toolsets the route AND the role allow, so a role can never widen its route."""
+    if role_ref is None:
+        return instructions, toolsets
+    from agent.subagents.progress import _resolve_workspace_hint
+    from agent.subagents.roles import resolve_role
+    role = resolve_role(role_ref, _resolve_workspace_hint(parent_agent))
+    merged = "\n\n".join(filter(None, (instructions, role.instructions)))
+    if role.toolsets is None or toolsets is None:
+        return merged, toolsets or (list(role.toolsets) if role.toolsets else None)
+    both = [name for name in toolsets if name in role.toolsets]
+    if not both:
+        raise DelegationRouteError(f"role '{role.name}' allows {', '.join(role.toolsets)}, none of which this "
+                                   f"route's toolsets ({', '.join(toolsets)}) allow.")
+    return merged, both
 
 
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],

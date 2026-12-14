@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import OrderedDict
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,93 @@ def api_timing_field(agent: Any) -> str:
         return ""
     send = timing["send"]
     return "".join(f" {name}={max(0.0, timing[hop] - send):.2f}s" for name, hop in _API_HOPS if hop in timing)
+
+
+# ── Per-turn hop trace: received → … → first delta, one INFO line per turn ──────────────────────
+# Pipeline order of the hops a gateway turn can stamp; the line prints the ones it reached.
+_TURN_HOPS = ("received", "admitted", "claimed", "inbound", "resolved", "session_loaded", "prepared", "worker_start",
+              "agent_ready", "prompt_start", "prompt_built", "http_send", "headers", "first_chunk", "first_delta")
+# The turn's trace rides the turn's context (copied into its executor thread); None outside a turn.
+TURN_TRACE: ContextVar[Optional[TurnTrace]] = ContextVar("turn_trace", default=None)
+_parked: OrderedDict[str, TurnTrace] = OrderedDict()  # admission id -> trace, until its turn claims it
+_PARKED_MAX = 512
+
+
+class TurnTrace:
+    """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
+
+    __slots__ = ("logged", "marks", "notes", "session_id", "t0")
+
+    def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
+        self.t0 = time.monotonic() if t0 is None else t0
+        self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
+
+    def mark(self, hop: str, **notes: Any) -> TurnTrace:
+        self.marks.setdefault(hop, time.monotonic())
+        self.notes.update(notes)
+        return self
+
+    def span(self, name: str, started: float, **notes: Any) -> None:
+        """Record ``<name>_ms`` = now - ``started`` (a ``time.monotonic()`` taken before the phase)."""
+        self.notes[f"{name}_ms"] = round((time.monotonic() - started) * 1000)
+        self.notes.update(notes)
+
+    def line(self) -> str:
+        hops = " ".join(f"{h}={round((self.marks[h] - self.t0) * 1000)}" for h in _TURN_HOPS if h in self.marks)
+        if "prompt_start" in self.marks and "prompt_built" in self.marks:
+            self.notes["prompt_build_ms"] = round((self.marks["prompt_built"] - self.marks["prompt_start"]) * 1000)
+        notes = " ".join(f"{k}={v}" for k, v in self.notes.items())
+        return f"session={self.session_id or '-'} {hops} (ms since received) {notes}".rstrip()
+
+
+def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
+    """Stamp ``hop`` on the turn's trace, starting one now when the context has none, or only an
+    earlier turn's (it already passed ``hop``): turns that skip the admission ledger get a line too."""
+    trace = TURN_TRACE.get()
+    if trace is None or hop in trace.marks:
+        trace = TurnTrace(session_id=session_id)
+        TURN_TRACE.set(trace)
+    trace.mark(hop)
+
+
+def claim_turn_trace(admission_id: Any, session_id: str) -> Any:
+    """Install the trace the admission parked (else one starting now) for the turn about to run;
+    returns the ContextVar token the caller resets when the turn ends."""
+    trace = _parked.pop(str(admission_id), None) or TurnTrace(session_id=session_id)
+    return TURN_TRACE.set(trace.mark("claimed"))
+
+
+def park_turn_trace(key: Any, trace: TurnTrace) -> None:
+    """Hold an admitted input's trace until its turn claims it (bounded: an input never run is dropped)."""
+    _parked[str(key)] = trace
+    while len(_parked) > _PARKED_MAX:
+        _parked.popitem(last=False)
+
+
+def turn_trace_mark(hop: str, **notes: Any) -> None:
+    if (trace := TURN_TRACE.get()) is not None:
+        trace.mark(hop, **notes)
+
+
+def turn_trace_span(name: str, started: float, **notes: Any) -> None:
+    if (trace := TURN_TRACE.get()) is not None:
+        trace.span(name, started, **notes)
+
+
+def note_first_delta(agent: Any, trace: Optional[TurnTrace]) -> None:
+    """The attempt's first visible delta: stamp the API clock and, once per turn, log the hop trace
+    with this attempt's send/headers/first-chunk stamps folded in."""
+    api_timing_mark(agent, "first_delta")
+    if trace is None or trace.logged:
+        return
+    trace.logged = True
+    timing = getattr(agent, "_api_timing", None) or {}
+    for hop, key in (("http_send", "send"), ("headers", "headers"), ("first_chunk", "first_chunk"),
+                     ("first_delta", "first_delta")):
+        if key in timing:
+            trace.marks.setdefault(hop, timing[key])
+    trace.session_id = str(getattr(agent, "session_id", "") or trace.session_id)
+    logger.info("Turn timing: %s", trace.line())
 
 
 def flatten_exception_chain(error: BaseException) -> str:

@@ -11,7 +11,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _clear_local_ctx_probe_cache():
+def _clear_local_ctx_probe_cache(monkeypatch):
     """Reset the in-process local-probe TTL cache around every test.
 
     _query_local_context_length memoizes probes per (model, base_url) for a
@@ -21,6 +21,8 @@ def _clear_local_ctx_probe_cache():
     """
     import agent.model_metadata as _mm
 
+    # A previous case's server-type verdict would bypass this case's HTTP mock.
+    monkeypatch.setattr(_mm, "_endpoint_probe_path_cache", {})
     _mm._LOCAL_CTX_PROBE_CACHE.clear()
     yield
     _mm._LOCAL_CTX_PROBE_CACHE.clear()

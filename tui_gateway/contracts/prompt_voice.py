@@ -7,10 +7,12 @@ and voice / wake-word control (``methods_voice.py``).
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import OpenModel, PendingApproval, SessionParams
+from .common import OpenModel, PendingApproval, SessionParams, VoiceAside
 from .registry import method
 
 # ── prompt.submit ─────────────────────────────────────────────────────────────────────────────
@@ -36,6 +38,7 @@ class PromptSubmitParams(SessionParams):
     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
+    voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
     truncate_before_user_ordinal: int | None = None
@@ -138,6 +141,44 @@ method("image.attach_bytes", params=ImageAttachBytesParams, result=AttachedImage
        doc="Queue an image uploaded as base64 (remote client); reply mirrors image.attach.")
 
 
+class AttachedMediaResult(Result):
+    """``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn
+    (``agent/media_input.py`` decides native parts vs a path note at submit)."""
+
+    attached: bool
+    kind: Literal["audio", "video"] | None = None
+    path: str | None = None
+    mime: str | None = None  # session authority: the staged clip's type, for prompt.submit ``attachments``
+    name: str | None = None
+    count: int | None = None
+    bytes: int | None = None
+    remainder: str | None = None
+    text: str | None = None
+    message: str | None = None
+
+
+class MediaAttachParams(SessionParams):
+    path: str  # a host path, optionally followed by remainder text (drop syntax accepted)
+
+
+method("media.attach", params=MediaAttachParams, result=AttachedMediaResult,
+       doc="Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.")
+
+
+class MediaAttachBytesParams(SessionParams):
+    """``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` /
+    ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams)."""
+
+    content_base64: str | None = None
+    data: str | None = None
+    filename: str | None = None
+    ext: str | None = None
+
+
+method("media.attach_bytes", params=MediaAttachBytesParams, result=AttachedMediaResult,
+       doc="Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.")
+
+
 class PdfAttachParams(SessionParams):
     """Host ``path`` or base64 ``content_base64`` / ``data``; ``first_page`` / ``last_page`` bound the
     render (per-call page cap enforced server-side)."""
@@ -209,7 +250,7 @@ class ImageDetachResult(Result):
 
 
 method("image.detach", params=ImageDetachParams, result=ImageDetachResult,
-       doc="Drop a queued image before the turn is sent.")
+       doc="Drop a queued image or audio/video clip before the turn is sent.")
 
 
 class InputDetectDropParams(SessionParams):
@@ -331,11 +372,13 @@ method("approval.received", params=ApprovalReceivedParams, result=ApprovalReceiv
 
 class ApprovalRespondParams(SessionParams):
     """``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``
-    resolves every pending approval, ``request_id`` a specific one, neither the oldest."""
+    resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is
+    why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
     request_id: str | None = None
+    reason: str | None = None
 
 
 class ApprovalRespondResult(Result):
@@ -406,12 +449,14 @@ method("voice.record", params=VoiceRecordParams, result=VoiceRecordResult,
 
 
 class VoiceTtsParams(Params):
-    text: str
+    """``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off)."""
+    text: str = ""
+    stop: bool = False
     profile: str | None = None
 
 
 class VoiceTtsResult(Result):
-    status: str  # "speaking"
+    status: str  # "speaking" | "stopped"
 
 
 method("voice.tts", params=VoiceTtsParams, result=VoiceTtsResult,
@@ -430,10 +475,26 @@ class WakeStartParams(Params):
     client_capture: bool | None = None
     session_id: str | None = None  # session the wake.detected event is addressed to
     profile: str | None = None
+    #: Retry of an enable that could not be saved: the ``persist_if`` its reply carried; the
+    #: start is refused (``disabled_elsewhere``) if config changed since.
+    persist_if: str | None = None
+
+
+class WakeUnheardPhrase(Result):
+    """``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will
+    not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or
+    ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword)."""
+
+    phrase: str
+    profile: str
+    reason: str
+    taken_by: str | None = None
 
 
 class WakeStartResult(Result):
-    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);
+    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
+    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 
     started: bool
@@ -443,9 +504,14 @@ class WakeStartResult(Result):
     provider: str | None = None
     owner_surface: str | None = None
     enabled_persisted: bool | None = None
+    #: The listener started but ``wake_word.enabled: true`` could not be written: why.
+    persist_error: str | None = None
+    #: With ``persist_error``: the saved state to retry the save over (echo as ``persist_if``).
+    persist_if: str | None = None
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.start", params=WakeStartParams, result=WakeStartResult,
@@ -500,7 +566,7 @@ class WakeStatusParams(Params):
 
 
 class WakeInputDevice(OpenModel):
-    """``tools/wake_word.py::_describe_input_device`` — PortAudio diagnostics for the configured mic."""
+    """``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic."""
 
     selector: int | str | None = None
     name: str | None = None
@@ -513,7 +579,7 @@ class WakeInputDevice(OpenModel):
 
 class WakeStatusResult(Result):
     """``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``
-    means armed but deaf (see ``hint``)."""
+    means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure."""
 
     listening: bool
     owned_by_caller: bool
@@ -526,10 +592,12 @@ class WakeStatusResult(Result):
     hint: str
     enabled: bool
     audio_silent: bool
+    engine_error: str = ""
     capture: str
     local_input_available: bool
     sample_rate: int
     frame_length: int
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.status", params=WakeStatusParams, result=WakeStatusResult,

@@ -1,9 +1,11 @@
+export type LocalSetupKind = 'none' | 'installed' | 'bundled'
+
 interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string
   /** What the local setup card represents: 'none' = installer offer, the rest = use existing. */
-  local?: 'none' | 'installed' | 'bundled'
+  local?: LocalSetupKind
 }
 
 interface FirstRunSetupGateOptions {
@@ -24,6 +26,7 @@ export function createFirstRunSetupGate({
   stuckAfterMs = 120000
 }: FirstRunSetupGateOptions = {}) {
   let localBootstrapConfirmed = false
+  let localGatewayWasReady = false
 
   let waiter: {
     promise: Promise<FirstRunSetupDecision>
@@ -59,11 +62,23 @@ export function createFirstRunSetupGate({
     }
   }
 
-  const shouldGate = (backend?: FirstRunSetupBackend | null) =>
-    Boolean(backend && backend.kind === 'bootstrap-needed' && !localBootstrapConfirmed)
+  // A failed probe during reconnect does not undo a successful local boot. Every
+  // installer entry (primary, secondary profiles, gateway restarts) asks this first:
+  // never wait for setup or reuse consent from an earlier first-run install.
+  const refuseReinstallAfterReady = (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
+    if (backend?.kind === 'bootstrap-needed' && localGatewayWasReady && !repairRequested) {
+      throw new Error('Could not verify the existing local Hermes installation. Retry the gateway connection.')
+    }
+  }
 
-  const wait = async (backend?: FirstRunSetupBackend | null) => {
-    if (!shouldGate(backend)) {
+  const wait = async (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
+    if (backend?.kind !== 'bootstrap-needed') {
+      return 'continue-local' as const
+    }
+
+    refuseReinstallAfterReady(backend, repairRequested)
+
+    if (localBootstrapConfirmed) {
       return 'continue-local' as const
     }
 
@@ -135,14 +150,22 @@ export function createFirstRunSetupGate({
   const isLocalBootstrapConfirmed = () => localBootstrapConfirmed
   const hasWaiter = () => Boolean(waiter)
 
+  const markLocalGatewayReady = () => {
+    localGatewayWasReady = true
+  }
+
+  const wasLocalGatewayReady = () => localGatewayWasReady
+
   return {
     abandonForRemoteApply,
     continueLocal,
     hasWaiter,
     isLocalBootstrapConfirmed,
+    markLocalGatewayReady,
+    refuseReinstallAfterReady,
     resetForRepair,
     resetForRetry,
-    shouldGate,
-    wait
+    wait,
+    wasLocalGatewayReady
   }
 }

@@ -1,0 +1,10 @@
+{
+  "title": "Packaging & Releases",
+  "pages": [
+    "../source-update-completion",
+    "../shared-bundle-builds",
+    "../stable-releases",
+    "../macos-bundle-updates",
+    "../pm-audit-status"
+  ]
+}

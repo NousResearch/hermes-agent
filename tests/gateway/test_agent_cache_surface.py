@@ -201,6 +201,7 @@ def turn():
     runner._service_tier = None
     runner._refresh_fallback_model = lambda: None
     runner._apply_fallback_chain_to_agent = lambda *_args: None
+    runner._idle_compact_after_for_source = lambda *_args: 0
     created = []
 
     class FakeAgent:
@@ -215,6 +216,7 @@ def turn():
     )
     obj = GatewaySessionAgentMixin()
     obj._runner, obj._ctx = runner, ctx
+    obj._release_evicted_agent = lambda _agent: None
     return obj, created
 
 

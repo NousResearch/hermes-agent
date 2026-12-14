@@ -1,0 +1,134 @@
+---
+title: "Brief Edition — Capped, source-linked briefs from sources you pick"
+sidebar_label: "Brief Edition"
+description: "Capped, source-linked briefs from sources you pick"
+---
+
+<!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
+
+# Brief Edition
+
+Capped, source-linked briefs from sources you pick.
+
+## Skill metadata
+
+| | |
+|---|---|
+| Source | Optional — install with `hermes skills install official/productivity/brief-edition` |
+| Path | `optional-skills/productivity/brief-edition` |
+| Version | `1.0.0` |
+| Author | Hermes Agent |
+| License | MIT |
+| Platforms | linux, macos, windows |
+| Tags | `Brief`, `Morning`, `Digest`, `Calendar`, `Gmail`, `Kanban`, `Watchlist`, `Productivity` |
+| Related skills | [`google-workspace`](../../optional/productivity/productivity-google-workspace.md), [`weekly-review-planning`](../../bundled/productivity/productivity-weekly-review-planning.md) |
+
+## Reference: full SKILL.md
+
+:::info
+The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+:::
+
+# Brief Edition Skill
+
+Compile one finite brief from a small set of sources the user chose (mail, calendar, open
+tasks, a watchlist), under a decision budget the user can tune: a maximum number of items,
+what counts as a decision, what is filtered and a one-line quiet day. Failed sources and
+urgent items stay visible outside the cap. It never schedules anything, never reads chats or
+session history, and never acts on what it finds.
+
+## When to Use
+
+- "Give me a morning brief from my calendar, inbox and open tasks", "what needs me today?"
+- "Keep my brief to five things", "only show what needs a decision", "too verbose".
+- "Try a stricter version of my brief and show me what changes before I keep it."
+
+Don't use for: the Gmail + Calendar meeting-prep walk-through (`google-workspace`, its
+`references/daily-brief.md`), a weekly reset (`weekly-review-planning`), or a recurring
+delivery. For "every morning", finish the preview here, then point the user at Routines or
+`hermes cron` with the edition file; saving a job is the user's separate step.
+
+## Prerequisites
+
+- Python 3 for `scripts/edition.py` (stdlib only).
+- Each source the user picks: Gmail/Calendar through the `google-workspace` skill's
+  `scripts/google_api.py` (signed in), Kanban tasks through `hermes kanban list --json`, or a
+  JSON item list / plain-text watchlist file the user names.
+
+## How to Run
+
+Run everything through `terminal`. `$SKILL` is this skill's directory, `$GW` the
+`google-workspace` skill's directory.
+
+1. Agree the sources with the user (at most eight) and write the edition file with
+   `write_file`. Start from `templates/edition.example.json`; only list what the user named.
+2. Preview: `python3 $SKILL/scripts/edition.py preview --edition morning.json`.
+3. Tune the budget: copy `templates/short.template.json`, adjust, preview with `--template`.
+4. Optional rehearsal (ask first: it stores a copy of the fetched source output):
+   `snapshot --ttl-hours 12`, then `rehearse --template current.json --template stricter.json`.
+5. `adopt --template stricter.json` saves the chosen template; `forget` deletes the snapshot.
+
+## Quick Reference
+
+```
+edition.py preview  --edition E [--template T] [--from-snapshot]
+edition.py snapshot --edition E [--ttl-hours 24]          # opt-in, max 72 h, file mode 0600
+edition.py rehearse --edition E --template A --template B  # snapshot only, no fetch
+edition.py adopt    --edition E --template T              # saves T as the edition's template
+edition.py forget   --edition E                           # delete the snapshot
+```
+
+Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [argv...]?, "role"?}`.
+Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
+`items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?}]`), `lines` (one interest per line).
+Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
+list, never a shell line. `check` is a cheap access probe such as `setup.py --check`.
+
+Template keys: `max_items` (cap on decisions), `max_watch` (cap on watchlist lines),
+`decide`, `urgent` and `exclude` (lists of rules), `quiet_day` (sentence). A rule matches when
+all its keys match: `sources`, `roles`, `kinds`, `labels`, `keywords`, `from_contains`,
+`due_within_hours`, `min_priority`, `urgent`; an exclude rule's `name` is its tally label.
+
+State lives in `<HERMES_HOME>/briefs/<edition>/` (`template.json`, `snapshot.json`).
+
+## Procedure
+
+1. **Pick sources with the user.** Ask which accounts, lists and files belong in this brief.
+   Do not add a source on your own, and never add chats, session history or memory: the helper
+   has no adapter for them and refuses unknown kinds. Gmail example source:
+   `{"name": "mail", "kind": "gmail", "run": ["python3", "$GW/scripts/google_api.py", "gmail",
+   "search", "is:unread newer_than:1d", "--max", "50"], "check": ["python3",
+   "$GW/scripts/setup.py", "--check"]}` (expand `$GW` to the real path in the file).
+2. **Preview and read it back to the user as-is.** The first line names every source with
+   its item count or `FAILED (reason)`. A failed source is information: say which one and
+   what fixes it (for Google, re-run the `google-workspace` setup); do not guess its content.
+3. **Tune the budget, not the prose.** If the user says it is noisy, add an `exclude` rule
+   with a `name` (it shows as "30 newsletters" in the tally) or tighten `decide`; if items are
+   missing, loosen `decide` or raise `max_items`. Urgent items (`urgent` rules or an item's
+   own flag) skip exclusions and are shown past the cap with an "over the limit" line.
+4. **Rehearse two versions on identical input** when the user wants to compare. Get consent
+   for the snapshot, take it once, then `rehearse` as often as needed: output lists Added,
+   Dropped and Reranked decisions and B's full preview, and no source is fetched. If
+   `rehearse` refuses because access lapsed, a source changed or the snapshot expired, the
+   snapshot has already been deleted: fix access and take a new one.
+5. **Save only the chosen template** with `adopt`, then `forget` the snapshot unless the
+   user wants to keep rehearsing. Offer, never create, a recurring job.
+
+## Pitfalls
+
+- Writing a shell string in `run`: refused. Use an argv list.
+- Summarising a FAILED source from memory or an older brief. Report the failure.
+- Treating the watchlist as decisions: `interests` sources show under Watchlist unless a
+  `decide` rule picks them.
+- Keeping a snapshot around "just in case": it holds copied mail/calendar text. Use the
+  shortest TTL that covers the rehearsal and `forget` it after.
+- Raising `max_items` to make urgent overflow disappear: urgent items already show; the
+  overflow line is the signal that the budget or the urgent rule needs a look.
+
+## Verification
+
+- [ ] The edition lists only sources the user named; the preview's first line covers each.
+- [ ] Every item line carries its source tag and a link or reference.
+- [ ] A quiet day is one line with counts; failures and urgent overflow are never hidden.
+- [ ] Rehearsal used an existing snapshot (the output says no source was fetched).
+- [ ] Nothing was scheduled, sent or modified; only `template.json` was saved on adopt.

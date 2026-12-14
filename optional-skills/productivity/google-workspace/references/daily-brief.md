@@ -4,6 +4,8 @@ Produce an action-oriented start-of-day or next-day brief from Gmail and Google 
 
 Credit: workflow contributed by Ben Barclay (benbarclay).
 
+For a capped brief that mixes this mail and calendar output with open tasks or a watchlist, with a reusable item limit and a side-by-side rehearsal of two versions, use the `brief-edition` optional skill: its sources call this skill's `scripts/google_api.py` and `scripts/setup.py --check`.
+
 ## Procedure
 
 ### 1. Resolve day and identity

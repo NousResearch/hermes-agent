@@ -1,0 +1,18 @@
+{
+  "max_items": 5,
+  "max_watch": 3,
+  "decide": [
+    {"roles": ["commitments", "schedule"]},
+    {"due_within_hours": 24},
+    {"keywords": ["approve", "sign", "decide", "deadline", "confirm"]}
+  ],
+  "urgent": [
+    {"labels": ["IMPORTANT"], "due_within_hours": 4},
+    {"min_priority": 2}
+  ],
+  "exclude": [
+    {"name": "newsletters", "labels": ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]},
+    {"name": "automated mail", "from_contains": ["noreply", "no-reply", "notifications@"]}
+  ],
+  "quiet_day": "Quiet day: nothing needs a decision."
+}

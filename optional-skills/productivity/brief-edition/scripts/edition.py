@@ -213,11 +213,10 @@ def _calendar(raw: str) -> list[dict]:
 
 
 def _kanban(raw: str) -> list[dict]:
-    open_states = {"triage", "todo", "ready", "running", "blocked", "review"}
     return [{"id": r.get("id", ""), "title": r.get("title") or "(untitled task)",
              "priority": r.get("priority") or 0, "labels": [r.get("status", "")],
              "detail": r.get("assignee") or "", "ref": f"kanban:{r.get('id', '')}"}
-            for r in _json_list(raw) if r.get("status", "ready") in open_states]
+            for r in _json_list(raw) if r.get("status") not in ("done", "archived")]
 
 
 def _items(raw: str) -> list[dict]:

@@ -15,8 +15,8 @@ spreads them out:
   puts the next drop back on the first rung.
 * **Close-code hint.** 1013 (Try Again Later) is the server asking for less
   traffic, so it skips one rung. 1001 (Going Away) and 1012 (Service Restart)
-  are planned restarts; they get the normal ladder, whose first rung is the
-  spread a restart needs. The relay contract defines no retry-after hint, so
+  are planned restarts; they get the normal ladder, whose first rung (after a
+  healthy connection) is the spread a restart needs. The relay contract defines no retry-after hint, so
   nothing else in the close frame changes the schedule.
 
 Pure and clock-injectable so tests can assert the distribution without
@@ -87,8 +87,12 @@ class RedialBackoff:
     def connection_down(self, connection: object = None, close_code: Optional[int] = None) -> None:
         """``connection`` ended. Reset the ladder only if it was the timed one and
         it stayed up long enough, and honour a server's request to back off further.
-        A stale reader ending after a newer connection came up changes nothing."""
-        if self._up is not None and self._up[0] == connection:
+        A stale reader ending after a newer connection came up changes nothing,
+        its close code included; a connection closed before its handshake (none
+        is being timed) still passes on its close code."""
+        if self._up is not None:
+            if self._up[0] != connection:
+                return
             _, up_since = self._up
             self._up = None
             if self._clock() - up_since >= self.stable_after_s:

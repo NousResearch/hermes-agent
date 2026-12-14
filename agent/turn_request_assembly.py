@@ -1,5 +1,5 @@
 """Per-iteration API request assembly for the conversation turn loop: build ``api_messages``
-from the transcript, append MoA context, inject prefills, run the context-engine selection
+from the transcript, inject prefills, run the context-engine selection
 hook and the send-time sanitizers, canonicalize for bit-perfect cache prefixes, build the
 request-local prompt-cache plan LAST (after every transcript mutation), prepare the
 persistent-MoA request, then measure request pressure. Nothing here imports
@@ -36,52 +36,6 @@ class AssembledRequest:
     approx_tokens: Any
     request_pressure_tokens: Any
     total_chars: Any
-
-
-def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original_user_message: Any) -> None:
-    """Run the MoA reference models and append their aggregated context to the last user
-    message (as a trailing text part on multimodal turns). Fail-open."""
-    try:
-        from session_rules.turns import flatten_message_text as _flatten_mt
-        from agent.moa_loop import _preset_temperature, aggregate_moa_context
-
-        _moa_context = aggregate_moa_context(
-            user_prompt=(
-                original_user_message
-                if isinstance(original_user_message, str)
-                # Multimodal content list: extract visible text rather than
-                # str()-ing parts, which would leak base64 image payloads.
-                else _flatten_mt(original_user_message)
-            ),
-            api_messages=api_messages,
-            reference_models=moa_config.get("reference_models") or [],
-            aggregator=moa_config.get("aggregator") or {},
-            temperature=_preset_temperature(moa_config, "reference_temperature"),
-            aggregator_temperature=_preset_temperature(moa_config, "aggregator_temperature"),
-
-            # None = no per-preset override; inherit auxiliary.moa_reference.timeout.
-            reference_timeout=(
-                float(moa_config["reference_timeout"])
-                if moa_config.get("reference_timeout")
-                else None
-            ),
-            degraded_reference_policy=str(
-                moa_config.get("degraded_reference_policy") or "loud"
-            ),
-            agent=agent,
-        )
-        if not _moa_context:
-            return
-        for _msg in reversed(api_messages):
-            if _msg.get("role") == "user":
-                _base = _msg.get("content", "")
-                if isinstance(_base, str):
-                    _msg["content"] = _base + "\n\n" + _moa_context
-                elif isinstance(_base, list):
-                    _msg["content"] = [*_base, {"type": "text", "text": "\n\n" + _moa_context}]
-                break
-    except Exception as _moa_exc:
-        logger.warning("MoA context aggregation failed: %s", _moa_exc)
 
 
 def _prepare_moa_request(agent: Any, api_messages: Any, pending_moa_prepared_request: Any) -> tuple:
@@ -132,8 +86,8 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
 
 def assemble_api_request(
     agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
-    _plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
-    original_user_message: Any, pending_moa_prepared_request: Any, request_logger: Any,
+    _plugin_user_context: Any, active_system_prompt: Any,
+    pending_moa_prepared_request: Any, request_logger: Any,
 ) -> AssembledRequest:
     """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
     are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
@@ -151,11 +105,8 @@ def assemble_api_request(
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
         ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
-        moa_config=moa_config, active_system_prompt=active_system_prompt,
+        active_system_prompt=active_system_prompt,
     )
-
-    if moa_config:
-        _append_moa_context(agent, api_messages, moa_config, original_user_message)
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:

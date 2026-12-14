@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 已取消 /reload mcp。MCP 工具未更改。"
     always_followup: "ℹ️ 后续 `/reload mcp` 调用将不再确认。可在 `config.yaml` 中将 `approvals.mcp_reload_confirm: true` 重新启用。"
+    always_save_failed: "⚠️ 无法保存该偏好，因此下次 `/reload mcp` 仍会询问。如需永久关闭，请在 config.yaml 中设置 `approvals.mcp_reload_confirm: false`。"
     confirm_prompt: "⚠️ **确认 /reload mcp**\n\n重新加载 MCP 服务器会为本会话重建工具集，并**使提供方提示词缓存失效** — 下一条消息将重新发送完整输入令牌。在长上下文或高推理模型上，这可能开销较大。\n\n请选择：\n• **批准一次** — 立即重新加载\n• **始终批准** — 立即重新加载并永久静默此提示\n• **取消** — 保持 MCP 工具不变\n\n_文本备用：回复 `/approve`、`/always` 或 `/cancel`。_"
     header: "🔄 **MCP 服务器已重新加载**\n"
     reconnected: "♻️ 已重新连接：{names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "没有连接的 MCP 服务器。"
     tools_available: "\n🔧 来自 {servers} 个服务器的 {tools} 个工具可用"
     failed: "❌ MCP 重新加载失败：{error}"
+    not_connected: "⚠️ 未连接：{names}"
   reload_skills:
     header: "🔄 **技能已重新加载**\n"
     no_new: "未检测到新技能。"

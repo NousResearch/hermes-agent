@@ -24,6 +24,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { takeFreshSubmissionId } from '@/store/fresh-submission-ids'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
@@ -39,6 +40,7 @@ import {
   setAwaitingResponse,
   setBusy,
   setMessages,
+  setTurnStartedAt,
   touchSessionActivity
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
@@ -56,9 +58,9 @@ import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actio
 
 import {
   adoptPreparedSubmission,
+  journalPreparedSubmission,
   type PreparedSubmission,
   preparedSubmissionKey,
-  preparedSubmissionSlot,
   removePreparedSubmission,
   writePreparedSubmission
 } from './prepared-submissions'
@@ -85,7 +87,9 @@ import {
   withSessionNotFoundResume
 } from './utils'
 
-interface SubmitPromptDeps {
+type StagedAttachments = { attachments: ComposerAttachment[]; sessionId: string }
+
+export interface SubmitPromptDeps {
   activeSessionIdRef: MutableRefObject<string | null>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
@@ -102,7 +106,7 @@ interface SubmitPromptDeps {
     sessionId: string,
     attachments: ComposerAttachment[],
     options?: { updateComposerAttachments?: boolean; storedSessionId?: string | null; requestGateway?: GatewayRequest }
-  ) => Promise<{ attachments: ComposerAttachment[]; sessionId: string }>
+  ) => Promise<StagedAttachments>
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
@@ -172,6 +176,32 @@ export interface ResumedRuntimeBindingDeps {
 }
 
 
+
+// Everything a plain typed send puts in prompt.submit.
+const PLAIN_SEND_PARAMS = new Set(['session_id', 'submission_id', 'text'])
+
+/** Whether this send may leave before its prepared-journal entry lands, because a crash in that
+ *  window loses nothing: a retried send's entry is already on disk, and a plain typed send is held
+ *  whole by the composer's outbox (written synchronously at Enter, retired only on an outcome; the
+ *  next load offers it again under the same id, or drops it when the owner already admitted it).
+ *  Anything richer (attachments, an agent note, a slash expansion, voice or hidden or HUD sends)
+ *  has no such copy, so its entry is written before the send, as it always was. */
+function sendSurvivesUnjournaled(
+  prepared: Pick<PreparedSubmission, 'params' | 'text'>,
+  rawText: string,
+  options: SubmitTextOptions | undefined,
+  retained: boolean
+): boolean {
+  if (retained) {
+    return true
+  }
+
+  return (
+    composerRestoresSend(options) &&
+    prepared.text === rawText &&
+    Object.keys(prepared.params).every(key => PLAIN_SEND_PARAMS.has(key))
+  )
+}
 
 /** A send the composer stashed and will reload on refusal: typed (not hidden machine text). */
 function composerRestoresSend(options: SubmitTextOptions | undefined): boolean {
@@ -276,6 +306,114 @@ function handleSubmitCatch(params: {
   }
 
   return false
+}
+
+// Entry-time consistency check (#64789/#65328): activeSessionId is a
+// render-closure value that can already be stale relative to the
+// currently selected stored session by the time submit fires (e.g. a
+// fast reselect, or a new-chat draft's active ref not yet re-homed).
+// The #54527 drift guard only catches divergence that happens AFTER
+// this point, so an already-diverged runtime/stored pair sails
+// through it. Prove membership from BOTH directions against the same
+// cache rather than trusting an absent forward entry as "no
+// conflict" — a bare forward miss can't rule out the runtime being
+// known to belong to a DIFFERENT stored session (the failure mode a
+// one-directional check misses): if either direction disagrees,
+// activeSessionId is not trustworthy and the resume-by-stored-id path
+// below re-establishes the correct runtime id instead of silently
+// sending to the wrong one. No stored target (an explicit runtime id) needs no proof.
+function runtimeProvenForTarget(
+  sessionId: null | string,
+  explicitRuntimeId: null | string | undefined,
+  ownershipStoredSessionId: null | string | undefined,
+  runtimeIdByStoredSessionId: Map<string, string>
+): boolean {
+  // No runtime to prove, or an explicit runtime id (authoritative), or no stored target.
+  if (!sessionId || explicitRuntimeId || !ownershipStoredSessionId) {
+    return true
+  }
+
+  // A selected stored session requires positive ownership proof. A cache
+  // miss is therefore unsafe too: the active runtime may belong to an
+  // entirely different stored session, so resume the selected id instead
+  // of sending to an unverified runtime.
+  const knownMismatch = runtimeIdByStoredSessionId.get(ownershipStoredSessionId) !== sessionId
+
+  const runtimeOwnedByOtherStored = Array.from(runtimeIdByStoredSessionId.entries()).some(
+    ([storedId, runtimeId]) => runtimeId === sessionId && storedId !== ownershipStoredSessionId
+  )
+
+  return !knownMismatch && !runtimeOwnedByOtherStored
+}
+
+// The draft's Enter clock comes down with its turn, unless a later turn has set its own since.
+const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
+
+// Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
+// an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
+// hands React the floor first). Null: something to upload (syncAttachmentsForSubmit).
+function attachmentsAlreadyStaged(
+  sessionId: string,
+  attachments: ComposerAttachment[],
+  retained: PreparedSubmission | undefined
+): StagedAttachments | null {
+  if (retained) {
+    return { sessionId, attachments: retained.attachments }
+  }
+
+  return attachments.length ? null : { sessionId, attachments }
+}
+
+// Only an explicit retry (the caller names the uncertain send's identity) reuses a retained entry; a
+// new message with the same text is a new turn. An id the composer just minted has nothing journaled
+// under it: no read and no await, so the send stays in the Enter task.
+function adoptionForRetry(submissionId: string | undefined, intent: () => string) {
+  return submissionId && !takeFreshSubmissionId(submissionId)
+    ? adoptPreparedSubmission(intent(), submissionId)
+    : undefined
+}
+
+// The optimistic turn on a runtime's state, its clock armed at Enter. Idempotent: the bubble is
+// appended once. `bubble` null = an off-screen send (no bubble, leftovers still settled).
+function seedSubmitTurn(
+  state: ClientSessionState,
+  enteredAt: number,
+  optimisticId: string,
+  bubble: (() => ChatMessage) | null
+): ClientSessionState {
+  return {
+    ...state,
+    // A fresh user message may never land after a still-pending
+    // assistant bubble — settle any leftover (drop it when empty)
+    // before appending, or a stale spinner gets stranded
+    // mid-transcript above this message forever.
+    //
+    // Off-screen sends (displayKind 'hidden', widget intents) settle
+    // leftovers but append NO bubble: an absent row can't become a
+    // dead branch sibling in the runtime repository. The durable row
+    // is typed hidden by the gateway, so resume stays bubble-free.
+    messages: state.messages.some(m => m.id === optimisticId)
+      ? state.messages
+      : bubble
+        ? [...finalizeInterruptedMessages(state.messages, state.streamId), bubble()]
+        : finalizeInterruptedMessages(state.messages, state.streamId),
+    busy: true,
+    awaitingResponse: true,
+    pendingBranchGroup: null,
+    sawAssistantPayload: false,
+    streamId: null,
+    // Fresh submit = new turn — clear any leftover interrupt flag, else
+    // mutateStream/completeAssistantMessage drop every delta of this turn
+    // (what made drained-after-interrupt sends go silent).
+    interrupted: false,
+    // Arm the turn clock at Enter, not at the backend's message.start —
+    // the round trip (submit RPC → gateway accept → WS event) can take
+    // seconds under load. message.start keeps this seed (?? Date.now()),
+    // and the settle paths clear it as before. `??` on our side too:
+    // a queued send that loses the settle race against a still-live
+    // turn must not restart that turn's clock.
+    turnStartedAt: state.turnStartedAt ?? enteredAt
+  }
 }
 
 export function rebindPaneToResumedRuntime({
@@ -384,6 +522,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
   return useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
+      // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
+      const enteredAt = Date.now()
       const usingComposerAttachments = !options?.attachments
 
       // Drop undefined/null holes a session switch or draft restore can leave in
@@ -634,11 +774,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
-        // Only an explicit retry (the caller names the uncertain send's identity) reuses a
-        // retained entry; a new message with the same text is a new turn.
-        const adopted = options?.submission_id
-          ? await adoptPreparedSubmission(retryKeyForTarget(), options.submission_id)
-          : undefined
+        const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
+        const adopted = adoption && (await adoption)
 
         retained = adopted?.entry
         retainedKey = adopted?.key
@@ -757,6 +894,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
       }
 
+      const seedTurn = (state: ClientSessionState) =>
+        seedSubmitTurn(state, enteredAt, optimisticId, options?.displayKind === 'hidden' ? null : buildUserMessage)
+
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
       const seedOptimistic = (sid: string) => {
@@ -776,44 +916,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           touchSessionActivity(targetStoredSessionId, activity)
         }
 
-        updateSessionState(
-          sid,
-          state => ({
-            ...state,
-            // A fresh user message may never land after a still-pending
-            // assistant bubble — settle any leftover (drop it when empty)
-            // before appending, or a stale spinner gets stranded
-            // mid-transcript above this message forever.
-            //
-            // Off-screen sends (displayKind 'hidden', widget intents) settle
-            // leftovers but append NO bubble: an absent row can't become a
-            // dead branch sibling in the runtime repository. The durable row
-            // is typed hidden by the gateway, so resume stays bubble-free.
-            messages: state.messages.some(m => m.id === optimisticId)
-              ? state.messages
-              : options?.displayKind === 'hidden'
-                ? finalizeInterruptedMessages(state.messages, state.streamId)
-                : [...finalizeInterruptedMessages(state.messages, state.streamId), buildUserMessage()],
-            busy: true,
-            awaitingResponse: true,
-            pendingBranchGroup: null,
-            sawAssistantPayload: false,
-            streamId: null,
-            // Fresh submit = new turn — clear any leftover interrupt flag, else
-            // mutateStream/completeAssistantMessage drop every delta of this turn
-            // (what made drained-after-interrupt sends go silent).
-            interrupted: false,
-            // Arm the turn clock at send, not at the backend's message.start —
-            // the round trip (submit RPC → gateway accept → WS event) can take
-            // seconds under load, and the honest latency clock starts when the
-            // user hit Enter. message.start keeps this seed (?? Date.now()),
-            // and the settle paths clear it as before. `??` on our side too:
-            // a queued send that loses the settle race against a still-live
-            // turn must not restart that turn's clock.
-            turnStartedAt: state.turnStartedAt ?? Date.now()
-          }),
-          targetStoredSessionId
-        )
+        updateSessionState(sid, seedTurn, targetStoredSessionId)
       }
 
       // After sync rewrites refs, refresh the optimistic message in place so the
@@ -848,6 +951,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             scope.setMessages(current => current.filter(m => m.id !== optimisticId))
           }
 
+          setTurnStartedAt(clearOwnClock(enteredAt))
+
           return
         }
 
@@ -868,7 +973,19 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
       }
 
+      // A new chat's view, held until prompt.submit is on the wire; published, or abandoned on a switch.
+      let heldCreatedView: { abandon: () => void; publish: () => boolean } | null = null
+
+      const settleCreatedView = (how: 'abandon' | 'publish') => {
+        const held = heldCreatedView
+        heldCreatedView = null
+        held?.[how]()
+      }
+
+      const heldViewRouteMoved = () => heldCreatedView !== null && getRouteToken() !== startingRouteToken
+
       const abortForSessionSwitch = (optimisticSessionId: null | string): false => {
+        settleCreatedView('abandon')
         dropOptimistic(optimisticSessionId)
         releaseBusy()
 
@@ -892,43 +1009,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      // Entry-time consistency check (#64789/#65328): activeSessionId is a
-      // render-closure value that can already be stale relative to the
-      // currently selected stored session by the time submit fires (e.g. a
-      // fast reselect, or a new-chat draft's active ref not yet re-homed).
-      // The #54527 drift guard only catches divergence that happens AFTER
-      // this point, so an already-diverged runtime/stored pair sails
-      // through it. Prove membership from BOTH directions against the same
-      // cache rather than trusting an absent forward entry as "no
-      // conflict" — a bare forward miss can't rule out the runtime being
-      // known to belong to a DIFFERENT stored session (the failure mode a
-      // one-directional check misses): if either direction disagrees,
-      // activeSessionId is not trustworthy and the resume-by-stored-id path
-      // below re-establishes the correct runtime id instead of silently
-      // sending to the wrong one.
-      const ownershipStoredSessionId = options?.sessionId ? null : targetStoredSessionId
-
-      if (sessionId && ownershipStoredSessionId) {
-        const provenRuntimeId = runtimeIdByStoredSessionIdRef.current.get(ownershipStoredSessionId)
-        // A selected stored session requires positive ownership proof. A cache
-        // miss is therefore unsafe too: the active runtime may belong to an
-        // entirely different stored session, so resume the selected id instead
-        // of sending to an unverified runtime.
-        const knownMismatch = provenRuntimeId !== sessionId
-
-        const runtimeOwnedByOtherStored = Array.from(runtimeIdByStoredSessionIdRef.current.entries()).some(
-          ([storedId, runtimeId]) => runtimeId === sessionId && storedId !== ownershipStoredSessionId
-        )
-
-        if (knownMismatch || runtimeOwnedByOtherStored) {
-          sessionId = null
-        }
+      // An explicit runtime id (options.sessionId) is authoritative; a stored target needs proof.
+      if (!runtimeProvenForTarget(sessionId, options?.sessionId, targetStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
+        sessionId = null
       }
 
       if (sessionId) {
         seedOptimistic(sessionId)
       } else if (!queueAdmission && targetIsCurrentView()) {
         scope.setMessages(current => [...current, buildUserMessage()])
+        setTurnStartedAt(enteredAt)
       }
 
       // The URL still names a durable conversation, but a profile
@@ -1098,7 +1188,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
-            onComposerScopeAssigned: options?.onComposerScopeAssigned
+            onComposerScopeAssigned: options?.onComposerScopeAssigned,
+            // Carry the draft's pending turn onto the new runtime before the view moves to it,
+            // so the waiting row stays mounted across the handoff instead of blinking out.
+            onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
+            holdViewPublish: (publish, abandon) => {
+              heldCreatedView = { publish, abandon }
+            }
           })
         } catch (err) {
           dropOptimistic(null)
@@ -1138,8 +1234,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // runtime ref during that window (#47709). That ref mismatch is not
         // a user switch when the route, selection, and stored→runtime map
         // still name this create. A real switch moves route and selection
-        // onto a different chat, and that path still aborts.
-        if (activeSessionIdRef.current !== createdId) {
+        // onto a different chat, and that path still aborts. A held view has not navigated yet, so
+        // a route that moved since Enter is the user's and gets the same proof.
+        if (activeSessionIdRef.current !== createdId || heldViewRouteMoved()) {
           // A background stream retargets only the active runtime (#47709).
           // Route and selection still name the chat create just minted, and
           // that stored id still maps to this runtime. That is not a user
@@ -1172,7 +1269,22 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // to the ambient socket — the fresh-chat owner loss behind #94071.
         targetStoredSessionId = selectedStoredSessionIdRef.current
 
-        seedOptimistic(createdId)
+        const held = heldCreatedView
+
+        if (held) {
+          heldCreatedView = {
+            abandon: held.abandon,
+            publish: () => {
+              seedOptimistic(createdId) // Either way: the prompt is on the wire, the turn is live.
+              const published = held.publish()
+              startingRouteToken = getRouteToken() // Where the publication moved to: our own baseline.
+
+              return published
+            }
+          }
+        } else {
+          seedOptimistic(createdId)
+        }
 
         return createdId
       }
@@ -1195,13 +1307,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // first and submit's own recovery never runs — that asymmetry is why
         // plain text survived sleep/wake but images reported "session not
         // found". The attach path recovers and reports the live id back here.
-        const attachResult = retained
-          ? { sessionId, attachments: retained.attachments }
-          : await syncAttachmentsForSubmit(sessionId, attachments, {
-              updateComposerAttachments: usingComposerAttachments,
-              storedSessionId: targetStoredSessionId,
-              requestGateway
-            })
+        let attachResult = attachmentsAlreadyStaged(sessionId, attachments, retained)
+
+        if (!attachResult) {
+          settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
+          attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
+            updateComposerAttachments: usingComposerAttachments,
+            storedSessionId: targetStoredSessionId,
+            requestGateway
+          })
+        }
 
         const syncedAttachments = attachResult.attachments
         // Always a live string; pin it so TS narrows past the outer
@@ -1275,8 +1390,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           params: submitParams(liveSessionId)
         }
 
-        const retryKey = retainedKey ?? (await preparedSubmissionSlot(retryKeyForTarget()))
-        await writePreparedSubmission(retryKey, prepared)
+        // The journal write rides beside the send instead of ahead of it (journalPreparedSubmission),
+        // only where a crash before it lands can lose nothing (sendSurvivesUnjournaled).
+        const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
+        if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
 
         if (sessionDriftReason()) {
           return abortForSessionSwitch(liveSessionId)
@@ -1298,7 +1415,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const recoverStoredSessionId = targetStoredSessionId
 
         try {
-          const { result, sessionId: receiptSessionId } = await withSessionNotFoundResume<SubmitReceipt>(
+          const submitted = withSessionNotFoundResume<SubmitReceipt>(
             sessionId,
             recoverStoredSessionId,
             liveId =>
@@ -1332,7 +1449,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   }
 
                   prepared.legacyAttempted = true
-                  await writePreparedSubmission(retryKey, prepared)
+                  await writePreparedSubmission(await journaled, prepared)
                   const { submission_id: _id, ...legacyParams } = params
 
                   let result: SubmitReceipt
@@ -1347,7 +1464,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                     // (a queued message drained right after its backend restarted).
                     if (isSessionNotFoundError(legacyError)) {
                       prepared.legacyAttempted = false
-                      await writePreparedSubmission(retryKey, prepared)
+                      await writePreparedSubmission(await journaled, prepared)
                     }
 
                     throw legacyError
@@ -1385,6 +1502,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // instead of erroring out and losing the session binding.
             { alsoTimeout: true }
           )
+
+          settleCreatedView('publish') // The prompt frame left synchronously above.
+          const { result, sessionId: receiptSessionId } = await submitted
 
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
@@ -1499,13 +1619,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         if (submitErr !== null) {
+          // The entry an explicit retry adopts must exist before the failure is reported.
+          await journaled.catch(error => console.warn('[prepared-submission-write]', error))
+
           throw submitErr
         }
 
         // The gateway admitted it: a failed journal retirement (ENOSPC/EIO) must not report a
         // delivered prompt as failed and invite a resend. The identity is tombstoned first, so the
         // stale entry is never adopted again — not after a reload either.
-        await removePreparedSubmission(retryKey, prepared.id).catch(error => console.warn('[prepared-submission-retire]', error))
+        await journaled
+          .then(retryKey => removePreparedSubmission(retryKey, prepared.id))
+          .catch(error => console.warn('[prepared-submission-retire]', error))
 
         // The prompt is now accepted. Report the EXACT identity it landed on
         // (recovered id included) so a caller that must prove delivery — the
@@ -1531,6 +1656,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         return true
       } catch (err) {
+        settleCreatedView('publish')
+
         return handleSubmitCatch({
           acceptedByServer,
           attachments,

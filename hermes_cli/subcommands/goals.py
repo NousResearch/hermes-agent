@@ -242,28 +242,23 @@ def _cmd_nest(args, portfolio) -> int:
     return 0
 
 
-def _target_position(args, order: list[str], goal_id: str) -> int:
-    here = order.index(goal_id)
-    table = {"first": 0, "last": len(order) - 1, "up": here - 1, "down": here + 1}
-    return table[args.step] if args.step else max(0, args.to - 1)
-
-
 def _cmd_move(args, portfolio) -> int:
-    goal = portfolio.get(args.id)
-    current = [g.id for g in portfolio.list_records(kind=goal.kind, include_retired=True) if g.parent_id == goal.parent_id]
     expect = [s.strip() for s in args.expect_order.split(",") if s.strip()] if args.expect_order else None
-    order = portfolio.reorder(goal.id, _target_position(args, current, goal.id), expect_order=expect)
+    goal = portfolio.get(args.id)
+    order = portfolio.reorder(goal.id, args.step or max(0, args.to - 1), expect_order=expect)
     print(f"Moved {goal.id} to position {order.index(goal.id) + 1} of {len(order)}.")
     return 0
 
 
 class RankSession:
-    """Keyboard reorder of one sibling group: every move is painted at once, then written with the
-    order on screen as its version; a refused write reloads the stored order (and titles)."""
+    """Keyboard reorder of one sibling group. ``step`` changes only the rows on screen and queues
+    the write; the screen paints it, then ``flush`` writes it with the order the user saw as its
+    version. A refused write reloads the stored order (and titles) and drops the queued move."""
 
     def __init__(self, portfolio, parent_id: str | None):
         self.portfolio, self.parent_id = portfolio, parent_id
-        self.cursor, self.holding, self.message = 0, False, ""
+        self.cursor, self.holding, self.message, self.scroll = 0, False, "", 0
+        self.pending: tuple[str, int, list[str]] | None = None
         self.reload()
 
     def reload(self) -> None:
@@ -280,13 +275,21 @@ class RankSession:
         if not self.holding:
             self.cursor = target
             return
-        seen = [g.id for g in self.rows]
+        seen = self.pending[2] if self.pending else [g.id for g in self.rows]
         moved = self.rows.pop(self.cursor)
         self.rows.insert(target, moved)
         self.cursor = target
+        self.pending = (moved.id, target, seen)
+        self.message = f"Moving to position {target + 1}…"
+
+    def flush(self) -> None:
+        if not self.pending:
+            return
+        goal_id, target, seen = self.pending
+        self.pending = None
         try:
-            self.portfolio.reorder(moved.id, target, expect_order=seen)
-            self.message = f"Moved to position {target + 1}."
+            self.portfolio.reorder(goal_id, target, expect_order=seen)
+            self.message = f"Saved at position {target + 1}."
         except self.portfolio.PortfolioConflict:
             self.holding = False
             self.reload()
@@ -300,20 +303,28 @@ class RankSession:
 def _rank_screen(stdscr, session: RankSession) -> None:
     import curses
 
-    from hermes_cli.curses_ui import NAV_CANCEL, NAV_DOWN, NAV_INTERRUPT, NAV_SELECT, NAV_TOGGLE, NAV_UP, read_menu_key
+    from hermes_cli.curses_ui import (
+        NAV_CANCEL, NAV_DOWN, NAV_INTERRUPT, NAV_SELECT, NAV_TOGGLE, NAV_UP, _scroll_for_cursor, read_menu_key,
+    )
 
     curses.curs_set(0)
     while True:
         stdscr.erase()
         max_y, max_x = stdscr.getmaxyx()
+        visible = max(1, max_y - 3)
+        session.scroll = _scroll_for_cursor(session.scroll, session.cursor, visible, len(session.rows))
         stdscr.addnstr(0, 0, "Rank goals  (↑/↓ select · Space pick up/drop · q done)", max_x - 1, curses.A_BOLD)
-        for i, goal in enumerate(session.rows[: max_y - 3]):
+        for row, i in enumerate(range(session.scroll, min(len(session.rows), session.scroll + visible))):
+            goal = session.rows[i]
             mark = ("⇕ " if session.holding else "› ") if i == session.cursor else "  "
             attr = curses.A_REVERSE if i == session.cursor else curses.A_NORMAL
             line = f"{mark}{i + 1}. {_STATUS_MARK.get(goal.status, '?')} {goal.title}"
-            stdscr.addnstr(i + 2, 0, line, max_x - 1, attr)
+            stdscr.addnstr(row + 2, 0, line, max_x - 1, attr)
         stdscr.addnstr(max_y - 1, 0, session.message, max_x - 1, curses.A_DIM)
         stdscr.refresh()
+        if session.pending:  # the move is on screen; now write it (a refusal repaints the stored order)
+            session.flush()
+            continue
         action = read_menu_key(stdscr)
         if action in (NAV_UP, NAV_DOWN):
             session.step(-1 if action == NAV_UP else 1)

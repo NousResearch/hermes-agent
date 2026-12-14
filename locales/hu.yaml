@@ -315,6 +315,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp megszakítva. Az MCP-eszközök változatlanok."
     always_followup: "ℹ️ A jövőbeli `/reload mcp` hívások megerősítés nélkül futnak. Újra engedélyezhető az `approvals.mcp_reload_confirm: true` beállítással a config.yaml fájlban."
+    always_save_failed: "⚠️ Nem sikerült menteni ezt a beállítást, ezért a `/reload mcp` legközelebb is rákérdez. A végleges kikapcsoláshoz állítsd be: `approvals.mcp_reload_confirm: false` a config.yaml-ben."
     confirm_prompt: "⚠️ **A /reload mcp megerősítése**\n\nAz MCP-szerverek újratöltése újraépíti az eszközkészletet ehhez a munkamenethez, és **érvényteleníti a szolgáltató prompt-gyorsítótárát** — a következő üzenet újraküldi a teljes bemeneti tokent. Hosszú kontextusú vagy magas gondolkodási szintű modelleknél ez költséges lehet.\n\nVálassz:\n• **Egyszeri jóváhagyás** — újratöltés most\n• **Mindig jóváhagy** — újratöltés most, és ennek a kérdésnek a végleges elnémítása\n• **Megszakítás** — az MCP-eszközök változatlanok maradnak\n\n_Szöveges alternatíva: válaszolj `/approve`, `/always` vagy `/cancel` paranccsal._"
     header: "🔄 **MCP-szerverek újratöltve**\n"
     reconnected: "♻️ Újracsatlakozva: {names}"
@@ -323,6 +324,7 @@ gateway:
     none_connected: "Nincsenek csatlakoztatott MCP-szerverek."
     tools_available: "\n🔧 {tools} eszköz érhető el {servers} szerverről"
     failed: "❌ MCP újratöltés sikertelen: {error}"
+    not_connected: "⚠️ Nem csatlakozott: {names}"
   reload_skills:
     header: "🔄 **Készségek újratöltve**\n"
     no_new: "Nem észleltünk új készséget."

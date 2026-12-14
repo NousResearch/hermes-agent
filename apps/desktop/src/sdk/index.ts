@@ -46,6 +46,7 @@ import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
+import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -160,7 +161,10 @@ const $focusedAwaitingResponse = focusedTurnFlag(
  *  (`@/store/focused-agent`, ENGINEERING.md § Plugin scoping). */
 export type PluginFocusedSessionOwner = FocusedAgentOwner
 
-/** Runtime session id → mid-turn. Not gateway socket state. */
+/** Runtime session id → mid-turn. Not gateway socket state. `$sessionStates` republishes per
+ *  streamed delta, so keep the reference until a flag flips. */
+let busyBySession: Readonly<Record<string, boolean>> = {}
+
 const $busyBySession = computed($sessionStates, states => {
   const map: Record<string, boolean> = {}
 
@@ -168,7 +172,7 @@ const $busyBySession = computed($sessionStates, states => {
     map[id] = Boolean(state.busy)
   }
 
-  return map
+  return (busyBySession = stableRecord(busyBySession, map))
 })
 
 /** Live usage of the FOCUSED session, projected out of the streamed session

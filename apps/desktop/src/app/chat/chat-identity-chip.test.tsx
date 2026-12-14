@@ -9,7 +9,7 @@ import { PaneGroupContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
-import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { publishSimpleChatChipHost, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import {
@@ -243,6 +243,7 @@ describe('floating chat identity chip', () => {
     const host = window.document.createElement('div')
     host.id = simpleChatChipHostId('test-group')
     window.document.body.append(host)
+    const unpublish = publishSimpleChatChipHost(host.id, host)
     previewInterfaceMode('simple')
 
     try {
@@ -251,6 +252,7 @@ describe('floating chat identity chip', () => {
       expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
     } finally {
       previewInterfaceMode(null)
+      unpublish()
       host.remove()
     }
   })

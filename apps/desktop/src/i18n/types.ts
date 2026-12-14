@@ -3191,7 +3191,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNousRefresh: string
     voiceAccessAddKey: string
     /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
-    voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
+    voiceAccessNextSubscription: (account: string) => string
+    /** Auto with more than one credential held: `steps` (joined by `voiceAccessThen`) in order, each used when the one before can't take the call. */
+    voiceAccessNextChain: (steps: string) => string
+    voiceAccessThen: (before: string, after: string) => string
+    voiceAccessStepPlan: (account: string) => string
+    voiceAccessStepApiKey: (vendor: string) => string
+    voiceAccessStepNous: string
     voiceAccessNextApiKey: (vendor: string) => string
     voiceAccessNextNous: string
     voiceAccessNextNone: string

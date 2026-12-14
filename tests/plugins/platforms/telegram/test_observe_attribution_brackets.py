@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
-def _attributed(user_name, text="go AB12", user_id="12345"):
+def _attributed(user_name, text="go AB12", user_id="12345", monkeypatch=None, redact_pii=None):
+    if redact_pii is not None:
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {"privacy": {"redact_pii": redact_pii}},
+        )
     adapter = TelegramAdapter.__new__(TelegramAdapter)
     event = SimpleNamespace(
         source=SimpleNamespace(user_name=user_name, user_id=user_id),
@@ -46,3 +51,27 @@ class TestObserveAttributionBrackets:
         assert _attributed("Bob") == "[Bob|12345]\ngo AB12"
         assert _attributed("") == "[12345|12345]\ngo AB12"
         assert _attributed(None, text="") == "[12345|12345]\n"
+
+
+class TestObserveAttributionRedactPii:
+    """#169729: with privacy.redact_pii on, the stored [name|id] prefix must not
+    carry the raw Telegram user ID into the transcript/model context."""
+
+    def test_raw_id_hashed_when_redact_pii(self, monkeypatch):
+        from gateway.session import _hash_sender_id
+
+        out = _attributed("Alice", user_id="11111", monkeypatch=monkeypatch, redact_pii=True)
+        assert out == f"[Alice|{_hash_sender_id('11111')}]\ngo AB12"
+        assert "11111" not in out
+
+    def test_name_fallback_hashed_when_redact_pii(self, monkeypatch):
+        from gateway.session import _hash_sender_id
+
+        hashed = _hash_sender_id("11111")
+        out = _attributed("", user_id="11111", monkeypatch=monkeypatch, redact_pii=True)
+        assert out == f"[{hashed}|{hashed}]\ngo AB12"
+        assert "11111" not in out
+
+    def test_raw_id_kept_when_redact_pii_off(self, monkeypatch):
+        out = _attributed("Alice", user_id="11111", monkeypatch=monkeypatch, redact_pii=False)
+        assert out == "[Alice|11111]\ngo AB12"

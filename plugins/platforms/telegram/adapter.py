@@ -5614,7 +5614,21 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _telegram_group_observe_attributed_text(self, event: MessageEvent) -> str:
         user_id = event.source.user_id or "unknown"
-        return f"[{tag_safe_display_name(event.source.user_name or user_id)}|{user_id}]\n{event.text or ''}"
+        display_id = user_id
+        # The prefix is stored in the shared transcript and resent to the model, so
+        # privacy.redact_pii must hash the raw Telegram ID here too (#169729), with the
+        # same token build_session_context_prompt emits. Re-read per message like
+        # run_turn_prepare; a config read failure keeps the previous behaviour.
+        try:
+            from gateway.run import _load_gateway_config
+            from gateway.session import _hash_sender_id, _should_redact_pii
+
+            redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
+            if _should_redact_pii(Platform.TELEGRAM, redact_pii):
+                display_id = _hash_sender_id(user_id)
+        except Exception:
+            pass
+        return f"[{tag_safe_display_name(event.source.user_name or display_id)}|{display_id}]\n{event.text or ''}"
 
     def _telegram_group_observe_channel_prompt(self) -> str:
         username = self._current_bot_username() or "unknown"

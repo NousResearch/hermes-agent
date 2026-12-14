@@ -515,8 +515,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Nous refused the call (no credits or paid access, too many live calls) and Auto moved it
        *  to the plan (`onKey` false) or the API key (`onKey` true). */
       authFallbackFromNous: (engine: string, account: string, vendor: string, onKey: boolean) => string
-      /** A call on Nous credits ended without the gateway confirming it (persistent warning). */
-      releaseUnconfirmed: (engine: string) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
       useApiKey: (vendor: string) => string

@@ -2592,7 +2592,6 @@
     "notifications.voice.promptApproval",
     "notifications.voice.promptChoices",
     "notifications.voice.recordingFailed",
-    "notifications.voice.releaseUnconfirmed",
     "notifications.voice.sayStopToEnd",
     "notifications.voice.speechFailed",
     "notifications.voice.speechKeyRejected",

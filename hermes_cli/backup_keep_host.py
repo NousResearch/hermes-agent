@@ -70,7 +70,9 @@ from typing import Any, Callable, Optional
 from hermes_cli.archive_safe import normalize_archive_parts
 from hermes_cli.home_data_layout import HOME_ENV_FILES
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
-from hermes_constants import clear_named_profile_deleted
+from hermes_constants import (
+    clear_named_profile_deleted, mark_named_profile_deleted, named_profile_delete_incomplete, named_profile_is_deleted,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -450,6 +452,8 @@ class KeepHostImport:
         # The restore's error list (shared with ``run_import``) and the profiles to remove after it.
         self.errors: list[str] = []
         self.tombstoned: list[str] = []
+        # Profiles whose finished-delete record :meth:`begin` cleared to bring them back.
+        self.revived: list[str] = []
         for member in members:
             if member.startswith(_EXTERNAL):
                 continue
@@ -516,6 +520,10 @@ class KeepHostImport:
         """Take the undo point (or reuse an unfinished import's, adding the files outside the home this
         run replaces that it lacks) and mark the import unfinished."""
         from utils import atomic_write_text
+        for name in sorted(self.profiles):  # as ``profile create`` does: an unfinished delete is not replaced
+            if named_profile_delete_incomplete(self.root / "profiles" / name):
+                raise KeepHostRefused(f"profiles/{name} is still being deleted, or its delete was interrupted; "
+                                      "nothing was restored. Finish that delete, then try again")
         reused = self._unfinished_undo()
         try:
             self.undo = (_hold_external_originals(reused, self.external) if reused
@@ -531,8 +539,11 @@ class KeepHostImport:
             print("  An earlier transfer into this agent did not finish; its undo point still applies.")
         print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: hermes import {self.undo} --force --keep-host")
 
-        # Import explicitly recreates these profiles, even after Undo retired them.
-        for name in sorted(self.profiles):
+        # Import explicitly recreates these profiles, even after Undo retired them. A restore that does
+        # not finish puts the records back, so a half-restored profile is never served.
+        self.revived = [name for name in sorted(self.profiles)
+                        if named_profile_is_deleted(self.root / "profiles" / name)]
+        for name in self.revived:
             clear_named_profile_deleted(self.root / "profiles" / name)
 
     def skips(self, parts: tuple[str, ...]) -> bool:
@@ -633,6 +644,8 @@ class KeepHostImport:
         if left:
             print(f"  Left as they are (not in this backup): profile(s) {', '.join(left)}")
         if errors or problems:
+            for name in self.revived:
+                mark_named_profile_deleted(self.root / "profiles" / name)
             print(f"\n  The restore did not finish. To put this agent back: hermes import {self.undo} --force --keep-host")
             return problems
         from hermes_cli.backup import _prune_prefixed_zips

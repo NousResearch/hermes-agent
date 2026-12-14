@@ -1082,3 +1082,53 @@ def test_transfer_profile_plugin_bot_arrives_off(homes, monkeypatch):
     bot = load_gateway_config().platforms[Platform("workchat")]
     assert bot.token == "work-token"
     assert not bot.enabled
+
+
+def test_a_transfer_refuses_a_profile_whose_delete_did_not_finish(homes, monkeypatch):
+    """As ``profile create`` does: a profile still being deleted (or whose delete was interrupted) is
+    not brought back, or the delete's rmtree removes what the transfer just restored."""
+    from hermes_constants import mark_named_profile_deleted, named_profile_delete_incomplete
+
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    writer = dst / "profiles/writer"
+    _write(writer, "config.yaml", "display:\n  skin: old\n")
+    mark_named_profile_deleted(writer, incomplete=True)
+
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+
+    assert exc.value.code == 1
+    assert (writer / "config.yaml").read_text() == "display:\n  skin: old\n"
+    assert named_profile_delete_incomplete(writer)
+    assert not list((dst / "backups").glob("pre-transfer-*.zip"))
+
+
+def test_a_restore_that_does_not_finish_leaves_a_retired_profile_retired(homes, monkeypatch):
+    """The transfer clears a finished delete's record to bring the profile back; when the restore
+    then fails, the record is put back so a half-restored profile is never served."""
+    import hermes_cli.backup_keep_host as keep_host
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import mark_named_profile_deleted, named_profile_is_deleted
+
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: mono\n")
+    _write(src, "profiles/writer/SOUL.md", "writer persona\n")
+    writer = dst / "profiles/writer"
+    mark_named_profile_deleted(writer)
+    publish = keep_host.KeepHostImport.publish
+
+    def failing(self, zf, member, parts, *args):
+        if parts == ("profiles", "writer", "SOUL.md"):
+            raise OSError("forced")
+        return publish(self, zf, member, parts, *args)
+
+    monkeypatch.setattr(keep_host.KeepHostImport, "publish", failing)
+    try:
+        result = _run(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    except SystemExit as exc:
+        result = exc.code
+
+    assert result
+    assert named_profile_is_deleted(writer)
+    assert "writer" not in {name for name, _ in profiles_to_serve(multiplex=True)}

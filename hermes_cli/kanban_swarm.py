@@ -267,7 +267,7 @@ def _create_swarm_uncommitted(
         for name, spec in zip(names, worker_specs)
     ]
     declared = bool(shared) or any(c.owns or c.reads or c.done_when or c.after or c.group for c in contracts)
-    rows = ownership.scope_map(contracts, shared_writes=shared)["workers"] if declared else []
+    rows = ownership.contract_rows(contracts) if declared else []
     # ``after`` may name a later worker: create in dependency order so every
     # serial parent exists before its child.
     order = ownership.serial_order({c.name: list(c.after) for c in contracts})

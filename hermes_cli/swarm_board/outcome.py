@@ -265,7 +265,7 @@ def save_plan(plan: SwarmPlan, path: Optional[Path] = None) -> Path:
 
 def load_plan(path: Path) -> SwarmPlan:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read plan {path}: {exc}") from exc
     if not isinstance(data, dict):

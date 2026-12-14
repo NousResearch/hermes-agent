@@ -131,7 +131,16 @@ def find_conflicts(
 
 def scope_map(workers: Sequence[WorkerContract], *, shared_writes: Iterable[str] = ()) -> dict[str, object]:
     """The structured index published on the swarm root."""
-    entries = []
+    return {
+        "workers": contract_rows(workers),
+        "shared_writes": sorted({normalize_path(p) for p in shared_writes}),
+        "enforcement": "declared contract checked before launch; not OS isolation",
+    }
+
+
+def contract_rows(workers: Sequence[WorkerContract]) -> list[dict[str, object]]:
+    """One scope-map row per worker, in input order."""
+    entries: list[dict[str, object]] = []
     for w in workers:
         others = sorted({normalize_path(p) for other in workers if other.name != w.name for p in other.owns})
         entries.append({
@@ -144,11 +153,7 @@ def scope_map(workers: Sequence[WorkerContract], *, shared_writes: Iterable[str]
             "done_when": w.done_when,
             "after": list(w.after),
         })
-    return {
-        "workers": entries,
-        "shared_writes": sorted({normalize_path(p) for p in shared_writes}),
-        "enforcement": "declared contract checked before launch; not OS isolation",
-    }
+    return entries
 
 
 def contract_text(entry: Mapping[str, object], shared_writes: Sequence[str]) -> str:

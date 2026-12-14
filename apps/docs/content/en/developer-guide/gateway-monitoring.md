@@ -140,9 +140,13 @@ A `journal_mode` other than `wal`/`delete`, or `db_label="unknown"`, means the
 statement ran before `open_db` stamped the connection (or on a connection built
 outside that funnel); it is a bug in coverage, not a mode.
 
-Cost: the record path takes no lock — one `perf_counter_ns()` and a dict update
-into the calling thread's own accumulator, merged under a single lock only when
-`/metrics` is scraped. `hermes client`-side poking is not required: scrape
+Cost: an update to a key that already exists takes no lock — one
+`perf_counter_ns()` and a dict update into the calling thread's own
+accumulator. Only the first observation of a key takes that thread's bucket
+lock, because inserting a series must not resize a dict a scrape is reading;
+`/metrics` merges from copies taken under the same lock, so a scrape never
+iterates a dict the record path is growing. `hermes client`-side poking is not
+required: scrape
 `:8642/metrics` from your existing collector and put
 `histogram_quantile(0.95, rate(sqlite_lock_wait_seconds_bucket[5m]))` on the
 dashboard next to the mount-level numbers.

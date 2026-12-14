@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 import threading
 
 import pytest
@@ -287,6 +288,119 @@ def test_concurrent_records_from_many_threads_are_not_lost(telemetry_on):
 
     assert _counter(sqlite_telemetry.BUSY_METRIC, db_label="kanban.db") == per_thread * threads
     assert _histogram(sqlite_telemetry.COMMIT_METRIC, db_label="kanban.db")["count"] == per_thread * threads
+
+
+def test_scrape_concurrent_with_first_observations_never_raises(telemetry_on):
+    """A scrape must never iterate a dict the record path is growing.
+
+    Regression for the 500 this shipped with: ``merge()`` held the registry lock but the record path
+    inserted a thread's *first* ``(metric, db_label, journal_mode, op)`` key without it, so a scrape
+    landing on that resize raised ``RuntimeError: dictionary changed size during iteration``. Every
+    observation below is a first observation for its key, and the switch interval is forced down to
+    10 µs — at the 5 ms default the window is narrow enough that the original probe saw 0 failures
+    in 4232 scrapes, so leaving it unforced would make this a coin flip instead of a regression.
+    """
+    writers, per_writer = 6, 800
+    previous_interval = sys.getswitchinterval()
+    stop = threading.Event()
+    errors: list[str] = []
+    scrapes = [0]
+
+    def write(tid: int) -> None:
+        for n in range(per_writer):
+            sqlite_telemetry.record_commit(f"db{tid}", "commit", 0.001, journal_mode=f"m{n}")
+            sqlite_telemetry.record_busy(f"db{tid}", f"op{n}", journal_mode="delete")
+
+    def scrape() -> None:
+        while not stop.is_set():
+            try:
+                sqlite_telemetry.render_prometheus()
+            except BaseException as exc:  # noqa: BLE001 - the failure under test is any exception
+                errors.append(f"{type(exc).__name__}: {exc}")
+                stop.set()
+                return
+            scrapes[0] += 1
+
+    worker_threads = [threading.Thread(target=write, args=(tid,)) for tid in range(writers)]
+    scraper = threading.Thread(target=scrape)
+    sys.setswitchinterval(1e-5)
+    try:
+        scraper.start()
+        for thread in worker_threads:
+            thread.start()
+        for thread in worker_threads:
+            thread.join()
+        stop.set()
+        scraper.join()
+        # One scrape after the writers are gone: still must not raise, and must show every key.
+        sqlite_telemetry.render_prometheus()
+    finally:
+        sys.setswitchinterval(previous_interval)
+
+    assert errors == [], f"scrape raised while a writer inserted its first key: {errors}"
+    assert scrapes[0] > 0
+
+    # Nothing lost or double-booked while the snapshots were copying: the merged view adds up to
+    # exactly what the writer threads recorded.
+    snapshot = sqlite_telemetry.snapshot()
+    histogram_counts: dict[str, int] = {}
+    for entry in snapshot["histograms"]:
+        if entry["name"] == sqlite_telemetry.COMMIT_METRIC:
+            label = entry["labels"]["db_label"]
+            histogram_counts[label] = histogram_counts.get(label, 0) + entry["count"]
+    counter_totals: dict[str, int] = {}
+    for entry in snapshot["counters"]:
+        if entry["name"] == sqlite_telemetry.BUSY_METRIC:
+            label = entry["labels"]["db_label"]
+            counter_totals[label] = counter_totals.get(label, 0) + entry["value"]
+
+    expected = {f"db{tid}": per_writer for tid in range(writers)}
+    assert histogram_counts == expected
+    assert counter_totals == expected
+    commit_series = [e for e in snapshot["histograms"]
+                     if e["name"] == sqlite_telemetry.COMMIT_METRIC]
+    assert len(commit_series) == writers * per_writer  # one series per key: nothing dropped
+
+
+def test_an_update_takes_no_lock_but_a_first_observation_does(telemetry_on):
+    """The record path's cost property, pinned: updating an existing key never takes the bucket lock
+    (a mutex on every statement is how instrumentation becomes the outage), while growing a dict —
+    the one write a scrape must not race — always does."""
+
+    class _Forbidden:
+        """A bucket lock that fails the test if the record path acquires it."""
+
+        def __enter__(self):
+            raise AssertionError("the record path took the bucket lock to update an existing key")
+
+        def __exit__(self, *exc_info):
+            return False
+
+    # Pre-warm this thread's bucket with all three keys, so the loop below is pure update traffic.
+    sqlite_telemetry.record_commit("kanban.db", "commit", 0.001, journal_mode="delete")
+    sqlite_telemetry.record_busy("kanban.db", "begin_immediate", journal_mode="delete")
+    sqlite_telemetry.record_stmt("kanban.db", 0.001, journal_mode="delete")
+    bucket, shared = sqlite_telemetry._registry.bucket()
+    assert not shared
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bucket, "lock", _Forbidden())
+        for _ in range(100):
+            sqlite_telemetry.record_commit("kanban.db", "commit", 0.001, journal_mode="delete")
+            sqlite_telemetry.record_busy("kanban.db", "begin_immediate", journal_mode="delete")
+            sqlite_telemetry.record_stmt("kanban.db", 0.001, journal_mode="delete")
+
+        # ... and the complement: a brand-new key must take it, which is what keeps a scrape from
+        # iterating a dict mid-resize.
+        with pytest.raises(AssertionError, match="took the bucket lock"):
+            sqlite_telemetry.record_commit("kanban.db", "commit", 0.001, journal_mode="wal")
+        with pytest.raises(AssertionError, match="took the bucket lock"):
+            sqlite_telemetry.record_busy("kanban.db", "commit", journal_mode="wal")
+
+    # The rejected first observations left no partial state behind.
+    assert _histogram(sqlite_telemetry.COMMIT_METRIC, db_label="kanban.db", journal_mode="wal") is None
+    commit = _histogram(sqlite_telemetry.COMMIT_METRIC, db_label="kanban.db")
+    assert commit is not None and commit["count"] == 101
 
 
 def test_prometheus_exposition_is_well_formed(tmp_path, telemetry_on):

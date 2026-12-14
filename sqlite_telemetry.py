@@ -25,9 +25,12 @@ What is collected, all keyed by ``(db_label, journal_mode, op)``:
 
 Cost: the fast path is one module-global ``bool`` read, a ``threading.local`` lookup, a
 ``time.perf_counter_ns()`` (~80 ns on CPython 3.14) and a plain dict update into the calling
-thread's own accumulator — **no lock is taken on the record path**, because a telemetry mutex on
-every statement in the gateway is how instrumentation becomes the outage. A snapshot (the only
-locking path, ``GET /metrics`` frequency) merges the per-thread accumulators under one lock.
+thread's own accumulator — **a key that already exists is updated without taking any lock**, because
+a telemetry mutex on every statement in the gateway is how instrumentation becomes the outage. The
+one record-path operation that must be serialized is the *first* observation of a key, whose
+``dict.__setitem__`` resizes a dict a concurrent scrape may be reading: growth and the scrape's copy
+take the same per-bucket lock, so ``GET /metrics`` merges from snapshots it owns rather than
+iterating dicts other threads are growing.
 
 Threads are registered once, on their first record. Past ``_MAX_THREAD_BUCKETS`` live accumulators
 the remainder share one overflow bucket guarded by the snapshot lock: still correct, just locked.
@@ -139,9 +142,14 @@ def _resolve_enabled() -> bool:
 # --------------------------------------------------------------------------------------------
 
 class _ThreadBucket:
-    """One thread's accumulators: plain dicts, mutated without a lock (only this thread writes them)."""
+    """One thread's accumulators: plain dicts, updated by their owner without a lock.
 
-    __slots__ = ("counters", "histograms")
+    ``lock`` is taken by exactly two operations — the first observation of a key (the only write
+    that resizes a dict) and :meth:`_Registry.merge`'s copy of these dicts. An update of a key that
+    already exists never takes it.
+    """
+
+    __slots__ = ("counters", "histograms", "lock")
 
     def __init__(self) -> None:
         # ``key`` -> [bucket counts, sum of seconds, observation count], where a key is
@@ -149,23 +157,34 @@ class _ThreadBucket:
         self.histograms: dict[tuple[str, str, str, str], list] = {}
         # ``key`` -> count
         self.counters: dict[tuple[str, str, str, str], int] = {}
+        self.lock = threading.Lock()
 
 
 def _observe(bucket: _ThreadBucket, key: tuple[str, str, str, str], seconds: float) -> None:
     entry = bucket.histograms.get(key)
     if entry is None:
-        entry = bucket.histograms[key] = [[0] * (_INF + 1), 0.0, 0]
+        # First observation of this key: inserting it resizes the dict a scrape may be copying, so
+        # this — and only this — is the record-path write that takes the bucket lock.
+        with bucket.lock:
+            entry = bucket.histograms.get(key)
+            if entry is None:
+                entry = bucket.histograms[key] = [[0] * (_INF + 1), 0.0, 0]
     entry[0][bisect.bisect_left(_BUCKETS, seconds)] += 1
     entry[1] += seconds
     entry[2] += 1
 
 
 def _count(bucket: _ThreadBucket, key: tuple[str, str, str, str]) -> None:
-    bucket.counters[key] = bucket.counters.get(key, 0) + 1
+    value = bucket.counters.get(key)
+    if value is None:  # first count for this key: same lock as the histogram insert above
+        with bucket.lock:
+            value = bucket.counters.setdefault(key, 0)
+    bucket.counters[key] = value + 1
 
 
 class _Registry:
-    """Per-thread accumulators + the one lock, which only thread registration and snapshots take."""
+    """Per-thread accumulators + the one lock, which only thread registration and shared-bucket
+    writes take. Snapshots copy each bucket under that bucket's own lock."""
 
     __slots__ = ("_buckets", "_local", "_lock", "_overflow")
 
@@ -216,23 +235,33 @@ class _Registry:
     # -- snapshot path -----------------------------------------------------------------------
 
     def merge(self) -> tuple[dict[tuple[str, str, str, str], list], dict[tuple[str, str, str, str], int]]:
-        """Merged ``key -> [counts, sum, count]`` histograms and ``key -> count`` counters."""
+        """Merged ``key -> [counts, sum, count]`` histograms and ``key -> count`` counters.
+
+        Only copies are iterated: each bucket's dicts are copied under that bucket's own lock, the
+        same lock its owner takes when the first observation of a key resizes them. A scrape must
+        never iterate a dict the record path grows — that raises ``RuntimeError: dictionary changed
+        size during iteration`` and turns ``GET /metrics`` into a 500 on exactly the scrape after a
+        new series appeared.
+        """
         histograms: dict[tuple[str, str, str, str], list] = {}
         counters: dict[tuple[str, str, str, str], int] = {}
-        with self._lock:
+        with self._lock:  # the bucket list itself; released before any bucket lock is taken
             buckets = [*self._buckets, self._overflow]
-            for bucket in buckets:
-                for key, (counts, total, count) in bucket.histograms.items():
-                    merged = histograms.get(key)
-                    if merged is None:
-                        histograms[key] = [list(counts), total, count]
-                        continue
-                    for i, n in enumerate(counts):
-                        merged[0][i] += n
-                    merged[1] += total
-                    merged[2] += count
-                for key, value in bucket.counters.items():
-                    counters[key] = counters.get(key, 0) + value
+        for bucket in buckets:
+            with bucket.lock:
+                bucket_histograms = bucket.histograms.copy()
+                bucket_counters = bucket.counters.copy()
+            for key, (counts, total, count) in bucket_histograms.items():
+                merged = histograms.get(key)
+                if merged is None:
+                    histograms[key] = [list(counts), total, count]
+                    continue
+                for i, n in enumerate(counts):
+                    merged[0][i] += n
+                merged[1] += total
+                merged[2] += count
+            for key, value in bucket_counters.items():
+                counters[key] = counters.get(key, 0) + value
         return histograms, counters
 
 

@@ -14,6 +14,8 @@ the frames can be joined into a flow video:
 import json
 import time
 
+# A made-up team chat: the rig home has no Telegram credentials, so no leg can actually reach it.
+AUDIENCE = "telegram:-1001234567890"
 DIALOG = "document.querySelector('[role=\"alertdialog\"], [role=\"dialog\"]')"
 
 
@@ -49,19 +51,27 @@ def run(leg):
     token = f"Weekly team mail r{int(time.time())}"
     job_id = leg.eval(f"""(async () => {{ const h = await import('/src/hermes.ts');
         const job = await h.createCronJob({{ name: {json.dumps(token)}, prompt: 'Write the weekly team update.',
-                                             schedule: '0 9 * * 1', deliver: 'local' }});
+                                             schedule: '0 9 * * 1', deliver: {json.dumps(AUDIENCE)} }});
         await h.pauseCronJob(job.id); return job.id }})()""")
     leg.record("job_before", _job(leg, job_id))
     leg.goto("/cron")
     leg.assert_redesign_shell()
     leg.wait_text(token, 60)
-    leg.eval(f"""(() => {{ const e = [...document.querySelectorAll('button,[role=button],a,[role=option],li,[data-slot]')]
+    frame(1)
+    # The row's text is name + schedule + agent, so click its centre with a trusted mouse event.
+    box = leg.eval(f"""(() => {{ const e = [...document.querySelectorAll('button,[role=button],a,[role=option],li')]
         .filter(e => e.getBoundingClientRect().width > 0 && e.innerText?.includes({json.dumps(token)}))
-        .sort((a, b) => a.innerText.length - b.innerText.length)[0]; e.click(); return true }})()""")
-    time.sleep(1.5)
+        .sort((a, b) => a.innerText.length - b.innerText.length)[0]; e.scrollIntoView({{block: 'center'}});
+        const r = e.getBoundingClientRect(); return {{x: r.x + r.width / 3, y: r.y + r.height / 2}} }})()""")
+    for kind in ("mousePressed", "mouseReleased"):
+        leg.cdp("Input.dispatchMouseEvent", type=kind, x=box["x"], y=box["y"], button="left", clickCount=1)
+    run_buttons = """(() => [...document.querySelectorAll('button')].filter(e => e.getBoundingClientRect().width > 0)
+        .map(e => (e.innerText || e.getAttribute('aria-label') || '').trim())
+        .find(t => t === 'Run routine' || t === 'Run now') ?? null)()"""
+    leg.wait_for(f"!!{run_buttons}", 30, "the routine's Run button")
+    time.sleep(1.0)
     frame(2)
-    run_label = leg.eval("""(() => [...document.querySelectorAll('button')].filter(e => e.getBoundingClientRect().width > 0)
-        .map(e => e.innerText.trim()).find(t => t === 'Run routine' || t === 'Run now') ?? null)()""")
+    run_label = leg.eval(run_buttons)
     leg.record("run_button", run_label)
     leg.click(run_label)
     time.sleep(1.5)

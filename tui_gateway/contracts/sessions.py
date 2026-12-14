@@ -581,6 +581,7 @@ class SessionContextBreakdownResult(Result):
     model: str
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 method("session.context_breakdown", params=SessionContextBreakdownParams, result=SessionContextBreakdownResult,

@@ -128,7 +128,17 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        stats["prompt_cache_miss"] = miss
     return stats
+
+
+def safe_cache_miss(agent) -> dict | None:
+    """Why the latest prompt-cache miss happened (``prompt_cache_miss``); None before a reply, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import miss_payload
+        return miss_payload(agent)
+    return None
 
 
 def safe_warm_until(agent) -> float | None:
@@ -165,6 +175,8 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        extras["cache_miss"] = miss
     return extras
 
 
@@ -254,6 +266,8 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+    if isinstance(stats.get("prompt_cache_miss"), dict):
+        usage["cache_miss"] = stats["prompt_cache_miss"]
     return usage
 
 

@@ -605,6 +605,20 @@ composer with no chrome of its own — the seat for a suggestion pill or a statu
 hint that should sit outside the input frame (the next-prompt plugin renders its
 "next prompt" pill there).
 
+Use `COMPOSER_AREAS.tabSuggestions` for **opt-in** Tab cycling alongside a visible
+suggestion strip. Register `data: { resolve }` (`ComposerTabSuggestions`). On Tab or
+Shift+Tab, `resolve()` synchronously returns `null` or `{ sessionId, key, options }`:
+the focused **runtime** session id, a stable key unique to the current offer, and
+an ordered list of plain-text replies. Return `null` when disabled or hidden.
+Keep it local: no network requests or draft reads. The first matching provider
+in registry order wins. Feature-detect the area on older hosts.
+
+Tab starts at the first suggestion and Shift+Tab at the last. Either key can
+reverse direction. Moving past either end clears the draft; continuing in the
+same direction moves focus normally. Refocusing the empty editor starts a new
+pass. Editing stops cycling. Completion menus, IME and sending keep their normal
+behavior. The host owns focus, edits and undo.
+
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 
 `COMPOSER_AREAS.contextMenu` adds rows to the menu the app opens when the user

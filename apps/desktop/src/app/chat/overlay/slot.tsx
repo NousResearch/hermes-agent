@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useLayoutEffect, useMemo, useState } from 
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { CHAT_OVERLAY_AREA, ChatOverlayContext, type ChatOverlaySession } from '@/lib/chat-overlay'
@@ -22,15 +23,15 @@ interface LayerProps extends SlotProps {
 type Geometry = NonNullable<ReturnType<typeof measureOverlay>>
 
 interface EntryProps {
-  elements: OverlayElements
+  createOwner: ReturnType<typeof overlayActions>
   render: NonNullable<Contribution['render']>
   reserve: ReturnType<typeof overlayClearance>
   state: ChatOverlaySession & Geometry
 }
 
-function Entry({ elements, render, reserve, state }: EntryProps) {
-  const owner = useMemo(() => overlayActions(elements), [elements])
-  useLayoutEffect(() => owner.mount(), [owner, render])
+function Entry({ createOwner, render, reserve, state }: EntryProps) {
+  const owner = useMemo(createOwner, [createOwner])
+  useLayoutEffect(() => owner.mount(), [owner])
   const value = useMemo(() => ({ chat: { ...state, ...owner.actions }, reserve }), [state, owner, reserve])
   return (
     <ChatOverlayContext value={value}>
@@ -42,6 +43,7 @@ function Entry({ elements, render, reserve, state }: EntryProps) {
 function Layer({ elements, items, session }: Omit<LayerProps, 'host' | 'anchor'> & { elements: OverlayElements }) {
   const { bounds, dock, input } = elements
   const [geometry, setGeometry] = useState<Geometry | null>(null)
+  const createOwner = useMemo(() => overlayActions(elements), [elements])
   const reserve = useMemo(() => overlayClearance(bounds), [bounds])
   const measure = useCallback(() => setGeometry(measureOverlay(bounds, dock, input)), [bounds, dock, input])
   useResizeObserver(measure, { current: bounds }, { current: dock }, { current: input })
@@ -64,8 +66,8 @@ function Layer({ elements, items, session }: Omit<LayerProps, 'host' | 'anchor'>
       {items.map(
         item =>
           item.render && (
-            <ContribBoundary id={item.id} key={`${item.source ?? 'core'}:${item.id}`} variant="chip">
-              <Entry elements={elements} render={item.render} reserve={reserve} state={state} />
+            <ContribBoundary id={item.id} key={registry.registrationKey(item)} variant="chip">
+              <Entry createOwner={createOwner} render={item.render} reserve={reserve} state={state} />
             </ContribBoundary>
           )
       )}

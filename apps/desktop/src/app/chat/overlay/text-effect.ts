@@ -80,59 +80,130 @@ function isVisible(element: Element) {
   return !style || (style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0)
 }
 
+// Both transcript blocks and wrapped text advance down the page. Seek to the
+// first row in the effect's visible band before spending the measurement budget.
+function firstAtY(length: number, top: number, rectAt: (index: number) => DOMRect) {
+  let low = 0
+  let high = length
+  let first = length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    let index = mid
+    let rect = rectAt(index)
+    // Collapsed whitespace and hidden blocks have no useful position.
+    while (!rect.height && index + 1 < high) {
+      rect = rectAt(++index)
+    }
+    if (rect.height && rect.bottom <= top) {
+      low = index + 1
+    } else {
+      if (rect.height) {
+        first = index
+      }
+      high = mid
+    }
+  }
+  return first
+}
+
+function nearbyText(root: Element, probe: Range, clippedTop: number | null, limit: number) {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Node[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeValue?.trim() && !node.parentElement?.closest(EXCLUDED)) {
+      nodes.push(node)
+      if (clippedTop === null && nodes.length === limit) {
+        break
+      }
+    }
+  }
+  if (clippedTop === null || nodes.length <= limit) {
+    return nodes
+  }
+  const first = firstAtY(nodes.length, clippedTop, index => {
+    probe.selectNodeContents(nodes[index])
+    return probe.getBoundingClientRect()
+  })
+  return nodes.slice(first, first + limit)
+}
+
+function visibleWords(node: Node, probe: Range, top: number) {
+  const text = node.nodeValue ?? ''
+  const pattern = /\S+/g
+  let start = firstAtY(text.length, top, index => {
+    probe.setStart(node, index)
+    probe.setEnd(node, index + 1)
+    return probe.getBoundingClientRect()
+  })
+  // A word can wrap across the upper edge. Keep its full range.
+  while (start > 0 && start < text.length && /\S/.test(text[start - 1])) {
+    start--
+  }
+  pattern.lastIndex = start
+  return text.matchAll(pattern)
+}
+
 function collectWords(surface: HTMLElement, viewport: DOMRect, cx: number, cy: number, radius: number): Word[] {
   const doc = surface.ownerDocument
   let budget = 640
   const words: Word[] = []
+  const top = Math.max(viewport.top, cy - radius)
+  const bottom = Math.min(viewport.bottom, cy + radius)
+  const roots = surface.querySelectorAll(TARGETS)
+  const first = firstAtY(roots.length, top, index => roots[index].getBoundingClientRect())
+  const probe = doc.createRange()
   let textNodes = 0
 
-  for (const root of Array.from(surface.querySelectorAll(TARGETS)).reverse().slice(0, 64)) {
-    if (textNodes >= MAX_TEXT_NODES || budget <= 0) {
+  function collectNodeWords(node: Node, clipped: boolean) {
+    const matches = clipped ? visibleWords(node, probe, top) : (node.nodeValue ?? '').matchAll(/\S+/g)
+    for (const match of matches) {
+      if (--budget < 0) {
+        break
+      }
+      const range = doc.createRange()
+      range.setStart(node, match.index)
+      range.setEnd(node, match.index + match[0].length)
+
+      const rect = range.getBoundingClientRect()
+      if (rect.top > bottom) {
+        break
+      }
+      const onScreen =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > viewport.top &&
+        rect.right > viewport.left &&
+        rect.top < viewport.bottom &&
+        rect.left < viewport.right
+
+      if (onScreen && intersects(rect, cx, cy, radius)) {
+        const distance = Math.hypot(rect.left + rect.width / 2 - cx, rect.top + rect.height / 2 - cy)
+        words.push({ distance, range })
+      }
+    }
+  }
+
+  for (let i = first; i < roots.length && i < first + 64; i++) {
+    const root = roots[i]
+    const box = root.getBoundingClientRect()
+    if (box.top > bottom || textNodes >= MAX_TEXT_NODES || budget <= 0) {
       break
     }
-    if (!intersects(root.getBoundingClientRect(), cx, cy, radius) || root.closest(EXCLUDED) || !isVisible(root)) {
+    if (!intersects(box, cx, cy, radius) || root.closest(EXCLUDED) || !isVisible(root)) {
       continue
     }
 
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: node => {
-        const parent = node.parentElement
-
-        return parent && !parent.closest(EXCLUDED) && node.nodeValue?.trim()
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_REJECT
+    for (const node of nearbyText(root, probe, box.top < top ? top : null, MAX_TEXT_NODES - textNodes)) {
+      if (budget <= 0) {
+        break
       }
-    })
-
-    for (let node = walker.nextNode(); node && textNodes < MAX_TEXT_NODES; node = walker.nextNode()) {
-      textNodes += 1
-
-      if (!isVisible(node.parentElement as Element)) {
+      probe.selectNodeContents(node)
+      const bounds = probe.getBoundingClientRect()
+      if (bounds.bottom <= top || bounds.top > bottom || !isVisible(node.parentElement as Element)) {
         continue
       }
-
-      for (const match of (node.nodeValue ?? '').matchAll(/\S+/g)) {
-        if (--budget < 0) {
-          break
-        }
-        const range = doc.createRange()
-        range.setStart(node, match.index)
-        range.setEnd(node, match.index + match[0].length)
-
-        const rect = range.getBoundingClientRect()
-        const onScreen =
-          rect.width > 0 &&
-          rect.height > 0 &&
-          rect.bottom > viewport.top &&
-          rect.right > viewport.left &&
-          rect.top < viewport.bottom &&
-          rect.left < viewport.right
-
-        if (onScreen && intersects(rect, cx, cy, radius)) {
-          const distance = Math.hypot(rect.left + rect.width / 2 - cx, rect.top + rect.height / 2 - cy)
-          words.push({ distance, range })
-        }
-      }
+      textNodes += 1
+      collectNodeWords(node, bounds.top < top)
     }
   }
 

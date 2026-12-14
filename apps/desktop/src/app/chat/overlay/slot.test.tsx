@@ -7,6 +7,7 @@ import { registry } from '@/contrib'
 import { CHAT_OVERLAY_AREA, type ChatOverlay, useChatOverlay } from '@/sdk/areas'
 
 import { FloatingComposerSurface } from '../composer/floating-surface'
+import { caretOffsetInEditor } from '../composer/rich-editor'
 import { ComposerSurfaceProvider } from '../composer/scope'
 
 const remove: (() => void)[] = []
@@ -82,6 +83,7 @@ afterEach(() => {
   for (const dispose of remove.splice(0)) {
     dispose()
   }
+  vi.useRealTimers()
   live.clear()
   vi.restoreAllMocks()
   activity.mockClear()
@@ -110,6 +112,79 @@ it('does no overlay work until a registration appears and releases the maximum r
   act(() => remove.pop()!())
   expect(clearance()).toBe('')
   expect(screen.queryByText('a:520')).toBeNull()
+})
+
+it.each(['new render', 'same object'])('retires actions on same-ID re-registration: %s', async kind => {
+  const item = { id: 'probe', area: CHAT_OVERLAY_AREA, render: Probe }
+  const dispose = registry.register(item)
+  render(pane('a'))
+  await screen.findByText('a:520')
+  const previous = live.get('a')!
+  act(() => {
+    dispose()
+    remove.push(registry.register(kind === 'same object' ? item : { ...item, render: () => <Probe /> }))
+  })
+  const late = vi.fn()
+  previous.onActivity(late)
+  fireEvent.input(screen.getByLabelText('a'))
+  expect(late).not.toHaveBeenCalled()
+  expect(activity).toHaveBeenCalledExactlyOnceWith({ type: 'input' })
+})
+
+it('shares one local pointer measurement per frame and discards moves on leave or removal', async () => {
+  const second = vi.fn()
+  function Other() {
+    const { onActivity } = useChatOverlay()
+    useEffect(() => onActivity(second), [onActivity])
+    return null
+  }
+  remove.push(registry.register({ id: 'probe', area: CHAT_OVERLAY_AREA, render: Probe }))
+  remove.push(registry.register({ id: 'other', area: CHAT_OVERLAY_AREA, render: Other }))
+  render(pane('a'))
+  await screen.findByText('a:520')
+  const surface = screen.getByTestId('a')
+  const bounds = surface.firstElementChild!
+  const measure = vi.fn(bounds.getBoundingClientRect.bind(bounds))
+  bounds.getBoundingClientRect = measure
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  const move = (clientX: number) => fireEvent(surface, new MouseEvent('pointermove', { clientX, clientY: 80 }))
+  move(30)
+  move(60)
+  vi.advanceTimersToNextFrame()
+  expect(measure).toHaveBeenCalledTimes(1)
+  expect(activity).toHaveBeenCalledExactlyOnceWith({ type: 'pointer', x: 50, y: 50 })
+  expect(second.mock.calls).toEqual(activity.mock.calls)
+  move(70)
+  act(() => remove.pop()!())
+  fireEvent.pointerLeave(surface)
+  vi.advanceTimersToNextFrame()
+  expect(activity.mock.calls.slice(1)).toEqual([[{ type: 'leave' }]])
+  expect(second).toHaveBeenCalledTimes(1)
+  move(90)
+  act(() => remove.pop()!())
+  vi.advanceTimersToNextFrame()
+  expect(measure).toHaveBeenCalledTimes(1)
+})
+
+it('focuses a restored contenteditable draft at the end without moving an existing caret', async () => {
+  remove.push(registry.register({ id: 'probe', area: CHAT_OVERLAY_AREA, render: Probe }))
+  render(pane('a'))
+  await screen.findByText('a:520')
+  const input = screen.getByLabelText('a')
+  const editor = input.ownerDocument.createElement('div')
+  editor.setAttribute('contenteditable', 'true')
+  editor.dataset.slot = 'composer-rich-input'
+  editor.textContent = 'restored draft'
+  input.replaceWith(editor)
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  live.get('a')!.focusComposer()
+  expect(editor.ownerDocument.activeElement).toBe(editor)
+  expect(editor.contains(selection.anchorNode)).toBe(true)
+  expect(caretOffsetInEditor(editor)).toBe(editor.textContent.length)
+  selection.collapse(editor.firstChild, 3)
+  live.get('a')!.focusComposer()
+  expect(caretOffsetInEditor(editor)).toBe(3)
 })
 
 it('follows the clipped tray and ignores a mounted card when folded without remounting', async () => {

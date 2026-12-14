@@ -1,6 +1,7 @@
 import { browserUiScale } from '@/lib/browser-zoom'
-import type { ChatOverlay } from '@/lib/chat-overlay'
+import type { ChatOverlay, ChatOverlayActivity } from '@/lib/chat-overlay'
 
+import { focusEditorWithCaret } from '../composer/focus'
 import { RICH_INPUT_SLOT } from '../composer/rich-editor'
 
 import { playTextEffect } from './text-effect'
@@ -12,9 +13,94 @@ export interface OverlayElements {
   surface: HTMLElement
 }
 
-/** A registration owns only its own subscriptions and its most recent effect. */
+/** The layer measures only the latest pointer position, once for all its overlays. */
 export function overlayActions({ bounds, dock, surface }: OverlayElements) {
   const editor = () => dock.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)
+  const listeners = new Set<(activity: ChatOverlayActivity) => void>()
+  let controller: AbortController | undefined
+  let frame: number | undefined
+  let x = 0
+  let y = 0
+
+  function emit(activity: ChatOverlayActivity) {
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) {
+        continue
+      }
+      try {
+        listener({ ...activity })
+      } catch (error) {
+        console.error('[plugins] chat overlay listener failed', error)
+      }
+    }
+  }
+
+  function cancelMove() {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+      frame = undefined
+    }
+  }
+
+  function flushMove() {
+    frame = undefined
+    const rect = bounds.getBoundingClientRect()
+    const scale = browserUiScale(bounds, rect)
+    emit({ type: 'pointer', x: (x - rect.left) / scale, y: (y - rect.top) / scale })
+  }
+
+  function listen() {
+    controller = new AbortController()
+    const options = { signal: controller.signal, passive: true }
+    dock.addEventListener(
+      'input',
+      event => {
+        if (event.target === editor()) {
+          emit({ type: 'input' })
+        }
+      },
+      options
+    )
+    surface.addEventListener(
+      'pointerleave',
+      () => {
+        cancelMove()
+        emit({ type: 'leave' })
+      },
+      options
+    )
+    surface.addEventListener(
+      'pointermove',
+      event => {
+        x = event.clientX
+        y = event.clientY
+        frame ??= requestAnimationFrame(flushMove)
+      },
+      options
+    )
+  }
+
+  const subscribe: ChatOverlay['onActivity'] = listener => {
+    if (!listeners.size) {
+      listen()
+    }
+    // A callback can be subscribed by more than one contribution.
+    const notify = (activity: ChatOverlayActivity) => listener(activity)
+    listeners.add(notify)
+    return () => {
+      listeners.delete(notify)
+      if (!listeners.size) {
+        controller?.abort()
+        cancelMove()
+      }
+    }
+  }
+
+  return () => overlayOwner(surface, editor, subscribe)
+}
+
+/** A registration owns only its own subscriptions and its most recent effect. */
+function overlayOwner(surface: HTMLElement, editor: () => HTMLElement | null, subscribe: ChatOverlay['onActivity']) {
   const subscriptions = new Set<() => void>()
   let cancel: (() => void) | undefined
   let active = true
@@ -23,7 +109,7 @@ export function overlayActions({ bounds, dock, surface }: OverlayElements) {
       if (active) {
         const target = editor()
         if (target && target.getAttribute('aria-disabled') !== 'true') {
-          target.focus({ preventScroll: true })
+          focusEditorWithCaret(target)
         }
       }
     },
@@ -31,29 +117,9 @@ export function overlayActions({ bounds, dock, surface }: OverlayElements) {
       if (!active) {
         return () => {}
       }
-      const controller = new AbortController()
-      const options = { signal: controller.signal, passive: true }
-      dock.addEventListener(
-        'input',
-        event => {
-          if (event.target === editor()) {
-            listener({ type: 'input' })
-          }
-        },
-        options
-      )
-      surface.addEventListener('pointerleave', () => listener({ type: 'leave' }), options)
-      surface.addEventListener(
-        'pointermove',
-        event => {
-          const rect = bounds.getBoundingClientRect()
-          const scale = browserUiScale(bounds, rect)
-          listener({ type: 'pointer', x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale })
-        },
-        options
-      )
+      const unsubscribe = subscribe(listener)
       const off = () => {
-        controller.abort()
+        unsubscribe()
         subscriptions.delete(off)
       }
       subscriptions.add(off)

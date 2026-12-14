@@ -47,13 +47,15 @@ import {
   setBackendUpdateWaitOwner
 } from '@/store/backend-update-wait'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
-import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
+import { $connectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
+import { refreshMachineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
+import { runEverythingFanOut } from '@/store/updates-everything-fanout'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 /** Keyed per retired-channel revision: a new retirement (or a revision bump on
@@ -1779,42 +1781,10 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
       return
     }
 
-    // 2. Fan out to every OTHER eligible registered connection. Exclude the backend leg's pinned
-    //    connection (not whatever foreground connection the user later focused) plus local.
-    const bridge = window.hermesDesktop?.connections
-    const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
-    const excludeIds = buildEverythingExcludeIds(pinned.backendConnectionId, pinned.ownerMode ?? null)
-
-    const remaining = (registry?.connections ?? []).filter(connection => !excludeIds.includes(connection.id))
-
-    if (bridge?.updateAll && remaining.length > 0) {
-      try {
-        const { results } = await bridge.updateAll({ excludeIds })
-
-        for (const row of results) {
-          if (row.ok) {
-            notify({ title: row.label, message: row.detail || translateNow('updates.everythingDispatched') })
-          } else if (row.skipped) {
-            notify({
-              title: row.label,
-              message: row.detail || row.reason || translateNow('updates.everythingSkipped')
-            })
-          } else {
-            notify({
-              kind: 'warning',
-              title: row.label,
-              message: row.error || row.detail || translateNow('updates.everythingRowFailed')
-            })
-          }
-        }
-      } catch (error) {
-        notify({
-          kind: 'warning',
-          title: translateNow('updates.everythingFanoutFailedTitle'),
-          message: error instanceof Error ? error.message : String(error)
-        })
-      }
-    }
+    // 2. Fan out to every OTHER registered connection that is behind (Update all's rule). Exclude
+    //    the backend leg's pinned connection (not whatever foreground connection the user later
+    //    focused) plus local.
+    await runEverythingFanOut(buildEverythingExcludeIds(pinned.backendConnectionId, pinned.ownerMode ?? null))
 
     // 3. The client last — its apply relaunches or hands off the app, so it
     //    must come after every dispatch above. Skipped when already current.
@@ -1896,6 +1866,7 @@ function runPassiveChecks(): void {
   persistString(FOCUS_RECHECK_KEY, String(Date.now()))
   void checkUpdates()
   void checkBackendUpdates()
+  void refreshMachineVersions()
 }
 
 /** Wire up background polling + progress streaming. Idempotent. */
@@ -1911,6 +1882,7 @@ export function startUpdatePoller(): void {
   }
 
   pollerStarted = true
+  startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
   runPassiveChecks()
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
@@ -1973,6 +1945,7 @@ export function stopUpdatePoller(): void {
   connectionUnsub = null
   versionScopeUnsub?.()
   versionScopeUnsub = null
+  stopMachineVersionWatch()
   lastConnectionKey = undefined
   lastVersionScopeKey = undefined
   versionRequestSeq++

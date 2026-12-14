@@ -352,7 +352,8 @@ next beat without waiting out the minute.
 
 - **Only the deployment can turn it on.** There is no default URL and no
   `config.yaml` key. The variable is launch-only: a value in an agent's `.env` or
-  from a secret source is ignored, and the `.env` writers refuse it.
+  from a secret source is ignored, and the `.env` writers refuse it. A warm slot
+  starts reporting only after claim, using the same launch URL on restart.
 - **URL shape.** An absolute `https` URL whose `t` query parameter holds the
   credential, the shape of `GATEWAY_RELAY_SLEEP_URL`. The gateway moves the
   credential into `Authorization: Bearer` and sends to the URL without it. The

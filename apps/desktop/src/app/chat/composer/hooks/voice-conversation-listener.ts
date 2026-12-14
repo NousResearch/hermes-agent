@@ -28,6 +28,8 @@ export interface ListenTake {
   /** End of turn: the live final transcript, or null to transcribe the clip. */
   finish: () => Promise<null | string>
   cancel: () => void
+  /** The take's words are filed (or dropped): clear them, unless a newer take or call owns the line. */
+  release: () => void
 }
 
 export interface ConversationListener {
@@ -45,14 +47,21 @@ function legacyHold(): number {
   return $voiceSilenceMs.get()
 }
 
-export function createConversationListener(): ConversationListener {
+/** `voiceAudible`: a reply is audible right now (the mic's talk-over evidence is read only then). */
+export function createConversationListener(voiceAudible: () => boolean): ConversationListener {
   const liveTranscript = atom('')
   let mic: null | SharedMic = null
   let opening: null | Promise<SharedMic> = null
   let streaming = false
+  // No live wire, but the host re-transcribes the turn for display-only words.
+  let preview = false
   let probe = 0
+  // The take whose words the live line shows: an older take settling late never clears a newer one's.
+  let wordsOwner: null | object = null
 
   const releaseMic = () => {
+    wordsOwner = null
+    liveTranscript.set('')
     opening = null
     mic?.release()
     mic = null
@@ -66,7 +75,7 @@ export function createConversationListener(): ConversationListener {
     // A dead meter is not recovered in place: a fresh graph is what the old
     // per-turn reopen gave a device that hiccuped.
     releaseMic()
-    const pending = openSharedMic(copy, isCurrent)
+    const pending = openSharedMic(copy, isCurrent, voiceAudible)
     opening = pending
     const opened = await pending
 
@@ -84,10 +93,12 @@ export function createConversationListener(): ConversationListener {
   const probeStreaming = (owner: ResolvedOwner) => {
     const id = ++probe
     streaming = false
+    preview = false
     void fetchVoiceClientConfigFor(owner)
       .then(config => {
         if (probe === id) {
           streaming = Boolean(config?.stt.streaming_conversation)
+          preview = !streaming && Boolean(config?.stt.preview_conversation)
         }
       })
       .catch(() => undefined)
@@ -98,12 +109,24 @@ export function createConversationListener(): ConversationListener {
     let stream: null | UtteranceStream = null
     let lastHold = legacyHold()
     let done = false
+    const token = {}
 
+    wordsOwner = token
     liveTranscript.set('')
 
+    const release = () => {
+      if (wordsOwner === token) {
+        wordsOwner = null
+        liveTranscript.set('')
+      }
+    }
+
     const holdMs = () => {
-      lastHold = stream
-        ? endpointHoldMs(stream.partial(), {
+      // Preview words lag the audio: they must not end a turn on their own, so the hold stays the
+      // silence timer a take without live STT uses.
+      lastHold =
+        stream && !stream.preview
+          ? endpointHoldMs(stream.partial(), {
             endpointMaxMs: $voiceEndpointMaxMs.get(),
             endpointMs: $voiceEndpointMs.get(),
             fixedMs: $voiceSilenceOverrideMs.get(),
@@ -114,9 +137,9 @@ export function createConversationListener(): ConversationListener {
       return lastHold
     }
 
+    // The live words outlive the take's end: the caller releases them once the final transcript is in.
     const close = () => {
       done = true
-      liveTranscript.set('')
     }
 
     return {
@@ -126,18 +149,19 @@ export function createConversationListener(): ConversationListener {
 
         const shared = mic
 
-        if (stream || done || !streaming || !shared || shared.sampleRate <= 0) {
+        if (stream || done || !(streaming || preview) || !shared || shared.sampleRate <= 0) {
           return
         }
 
         stream = startUtteranceStream({
           onPartial: text => {
-            if (!done) {
+            if (!done && wordsOwner === token) {
               liveTranscript.set(text)
             }
           },
           owner,
           preRoll: shared.preRoll(),
+          preview: !streaming,
           sampleRate: shared.sampleRate
         })
       },
@@ -166,7 +190,9 @@ export function createConversationListener(): ConversationListener {
         stream?.cancel()
         stream = null
         close()
-      }
+        release()
+      },
+      release
     }
   }
 
@@ -178,4 +204,48 @@ export function createConversationListener(): ConversationListener {
     probeStreaming,
     releaseMic
   }
+}
+
+export interface TranscribeTakeOptions {
+  audio: Blob
+  conversation: { owner: ResolvedOwner; warmup: Promise<void> }
+  listener: ConversationListener
+  live: () => boolean
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  take: ListenTake | null
+  timing: { mark: (name: 'stt_final') => void }
+}
+
+/** A take's transcript: the live-STT final when it streamed, else the recorded clip through batch
+ *  STT; null = the conversation ended meanwhile. The take's live words stay on screen: the caller
+ *  releases them (`take.release()`) once the turn is filed or dropped, so they never vanish before
+ *  the bubble that replaces them, and an old take never clears a newer one's words. */
+export async function transcribeListenTake({
+  audio,
+  conversation,
+  listener,
+  live,
+  onTranscribeAudio,
+  take,
+  timing
+}: TranscribeTakeOptions): Promise<null | string> {
+  let transcript = take ? await take.finish() : null
+
+  if (transcript === null) {
+    // Readiness first: let the listening-start warm-up settle before
+    // handing the clip to transcription (#105955) — a cold model load
+    // must not run inside the transcription request's decode budget.
+    // syncSttLease never rejects.
+    await conversation.warmup
+
+    if (!live() || !onTranscribeAudio) {
+      return null
+    }
+
+    transcript = await onTranscribeAudio(audio, conversation.owner)
+  }
+
+  timing.mark('stt_final')
+
+  return live() ? transcript.trim() : null
 }

@@ -397,6 +397,30 @@ class TestSecondaryAdapterUnavailableRecovery:
             assert (writes[-1][1]["platform_state"], writes[-1][1]["error_code"]) == ("fatal", "duplicate_credential")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["disabled", "settings"])
+    async def test_a_platform_its_reconnect_built_follows_later_config_changes(self, monkeypatch, change):
+        """A never-built platform its reconnect healed is a build the rescan knows about: disabling it
+        stops the live adapter and a settings change restarts it, as for a platform boot built."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        _record_connects(monkeypatch, runner)
+        monkeypatch.setattr(runner, "_schedule_restart_notice_replay", lambda: None)
+        monkeypatch.setattr(runner, "_schedule_resume_pending_sessions", lambda **_: None)
+        irc = Platform("irc")
+
+        await runner._run_secondary_profile_reconnect("reviewer", irc)
+        healed = runner._profile_adapters["reviewer"][irc]
+
+        now = PlatformConfig(enabled=change != "disabled", token="plugin-token", extra={"channel": "#new"})
+        await runner._retire_stale_profile_platforms(
+            "reviewer", Path("/profiles/reviewer"), GatewayConfig(multiplex_profiles=True, platforms={irc: now}), {})
+
+        plan = runner._profile_platform_plans["reviewer"]
+        assert (plan.stop if change == "disabled" else plan.restart) == (irc,)
+        assert healed.disconnected and irc not in runner._profile_adapters["reviewer"]
+
+    @pytest.mark.asyncio
     async def test_concurrent_heals_and_retry_ticks_share_one_bot(self, monkeypatch):
         """A healing attempt holds its bot from the ownership check across the connect await: a second
         never-built profile with the same token is refused meanwhile, while the same task's next tick is not

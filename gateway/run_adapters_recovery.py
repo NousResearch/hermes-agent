@@ -519,6 +519,9 @@ class GatewaySecondaryReconnectMixin:
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop,
             # in this profile's scope (the registry keeps deferred loaders per profile home).
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
+            # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
+            build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
             adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
             if adapter is None:
                 if self._adapter_may_heal(platform, profile_config):
@@ -541,6 +544,9 @@ class GatewaySecondaryReconnectMixin:
             if claims is None:
                 return None, None
             self._hold_secondary_claims(profile_name, platform, asyncio.current_task(), claims)
+            # What the rescan compares against: a platform boot never built is otherwise invisible to it
+            # once this attempt publishes, so disabling or changing it would leave the adapter running.
+            self._note_secondary_build(profile_name, platform, build_print)  # ty: ignore[missing-attribute]
             carry_inbound_dedup(predecessor, adapter)
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)

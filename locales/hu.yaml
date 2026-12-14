@@ -323,6 +323,7 @@ gateway:
     none_connected: "Nincsenek csatlakoztatott MCP-szerverek."
     tools_available: "\n🔧 {tools} eszköz érhető el {servers} szerverről"
     failed: "❌ MCP újratöltés sikertelen: {error}"
+    not_connected: "⚠️ Nem csatlakozott: {names}"
   reload_skills:
     header: "🔄 **Készségek újratöltve**\n"
     no_new: "Nem észleltünk új készséget."

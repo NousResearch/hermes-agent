@@ -211,7 +211,12 @@ export const syncMcpReload = async (
     })
 
     if (r?.status === 'reloaded') {
-      state.accepted = String(r.loaded_rev || nextMcpRev)
+      // An empty `loaded_rev` is the gateway saying the config moved on every pass, so no revision is
+      // known to be loaded: keep `accepted` and the next tick asks again. An absent one is the rev asked for.
+      if (r.loaded_rev !== '') {
+        state.accepted = String(r.loaded_rev ?? nextMcpRev)
+      }
+
       state.refused = undefined
       onReloaded?.()
     } else {

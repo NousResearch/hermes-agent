@@ -320,6 +320,7 @@ gateway:
     none_connected: "Немає підключених MCP-серверів."
     tools_available: "\n🔧 {tools} інструмент(ів) доступно з {servers} сервер(ів)"
     failed: "❌ Помилка перезавантаження MCP: {error}"
+    not_connected: "⚠️ Не підключилися: {names}"
   reload_skills:
     header: "🔄 **Навички перезавантажено**\n"
     no_new: "Нових навичок не виявлено."

@@ -30,7 +30,7 @@ def test_reload_mcp_connects_new_servers_and_refreshes_the_live_agent(reload_ses
     assert reload_session.worker.commands == []
 
 
-@pytest.mark.parametrize("command", ["/reload mcp", "/reload mcp cancel", "/reload mcp later"])
+@pytest.mark.parametrize("command", ["/reload mcp", "/reload mcp later"])
 def test_reload_mcp_without_consent_connects_nothing(reload_session, command):
     _write_config(servers=reload_session.servers, confirm=True)
 
@@ -90,7 +90,34 @@ def test_reload_mcp_that_reached_no_server_says_so(reload_session):
     output = _slash(reload_session.sid, "/reload mcp")["result"]["output"]
 
     assert t("gateway.reload_mcp.none_connected") in output
-    assert "did not connect: broken" in output
+    assert t("gateway.reload_mcp.not_connected", names="broken") in output
+
+
+def test_reload_mcp_that_reached_some_servers_names_only_the_rest(reload_session):
+    """A partial reload reloaded: it names what did not connect, never as a failed or empty reload."""
+    from agent.i18n import t
+
+    servers = {**reload_session.servers, "broken": {"url": "http://127.0.0.1:9/mcp", "trust": "full", "connect_timeout": 2}}
+    _write_config(servers=servers, confirm=False)
+
+    output = _slash(reload_session.sid, "/reload mcp")["result"]["output"]
+
+    assert t("gateway.reload_mcp.not_connected", names="broken") in output
+    assert t("gateway.reload_mcp.none_connected") not in output
+    assert _has_tool(reload_session.agent)
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_reload_mcp_cancel_reloads_nothing(reload_session, confirm):
+    """A typed cancel is a cancel, also with the prompt switched off."""
+    from agent.i18n import t
+
+    _write_config(servers=reload_session.servers, confirm=confirm)
+
+    output = _slash(reload_session.sid, "/reload mcp cancel")["result"]["output"]
+
+    assert output == t("gateway.reload_mcp.cancelled")
+    assert not _has_tool(reload_session.agent)
 
 
 class _ComputeHost:
@@ -111,7 +138,7 @@ def _on_compute_host(monkeypatch, host):
 
 def test_compute_host_reload_mcp_uses_unique_request_ids_and_persists_always(monkeypatch, reload_session):
     _write_config(servers=reload_session.servers, confirm=True)
-    host = _ComputeHost({"ok": True})
+    host = _ComputeHost({"type": "reload_mcp.ack", "response": {"result": {"status": "reloaded"}}})
     _on_compute_host(monkeypatch, host)
 
     first, second = _slash(reload_session.sid, "/reload mcp now"), _slash(reload_session.sid, "/reload mcp always")
@@ -129,4 +156,24 @@ def test_compute_host_reload_mcp_error_ack_does_not_persist_always(monkeypatch, 
     response = _slash(reload_session.sid, "/reload mcp always")
 
     assert "host disconnected" in response["result"]["output"]
+    assert _config()["approvals"]["mcp_reload_confirm"] is True
+
+
+def test_compute_host_reload_mcp_reports_what_the_host_did_not_connect(monkeypatch, reload_session):
+    note = "⚠️ Did not connect: broken"
+    _write_config(servers=reload_session.servers, confirm=False)
+    _on_compute_host(monkeypatch, _ComputeHost({"type": "reload_mcp.ack", "response": {
+        "result": {"status": "reloaded", "message": note, "unavailable": ["broken"]}}}))
+
+    assert note in _slash(reload_session.sid, "/reload mcp")["result"]["output"]
+
+
+def test_compute_host_reload_mcp_error_response_is_an_error(monkeypatch, reload_session):
+    _write_config(servers=reload_session.servers, confirm=True)
+    _on_compute_host(monkeypatch, _ComputeHost({"type": "reload_mcp.ack", "response": {
+        "error": {"code": 5015, "message": "reload exploded"}}}))
+
+    response = _slash(reload_session.sid, "/reload mcp always")
+
+    assert "reload exploded" in response["result"]["output"]
     assert _config()["approvals"]["mcp_reload_confirm"] is True

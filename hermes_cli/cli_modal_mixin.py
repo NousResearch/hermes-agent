@@ -15,7 +15,7 @@ import time as _time
 import webbrowser
 
 from agent.i18n import t
-from approval.slash_confirm import CONFIRM_ALIASES, gate_on, persist_opt_out
+from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
 from typing import Optional
 
@@ -567,18 +567,7 @@ class CLIModalMixin:
 
     def _normalize_slash_confirm_choice(
         self, raw: str | None, choices: list[tuple[str, str, str]]) -> str | None:
-        if raw is None:
-            return None
-        choice_raw = raw.strip().lower()
-        if not choice_raw:
-            return None
-        allowed = {choice[0] for choice in choices}
-        normalized = CONFIRM_ALIASES.get(choice_raw)
-        if normalized in allowed:
-            return normalized
-        if choice_raw in allowed:
-            return choice_raw
-        return None
+        return typed_choice(raw, [choice[0] for choice in choices])
 
     def _build_command_palette_entries(self) -> list:
         """Flat (command, category, desc) rows for the Ctrl+P palette: the COMMAND_REGISTRY behind

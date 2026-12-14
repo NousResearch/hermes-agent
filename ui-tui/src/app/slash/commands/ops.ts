@@ -78,7 +78,7 @@ function reloadMcp(arg: string, ctx: SlashRunCtx): void {
     .rpc<ReloadMcpResult>('reload.mcp', { session_id: ctx.sid, ...(answer ? { answer } : {}) })
     .then(
       ctx.guarded<ReloadMcpResult>(r => {
-        if (r.status === 'confirm_required') {
+        if (r.status === 'confirm_required' || r.status === 'cancelled') {
           ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
 
           return

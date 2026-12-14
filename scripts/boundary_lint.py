@@ -31,7 +31,6 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "scripts" / "boundary_lint_baseline.json"
@@ -56,26 +55,21 @@ from scripts import blindfold_lint
 RULES = (*DIRECTIONS, *blindfold_lint.RULES)
 
 
-def _nothing_to_scan(what: str) -> NoReturn:
-    print(f"{what}: a scan root that moved would be skipped in silence", file=sys.stderr)
-    raise SystemExit(2)
-
-
 def module_dirs(root: Path = ROOT) -> list[Path]:
     """Every bundled module directory under ``plugins/``."""
     plugins = root / tree_moves(root).current("plugins")
     if not plugins.is_dir():
-        _nothing_to_scan(f"{plugins} does not exist")
+        blindfold_lint.nothing_to_scan(f"{plugins} does not exist")
     dirs = {p.parent for p in plugins.rglob("plugin.yaml") if not _SKIP_PARTS.intersection(p.relative_to(plugins).parts)}
     dirs |= {p.parent.parent for p in plugins.glob("*/dashboard/manifest.json")}
     return sorted(dirs)
 
 
-def module_to_core(root: Path = ROOT) -> list[str]:
+def module_to_core(root: Path = ROOT, modules: list[Path] | None = None) -> list[str]:
     """``["plugins/<module>/<rel>:<line> <target>", ...]`` for every module import of a core internal.
     An in-tree module's full-path import of itself (``plugins.web.exa.provider``) or of another module
     is not a core import, so it is left out."""
-    modules = module_dirs(root)
+    modules = module_dirs(root) if modules is None else modules
     hits = [(d, *hit.split(" ", 1)) for d in modules for hit in private_import_findings(d)]
     return [f"{d.relative_to(root).as_posix()}/{loc} {original_module(target)}" for d, loc, target in hits
             if not _in_module(target, root, modules)]
@@ -97,7 +91,7 @@ def _core_files(root: Path, modules: list[Path]):
                 continue
             yield path, rel
     if not seen:
-        _nothing_to_scan(f"no core file under {root}")
+        blindfold_lint.nothing_to_scan(f"no core file under {root}")
 
 
 def _absolute(rel: Path, node: ast.ImportFrom) -> str:
@@ -128,34 +122,49 @@ def _in_module(target: str, root: Path, modules: list[Path]) -> bool:
     return False
 
 
+def _module_imports(rel: Path, tree: ast.Module, root: Path, modules: list[Path]) -> set[tuple[str, int, str]]:
+    """``(rel, line, module path)`` for every import in one core file that names a specific module."""
+    found: set[tuple[str, int, str]] = set()
+    skipped = _type_checking_nodes(tree)
+    for node in ast.walk(tree):
+        if id(node) in skipped:
+            continue
+        for spellings in _targets(rel, node):
+            # Collapse the spellings of one alias to one target; distinct aliases count separately.
+            if hits := [t for t in spellings if _in_module(t, root, modules)]:
+                found.add((rel.as_posix(), getattr(node, "lineno", 0), min(hits, key=len)))
+    return found
+
+
+def _scan_core(root: Path, modules: list[Path]) -> tuple[list[str], blindfold_lint.Sites]:
+    """One read and parse per core file for both core scans: its imports of a specific module and its
+    Blindfold Wiring sites (move shims re-export, so only the import scan reads them)."""
+    imports: set[tuple[str, int, str]] = set()
+    probes = blindfold_lint.Sites()
+    for path, rel in _core_files(root, modules):
+        if (parsed := blindfold_lint.parse(path)) is None:
+            continue
+        tree, shim = parsed
+        imports |= _module_imports(rel, tree, root, modules)
+        if not shim:
+            probes.add(tree, original_path(rel.as_posix()))
+    return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(imports)], probes
+
+
 def core_to_module(root: Path = ROOT) -> list[str]:
     """``["<rel>:<line> <module path>", ...]`` for every core import that names a specific module."""
-    modules = module_dirs(root)
-    found: set[tuple[str, int, str]] = set()
-    for path, rel in _core_files(root, modules):
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        except (OSError, SyntaxError, ValueError):
-            continue
-        skipped = _type_checking_nodes(tree)
-        for node in ast.walk(tree):
-            if id(node) in skipped:
-                continue
-            for spellings in _targets(rel, node):
-                # Collapse the spellings of one alias to one target; distinct aliases count separately.
-                if hits := [t for t in spellings if _in_module(t, root, modules)]:
-                    found.add((rel.as_posix(), getattr(node, "lineno", 0), min(hits, key=len)))
-    return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(found)]
+    return _scan_core(root, module_dirs(root))[0]
 
 
 def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
     """``{rule: ["<rel>:<line> <kind>", ...]}`` for every Blindfold Wiring site in the core files (paths pre-move)."""
-    core = ((path, original_path(rel.as_posix())) for path, rel in _core_files(root, module_dirs(root)))
-    return blindfold_lint.blindfold(core)
+    return _scan_core(root, module_dirs(root))[1].result()
 
 
 def collect(root: Path = ROOT) -> dict[str, list[str]]:
-    return {"module_to_core": module_to_core(root), "core_to_module": core_to_module(root), **blindfold(root)}
+    modules = module_dirs(root)
+    imports, probes = _scan_core(root, modules)
+    return {"module_to_core": module_to_core(root, modules), "core_to_module": imports, **probes.result()}
 
 
 def _key(site: str, rule: str) -> str:

@@ -349,9 +349,10 @@ def _(rid, params: dict) -> dict:
     else:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
-    consent = _tools_mod("approval.slash_confirm")
+    slash_confirm = _tools_mod("approval.slash_confirm")
+    consent = slash_confirm.mcp_reload_choice(params)
     with _session_profile_runtime_scope({"profile_home": target_home}):
-        refusal = consent.mcp_reload_refusal(params)
+        refusal = slash_confirm.mcp_reload_refusal(consent)
     if refusal is not None:
         return _ok(rid, refusal)
     if session and _session_uses_compute_host(session):
@@ -360,14 +361,19 @@ def _(rid, params: dict) -> dict:
                 str(params.get("session_id") or ""), request_id=f"reload-mcp-{rid}")
         except Exception as exc:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
-        if isinstance(ack, dict):
-            ack_resp = ack.get("response") if isinstance(ack.get("response"), dict) else {}
-            if ack.get("type") in {"control.error", "error"} or ack_resp.get("error"):
-                detail = ack.get("message") or ack.get("error") or ack_resp.get("error") or "unknown error"
-                return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
+        if (resp := _compute_host_ack_error(rid, ack, 5019, "compute-host reload_mcp failed")) is not None:  # ty: ignore[unresolved-reference]  # rebound from server.py
+            return resp
+        # The host's reply is its own reload.mcp response: an error, or the result whose note says what
+        # did not connect.
+        host = ack.get("response") or {}
+        if isinstance(host.get("error"), dict):
+            detail = host["error"].get("message") or "unknown error"
+            return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = host.get("result") or {}
         with _session_profile_runtime_scope({"profile_home": target_home}):  # ty: ignore[unresolved-reference]  # rebound from server.py
-            opted_out = consent.mcp_reload_opt_out(params)
+            opted_out = slash_confirm.mcp_reload_opt_out(consent)
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,
+                         **{key: result[key] for key in ("message", "unavailable") if result.get(key)},
                          **({"opted_out": True} if opted_out else {})})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
         _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.manager"))
@@ -411,7 +417,7 @@ def _(rid, params: dict) -> dict:
         finally:
             _mcp_reload_lock.release()
         with _session_profile_runtime_scope({"profile_home": target_home}):
-            return _finish_reload(rid, params, coalesced=False)
+            return _finish_reload(rid, consent, coalesced=False)
     gen_before = _mcp_reload_gen
     with _mcp_reload_lock:
         # Only the config watcher's rev requests coalesce. A rev-less one (/reload mcp, Desktop, the CLI)
@@ -425,7 +431,7 @@ def _(rid, params: dict) -> dict:
         )
         _refresh_session_agent() if coalesced else _do_full_reload()
     with _session_profile_runtime_scope({"profile_home": target_home}):
-        return _finish_reload(rid, params, coalesced=coalesced)
+        return _finish_reload(rid, consent, coalesced=coalesced)
 
 
 # ─── Command catalog / dispatch ──────────────────────────────────────────────

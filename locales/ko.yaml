@@ -320,6 +320,7 @@ gateway:
     none_connected: "연결된 MCP 서버가 없습니다."
     tools_available: "\n🔧 {servers}개 서버에서 {tools}개 도구 사용 가능"
     failed: "❌ MCP 재로드 실패: {error}"
+    not_connected: "⚠️ 연결되지 않음: {names}"
   reload_skills:
     header: "🔄 **스킬이 재로드되었습니다**\n"
     no_new: "새로운 스킬이 감지되지 않았습니다."

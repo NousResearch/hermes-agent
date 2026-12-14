@@ -320,6 +320,7 @@ gateway:
     none_connected: "Níl aon fhreastalaí MCP ceangailte."
     tools_available: "\n🔧 {tools} uirlis(í) ar fáil ó {servers} freastalaí(thí)"
     failed: "❌ Theip ar athlódáil MCP: {error}"
+    not_connected: "⚠️ Níor cheangail: {names}"
   reload_skills:
     header: "🔄 **Scileanna Athlódáilte**\n"
     no_new: "Níor braitheadh aon scil nua."

@@ -320,6 +320,7 @@ gateway:
     none_connected: "Bağlı MCP sunucusu yok."
     tools_available: "\n🔧 {servers} sunucudan {tools} araç kullanılabilir"
     failed: "❌ MCP yeniden yükleme başarısız: {error}"
+    not_connected: "⚠️ Bağlanamadı: {names}"
   reload_skills:
     header: "🔄 **Beceriler Yeniden Yüklendi**\n"
     no_new: "Yeni beceri tespit edilmedi."

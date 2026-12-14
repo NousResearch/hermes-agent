@@ -65,8 +65,26 @@ def rig(monkeypatch):
     return Socket(), gates, log
 
 
-def rpc(req_id, method="session.context_breakdown"):
-    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {}}
+@pytest.fixture
+def owner(monkeypatch):
+    """The socket is bound to a session authority with one restored session, ``live``."""
+    class Owner:
+        authority = type("Authority", (), {"sessions": {"live": object()}})()
+        actor = type("Actor", (), {"profile_id": "home"})()
+        host_scoped = False
+
+        def awaits_profile_start(self, req, held=()):
+            return None
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a: Owner())
+    monkeypatch.setattr(server, "_skin_home_for", lambda profile_id: None)
+
+
+def rpc(req_id, method="session.context_breakdown", **params):
+    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
 
 
 async def settle(predicate, timeout=5.0):
@@ -182,7 +200,7 @@ DESKTOP_BURST = ("subagent.list", "process.list", "config.get", "commands.catalo
 
 
 @pytest.mark.asyncio
-async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig):
+async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig, owner):
     """Every read of the burst hangs (a loaded gateway: catalog and model list took ~3 s each);
     the prompt the user sent after it still starts at once, and the reads all still answer."""
     sock, gates, log = rig
@@ -191,7 +209,7 @@ async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig):
         gates[method] = release
     task = asyncio.create_task(ws_mod.handle_ws(sock))
     for n, method in enumerate(DESKTOP_BURST):
-        sock.inbound.put_nowait(rpc(f"r{n}", method))
+        sock.inbound.put_nowait(rpc(f"r{n}", method, session_id="live"))
     sock.inbound.put_nowait(rpc("submit", "prompt.submit"))
     try:
         assert await settle(lambda: "done:submit" in log), log
@@ -225,7 +243,30 @@ async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig):
 
 
 @pytest.mark.asyncio
-async def test_a_write_before_the_submit_keeps_its_place(rig):
+@pytest.mark.parametrize("bound", ["cold-session", "legacy"])
+async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, request, bound):
+    """A read whose dispatch can commit state stays in order with the write after it: one naming a
+    session the authority has not restored (its first dispatch adopts that session's compression
+    catch-up), and any burst read on a socket with no authority (unaudited legacy handlers)."""
+    if bound == "cold-session":
+        request.getfixturevalue("owner")
+    sock, gates, log = rig
+    gates["commands.catalog"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("read", "commands.catalog", session_id="cold"))
+    sock.inbound.put_nowait(rpc("write", "session.mutate"))
+    try:
+        assert await settle(lambda: "start:read" in log)
+        assert not await settle(lambda: "start:write" in log, timeout=0.5), log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:write" in log), log
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_a_write_before_the_submit_keeps_its_place(rig, owner):
     """A setting the user changed before sending (a model pick) commits before the prompt starts,
     and a read sent after that write never observes the state from before it."""
     sock, gates, log = rig

@@ -2570,6 +2570,18 @@ it performs no origin, consent or ownership checks for you. Full contract:
 
 The scheduler sets it only after the run has won its execution claim, and clears it when the run ends. It is per-run, so two jobs or agents firing at the same time never see each other's value. The model cannot forge it: hook arguments come from Hermes, and tool subprocesses (terminal, `execute_code`) run in a separate interpreter. Subagents spawned with `delegate_task` get `None` because they are not the scheduled run itself.
 
+To charge a run's subagents to the run, call `ctx.initiating_cron_execution()`. It returns the same `CronExecution` inside the run and inside every `delegate_task` child it starts, at any depth, and `None` outside cron. Use it for attribution, such as one request or spend total per run that its subagents count against too. Keep using `current_cron_execution()` for anything that grants permission, because a subagent is not the scheduled run.
+
+```python
+def register(ctx):
+    def per_run_total(*, request, next_call, **kw):
+        run = ctx.initiating_cron_execution()
+        key = run.execution_id if run else ctx.initiating_session_id()
+        ...  # reserve against the total for `key`, then:
+        return next_call(request)
+    ctx.register_middleware("llm_execution", per_run_total)
+```
+
 ```python
 def register(ctx):
     def guard(*, tool_name, args, **kw):

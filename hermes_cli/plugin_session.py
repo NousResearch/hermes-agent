@@ -174,6 +174,15 @@ def in_delegated_child(*, include_subprocesses: bool = False) -> bool:
     return is_delegated_child_process_context() if include_subprocesses else is_delegated_child_context()
 
 
+def initiating_session_id() -> str:
+    """Id of the session whose turn started the code running here: inside a ``delegate_task``
+    child (any depth) the delegation tree's top-level session, else the calling session's own
+    id; ``""`` outside a session. Hook payloads carry each child's own ``session_id``; key a
+    budget or usage total on this to count a whole tree once."""
+    from agent.delegation_context import initiating_session_id as _initiating
+    return _initiating()
+
+
 def fork_origin() -> str:
     """The running detached fork's label: ``"background_review"``, ``"side_question"``, or
     ``"plugin_fork:<plugin id>"``. ``""`` outside a detached fork, regardless of which skill or

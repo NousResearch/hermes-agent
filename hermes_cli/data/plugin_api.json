@@ -246,6 +246,7 @@
       "entries": [
         "hermes_cli.plugin_session:session_source",
         "hermes_cli.plugin_session:in_delegated_child",
+    "hermes_cli.plugin_session:initiating_session_id",
         "hermes_cli.plugin_session:fork_origin"
       ]
     },

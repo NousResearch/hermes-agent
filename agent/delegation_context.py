@@ -16,6 +16,8 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 # Any in-process execution that is NOT the dispatcher-owned worker (cron jobs). Kept separate
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
+# Session id of the top-level session a delegation tree runs for; set by the outermost child entry.
+_DELEGATION_ROOT_SESSION: ContextVar[str] = ContextVar("hermes_delegation_root_session", default="")
 
 DELEGATED_CHILD_ENV_MARKER = "HERMES_DELEGATED_CHILD_CONTEXT"
 
@@ -29,15 +31,28 @@ KANBAN_ENV_KEYS: tuple[str, ...] = (
 def delegated_child_context(session_id: str | None = None) -> Iterator[None]:
     """Mark child execution and isolate its task-local session identity. Even a context
     entered without an id must restore the parent's session ContextVar (child
-    construction calls ``set_current_session_id``)."""
-    token = _DELEGATED_CHILD_CONTEXT.set(True)
-    try:
-        from gateway.session_context import scoped_current_session_id  # lazy: it calls is_delegated_child_context()
+    construction calls ``set_current_session_id``). The outermost entry also records the
+    session that started the delegation tree (``initiating_session_id``)."""
+    from gateway.session_context import get_session_env, scoped_current_session_id  # lazy: it calls is_delegated_child_context()
 
+    root = _DELEGATION_ROOT_SESSION.get() or get_session_env("HERMES_SESSION_ID", "")
+    token = _DELEGATED_CHILD_CONTEXT.set(True)
+    root_token = _DELEGATION_ROOT_SESSION.set(root)
+    try:
         with scoped_current_session_id(session_id):
             yield
     finally:
+        _DELEGATION_ROOT_SESSION.reset(root_token)
         _DELEGATED_CHILD_CONTEXT.reset(token)
+
+
+def initiating_session_id() -> str:
+    """The session whose turn started the work running here: the delegation tree's top-level
+    session inside a ``delegate_task`` child at any depth, else the current session. Attribution
+    only (one budget or usage total per tree); ``""`` outside any session."""
+    from gateway.session_context import get_session_env
+
+    return _DELEGATION_ROOT_SESSION.get() or get_session_env("HERMES_SESSION_ID", "")
 
 
 def is_delegated_child_context() -> bool:

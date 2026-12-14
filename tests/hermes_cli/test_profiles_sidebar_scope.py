@@ -306,6 +306,38 @@ class TestSidebarTruncation:
         # Six on disk, two pins among the newest four: a full window, more below it.
         assert window() == (4, {"default": True})
 
+    def test_global_window_flags_the_profile_whose_row_it_hid(self, client, profiles_on_disk):
+        # Regression for #169998: each per-profile slice holds 2 rows, short of a
+        # limit of 3, so neither slice reports truncation on its own — but the
+        # merged recents window still drops one profile's oldest row. That
+        # profile must be flagged, whichever way the recency ordering falls.
+        for name, home in profiles_on_disk.items():
+            for index in range(2):
+                _seed_session(home, f"{name}-{index}", source="cli")
+
+        def window(**params):
+            payload = client.get("/api/profiles/sessions/sidebar", params=params).json()
+            assert payload["errors"] == []
+            return payload["recents"]
+
+        recents = window(recents_profile="all", recents_limit=3)
+        assert len(recents["sessions"]) == 3
+        shown = {name: sum(1 for row in recents["sessions"] if row["profile"] == name)
+                 for name in profiles_on_disk}
+        # Exactly one row is hidden, and it belongs to the flagged profile.
+        assert sorted(shown.values()) == [1, 2]
+        assert recents["profiles_truncated"] == {name: shown[name] < 2 for name in profiles_on_disk}
+
+        recents = window(recents_profile="all", recents_limit=4)
+        assert len(recents["sessions"]) == 4
+        assert recents["profiles_truncated"] == {"default": False, "worker": False}
+
+        # Scoped to one profile the merged window is that profile's own: both of
+        # its rows fit, and nothing is flagged for the profile left out.
+        recents = window(recents_profile="worker", recents_limit=3)
+        assert {row["id"] for row in recents["sessions"]} == {"worker-0", "worker-1"}
+        assert recents["profiles_truncated"] == {"worker": False}
+
 
 class TestSidebarShowSubagents:
     """``sessions.show_subagents`` is read from each profile's OWN config and only widens recents (#97202)."""

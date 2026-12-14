@@ -196,7 +196,9 @@ def is_managed_tool_gateway_ready(
 class NousRouteReadiness:
     """Whether this profile's Nous login can use one managed route, read passively (never refreshes
     the login, never fetches): the one check every managed voice route shares (speech-to-text,
-    GPT-Live), so the same login reads the same for each. A call resolves the login for real."""
+    GPT-Live), so the same login reads the same for each wherever the routes' coverage is the same
+    (an expired login is judged against the route's own coverage too). A call resolves the login
+    for real."""
     vendor: str
     # The account as this machine knows it (``local_nous_portal_account_info``); None = unknown.
     account: Optional[Any]
@@ -221,5 +223,5 @@ def nous_route_readiness(vendor: str, gateway_builder: Optional[Callable[[str], 
     from hermes_cli import nous_account  # health: allow PLC0415 -- the account module pulls in auth
 
     account = nous_account.local_nous_portal_account_info()
-    refresh = account is None and nous_account.nous_login_refreshable()
+    refresh = account is None and nous_account.nous_login_refreshable(vendor)
     return NousRouteReadiness(vendor, account, _vendor_gateway(vendor, gateway_builder, peek_nous_access_token), refresh)

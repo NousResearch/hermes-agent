@@ -449,10 +449,12 @@ def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
     return from_token or cached_nous_portal_account_info(any_age=True)
 
 
-def nous_login_refreshable() -> bool:
+def nous_login_refreshable(category: str) -> bool:
     """A stored Nous login whose access token has expired but which holds a refresh token, and whose
-    token claims do not deny paid access: the next real request refreshes it. Read only (never
-    refreshes, never fetches), for readiness reads that must not report such a login as signed out."""
+    token claims do not deny it ``category`` (the managed route's coverage: paid access, else the free
+    pool's ``tool_access.coverage[category]``, as ``tool_gateway_entitled_for`` reads them): the next
+    real request refreshes it. Read only (never refreshes, never fetches), for readiness reads that
+    must not report such a login as signed out."""
     try:
         from hermes_cli.auth import _decode_jwt_claims, get_provider_auth_state
         from hermes_cli.anon_auth import guest_without_free_tier
@@ -460,7 +462,11 @@ def nous_login_refreshable() -> bool:
         state = get_provider_auth_state("nous") or {}
         if guest_without_free_tier(state) or not _nonblank(state.get("refresh_token")):
             return False
-        return _decode_jwt_claims(state.get("access_token") or "").get("paid_access") is not False
+        claims = _decode_jwt_claims(state.get("access_token") or "")
+        if claims.get("paid_access") is not False:
+            return True
+        pool = _tool_access_from_value(claims.get("tool_access"))
+        return bool(pool and pool.enabled and pool.coverage.get(category) is True)
     except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "no"
         logging.getLogger(__name__).debug("Stored Nous login unreadable", exc_info=True)
         return False

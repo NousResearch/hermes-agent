@@ -243,6 +243,12 @@ def test_stale_rename_preserves_newer_login_binding(home):
     assert _result(srv._methods["vault.list"](6, {}))["items"] == [saved]
     assert _secret_of(item_id)["password"] == "replacement"
 
+    fresh = {"id": item_id, "expected_revision": saved["revision"], "label": "Renamed"}
+    _result(srv._methods["vault.update"](7, fresh))
+    renamed = _result(srv._methods["vault.list"](8, {}))["items"][0]
+    assert renamed["label"] == "Renamed"
+    assert renamed["revision"] > saved["revision"]
+
 
 def test_update_replaces_password_and_otp_without_echoing_them(home):
     item_id = _result(srv._methods["vault.add"](1, dict(_LOGIN_PARAMS)))["id"]

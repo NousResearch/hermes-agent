@@ -216,6 +216,25 @@ describe('VaultSettings', () => {
     expect(requestGateway).not.toHaveBeenCalledWith('vault.add', expect.anything())
   })
 
+  it.each([undefined, null, 0])('sends a revision only when the gateway supplied one (%s)', async revision => {
+    const { revision: _revision, ...legacy } = LOGIN_ITEM
+    const item = revision === undefined ? legacy : { ...legacy, revision }
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [item] } : method === 'vault.update' ? { id: item.id } : {}
+    )
+    renderVault()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(screen.queryByText('Edit saved item', { selector: 'h2' })).toBeNull())
+    const payload = requestGateway.mock.calls.find(([method]) => method === 'vault.update')?.[1]
+    if (revision == null) {
+      expect(payload).not.toHaveProperty('expected_revision')
+    } else {
+      expect(payload).toHaveProperty('expected_revision', 0)
+    }
+  })
+
   it('sends a new password only when one is typed', async () => {
     requestGateway.mockImplementation(async (method: string) =>
       method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}

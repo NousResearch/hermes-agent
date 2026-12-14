@@ -449,7 +449,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   })
 
   const updateMutation = useMutation({
-    mutationFn: async (payload: { id: string; expected_revision: number; label: string; origin: string }) => {
+    mutationFn: async (payload: { id: string; expected_revision?: number; label: string; origin: string }) => {
       const secret = pendingSecret.current
       pendingSecret.current = null
 
@@ -494,7 +494,8 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       pendingSecret.current = buildEditSecret(form)
       updateMutation.mutate({
         id: editing.id,
-        expected_revision: editing.revision ?? 0,
+        // Gateways that predate revisions reject unknown update parameters.
+        ...(editing.revision == null ? {} : { expected_revision: editing.revision }),
         label: form.label.trim(),
         origin
       })

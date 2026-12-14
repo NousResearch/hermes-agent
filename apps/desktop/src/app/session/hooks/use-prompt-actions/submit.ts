@@ -952,9 +952,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      const ownershipStoredSessionId = options?.sessionId ? null : targetStoredSessionId
-
-      if (sessionId && !runtimeProvenForTarget(sessionId, ownershipStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
+      // An explicit runtime id (options.sessionId) is authoritative; a stored target needs proof.
+      if (sessionId && !runtimeProvenForTarget(sessionId, options?.sessionId ? null : targetStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
         sessionId = null
       }
 
@@ -962,7 +961,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         seedOptimistic(sessionId)
       } else if (!queueAdmission && targetIsCurrentView()) {
         scope.setMessages(current => [...current, buildUserMessage()])
-        setTurnStartedAt(current => current ?? enteredAt)
+        setTurnStartedAt(enteredAt)
       }
 
       // The URL still names a durable conversation, but a profile

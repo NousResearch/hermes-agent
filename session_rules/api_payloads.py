@@ -54,6 +54,15 @@ def _without_audio(content):
     return [dict(AUDIO_OMITTED) if isinstance(p, dict) and p.get('type') == 'input_audio' else p for p in content]
 
 
+def carries_audio(payload):
+    """Whether an API admission payload's ``text`` or kept ``history`` still holds an inline ``input_audio`` part."""
+    data = payload.get('api_turn_v1') if isinstance(payload, dict) else None
+    history = data.get('history') if isinstance(data, dict) else None
+    return _without_audio(payload.get('text')) is not None or (
+        isinstance(history, list) and any(isinstance(m, dict) and any(
+            _without_audio(m.get(k)) is not None for k in ('content', 'api_content')) for m in history))
+
+
 def history_without_audio(history):
     """``history`` with every message's inline ``input_audio`` (``content`` and the ``api_content``
     sidecar) replaced by :data:`AUDIO_OMITTED`; unchanged rows are the same objects. Applies to a

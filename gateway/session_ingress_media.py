@@ -22,6 +22,7 @@ from hermes_dir_acl import make_user_dir
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from session_rules.api_payloads import carries_audio
 from utils import fsync_directory
 
 logger = logging.getLogger(__name__)
@@ -483,8 +484,8 @@ def release_admission_media(store, admission_id):
     if row is None or row.status != 'terminal':
         return 0
     api_turn = row.payload.get('api_turn_v1', {})
-    if api_turn.get('media') or isinstance(api_turn.get('history'), list):
-        # Settled: inline base64 of committed images and the client history are redundant row weight.
+    if api_turn and (api_turn.get('media') or isinstance(api_turn.get('history'), list) or carries_audio(row.payload)):
+        # Settled: inline base64 of committed images/audio and the client history are redundant row weight.
         from gateway.session_api_media import compact_settled_api_payloads
         compact_settled_api_payloads(store, admission_id)
     # Native and hosted inputs are named in the prompt the transcript keeps ("It is saved at: <path>"),

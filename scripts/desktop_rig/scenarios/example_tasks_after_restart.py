@@ -3,7 +3,7 @@
 Run example_tasks.py (it dismisses "plan_checklist"), then `restart`, then this:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/example_tasks_after_restart.py \\
-        --expect "head.after_restart_count=2" --expect "head.dismissed_stays_gone=True"
+        --expect "head.after_restart_ids=summarize_file,compare_options" --expect "head.dismissed_stays_gone=True"
 """
 
 import time
@@ -23,5 +23,9 @@ def run(leg):
     shown = leg.eval(f"[...document.querySelectorAll('{EXAMPLES}')].map(e => e.dataset.example)")
     leg.record("after_restart", shown)
     leg.record("after_restart_count", len(shown))
-    leg.record("dismissed_stays_gone", "plan_checklist" not in shown)
+    # The exact two left after example_tasks.py dismissed plan_checklist, in their fixed order.
+    leg.record("after_restart_ids", ",".join(shown))
+    # Only meaningful with examples on screen: an empty row would pass it vacuously.
+    leg.record("dismissed_stays_gone", bool(shown) and "plan_checklist" not in shown)
+    leg.record("ledger", leg.eval("(async () => (await import('/src/store/guidance-ledger.ts')).$guidanceLedger.get())()"))
     leg.shot("after-restart")

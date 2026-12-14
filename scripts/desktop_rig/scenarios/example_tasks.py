@@ -7,12 +7,13 @@ dismisses another with its x, reloads the renderer the way a relaunch rebuilds e
 records that the dismissed example stayed gone and no fourth one took its place:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/example_tasks.py \\
-        --expect "head.default_examples=0" --expect "head.tray_offers=True" \\
+        --expect "head.clean_start=True" --expect "head.default_examples=0" --expect "head.tray_offers=True" \\
         --expect "head.shown_count=3" --expect "head.picked_not_sent=True" \\
         --expect "head.after_dismiss_count=2" --expect "head.after_relaunch_count=2" \\
         --expect "head.dismissed_stays_gone=True"
 
-Run it before any scenario that finishes turns: two chats with a finished task retire the examples.
+Run it first on a fresh `up`, before any scenario that finishes turns: two chats with a finished
+task retire the examples. It never edits the guidance ledger, so a repeat needs a new `up`.
 """
 
 import json
@@ -55,12 +56,9 @@ def run(leg):
     leg.goto("/")
     time.sleep(1.0)
     leg.dismiss_first_run()
-    # A repeat shoot on the same rig starts from no answer about the examples.
-    leg.eval("""(async () => { const g = await import('/src/store/guidance-ledger.ts');
-        const { exampleTasks, dismissedExamples, ...rest } = g.$guidanceLedger.get(); g.$guidanceLedger.set(rest); return true })()""")
-    leg.goto("/")
-    time.sleep(1.5)
+    # The ledger is only read, never edited: a clean start needs a fresh `up` (no example answer yet).
     ledger = leg.eval(LEDGER)
+    leg.record("clean_start", "exampleTasks" not in ledger and "dismissedExamples" not in ledger)
     leg.record("newcomer", ledger.get("renameSplash") == "not_applicable")
     leg.record("finished_task_chats", len(ledger.get("finishedTaskChats") or []))
     leg.record("default_examples", len(_examples(leg)))
@@ -107,6 +105,7 @@ def run(leg):
     relaunched = _examples(leg)
     leg.record("after_relaunch", relaunched)
     leg.record("after_relaunch_count", len(relaunched))
+    leg.record("after_relaunch_ids", ",".join(relaunched))
     leg.record("dismissed_stays_gone", "plan_checklist" not in relaunched)
     leg.record("ledger_after_relaunch", json.loads(json.dumps(leg.eval(LEDGER))))
     leg.shot("after-relaunch")

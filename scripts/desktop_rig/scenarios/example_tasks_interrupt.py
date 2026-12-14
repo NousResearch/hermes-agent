@@ -43,9 +43,7 @@ def _finish_chat(leg, token: str) -> None:
 
 def run(leg):
     token = f"r{int(time.time())}"
-    # A repeat shoot on the same rig starts from no finished chat.
-    leg.eval("""(async () => { const g = await import('/src/store/guidance-ledger.ts');
-        const { finishedTaskChats, ...rest } = g.$guidanceLedger.get(); g.$guidanceLedger.set(rest); return true })()""")
+    # The ledger is only read, never edited: run it once per fresh `up`, after example_tasks.py.
     leg.goto("/")
     time.sleep(1.5)
     before = _examples(leg)
@@ -71,6 +69,11 @@ def run(leg):
 
     _finish_chat(leg, f"{token}a")
     leg.record("finished_after_one", leg.eval(FINISHED))
+    leg.goto("/")
+    time.sleep(1.5)
+    # One finished chat is not enough: the examples retire only after the second.
+    leg.record("examples_after_one", len(_examples(leg)))
+    leg.shot("examples-after-one")
     _finish_chat(leg, f"{token}b")
     leg.record("finished_after_two", leg.eval(FINISHED))
     leg.goto("/")

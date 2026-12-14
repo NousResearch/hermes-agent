@@ -167,7 +167,7 @@ def _turn(chat):
                            _ctx=SimpleNamespace(session_id=chat.session_id))
 
 
-def _call(chat, name, args):
+def _call(chat, name, args, *, task_id=None):
     import tools.builtin.files.tool  # registers the file tools
     import tools.terminal_tool
     from approval.context import reset_current_session_key, set_current_session_key
@@ -177,7 +177,7 @@ def _call(chat, name, args):
     token = set_current_session_key(f"agent:main:local:{chat.session_id}")
     try:
         with owner_scope(chat.authority):
-            return json.loads(handle_function_call(name, args, task_id=chat.session_id))
+            return json.loads(handle_function_call(name, args, task_id=task_id or chat.session_id))
     finally:
         reset_current_session_key(token)
 
@@ -365,6 +365,48 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
     finally:
         user_device_bridge.release_turn(token)
         chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_device_job_follows_its_owner_through_turn_cleanup(device_chat, delegated):
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
+    from gateway import user_device_bridge
+    from terminal_backends.process_registry import process_registry
+    from tools.terminal_tool import clear_task_env_overrides, register_container_alias
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    child = f"sa-{uuid.uuid4().hex}"
+    owner = child if delegated else chat.session_id
+    process_id = None
+    try:
+        if delegated:
+            register_container_alias(child, chat.session_id)
+            _register_subagent({"subagent_id": child, "agent": SimpleNamespace(_delegate_parent_ref=lambda: chat)})
+        baseline = process_registry.snapshot_running_ids(chat.session_id)
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": "sleep 60", "background": True, "device": "user"}, task_id=owner)
+        process_id = started["session_id"]
+        assert chat.client.grants, "the process needs the once-grant for polling and cleanup"
+        if delegated:
+            assert process_id not in process_registry.snapshot_running_ids(chat.session_id)
+            result = await asyncio.to_thread(_call, chat, "process_manage", {
+                "action": "handoff", "session_id": process_id, "data": "Wait for the job."}, task_id=child)
+            assert result.get("status") == "handed_off", result
+        killed = await asyncio.to_thread(process_registry.kill_started_since, chat.session_id, baseline,
+                                         source="turn_timeout")
+        assert killed == 1
+        process_id = None
+    finally:
+        if process_id:
+            await asyncio.to_thread(process_registry.kill_process, process_id)
+        if delegated:
+            _unregister_subagent(child)
+            clear_task_env_overrides(child)
+        user_device_bridge.release_turn(token)
         await _close(chat)
 
 

@@ -2,7 +2,7 @@
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
 
@@ -325,6 +325,24 @@ def _rollback(snapshots, results, folders, claims):
 _ADVISORY_KEYS = ("lint_warnings", "lint_hint")
 
 
+def _catalog_claims(names, operations, _smt):
+    """Under the profile-wide catalog lock: refuse a target a provider owns, and record each target's
+    provider claim for the rollback check. Returns (claims, refusal text or None)."""
+    claims = {}
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            for i, name in enumerate(names):
+                existing = _smt._find_skill(name)
+                target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
+                provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
+                if name not in claims:
+                    directory = Path(existing['path']) if existing else Path(target)
+                    claims[name] = (directory, _provider_claim(directory), directory.resolve())
+    except provenance.CatalogError as exc:
+        return claims, str(exc)
+    return claims, None
+
+
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
                         session_id: str | None = None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
@@ -365,22 +383,16 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # lock is held only for the short provider checks (the ownership check here, each op's own
     # write, the rollback), never across snapshot copies or edits, so unrelated skills never
     # wait on this batch; a provider change to a target in between is detected at rollback.
-    claims = {}
-    with _smt._skill_mutation_locks(names):
-        try:
-            with skill_file_lock(provenance.lock_path()):
-                for i, name in enumerate(names):
-                    existing = _smt._find_skill(name)
-                    target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
-                    provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
-                    if name not in claims:
-                        directory = Path(existing['path']) if existing else Path(target)
-                        claims[name] = (directory, _provider_claim(directory), directory.resolve())
-        except provenance.CatalogError as exc:
-            return tool_error(str(exc), success=False)
+    # A create's folder (its category included) is known before locking, so its lock is the folder's.
+    create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
+                      for i, op in enumerate(operations) if op.get("action") == "create"}
+    with ExitStack() as held:
+        if (busy := _smt._enter_skill_locks(held, names, create_targets)) is not None:
+            return tool_error(busy, success=False)  # busy before the snapshot: nothing written
+        claims, refusal = _catalog_claims(names, operations, _smt)
+        if refusal is not None:
+            return tool_error(refusal, success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
-        create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
-                          for i, op in enumerate(operations) if op.get("action") == "create"}
         snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)

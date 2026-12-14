@@ -103,4 +103,41 @@ describe('F5: idle session.worktrees 10s polling', () => {
     })
     expect(worktreeCalls()).toBe(afterSettle + 2)
   })
+
+  it('applies worktrees when an idle pane hides and reveals while the first read is in flight', async () => {
+    let resolveFirst!: (value: { worktrees: Array<{ branch: string; path: string }> }) => void
+    request.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFirst = resolve as typeof resolveFirst
+        })
+    )
+
+    const view = render(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+    expect(worktreeCalls()).toBe(1)
+
+    // Hide and reveal while the first read is still in flight, with no window focus.
+    view.rerender(
+      <PaneVisibleContext.Provider value={false}>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+    view.rerender(
+      <PaneVisibleContext.Provider value>
+        <Harness sessionId={SID} />
+      </PaneVisibleContext.Provider>
+    )
+
+    await act(async () => {
+      resolveFirst({ worktrees: [{ branch: 'feat/live-chip', path: '/repo' }] })
+      await Promise.resolve()
+    })
+
+    expect($sessionWorktreesBySession.get()[SID]).toEqual([{ branch: 'feat/live-chip', path: '/repo' }])
+    expect(worktreeCalls()).toBe(1)
+  })
 })

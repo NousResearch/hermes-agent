@@ -14,7 +14,7 @@ const POLL_MS = 10_000
 
 // Shared by every caller of one session (the branches chip, the subagent rows): one request at a time,
 // and a poll within half an interval of the last answer is skipped, so two mounted callers cost one.
-const inFlight = new Set<string>()
+const inFlight = new Map<string, Promise<SessionWorktreesResult>>()
 const fetchedAt = new Map<string, number>()
 
 const rejectUnowned = async <T>(): Promise<T> => {
@@ -45,39 +45,48 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
       const state = stateRef.current
       const recent = Date.now() - (fetchedAt.get(sessionId) ?? 0) < POLL_MS / 2
 
-      if (state.pending || state.failures >= 3 || inFlight.has(sessionId) || (recent && !force)) {
+      if (state.pending || state.failures >= 3 || (recent && !force)) {
         return
       }
 
       const gen = state.gen
       state.pending = true
-      inFlight.add(sessionId)
+      const existing = inFlight.get(sessionId)
+      const promise =
+        existing ??
+        requestForOwnedSession<SessionWorktreesResult>(sessionId, rejectUnowned, 'session.worktrees', {
+          session_id: sessionId
+        })
+
+      if (!existing) {
+        inFlight.set(sessionId, promise)
+      }
 
       try {
-        const result = await requestForOwnedSession<SessionWorktreesResult>(
-          sessionId,
-          rejectUnowned,
-          'session.worktrees',
-          {
-            session_id: sessionId
+        const result = await promise
+
+        if (state.gen === gen) {
+          if (Array.isArray(result.worktrees)) {
+            setSessionWorktrees(sessionId, result.worktrees)
+            // Their PRs are asked on the machine that answered, not the window's.
+            void refreshPullRequests(sessionBranchLookups(result.worktrees), false, sessionGitOwner(sessionId))
+            fetchedAt.set(sessionId, Date.now())
           }
-        )
 
-        if (state.gen === gen && Array.isArray(result.worktrees)) {
-          setSessionWorktrees(sessionId, result.worktrees)
-          // Their PRs are asked on the machine that answered, not the window's.
-          void refreshPullRequests(sessionBranchLookups(result.worktrees), false, sessionGitOwner(sessionId))
+          state.failures = 0
         }
-
-        fetchedAt.set(sessionId, Date.now())
-        state.failures = 0
       } catch {
         if (state.gen === gen) {
           state.failures++
         }
       } finally {
-        state.pending = false
-        inFlight.delete(sessionId)
+        if (state.gen === gen) {
+          state.pending = false
+        }
+
+        if (!existing && inFlight.get(sessionId) === promise) {
+          inFlight.delete(sessionId)
+        }
       }
     },
     [sessionId]

@@ -183,7 +183,11 @@ export const describeRpcError = (err: unknown): string => {
     }
   }
 
-  return text
+  // A canonical refusal's message is its bare reason; the human words ride in `data.detail`.
+  const data = (err as { data?: { detail?: unknown; reason?: unknown } } | null)?.data
+  const detail = typeof data?.detail === 'string' ? data.detail.trim() : ''
+
+  return detail && text === data?.reason ? `${text}\n${detail}` : text
 }
 
 /** The shared owner's slash.exec refuses every command outside its reviewed reads with

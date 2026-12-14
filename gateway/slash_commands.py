@@ -1301,10 +1301,10 @@ class GatewaySlashCommandsMixin(
             result = await self._execute_mcp_reload(event)
             if choice != "always":
                 return result
-            if mcp_reload_opt_out(choice):
+            saved, unsaved = mcp_reload_opt_out(choice)
+            if saved:
                 logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
-                return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
-            return f"{result}\n\n" + t("gateway.reload_mcp.always_save_failed")
+            return f"{result}\n\n" + (t("gateway.reload_mcp.always_followup") if saved else unsaved)
         return await self._request_slash_confirm(
             event=event, command="reload", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)

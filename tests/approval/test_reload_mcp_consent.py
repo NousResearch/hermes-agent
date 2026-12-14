@@ -32,6 +32,7 @@ def _confirm_gate(on: bool) -> None:
     ("2", ["once", "always", "cancel"], "always"),
     ("yes", ["cancel", "yes"], "yes"),  # a modal's own id wins over a word that names a choice it lacks
     ("1", ["cancel", "yes"], "cancel"),  # a row number picks that modal's own row
+    ("²", ["once", "always", "cancel"], None),  # a superscript is a digit to str.isdigit, not a row
     ("2", ["once", "cancel"], "cancel"),
     ("3", ["once", "cancel"], None),
     ("later", None, None),
@@ -75,7 +76,7 @@ def test_reload_consent_decides_the_refusal(choice, gate, status):
 def test_an_always_consent_writes_the_opt_out_to_the_profile_config(choice, opted_out):
     _confirm_gate(True)
 
-    assert slash_confirm.mcp_reload_opt_out(choice) is opted_out
+    assert slash_confirm.mcp_reload_opt_out(choice) == (opted_out, "")
     # The next bare /reload mcp asks again only when the opt-out was not written.
     assert (slash_confirm.mcp_reload_refusal(None) is None) is opted_out
 
@@ -85,7 +86,9 @@ def test_an_always_consent_that_could_not_be_saved_does_not_report_the_opt_out(m
     _confirm_gate(True)
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
 
-    assert slash_confirm.mcp_reload_opt_out("always") is False
+    from agent.i18n import t
+
+    assert slash_confirm.mcp_reload_opt_out("always") == (False, t("gateway.reload_mcp.always_save_failed"))
 
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
     assert slash_confirm.mcp_reload_refusal(None) is not None

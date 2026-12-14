@@ -1896,9 +1896,11 @@ def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
     instead of raising, so the summary is the only place a reload that reached no server says so."""
     from tools.mcp.manager import mcp_reload_outcome, mcp_reload_unconnected_note  # health: allow PLC0415 -- keep mcp lazy on startup
     ready, failed = mcp_reload_outcome()
-    opted_out = mcp_reload_opt_out(consent)
+    opted_out, unsaved = mcp_reload_opt_out(consent)
+    notes = [mcp_reload_unconnected_note(bool(ready), failed)] if failed else []
+    message = "\n".join([*notes, *([unsaved] if unsaved else [])])
     return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
-                     **({"message": mcp_reload_unconnected_note(ready, failed), "unavailable": failed} if failed else {}),
+                     **({"message": message} if message else {}), **({"unavailable": failed} if failed else {}),
                      **({"opted_out": True} if opted_out else {})})
 
 

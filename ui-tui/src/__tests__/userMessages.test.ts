@@ -145,6 +145,15 @@ describe('describeRpcError', () => {
     expect(describeRpcError(new JsonRpcGatewayError('session_has_children', { code: 4001 }))).toMatch(/not deleted/)
   })
 
+  it("shows a canonical refusal's detail under its bare reason", () => {
+    const err = new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { detail: 'did not connect: s1\nprompt now off', reason: 'mcp_servers_unavailable' }
+    })
+
+    expect(describeRpcError(err)).toBe('mcp_servers_unavailable\ndid not connect: s1\nprompt now off')
+  })
+
   it('passes ordinary domain errors through unchanged', () => {
     expect(describeRpcError(new JsonRpcGatewayError('hash required', { code: 4014 }))).toBe('hash required')
   })

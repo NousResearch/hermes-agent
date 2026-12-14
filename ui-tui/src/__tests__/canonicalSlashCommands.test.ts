@@ -352,9 +352,11 @@ it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload
 
   expect(notices.some(line => /not available/.test(line))).toBe(false)
   expect(notices).toContain('Reloading MCP refreshes every chat of this profile.')
-  // `always` keeps the owner's message (what did not apply) and notes the saved opt-out beside it.
+  // Each reload shows the owner's message (what did not apply), then confirms the reload; `always` notes
+  // the saved opt-out there.
   expect(notices.filter(line => line === 'MCP servers reconciled (no server changes)')).toHaveLength(2)
   expect(notices).toContain('MCP servers reloaded · future /reload mcp will run without confirmation')
+  expect(notices).toContain('MCP servers reloaded')
 })
 
 it('/reasoning --global is the owner\'s /reasoning handler behind config.set; /skin reads still work', async () => {

@@ -55,7 +55,8 @@ def test_reload_mcp_always_persists_the_opt_out(reload_session):
 
 
 def test_reload_mcp_always_whose_opt_out_did_not_land_does_not_claim_it(reload_session, monkeypatch):
-    """``--ignore-user-config`` refuses config writes: the reload still runs, the opt-out is not claimed."""
+    """``--ignore-user-config`` refuses config writes: the reload still runs, and the reply says the prompt
+    stays on instead of claiming the opt-out."""
     from agent.i18n import t
 
     _write_config(servers=reload_session.servers, confirm=True)
@@ -66,6 +67,7 @@ def test_reload_mcp_always_whose_opt_out_did_not_land_does_not_claim_it(reload_s
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
     assert _config()["approvals"]["mcp_reload_confirm"] is True
     assert t("gateway.reload_mcp.always_followup") not in response["result"]["output"]
+    assert t("gateway.reload_mcp.always_save_failed") in response["result"]["output"]
 
 
 @pytest.mark.parametrize("command", ["/reload", "/reload env"])

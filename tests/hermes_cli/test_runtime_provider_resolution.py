@@ -476,9 +476,9 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
         (
             "matching_provider_still_honors_persisted_api_mode",
             {
-                "provider": "gemini",
+                "provider": "deepseek",
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
@@ -486,13 +486,13 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
             "no_persisted_provider_still_honors_api_mode",
             {
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
     ],
 )
-def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
+def test_resolve_runtime_provider_explicit_api_mode_provider_guard(
     monkeypatch, case_name, model_cfg, expected_api_mode
 ):
     """A persisted model.api_mode from a different provider must not leak
@@ -501,22 +501,21 @@ def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
     Only when ``model_cfg["provider"]`` matches the provider actually being
     resolved (or is unset) should the persisted api_mode be honoured.
     """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "deepseek")
     monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
 
     resolved = rp.resolve_runtime_provider(
-        requested="gemini",
-        explicit_api_key="fake-gemini-key",
-        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
+        requested="deepseek",
+        explicit_api_key="fake-deepseek-key",
+        explicit_base_url="https://fake-deepseek-endpoint.example.com/v1/",
     )
 
-    assert resolved["provider"] == "gemini", case_name
+    assert resolved["provider"] == "deepseek", case_name
     assert resolved["api_mode"] == expected_api_mode, case_name
-    assert resolved["api_key"] == "fake-gemini-key", case_name
-    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
+    assert resolved["api_key"] == "fake-deepseek-key", case_name
+    assert resolved["base_url"] == "https://fake-deepseek-endpoint.example.com/v1", case_name
     assert resolved["source"] == "explicit", case_name
 
 

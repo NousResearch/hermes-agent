@@ -1,0 +1,21 @@
+name: ronda
+title: ronda
+repo: https://github.com/antoinedc/ronda-hermes-plugin
+sha: c1c1603bef253e5affda3518dd1763b4208ed2af
+version: "1.0.2"
+description: "Change an existing web app from a GitHub repository, with a live preview, then open a pull request. ronda's hosted MCP server (remote streamable-http at https://mcp.useronda.com, OAuth 2.1 with PKCE and dynamic client registration, so no keys in config) plus two skills. Portable Agent Plugins v1 package: no code, no executables, no stored credentials, nothing runs on your computer. Disclosure — the tools read, edit and run the connected repository's code in ronda's isolated sandbox (project scripts such as build, lint, test and start), install packages there, may apply ronda's own start-up fixes to the sandbox copy (they are included in the next pull request and can be undone), can delete a ronda project when you confirm it, and, only when you ask, push a branch, open a pull request and post replies to its review comments publicly on your GitHub repository under your own GitHub connection; ronda never merges or deploys. Every tool call goes to mcp.useronda.com: your requests, repository file contents the tools read and sandbox command output are sent to and stored by ronda (sessions, diffs, logs), and ronda records tool-call usage (tool name, outcome, duration) per its privacy policy (https://useronda.com/privacy). The package marks its server untrusted, so Hermes asks before each ronda tool call, but on Hermes 0.23.6 the sign-in step (`hermes mcp add ronda`) writes a config.yaml entry that replaces the package's own, trust included, unless you add `trust: untrusted` to it as the README shows. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: ronda
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/antoinedc/ronda-hermes-plugin#readme
+readme: true
+platforms: []
+known_issues:
+  - "Sign-in: after installing, run `hermes mcp add ronda --url https://mcp.useronda.com --auth oauth` once (a plugin package cannot request OAuth itself), add `trust: untrusted` under `mcp_servers.ronda` in config.yaml to keep the approval prompt, then do the first sign-in from the CLI, not a messaging gateway."
+  - "ronda's interactive cards are not shown in Hermes; every tool returns the same information as text."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

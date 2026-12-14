@@ -55,7 +55,9 @@ const entryFor = (item: CatalogSurfaceItem, category: string): CatalogEntry => (
   docsUrl: null,
   imageUrl: null,
   stars: null,
-  search: ''
+  search: '',
+  searchNames: [],
+  searchMetadata: ''
 })
 
 const noop = () => {}

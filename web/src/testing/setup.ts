@@ -23,6 +23,14 @@ if (typeof window !== "undefined" && !window.matchMedia) {
   });
 }
 
+if (typeof HTMLCanvasElement !== "undefined") {
+  // jsdom has no canvas backend; return null instead of logging its "Not implemented" warning.
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+    writable: true,
+    value: () => null,
+  });
+}
+
 export async function expectNoA11yViolations(container: HTMLElement): Promise<void> {
   const results = await axe.run(container, {
     rules: {

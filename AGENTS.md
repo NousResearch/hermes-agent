@@ -1,6 +1,6 @@
 # Hermes — Workspace Agent & Contributor Guide
 
-Pure-Rust 12-crate acyclic workspace (Edition 2024, Rust `1.100+`).
+Pure-Rust 17-crate acyclic workspace (16 library crates plus the `hermes` binary; Edition 2024, Rust `1.100+`).
 
 ## Quick Commands
 

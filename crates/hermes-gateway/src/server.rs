@@ -802,7 +802,7 @@ async fn healthz() -> impl IntoResponse {
     }))
 }
 
-/// Check bearer credentials with content-time-independent equality.
+/// Check bearer credentials with constant-time equality.
 pub fn bearer_authorized(headers: &HeaderMap, expected: Option<&Zeroizing<String>>) -> bool {
     let Some(expected) = expected else {
         return true;

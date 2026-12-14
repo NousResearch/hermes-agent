@@ -39,6 +39,7 @@ first mapped for Hermes by dr3007 in #166296 (the API's ``/v1/live/sessions`` re
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import threading
@@ -316,6 +317,8 @@ def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict
         return _api_session(cred, sdp_offer, history)
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
+        raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
 
 def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:

@@ -475,7 +475,7 @@ export const en: Translations = {
       autoFallback: (engine, vendor, next) => `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
       authFallbackQuota: (engine, account, vendor) => `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
       authFallbackRefused: (engine, account, vendor) => `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous couldn't take this ${engine} call (out of credits, no paid access, or too many live calls), so it runs on your ${vendor} API key (billed per minute).` : `Nous couldn't take this ${engine} call (out of credits, no paid access, or too many live calls), so it runs on your ${account} plan.`),
+      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous couldn't take this ${engine} call, so it runs on your ${vendor} API key (billed per minute).` : `Nous couldn't take this ${engine} call, so it runs on your ${account} plan.`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.` : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
       useApiKey: vendor => `Use ${vendor} API key`,
       microphoneAccessDenied: 'Microphone access denied.',

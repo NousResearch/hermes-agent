@@ -6,8 +6,9 @@
 * ``auto`` (default) — on an engine with a managed route (GPT-Live), a Nous account with paid
   access first: signing in to Nous makes it the default, as it is for speech-to-text and
   text-to-speech; then the subscription sign-in, then the API key when the plan refuses the call or
-  its voice allowance is used up. Nous out of credits, without paid access or at its live-call cap
-  also moves on to the next credential;
+  its voice allowance is used up. A Nous route that cannot take the call (refused login, no
+  credits, no paid access, live-call cap, route missing, server error, unreachable) also moves on
+  to the next credential;
 * ``subscription`` — the sign-in only; a refusal says how to switch to the key instead;
 * ``api_key`` — the key only, the sign-in is never tried;
 * ``nous`` — the Nous credits only (engines with a managed route).
@@ -44,7 +45,11 @@ KIND_NOUS = "nous"
 NOUS_NO_CREDITS = 402
 NOUS_NOT_ENTITLED = 403
 NOUS_TOO_MANY = 429
-NOUS_FALLBACK_STATUSES = frozenset({NOUS_NO_CREDITS, NOUS_NOT_ENTITLED, NOUS_TOO_MANY})
+NOUS_LOGIN_REFUSED = 401
+NOUS_ROUTE_MISSING = 404
+# Under ``auto`` any of these, a 5xx or no answer at all moves the call off Nous to the next credential.
+NOUS_FALLBACK_STATUSES = frozenset({NOUS_LOGIN_REFUSED, NOUS_NO_CREDITS, NOUS_NOT_ENTITLED, NOUS_ROUTE_MISSING,
+                                    NOUS_TOO_MANY})
 # A plan answers a call it does not cover (expired or revoked sign-in, no voice on the plan) with
 # 400/401/403 (xAI says 400 "Incorrect API key provided" for a bad bearer), a spent allowance with 429.
 REFUSED_STATUSES = frozenset({400, 401, 403})
@@ -92,6 +97,13 @@ class VendorRefusal(Exception):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
+
+
+class VendorUnreachable(VendorRefusal):
+    """The session request got no HTTP answer (DNS, refused connection, TLS, timeout)."""
+
+    def __init__(self, detail: str):
+        super().__init__(0, detail)
 
 
 def auth_preference(section: dict[str, Any], modes: tuple[str, ...] = AUTH_MODES) -> str:
@@ -199,6 +211,7 @@ def nous_refusal_message(access: EngineAccess, exc: VendorRefusal) -> str:
                             f"Upgrade your Nous plan, or add an {access.vendor} API key"),
         NOUS_TOO_MANY: ("your Nous account has too many live calls open",
                         "Hang up another live call and try again"),
+        NOUS_LOGIN_REFUSED: ("Nous refused your login", "Sign in again (hermes auth add nous)"),
     }.get(exc.status, ("the Nous tool gateway refused the call", "Try again in a moment"))
     return f"{access.engine}: {what} ({exc.status}: {said}). {way_out}."
 
@@ -235,16 +248,16 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
     key ``preference`` left out, so the message can point at it."""
     fallback: Optional[dict[str, Any]] = None
     *earlier, last = candidates
-    moves_on = {KIND_SUBSCRIPTION: REFUSED_STATUSES | QUOTA_STATUSES, KIND_NOUS: NOUS_FALLBACK_STATUSES}
     for cred, following in zip(earlier, candidates[1:]):
         try:
             return attempt(cred), fallback
         except VendorRefusal as exc:
-            if exc.status not in moves_on.get(cred.kind, ()):
+            if not _moves_on(cred, exc):
                 raise _refused(access, preference, cred, exc, api_key_exists) from exc
             quota = exc.status == NOUS_NO_CREDITS if cred.kind == KIND_NOUS else exc.status in QUOTA_STATUSES
-            fallback = {"reason": "quota" if quota else "refused", "status": exc.status, "detail": exc.detail,
-                        "from": cred.kind, "to": following.kind}
+            detail = vendor_reason(exc.detail) if cred.kind == KIND_NOUS else exc.detail
+            fallback = {"reason": "quota" if quota else "refused", "status": exc.status or None,
+                        "detail": detail, "from": cred.kind, "to": following.kind}
             logger.warning("%s: the %s answered %s; this call uses the %s",
                            access.engine, cred.source, exc.status, following.source)
     try:
@@ -253,9 +266,24 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
         raise _refused(access, preference, last, exc, api_key_exists) from exc
 
 
+def _moves_on(cred: LiveCredential, exc: VendorRefusal) -> bool:
+    """Whether ``auto`` tries the next credential after ``cred`` failed this way: a subscription the
+    plan refuses or has spent; a Nous route that cannot take the call (its refusals, a 5xx, or no
+    answer at all). Only ever asked about a credential that has a next one."""
+    if cred.kind == KIND_SUBSCRIPTION:
+        return exc.status in REFUSED_STATUSES | QUOTA_STATUSES
+    if cred.kind == KIND_NOUS:
+        return isinstance(exc, VendorUnreachable) or exc.status in NOUS_FALLBACK_STATUSES or exc.status >= 500
+    return False
+
+
 def _refused(access: EngineAccess, preference: str, cred: LiveCredential, exc: VendorRefusal,
              api_key_exists: bool) -> RuntimeError:
     logger.warning("%s session creation failed (%s): %s %s", access.engine, cred.source, exc.status, exc.detail)
+    if isinstance(exc, VendorUnreachable):
+        where = {KIND_NOUS: "the Nous tool gateway", KIND_SUBSCRIPTION: access.account}.get(cred.kind, access.vendor)
+        return RuntimeError(f"{access.engine}: could not reach {where} ({exc.detail}). "
+                            "Check your connection and try again.")
     if cred.kind == KIND_API_KEY and rejects_key(exc.status, exc.detail):
         return KeyRejected(access.engine, access.vendor, exc.status, vendor_reason(exc.detail), cred.key_name)
     return RuntimeError(refusal_message(access, preference, cred, exc, api_key_exists))

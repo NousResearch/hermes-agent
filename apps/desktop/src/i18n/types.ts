@@ -512,8 +512,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A live call moved off the subscription onto the API key. */
       authFallbackQuota: (engine: string, account: string, vendor: string) => string
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
-      /** Nous refused the call (no credits or paid access, too many live calls) and Auto moved it
-       *  to the plan (`onKey` false) or the API key (`onKey` true). */
+      /** Nous could not take the call (refused it, or its route was unavailable or unreachable; the
+       *  notice detail says which) and Auto moved it to the plan (`onKey` false) or the API key. */
       authFallbackFromNous: (engine: string, account: string, vendor: string, onKey: boolean) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string

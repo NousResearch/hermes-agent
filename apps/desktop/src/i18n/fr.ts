@@ -515,7 +515,7 @@ export const frOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} n'a pas démarré avec votre compte ${vendor} : Auto utilise ${next} pour cet appel.`,
       authFallbackQuota: (engine, account, vendor) => `Votre quota vocal ${account} est épuisé : cet appel ${engine} utilise votre clé API ${vendor} (facturée à la minute).`,
       authFallbackRefused: (engine, account, vendor) => `Votre forfait ${account} a refusé ${engine} : cet appel utilise votre clé API ${vendor} (facturée à la minute).`,
-      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous n’a pas pu prendre cet appel ${engine} (crédits épuisés, pas d’accès payant ou trop d’appels en direct) : il utilise votre clé API ${vendor} (facturée à la minute).` : `Nous n’a pas pu prendre cet appel ${engine} (crédits épuisés, pas d’accès payant ou trop d’appels en direct) : il utilise votre forfait ${account}.`),
+      authFallbackFromNous: (engine, account, vendor, onKey) => (onKey ? `Nous n’a pas pu prendre cet appel ${engine} : il utilise votre clé API ${vendor} (facturée à la minute).` : `Nous n’a pas pu prendre cet appel ${engine} : il utilise votre forfait ${account}.`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Passez ${engine} sur votre clé API ${vendor} pour continuer.` : `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Ajoutez une clé API ${vendor} pour continuer.`,
       useApiKey: vendor => `Utiliser la clé API ${vendor}`,
       microphoneAccessDenied: 'Accès au microphone refusé.',

@@ -9,6 +9,7 @@ import pytest
 from gateway.platforms.base import BasePlatformAdapter, Platform, PlatformConfig, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
+from gateway.run_startup import GatewayStartupMixin
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from hermes_cli.observability import relay_shared_metrics as rsm
 from hermes_cli.observability import shared_metrics_contract as contract
@@ -120,7 +121,15 @@ def test_one_logical_delivery_is_one_row_whatever_the_retries(rows):
     ]
 
 
-def test_first_reply_latency_is_one_row_per_turn_stopped_only_by_reply_text(rows):
+@pytest.fixture
+def reply_clock(monkeypatch):
+    # Only advance the metric's clock. Real ledger writes can take seconds on a busy runner.
+    from itertools import count
+
+    monkeypatch.setattr(smg, "time", SimpleNamespace(monotonic=count(100, 0.1).__next__))
+
+
+def test_first_reply_latency_is_one_row_per_turn_stopped_only_by_reply_text(rows, reply_clock):
     adapter = _Adapter()
     smg.start_reply_clock(SimpleNamespace(platform=Platform.TELEGRAM, chat_id="42"))
     asyncio.run(adapter._send_with_retry("42", "⏳ still working on the previous message"))  # busy ack
@@ -138,7 +147,7 @@ def test_first_reply_latency_is_one_row_per_turn_stopped_only_by_reply_text(rows
     assert rows("hermes.gateway.reply_latency") == [{"first_response_bucket": "lt_2s", "platform": "telegram"}] * 2
 
 
-def test_a_relay_delivered_turn_stops_the_clock_its_inbound_started(rows):
+def test_a_relay_delivered_turn_stops_the_clock_its_inbound_started(rows, reply_clock):
     # The connector's inbound names the platform it came from; the reply leaves through the relay.
     relay = _Adapter(platform=Platform.RELAY)
     smg.start_reply_clock(SimpleNamespace(platform=Platform.DISCORD, chat_id="c1"))
@@ -171,13 +180,19 @@ def test_a_delivery_sent_after_the_routed_scope_resets_lands_in_the_owning_profi
     ]
 
 
-class _FatalRunner(GatewayAdapterLifecycleMixin):
+class _FatalRunner(GatewayAdapterLifecycleMixin, GatewayStartupMixin):
+    # The last non-retryable fatal parks the platform through the startup mixin (as in GatewayRunner).
+    _draining = _external_drain_active = False
+
     def __init__(self):
         self.adapters, self._failed_platforms, self._running = {}, {}, True
         self.delivery_router, self.config = SimpleNamespace(adapters={}), SimpleNamespace(platforms={})
         self._profile_adapters, self._profile_failed_platforms = {}, {}
 
     def _update_platform_runtime_status(self, *args, **kwargs):
+        pass
+
+    def _update_runtime_status(self, *args, **kwargs):
         pass
 
     async def _safe_adapter_disconnect(self, *args, **kwargs):

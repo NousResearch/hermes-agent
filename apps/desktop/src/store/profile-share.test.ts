@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopTheme } from '@/themes/types'
@@ -20,7 +21,7 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph: vi.fn() }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
 const { applyDesktopOverlay, buildDesktopOverlay, exportProfileBundle } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
@@ -107,6 +108,208 @@ describe('applyDesktopOverlay', () => {
   it('is a no-op for a plain CLI archive (no overlay)', () => {
     expect(() => applyDesktopOverlay('glam-copy', null)).not.toThrow()
     expect(() => applyDesktopOverlay('glam-copy', undefined)).not.toThrow()
+  })
+})
+
+describe('runExportProfileFlow', () => {
+  async function withBrowserWebapp(
+    fetchImpl: typeof fetch,
+    run: (ctx: {
+      clickSpy: ReturnType<typeof vi.spyOn>
+      createObjectUrl: ReturnType<typeof vi.fn>
+      fetchMock: ReturnType<typeof vi.fn>
+      revokeObjectUrl: ReturnType<typeof vi.fn>
+    }) => Promise<void>
+  ) {
+    const { installBrowserDesktopBridge } = await import('@/lib/browser-desktop-bridge')
+    const { clearWebappSession, seedWebappSession } = await import('@/test/webapp-session')
+    const { $notifications } = await import('./notifications')
+    $notifications.set([])
+    seedWebappSession('served-token')
+    const fetchMock = vi.fn(fetchImpl)
+    vi.stubGlobal('fetch', fetchMock)
+    const createObjectUrl = vi.fn(() => 'blob:http://localhost/profile-archive')
+    const revokeObjectUrl = vi.fn()
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(createObjectUrl)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revokeObjectUrl)
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    try {
+      expect(installBrowserDesktopBridge()).toBe(true)
+      expect(window.hermesDesktop.selectSavePath).toBeUndefined()
+      await run({ clickSpy, createObjectUrl, fetchMock, revokeObjectUrl })
+    } finally {
+      clearWebappSession()
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      document.documentElement.removeAttribute('data-hermes-desktop-host')
+      $notifications.set([])
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it('streams the archive download with desktop.json overlay in the browser Webapp', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    skinPref.assign('glam', 'mono')
+
+    await withBrowserWebapp(
+      async () =>
+        new Response(new Uint8Array([0x1f, 0x8b, 0x08]), {
+          headers: {
+            'cache-control': 'no-store',
+            'content-disposition': 'attachment; filename="glam.tar.gz"',
+            'content-type': 'application/gzip'
+          },
+          status: 200
+        }),
+      async ({ clickSpy, createObjectUrl, fetchMock }) => {
+        await expect(runExportProfileFlow('glam')).resolves.toBe('glam.tar.gz')
+
+        expect(exportProfileArchive).not.toHaveBeenCalled()
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const [url, init] = fetchMock.mock.calls[0] as [URL | string, RequestInit]
+        expect(String(url)).toContain('/api/profiles/glam/export/download')
+        expect(String(url)).not.toContain('served-token')
+        expect(init.method).toBe('POST')
+        const headers = new Headers(init.headers)
+        expect(headers.get('X-Hermes-Session-Token')).toBe('served-token')
+        const sentBody = JSON.parse(String(init.body)) as { extra_files?: Record<string, string> }
+        const overlay = JSON.parse(sentBody.extra_files?.['desktop.json'] ?? '{}') as ProfileDesktopOverlay
+        expect(overlay.skin).toBe('mono')
+        expect(createObjectUrl).toHaveBeenCalledTimes(1)
+        expect(clickSpy).toHaveBeenCalledTimes(1)
+        expect($notifications.get().at(-1)?.kind).toBe('success')
+        expect($notifications.get().at(-1)?.message).toBe('glam.tar.gz')
+      }
+    )
+  })
+
+  it.each([
+    ['405 Method Not Allowed', 405, 'application/json', JSON.stringify({ detail: 'Method Not Allowed' })],
+    ['404 Not Found', 404, 'application/json', JSON.stringify({ detail: 'Not Found' })],
+    ['200 HTML SPA fallback', 200, 'text/html; charset=utf-8', '<!doctype html><html><body>SPA</body></html>']
+  ])('falls back to profiles.exportNeedsHost on older gateways (%s)', async (_label, status, contentType, body) => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+
+    await withBrowserWebapp(
+      async () => new Response(body, { headers: { 'content-type': contentType }, status }),
+      async ({ clickSpy }) => {
+        await expect(runExportProfileFlow('glam')).resolves.toBeNull()
+
+        expect(clickSpy).not.toHaveBeenCalled()
+        expect(exportProfileArchive).not.toHaveBeenCalled()
+        expect($notifications.get().at(-1)?.kind).toBe('error')
+        expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
+      }
+    )
+  })
+
+  it('surfaces real missing-profile 404 errors instead of falling back to exportNeedsHost', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+
+    await withBrowserWebapp(
+      async () =>
+        new Response(JSON.stringify({ detail: "Profile 'ghost' does not exist." }), {
+          headers: { 'content-type': 'application/json' },
+          status: 404
+        }),
+      async ({ clickSpy }) => {
+        await expect(runExportProfileFlow('ghost')).resolves.toBeNull()
+
+        expect(clickSpy).not.toHaveBeenCalled()
+        expect($notifications.get().at(-1)?.kind).toBe('error')
+        expect($notifications.get().at(-1)?.message).toContain("Profile 'ghost' does not exist.")
+        expect($notifications.get().at(-1)?.message).not.toContain('hermes profile export')
+      }
+    )
+  })
+
+  it('falls back to profiles.exportNeedsHost when the host exposes neither selectSavePath nor downloadArchive', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    $notifications.set([])
+    window.hermesDesktop = {} as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam')).resolves.toBeNull()
+      expect($notifications.get().at(-1)?.kind).toBe('error')
+      expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
+    } finally {
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      $notifications.set([])
+    }
+  })
+
+  it('keeps the native selectSavePath export path intact on Electron Desktop', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    $notifications.set([])
+    const selectSavePath = vi.fn(async () => '/tmp/chosen-glam.tar.gz')
+    const downloadArchive = vi.fn()
+    window.hermesDesktop = {
+      profile: { downloadArchive },
+      selectSavePath
+    } as unknown as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam')).resolves.toBe('/tmp/out.tar.gz')
+      expect(selectSavePath).toHaveBeenCalledTimes(1)
+      expect(exportProfileArchive).toHaveBeenCalledTimes(1)
+      expect(downloadArchive).not.toHaveBeenCalled()
+      expect($notifications.get().at(-1)?.kind).toBe('success')
+      expect($notifications.get().at(-1)?.message).toBe('/tmp/out.tar.gz')
+    } finally {
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      $notifications.set([])
+    }
+  })
+})
+
+describe('importProfileBundle', () => {
+  const folderKey = (profile: string) => `hermes:browser:default-project-dir:${JSON.stringify(['/hermes', profile])}`
+  const startupKey = 'hermes:webapp:default-profile:/hermes'
+
+  function seedLeftovers() {
+    window.localStorage.setItem(folderKey('imported'), '/srv/deleted-imported')
+    window.localStorage.setItem(folderKey('other'), '/srv/other')
+    window.localStorage.setItem(startupKey, JSON.stringify({ connectionId: null, profile: 'imported' }))
+  }
+
+  afterEach(() => {
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+    Reflect.deleteProperty(window, '__HERMES_BASE_PATH__')
+  })
+
+  // An import never lands on a live profile's name, so prefs stored under it were left by a deleted one.
+  it('drops what a deleted profile of the same name left, only once the import succeeded', async () => {
+    const { importProfileBundle } = await import('./profile-share')
+    const { importProfileArchive } = await import('@/hermes')
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    Object.assign(window, { __HERMES_BASE_PATH__: '/hermes' })
+    seedLeftovers()
+    vi.mocked(importProfileArchive).mockRejectedValueOnce(new Error('bad archive'))
+
+    await expect(importProfileBundle('/tmp/in.tar.gz')).rejects.toThrow('bad archive')
+    expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
+    expect(window.localStorage.getItem(startupKey)).not.toBeNull()
+
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    expect(window.localStorage.getItem(folderKey('imported'))).toBeNull()
+    expect(window.localStorage.getItem(startupKey)).toBeNull()
+    expect(window.localStorage.getItem(folderKey('other'))).toBe('/srv/other')
+  })
+
+  it('keeps browser prefs in native Desktop', async () => {
+    const { importProfileBundle } = await import('./profile-share')
+    Object.assign(window, { __HERMES_BASE_PATH__: '/hermes' })
+    seedLeftovers()
+
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
+    expect(window.localStorage.getItem(startupKey)).not.toBeNull()
   })
 })
 

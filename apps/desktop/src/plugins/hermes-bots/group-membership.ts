@@ -424,6 +424,15 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
     return {
       name: bot.name,
       handle: botHandle(bot.name, bot) || bot.handle || bot.name,
+      // The stored handle alone cannot say why a default is not @hermes, and
+      // botHandle re-derives 'hermes' for it: keep the claim, or a room whose
+      // live row is gone tells two bots they are both @hermes. A live row
+      // (groupChatMemberBots prefers it) recomputes this from the roster.
+      ...(bot.hermesHandleTaken
+        ? {
+            hermesHandleTaken: true
+          }
+        : {}),
       ...(title
         ? {
             title
@@ -445,6 +454,20 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
       connectionId: bot.connectionId,
       connectionKind: bot.connectionKind,
       connectionLabel: bot.connectionLabel,
+      // The gateway's own identity: the one member token other Desktops can
+      // check, which keeps the mirror on the machines a member runs on.
+      ...(bot.installId
+        ? {
+            installId: bot.installId
+          }
+        : {}),
+      // A descriptor another Desktop mirrored in keeps saying so: its
+      // connection id is that Desktop's name, not one of ours.
+      ...((bot as GroupMember).mirrored
+        ? {
+            mirrored: true
+          }
+        : {}),
       ...(route
         ? {
             route,

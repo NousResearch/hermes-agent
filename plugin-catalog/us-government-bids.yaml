@@ -1,0 +1,20 @@
+name: us-government-bids
+title: US Government Bids
+repo: https://github.com/musama000/us-government-bids-plugin
+sha: 00f3bc53704a4372794ef11d0e18ef6f034d0e36
+version: "1.0.4"
+description: "Find open US government bids and RFPs from chat: SAM.gov notices plus state, county and city procurement portals, with three skills that find bids, watch for new bids and sort bids into Bid, Maybe or Skip for a company. Agent Plugins v1 package (plugin.json, mcp.json and skills/) with configuration only and no local code. For disclosure, the gov-bids server sends each search's filters to Talcoe's free, read only MCP server at talcoe.com/api/mcp, which needs no account and does not store search details. The gov-bids-apify server is Apify's hosted MCP server at mcp.apify.com limited to two Actors published by the plugin's author (Apify user talcoe), who is paid for each bid returned. Its calls bill the user's own Apify account: USD 0.008 a bid from the Search API, and USD 0.005 a run plus USD 0.006 a bid from the Scraper on Apify's Free and Starter plans. Search API requests reach a server the author runs on Apify, whose log keeps the endpoint path, result count and time but not the search words; Scraper runs happen in the user's own Apify account. The package marks both servers untrusted, so Hermes asks before each tool call and refuses them in unattended runs, and it declares the gov-bids-apify tool costs with a spend limit of USD 5 per chat, which Hermes names in each paid call's prompt. Apify sign in is OAuth, which the package's mcp.json cannot declare, so the README has the user add a `mcp_servers.gov-bids-apify` entry to config.yaml with `auth: oauth` and `trust: untrusted`, then run `hermes mcp login gov-bids-apify`. The entry sets `trust: untrusted` itself because on Hermes 0.23 a config.yaml entry replaces the package's trust. Both servers serve their tool sets at runtime, outside the pinned sha. Results are public procurement notices. The plugin sends no telemetry. Talcoe is independent and is not affiliated with SAM.gov or the listed portals."
+maintainer: Talcoe LLC
+tier: community
+category: tools
+docs_url: https://talcoe.com/apps/agents
+requires_hermes: ">=0.23.0"
+image: https://raw.githubusercontent.com/musama000/us-government-bids-plugin/00f3bc53704a4372794ef11d0e18ef6f034d0e36/assets/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+

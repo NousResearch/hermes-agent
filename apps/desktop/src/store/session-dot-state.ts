@@ -28,64 +28,57 @@ import { computed } from 'nanostores'
 import { stableArray, stableRecord } from '@/lib/stable-array'
 
 import { $backgroundRunningSessionIds } from './composer-status'
-import { $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
-import {
-  $attentionSessionIds,
-  $draftSessionIds,
-  $sessionStates,
-  $stalledSessionIds,
-  $workingSessionIds
-} from './session-states'
+import { $pausedQueueSessionIds } from './owner-queue-reconcile'
+import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
+import { $attentionSessionIds, $draftSessionIds, $stalledSessionIds, $workingSessionIds } from './session-states'
+import { $sessionSubagentSummaryById } from './session-subagent-summary'
 import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
-import { $subagentsBySession, activeSubagentCount } from './subagents'
 
 // Sessions parked in async delegation: the parent turn has ended (busy=false —
 // delegate_task(background=true) returns its handle the moment the children
 // are spawned) while those subagents keep working for minutes. Without this
 // input the sidebar row dropped to a plain idle dot mid-delegation, reading as
-// "done" while work was still running in child sessions. Same runtime→stored
-// bridge and fresh-chat fallback as $backgroundRunningSessionIds:
-// $subagentsBySession is keyed by runtime id, surfaces key on stored ids, and
-// lineageAliases covers whichever tip of the conversation a surface holds.
+// "done" while work was still running in child sessions. A conversation is
+// delegating exactly when its subagent summary counts active work: the summary
+// owns the runtime→stored bridge, the lineage aliases, and which of the event
+// feed and the live-work roster speaks for a row, so this set and the counts the
+// sidebar shows can never disagree.
 let delegatingIds: readonly string[] = []
 export const $delegatingSessionIds = computed(
-  [$subagentsBySession, $sessionStates, $sessions],
-  (bySession, states, sessions) => {
-    const ids = new Set<string>()
-
-    for (const [runtimeId, items] of Object.entries(bySession)) {
-      if (activeSubagentCount(items) === 0) {
-        continue
-      }
-
-      for (const alias of lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)) {
-        ids.add(alias)
-      }
-    }
-
-    return (delegatingIds = stableArray(delegatingIds, [...ids]))
-  }
+  $sessionSubagentSummaryById,
+  summaries => (delegatingIds = stableArray(delegatingIds, Object.keys(summaries)))
 )
 
-export type SessionDotState = 'background' | 'draft' | 'idle' | 'needs-input' | 'stalled' | 'unread' | 'working'
+export type SessionDotState =
+  | 'background'
+  | 'delegating'
+  | 'draft'
+  | 'idle'
+  | 'needs-input'
+  | 'stalled'
+  | 'unread'
+  | 'working'
 
 /** The sidebar row's arc. A quiet turn is still authoritatively running, so
- *  `stalled` keeps it; a blocking prompt drops it, because the amber dot is the
- *  louder cue and two treatments at once fight each other. */
-export const showsRunningArc = (state: SessionDotState): boolean => state === 'stalled' || state === 'working'
+ *  `stalled` keeps it; so do `background` and `delegating`, because a turn that ended on
+ *  delegate_task(background=true) or terminal(background=true) still has work
+ *  running in the session, and a row with no arc read as finished. A blocking
+ *  prompt drops it, because the amber dot is the louder cue and two treatments
+ *  at once fight each other. */
+export const showsRunningArc = (state: SessionDotState): boolean =>
+  state === 'background' || state === 'delegating' || state === 'stalled' || state === 'working'
 
-/** Whether this turn is the session's own, live: brighter title, and the row's
- *  age yields to the actions menu. Wider than the arc — a turn waiting on an
- *  answer has not ended. */
+/** Whether the session is live: brighter title, and the row's age yields to
+ *  the actions menu. Wider than the arc — a turn waiting on an answer has not
+ *  ended. */
 export const hasLiveTurn = (state: SessionDotState): boolean => showsRunningArc(state) || state === 'needs-input'
 
-/** The buckets the sidebar's status filter and ordering work in. `stalled` and
- *  `background` fold into the state a user would name them. */
+/** The buckets the sidebar's status filter and ordering work in. `stalled`,
+ *  `background`, and `delegating` fold into the state a user would name them. */
 export type SessionStatusBucket = 'draft' | 'idle' | 'needs-input' | 'unread' | 'working'
 
 export const sessionStatusBucket = (state: SessionDotState = 'idle'): SessionStatusBucket =>
-  state === 'stalled' || state === 'background' ? 'working' : state
-
+  state === 'stalled' || state === 'background' || state === 'delegating' ? 'working' : state
 const STATUS_RANK: Record<SessionStatusBucket, number> = {
   'needs-input': 0,
   working: 1,
@@ -96,6 +89,67 @@ const STATUS_RANK: Record<SessionStatusBucket, number> = {
 
 /** Loudest first — what ordering by status sorts on. */
 export const sessionStatusRank = (state?: SessionDotState): number => STATUS_RANK[sessionStatusBucket(state)]
+
+export type LiveSessionDotState = 'background' | 'delegating' | 'needs-input' | 'stalled' | 'working'
+
+const LIVE_STATE_RANK: Record<LiveSessionDotState, number> = {
+  'needs-input': 0,
+  working: 1,
+  stalled: 2,
+  delegating: 3,
+  background: 4
+}
+
+export interface CollapsedLiveSummary {
+  dominant: LiveSessionDotState | null
+  needsInput: number
+  working: number
+  running: number
+}
+
+export function summarizeLiveDotStates(
+  sessions: readonly { id: string }[],
+  states: Readonly<Record<string, SessionDotState>>
+): CollapsedLiveSummary {
+  let dominant: LiveSessionDotState | null = null
+  let bestRank = Infinity
+  let needsInput = 0
+  let working = 0
+  let running = 0
+
+  for (const session of sessions) {
+    const state = states[session.id]
+
+    if (!state || !hasLiveTurn(state)) {
+      continue
+    }
+
+    const liveState = state as LiveSessionDotState
+    const rank = LIVE_STATE_RANK[liveState]
+
+    if (rank < bestRank) {
+      dominant = liveState
+      bestRank = rank
+    }
+
+    if (liveState === 'needs-input') {
+      needsInput += 1
+    } else if (liveState === 'working' || liveState === 'stalled') {
+      working += 1
+    } else {
+      running += 1
+    }
+  }
+
+  return { dominant, needsInput, running, working }
+}
+
+export function dominantLiveDotState(
+  sessions: readonly { id: string }[],
+  states: Readonly<Record<string, SessionDotState>>
+): LiveSessionDotState | null {
+  return summarizeLiveDotStates(sessions, states).dominant
+}
 
 let dotStates: Readonly<Record<string, SessionDotState>> = {}
 
@@ -109,9 +163,25 @@ export const $sessionDotStateById = computed(
     $unreadFinishedSessionIds,
     $draftSessionIds,
     $sessions,
-    $unreadWriteGuard
+    $messagingSessions,
+    $cronSessions,
+    $unreadWriteGuard,
+    $pausedQueueSessionIds
   ],
-  (attention, working, stalled, background, delegating, unread, draft, sessions, unreadWriteGuard) => {
+  (
+    attention,
+    working,
+    stalled,
+    background,
+    delegating,
+    unread,
+    draft,
+    sessions,
+    messaging,
+    cron,
+    unreadWriteGuard,
+    paused
+  ) => {
     const next: Record<string, SessionDotState> = {}
 
     const claim = (ids: readonly string[], state: SessionDotState) => {
@@ -136,10 +206,11 @@ export const $sessionDotStateById = computed(
     // restarts. Same tier as the runtime marker — both mean "there is
     // something here you haven't opened". A list page that predates one of
     // our own writes is fenced out by the write guard: keep OUR value until a
-    // page confirms it or the guard expires.
+    // page confirms it or the guard expires. Every listed slice carries the
+    // flag: a Telegram row lives only in messaging (#126732).
     const persistedUnread: string[] = []
 
-    for (const s of sessions) {
+    for (const s of [...sessions, ...messaging, ...cron]) {
       const entry = unreadWriteGuard.get(s.id)
 
       if (entry && Date.now() - entry.at < UNREAD_WRITE_GUARD_MS) {
@@ -158,11 +229,12 @@ export const $sessionDotStateById = computed(
     claim(persistedUnread, 'unread')
 
     claim(background, 'background')
-    // Async delegation: the parent turn has ended but its subagents are still
-    // running, so the session's work continues in child sessions. Same visual
-    // claim as background processes — and it yields to `working` below the
-    // moment the parent turn itself is live (synchronous orchestrator children).
-    claim(delegating, 'background')
+    // Async delegation (HADESK-249): the parent turn has ended while background
+    // subagents are still running — gets its own distinct pulsing violet state
+    // (outranking passive shell background processes and yielding to `working`).
+    claim(delegating, 'delegating')
+    // never finished must not read as finished-unread. A turn actually running speaks over it.
+    claim(paused, 'needs-input')
     claim(working, 'working')
 
     // Stalled REFINES working rather than rivalling it — the turn is still

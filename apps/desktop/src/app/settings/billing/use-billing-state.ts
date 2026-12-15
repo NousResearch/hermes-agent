@@ -1,15 +1,25 @@
+import { gaugeScope, gaugeTitle, PAYMENT_PAUSE_REASON } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 
 import type { Translations } from '@/i18n'
 import { en } from '@/i18n/en'
 import { fmtDate } from '@/lib/time'
+import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 
 import type { BillingRefusal, BillingResult } from './api'
 import { useBillingApi } from './api'
 import { resolveRefusal } from './errors'
-import type { BillingStateResponse, SubscriptionStateResponse, SubscriptionTierOption, UsageModelData } from './types'
+import type {
+  BillingStateResponse,
+  PlanUsage,
+  SubscriptionStateResponse,
+  SubscriptionTierOption,
+  UsageModelData
+} from './types'
+import { $stepUpInFlight } from './use-step-up'
 
 export const EMPTY_BILLING_VALUE = '—'
 export const FALLBACK_PORTAL_BILLING_URL = 'https://portal.nousresearch.com/billing'
@@ -34,6 +44,8 @@ const BILLING_QUERY_OPTIONS = {
 } as const
 
 export interface BillingSummaryItemView {
+  /** Stable identity: a layout that drops a tile its own row already shows matches on this, never the label. */
+  id: 'autoRefill' | 'balance' | 'connectors' | 'model' | 'plan'
   label: string
   tone?: 'muted' | 'primary'
   value: string
@@ -57,26 +69,15 @@ export interface BillingRowActionView {
   url?: string
 }
 
-export interface BillingChipView {
-  disabled: boolean
-  label: string
-  /** When set, clicking the chip opens this URL externally. */
-  url?: string
-}
-
 export interface BillingAccountRowView {
   action?: BillingRowActionView
   caption?: string
-  chips?: BillingChipView[]
   description: string
   id: 'auto_reload' | 'buy_credits' | 'payment_method'
-  /** The auto-refill row that edits its amounts in place (canonical-card enabled). */
-  manageInApp?: true
   pill?: {
     label: string
     tone: 'muted' | 'primary'
   }
-  secondaryPill?: string
   title: string
   value?: string
 }
@@ -136,13 +137,14 @@ export type BillingPlanTierView =
 export interface BillingUsageRowView {
   bar?: {
     label: string
-    state: 'danger' | 'neutral' | 'ok'
-    tone: 'cap' | 'subscription' | 'topup'
+    state: 'danger' | 'neutral' | 'ok' | 'warn'
+    tone: 'cap' | 'subscription' | 'topup' | 'window'
     track?: 'danger'
     value: number
   }
   caption: string
-  id: 'monthly_cap' | 'subscription_credits' | 'topup_credits'
+  /** `window_<server id>` for a usage-window allowance. */
+  id: 'monthly_cap' | 'subscription_credits' | 'topup_credits' | `window_${string}`
   title: string
   value: string
 }
@@ -163,14 +165,19 @@ export interface BillingView {
   tiers: BillingPlanTierView[]
   /** One-time top-up section row. */
   topupRow?: BillingAccountRowView
+  /** Usage-window plan name for the Usage section; absent on every other plan. */
+  usagePlanName?: string
   usageRows: BillingUsageRowView[]
 }
 
 export function useBillingState(enabled = true) {
   const api = useBillingApi()
+  // Paused while a Remote Spending approval swaps this terminal's login (see $stepUpInFlight).
+  const pausedForStepUp = useStore($stepUpInFlight)
 
   return useQuery({
     ...BILLING_QUERY_OPTIONS,
+    ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
     enabled,
     queryFn: () => api.fetchBillingState(),
     queryKey: ['billing', 'state']
@@ -248,15 +255,15 @@ export function deriveBillingView(
   const tiers = derivePlanTiers(subscription, billing.portal_url, capable, pending, b)
 
   return {
-    notice: noCardNotice(billing, b),
     paymentRow: paymentMethodRow(billing, b),
     plan: derivePlanCard(billing, subscription, subscriptionResult, tiers, capable, pending, b),
     refillRow: autoReloadRow(billing, b),
     status: 'normal',
     summary: [
-      { label: b.summary.balance, value: displayBalance(billing) },
-      { label: b.summary.plan, value: displayPlan(subscription, billing.usage, b) },
+      { id: 'balance', label: b.summary.balance, value: displayBalance(billing) },
+      { id: 'plan', label: b.summary.plan, value: displayPlan(subscription, billing.usage, b) },
       {
+        id: 'autoRefill',
         label: b.summary.autoRefill,
         tone: billing.auto_reload?.enabled ? 'primary' : billing.auto_reload ? 'muted' : undefined,
         value: billing.auto_reload
@@ -268,8 +275,22 @@ export function deriveBillingView(
     ],
     tiers,
     topupRow: buyCreditsRow(billing, b),
+    usagePlanName: windowPlanName(billing, subscription),
     usageRows: deriveUsageRows(billing, subscription, b)
   }
+}
+
+function windowPlanName(
+  billing: BillingStateResponse,
+  subscription: null | SubscriptionStateResponse
+): string | undefined {
+  const planUsage = subscription?.plan_usage ?? billing.plan_usage
+
+  if (planUsage?.kind !== 'usage_window') {
+    return undefined
+  }
+
+  return planUsage.plan ?? subscription?.current?.tier_name ?? undefined
 }
 
 export function buildManageSubscriptionUrl(
@@ -323,9 +344,9 @@ export function formatBillingDate(value?: null | string): string {
 
 function emptySummary(b: Translations['settings']['billing']): BillingSummaryItemView[] {
   return [
-    { label: b.summary.balance, value: EMPTY_BILLING_VALUE },
-    { label: b.summary.plan, value: EMPTY_BILLING_VALUE },
-    { label: b.summary.autoRefill, value: EMPTY_BILLING_VALUE }
+    { id: 'balance', label: b.summary.balance, value: EMPTY_BILLING_VALUE },
+    { id: 'plan', label: b.summary.plan, value: EMPTY_BILLING_VALUE },
+    { id: 'autoRefill', label: b.summary.autoRefill, value: EMPTY_BILLING_VALUE }
   ]
 }
 
@@ -350,9 +371,9 @@ function freeTierView(billing: BillingStateResponse, b: Translations['settings']
     planFootnote: b.freeTier.footnote,
     status: 'free_tier',
     summary: [
-      { label: b.summary.plan, value: b.freeTier.plan },
-      { label: b.freeTier.model, value: billing.free_tier_model ?? FREE_TIER_MODEL },
-      { label: b.freeTier.connectors, tone: 'primary', value: b.freeTier.included }
+      { id: 'plan', label: b.summary.plan, value: b.freeTier.plan },
+      { id: 'model', label: b.freeTier.model, value: billing.free_tier_model ?? FREE_TIER_MODEL },
+      { id: 'connectors', label: b.freeTier.connectors, tone: 'primary', value: b.freeTier.included }
     ],
     tiers: [],
     usageRows: []
@@ -367,25 +388,6 @@ function refusalNotice(refusal: BillingRefusal, b: Translations['settings']['bil
     action: portalUrl ? { label: b.state.notice.openPortal, url: portalUrl } : undefined,
     message: resolved.message,
     title: resolved.title,
-    tone: 'warn'
-  }
-}
-
-// A logged-in account with no card can't buy credits or manage auto-refill, and
-// every one of those controls disables silently — so lead the page with a single
-// warn banner that names the blocker and links straight to the fix.
-function noCardNotice(
-  billing: BillingStateResponse,
-  b: Translations['settings']['billing']
-): BillingNoticeView | undefined {
-  if (billing.card) {
-    return undefined
-  }
-
-  return {
-    action: { label: b.state.notice.noCard.action, url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL },
-    message: b.state.notice.noCard.message,
-    title: b.state.notice.noCard.title,
     tone: 'warn'
   }
 }
@@ -611,90 +613,93 @@ function derivePlanTiers(
   })
 }
 
+function paymentMethodDisplay(
+  paymentMethod: NonNullable<BillingStateResponse['payment_method']>,
+  b: Translations['settings']['billing']
+): string {
+  if (paymentMethod.kind === 'card') {
+    return `${capitalize(paymentMethod.brand)} •••• ${paymentMethod.last4}${provenanceSuffix(paymentMethod.resolved_via, b)}`
+  }
+
+  if (paymentMethod.kind === 'link') {
+    return paymentMethod.email ? `Link · ${paymentMethod.email}` : 'Link'
+  }
+
+  return capitalize(paymentMethod.raw_kind)
+}
+
 function paymentMethodRow(
   billing: BillingStateResponse,
   b: Translations['settings']['billing']
 ): BillingAccountRowView {
   const portalUrl = billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
-  const card = billing.card
+  const paymentMethod = billing.payment_method
 
-  if (!card) {
-    // No card → a single "Add payment method" link, the way every other app does
-    // it. The reason (buys/auto-refill are blocked) already leads the page as a
-    // notice, so the row stays a bare call-to-action with no redundant status text.
+  if (paymentMethod) {
     return {
-      action: { label: b.state.paymentMethod.addAction, url: portalUrl },
-      description: '',
+      action: { label: b.state.paymentMethod.manageAction, url: portalUrl },
+      description: b.state.paymentMethod.description,
       id: 'payment_method',
-      title: b.state.paymentMethod.title
+      title: b.state.paymentMethod.title,
+      value: paymentMethodDisplay(paymentMethod, b)
     }
   }
 
+  if (billing.card) {
+    return {
+      action: { label: b.state.paymentMethod.manageAction, url: portalUrl },
+      description: b.state.paymentMethod.description,
+      id: 'payment_method',
+      title: b.state.paymentMethod.title,
+      value: `${capitalize(billing.card.brand)} •••• ${billing.card.last4}${provenanceSuffix(billing.card.resolved_via, b)}`
+    }
+  }
+
+  // `card` is null for Link and wallet methods too, so never claim nothing is
+  // on file — offer the portal action without a false identity.
   return {
-    action: { label: b.state.paymentMethod.updateAction, url: portalUrl },
+    action: { label: b.state.paymentMethod.managePaymentMethodAction, url: portalUrl },
     description: b.state.paymentMethod.description,
     id: 'payment_method',
-    title: b.state.paymentMethod.title,
-    value: `${capitalize(card.brand)} •••• ${card.last4}${provenanceSuffix(card.resolved_via, b)}`
+    title: b.state.paymentMethod.title
   }
 }
 
 function buyCreditsRow(billing: BillingStateResponse, b: Translations['settings']['billing']): BillingAccountRowView {
-  if (!billing.card) {
-    // The no-card blocker is already spelled out by the page-level warn banner
-    // (noCardNotice); repeating it here — emoji and all — just clutters the row,
-    // so keep the plain "what buying does" line and let the controls sit disabled.
-    return {
-      action: { disabled: true, label: b.buyCredits.buyButton },
-      chips: billing.charge_presets.map(amount => ({ disabled: true, label: formatMoney(amount) })),
-      description: b.state.buyCredits.description,
-      id: 'buy_credits',
-      title: b.buyCredits.title
-    }
-  }
-
-  const disabledReason = buyCreditsDisabledReason(billing, b)
-
-  if (disabledReason) {
-    return {
-      description: disabledReason,
-      id: 'buy_credits',
-      title: b.buyCredits.title
-    }
-  }
-
   return {
-    action: { disabled: true, label: b.buyCredits.buyButton },
-    chips: billing.charge_presets.map(amount => ({ disabled: true, label: formatMoney(amount) })),
+    action: { label: b.buyCredits.portalAction, url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL },
     description: b.state.buyCredits.description,
     id: 'buy_credits',
     title: b.buyCredits.title
   }
 }
 
-// The generic first sentence shared by the off / absent / divergent states,
-// where the concrete amounts aren't the headline. The configured state overrides
+// The generic first sentence shared by the off / absent states, where the
+// concrete amounts aren't the headline. The configured enabled state overrides
 // this with the disambiguating "Charges $X … below $Y." sentence (spec §8).
 // Read inside the view-building path (not at module init) so the description
 // follows the active locale after a runtime locale switch.
-
 function autoReloadRow(billing: BillingStateResponse, b: Translations['settings']['billing']): BillingAccountRowView {
   const autoReload = billing.auto_reload
   const autoRefillGeneric = b.state.autoRefill.genericDescription
+  const action = {
+    label: b.autoReload.manage,
+    url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
+  }
 
   if (!autoReload) {
     return {
-      action: { disabled: true, label: b.autoReload.manage },
+      action,
       caption: b.state.autoRefill.manageCaption,
       description: autoRefillGeneric,
       id: 'auto_reload',
-      pill: { label: EMPTY_BILLING_VALUE, tone: 'muted' },
       title: b.state.autoRefill.title
     }
   }
 
   if (!autoReload.enabled) {
     return {
+      action,
       caption: b.state.autoRefill.turnOnCaption,
       description: autoRefillGeneric,
       id: 'auto_reload',
@@ -703,40 +708,19 @@ function autoReloadRow(billing: BillingStateResponse, b: Translations['settings'
     }
   }
 
-  // A null card (gateway emits it for a missing/unknown-kind card) falls through to
-  // the default enabled path below — the same treatment as a canonical card.
-  if (autoReload.card?.kind === 'distinct') {
-    const { brand, last4 } = autoReload.card
-    const cardLabel = brand && last4 ? `${capitalize(brand)} ••${last4}` : b.state.autoRefill.distinctCardFallback
-    const portalUrl = billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
-
-    return {
-      action: { label: b.state.autoRefill.reconcileAction, url: portalUrl },
-      caption: b.state.autoRefill.distinctCardCaption(cardLabel),
-      description: autoRefillGeneric,
-      id: 'auto_reload',
-      pill: { label: b.state.autoRefill.enabledPill, tone: 'primary' },
-      title: b.state.autoRefill.title
-    }
-  }
-
   const reloadTo = autoReload.reload_to_display || formatMoney(autoReload.reload_to_usd)
   const threshold = autoReload.threshold_display || formatMoney(autoReload.threshold_usd)
 
   return {
-    action: { label: b.autoReload.manage },
-    // Numbers live in the first sentence (spec §8); the swap region below carries
-    // the editable fields, so no redundant caption here.
+    action,
     description: b.state.autoRefill.chargesDescription(reloadTo, threshold),
     id: 'auto_reload',
-    // The only row that edits in place — AutoReloadRow keys its swap layout off this
-    // flag rather than sniffing the action label.
-    manageInApp: true,
     pill: { label: b.state.autoRefill.enabledPill, tone: 'primary' },
     title: b.state.autoRefill.title
   }
 }
 
+// health: allow CC -- usage-window plans: allowance rows beside the dollar rows; this row builder was over target on main
 function deriveUsageRows(
   billing: BillingStateResponse,
   subscription: null | SubscriptionStateResponse,
@@ -744,43 +728,51 @@ function deriveUsageRows(
 ): BillingUsageRowView[] {
   const rows: BillingUsageRowView[] = []
   const current = subscription?.current
-  const remaining = parseAmount(current?.credits_remaining)
-  const monthly = parseAmount(current?.monthly_credits)
   const usage = subscription?.usage ?? billing.usage
+  const planUsage = subscription?.plan_usage ?? billing.plan_usage
 
-  // Remaining can go slightly negative (usage settles after credits hit zero).
-  // A raw "-$0.79 left" reads as broken — clamp to $0 and name the overage.
-  const subscriptionValue =
-    remaining != null && monthly != null
-      ? remaining < 0
-        ? b.state.usage.subscriptionCredits.valueOver(
-            formatMoney(0),
-            formatMoney(monthly),
-            formatMoney(Math.abs(remaining))
-          )
-        : b.state.usage.subscriptionCredits.valueOf(formatMoney(remaining), formatMoney(monthly))
-      : (usage?.subscription_remaining_display ?? usage?.plan_bar?.remaining_display ?? EMPTY_BILLING_VALUE)
+  // A usage-window plan shows each allowance as percent used. Those gauges replace
+  // the subscription-credits row; the top-up balance still follows below.
+  if (planUsage?.kind === 'usage_window') {
+    rows.push(...deriveWindowRows(planUsage, b))
+  } else {
+    const remaining = parseAmount(current?.credits_remaining)
+    const monthly = parseAmount(current?.monthly_credits)
 
-  const remainingFraction = remaining != null && monthly != null && monthly > 0 ? remaining / monthly : null
+    // Remaining can go slightly negative (usage settles after credits hit zero).
+    // A raw "-$0.79 left" reads as broken — clamp to $0 and name the overage.
+    const subscriptionValue =
+      remaining != null && monthly != null
+        ? remaining < 0
+          ? b.state.usage.subscriptionCredits.valueOver(
+              formatMoney(0),
+              formatMoney(monthly),
+              formatMoney(Math.abs(remaining))
+            )
+          : b.state.usage.subscriptionCredits.valueOf(formatMoney(remaining), formatMoney(monthly))
+        : (usage?.subscription_remaining_display ?? usage?.plan_bar?.remaining_display ?? EMPTY_BILLING_VALUE)
 
-  rows.push({
-    bar:
-      remainingFraction != null
-        ? {
-            label: b.state.usage.subscriptionCredits.barLabel,
-            state: remainingFraction <= 0.1 ? 'danger' : 'ok',
-            tone: 'subscription',
-            track: remaining != null && remaining <= 0 ? 'danger' : undefined,
-            value: clamp01(remainingFraction)
-          }
-        : undefined,
-    caption: b.state.usage.subscriptionCredits.captionResets(
-      formatBillingDate(current?.cycle_ends_at ?? usage?.renews_at)
-    ),
-    id: 'subscription_credits',
-    title: b.state.usage.subscriptionCredits.title,
-    value: subscriptionValue
-  })
+    const remainingFraction = remaining != null && monthly != null && monthly > 0 ? remaining / monthly : null
+
+    rows.push({
+      bar:
+        remainingFraction != null
+          ? {
+              label: b.state.usage.subscriptionCredits.barLabel,
+              state: remainingFraction <= 0.1 ? 'danger' : 'ok',
+              tone: 'subscription',
+              track: remaining != null && remaining <= 0 ? 'danger' : undefined,
+              value: clamp01(remainingFraction)
+            }
+          : undefined,
+      caption: b.state.usage.subscriptionCredits.captionResets(
+        formatBillingDate(current?.cycle_ends_at ?? usage?.renews_at)
+      ),
+      id: 'subscription_credits',
+      title: b.state.usage.subscriptionCredits.title,
+      value: subscriptionValue
+    })
+  }
 
   const topupValue = topupCreditsValue(billing, usage)
 
@@ -828,6 +820,61 @@ function deriveUsageRows(
   return rows
 }
 
+/**
+ * Window gauges → usage rows: one per server allowance, in the server's order (today, week, month,
+ * top-tier today; a new allowance just appears). Known ids keep their translated titles; any other id
+ * shows the server's title. Mirrors the CLI/TUI `/usage` block and the portal: `NN% used` +
+ * `resets in …`, the bar fills as the allowance is used, coloured by the gateway's `style`
+ * (green → yellow → red). A used-up top-tier allowance says credits cover the rest only when the
+ * server says they pay (`credits_pay`: Keep going on credits is on AND a top-up balance is left; with
+ * the setting on and $0 the next request is refused too); otherwise the other included models still work.
+ */
+function deriveWindowRows(
+  planUsage: PlanUsage,
+  b: Translations['settings']['billing']
+): BillingUsageRowView[] {
+  const copy = b.state.usage.window
+  const words = { day: copy.today, month: copy.month, top_tier: copy.topTier, week: copy.week }
+
+  return (planUsage.gauges ?? []).map(gauge => {
+    const title = gaugeTitle(gauge, words)
+    const left = clamp01(gauge.left_fraction)
+    const used = 1 - left
+
+    // Under a minute away (or already past, from a stale poll): still a reset, never "Included usage".
+    const resets =
+      formatResetsIn(gauge.resets_at_ms) ??
+      (typeof gauge.resets_at_ms === 'number' && gauge.resets_at_ms > 0 ? '1m' : null)
+
+    const paused = Boolean(planUsage.paused_reason)
+    const exhausted = left <= 0
+
+    return {
+      bar: {
+        label: copy.barLabel(title),
+        state: gauge.style === 'red' ? 'danger' : gauge.style === 'yellow' ? 'warn' : 'ok',
+        tone: 'window',
+        track: exhausted ? 'danger' : undefined,
+        value: used
+      },
+      caption: paused
+        ? planUsage.paused_reason === PAYMENT_PAUSE_REASON
+          ? copy.captionPaused
+          : copy.captionPausedOther
+        : gaugeScope(gauge) === 'top_tier' && exhausted
+          ? planUsage.credits_pay === true
+            ? copy.captionTopTierUsedUp
+            : copy.captionTopTierUsedUpKeepGoingOff
+          : resets
+            ? copy.captionResetsIn(resets)
+            : copy.captionIncluded,
+      id: `window_${gauge.label}`,
+      title,
+      value: copy.valueUsed(formatPercentUsed(used))
+    }
+  })
+}
+
 function displayBalance(billing: BillingStateResponse): string {
   return nonEmpty(billing.balance_display) ?? formatMoney(billing.balance_usd)
 }
@@ -856,31 +903,6 @@ function topupCreditsValue(billing: BillingStateResponse, usage?: UsageModelData
     nonEmpty(billing.balance_display) ??
     formatMoney(billing.balance_usd)
   )
-}
-
-function buyCreditsDisabledReason(
-  billing: BillingStateResponse,
-  b: Translations['settings']['billing']
-): null | string {
-  if (!billing.is_admin) {
-    return resolveRefusal({ kind: 'role_required', message: '' }, b.errors).message
-  }
-
-  if (!billing.cli_billing_enabled) {
-    return resolveRefusal(
-      { kind: 'cli_billing_disabled', message: '', portalUrl: billing.portal_url ?? undefined },
-      b.errors
-    ).message
-  }
-
-  if (!billing.can_charge) {
-    return resolveRefusal(
-      { kind: 'remote_spending_disabled', message: '', portalUrl: billing.portal_url ?? undefined },
-      b.errors
-    ).message
-  }
-
-  return null
 }
 
 function provenanceSuffix(resolvedVia: null | string | undefined, b: Translations['settings']['billing']): string {

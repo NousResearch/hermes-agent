@@ -75,6 +75,40 @@ def test_rename_after_minutes_updates_one_recording_and_keeps_uncertain_and_appr
                                  "--expect-rev", "1") + _run("minutes.py", "show", ws)
 
 
+def test_repeated_correction_keeps_label_and_respects_uncertain_decisions(tmp_path):
+    ws = _meeting(tmp_path)
+    gen = json.loads((tmp_path / "gen.json").read_text(encoding="utf-8"))
+    gen["actions"][0].update(source="SPEAKER_02 00:20", outcome="SPEAKER_02 will call")
+    gen["decisions"] = [
+        dict(id="D1", owner="Speaker 2", owner_uncertain=True, recording="rec-a", text="Speaker 2 agreed", source="S1"),
+        dict(id="D2", speaker="Speaker 2", text="Ambiguous", source="S2"),
+        dict(id="D3", speaker="Will", recording="rec-c", text="Will will send the draft", source="S3"),
+        dict(id="D4", speaker="SPEAKER_02", recording="rec-a", text="Speaker 2 agreed", source="SPEAKER_02"),
+    ]
+    (tmp_path / "will.txt").write_text("[00:00:01] Will: Hello", encoding="utf-8")
+    _run("speakers.py", "ingest", ws, "--recording", "rec-c", "--transcript", tmp_path / "will.txt")
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(gen), encoding="utf-8")
+    for name in ("Dana", "Robin"):
+        _run("minutes.py", "refresh", ws, "--generated", path)
+        _run("speakers.py", "rename", ws, "--recording", "rec-a", "Speaker 2", name)
+        path = tmp_path / f"{name}.json"
+        report = _run("speakers.py", "proposals", ws, "--out", path)
+        result = json.loads(path.read_text(encoding="utf-8"))
+        assert result["decisions"][:3] == gen["decisions"][:3]
+        assert "ambiguous: Speaker 2" in report and "uncertain" in report
+        assert result["decisions"][3]["text"] == f"{name} agreed"
+        action = result["actions"][0]
+        assert (action["owner"], action["source"], action["outcome"]) == (name, f"{name} 00:20", f"{name} will call")
+
+    _run("minutes.py", "refresh", ws, "--generated", path)
+    _run("speakers.py", "ingest", ws, "--recording", "rec-a", "--replace", "--transcript", tmp_path / "rec-b.txt")
+    _run("speakers.py", "rename", ws, "--recording", "rec-a", "Speaker 2", "Casey")
+    out = tmp_path / "replaced.json"
+    assert "recording changed" in _run("speakers.py", "proposals", ws, "--out", out)
+    assert json.loads(out.read_text(encoding="utf-8"))["actions"][0]["owner"] == "Robin"
+
+
 def test_rename_refuses_ambiguous_or_unknown_labels(tmp_path):
     ws = _meeting(tmp_path)
     assert "has no speaker" in _run("speakers.py", "rename", ws, "--recording", "rec-a", "Speaker 9", "X",

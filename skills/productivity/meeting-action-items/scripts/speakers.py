@@ -114,7 +114,7 @@ def cmd_ingest(args) -> None:
     # New diarization can assign the same numbers to different people.
     if args.replace and state["aliases"].pop(args.recording, None):
         print("Replacement clears prior speaker names for this recording; confirm them again.")
-    state["recordings"][args.recording] = {"spans": spans}
+    state["recordings"][args.recording] = {"spans": spans, "revision": secrets.token_hex(8)}
     _write_json(ws / SPEAKERS, state)
     labels = sorted({s["speaker"] for s in spans if s["speaker"]}, key=label_key)
     print(f"ingested {len(spans)} span(s) for recording {args.recording}; "
@@ -197,63 +197,78 @@ def _recording_for(item: dict, label: str, state: dict) -> tuple[str | None, str
 
 
 def _sub_label(text: str, label: str, name: str) -> str:
-    pattern = re.compile(r"\b" + r"[\s_-]*".join(map(re.escape, label_key(label).split())) + r"\b", re.IGNORECASE)
-    return pattern.sub(lambda _: name, text)
+    # A real name may also be an ordinary word (Will will ...). Only anonymous
+    # diarization labels allow case, separator and zero-padding differences.
+    match = re.fullmatch(r"(speaker|spk) ?(\d+)", label_key(label))
+    token = (rf"(?i:{match[1]}[ _-]*0*{match[2]})" if match else re.escape(label))
+    return re.sub(rf"(?<!\w){token}(?!\w)", lambda _: name, text)
 
 
-def _correct_action(action: dict, state: dict, held: set[str]) -> tuple[dict, str]:
-    """Return (proposed action, note). Uncertain, ambiguous and held owners keep their value."""
-    row, owner = dict(action), str(action.get("owner") or "")
-    if owner.lower() in UNRESOLVED:
-        return row, "owner unresolved (never filled from a rename)"
-    uncertain = bool(action.get("owner_uncertain")) or owner.endswith("?")
-    rec, why = _recording_for(action, owner.rstrip("?").strip(), state)
-    if rec is None:
-        return row, why
-    name = _name(state, rec, owner.rstrip("?").strip())
-    if label_key(name) == label_key(owner.rstrip("?")):
-        return row, ""
-    if uncertain:
-        return row, (f"uncertain owner left unresolved as {owner!r}; {owner.rstrip('?').strip()} in {rec} "
-                     f"is now {name}, but only an explicit owner edit assigns it")
-    if action.get("record"):
-        return row, f"HELD: linked record keeps owner {owner}; review the external record separately"
-    if action["id"] in held:
-        return row, f"HELD: approved record keeps owner {owner}; proposed {name} (use --include-approved)"
-    row["owner"] = name
-    for field in ("outcome", "source"):
-        if isinstance(row.get(field), str):
-            row[field] = _sub_label(row[field], owner, name)
-    return row, f"owner {owner} -> {name} ({rec})"
+def _binding(row: dict, field: str, state: dict) -> tuple[str | None, str, str]:
+    display = row[field]
+    saved = row.get(f"_{field}_binding")
+    if isinstance(saved, dict) and saved.get("display") == display:
+        rec = saved.get("recording")
+        recording = state["recordings"].get(rec) if isinstance(rec, str) else None
+        if (not recording or recording.get("revision") != saved.get("revision")
+                or row.get("recording", rec) != rec):
+            return None, display, "recording changed; review attribution"
+        return rec, str(saved.get("label")), ""
+    rec, why = _recording_for(row, display, state)
+    return rec, display, why
 
 
-def _correct_text_item(item: dict, field: str, state: dict) -> dict:
+def _correct_field(row: dict, field: str, text_field: str, state: dict, held: set[str]) -> str:
+    display = row[field]
+    rec, label, why = _binding(row, field, state)
+    if not rec:
+        return why
+    name = _name(state, rec, label)
+    if name == display:
+        return ""
+    if row.get("record"):
+        return f"HELD: linked record keeps {field} {display}; review the external record separately"
+    if row["id"] in held:
+        return f"HELD: approved record keeps {field} {display}; proposed {name} (use --include-approved)"
+    row[f"_{field}_binding"] = {"label": label, "display": name, "recording": rec,
+                              "revision": state["recordings"][rec].get("revision")}
+    row[field] = name
+    for key in (text_field, "source"):
+        if isinstance(row.get(key), str):
+            row[key] = _sub_label(row[key], display, name)
+    return f"{field} {display} -> {name} ({rec})"
+
+
+def _correct_item(item: dict, kind: str, state: dict, held: set[str]) -> tuple[dict, str]:
     row = dict(item)
-    for key in (k for k in ("speaker", "owner") if row.get(k)):
-        rec, _ = _recording_for(row, row[key], state)
-        if rec:
-            name = _name(state, rec, row[key])
-            for f in (field, "source"):
-                if isinstance(row.get(f), str):
-                    row[f] = _sub_label(row[f], row[key], name)
-            row[key] = name
-    return row
+    action = kind == "actions"
+    owner = str(row.get("owner") or "").strip()
+    if row.get("owner_uncertain") or owner.endswith("?"):
+        return row, f"uncertain owner left unresolved as {owner!r}; only an explicit owner edit assigns it"
+    if action and owner.lower() in UNRESOLVED:
+        return row, "owner unresolved (never filled from a rename)"
+    notes = []
+    for field in (("owner",) if action else ("speaker", "owner")):
+        value = row.get(field)
+        if not isinstance(value, str) or value.strip().lower() in UNRESOLVED:
+            continue
+        note = _correct_field(row, field, "outcome" if action else "text", state, held)
+        if note:
+            notes.append(note)
+    return row, "; ".join(notes)
 
 
-def build_proposals(ws: Path, cur: dict, include_approved: bool) -> tuple[dict, list[str]]:
+def build_proposals(ws: Path, cur: dict, include_approved: bool) -> tuple[dict, dict]:
     state = _state(ws)
     approved = set(_read_json(ws / SHARE, {}).get("approved_actions", {}))
-    held = set() if include_approved else approved
-    held |= {a["id"] for a in cur["generated"]["actions"] if a.get("record")}
-    gen = cur["generated"]
-    out = {"decisions": [_correct_text_item(d, "text", state) for d in gen["decisions"]],
-           "questions": [_correct_text_item(q, "text", state) for q in gen["questions"]],
-           "actions": []}
-    notes = []
-    for action in gen["actions"]:
-        row, note = _correct_action(action, state, held)
-        out["actions"].append(row)
-        notes.append(note)
+    out, notes = {}, {}
+    for kind in ("decisions", "questions", "actions"):
+        held = approved if kind == "actions" and not include_approved else set()
+        out[kind] = []
+        for item in cur["generated"][kind]:
+            row, note = _correct_item(item, kind, state, held)
+            out[kind].append(row)
+            notes[kind, item["id"]] = note
     return out, notes
 
 
@@ -264,7 +279,10 @@ def cmd_proposals(args) -> None:
     for d in proposed["decisions"]:
         who = f" ({d['speaker']})" if d.get("speaker") else ""
         print(f"  {d['id']} decision: {d['text']}{who}  <- {d.get('source', '')}")
-    for action, note in zip(proposed["actions"], notes):
+        if note := notes["decisions", d["id"]]:
+            print(f"      {note}")
+    for action in proposed["actions"]:
+        note = notes["actions", action["id"]]
         print(f"  {action['id']} action: {action['outcome']} | owner {action.get('owner') or 'unresolved'} "
               f"| due {action.get('due') or 'unresolved'}"
               f"  <- {action.get('source', '')}")
@@ -272,6 +290,8 @@ def cmd_proposals(args) -> None:
             print(f"      {note}")
     for q in proposed["questions"]:
         print(f"  {q['id']} open: {q['text']}")
+        if note := notes["questions", q["id"]]:
+            print(f"      {note}")
     if args.out:
         try:
             with open(args.out, "x", encoding="utf-8") as fh:

@@ -177,6 +177,32 @@ describe('delegate card after a stop', () => {
   const RECEIPT_TEXT =
     'Stopped — succeeded: 1, failed: 0, not started: 1, outcome unknown: 0. Nothing was undone.Succeeded: write_file (a.txt)'
 
+  it.each([GOAL, SIBLING])('never shows a cached receipt on a new unidentified call (old goal: %s)', goal => {
+    $activeSessionId.set(SESSION)
+    reconcileSubagentSnapshot(
+      SESSION,
+      [],
+      [
+        {
+          child_session_id: 'old-child',
+          completed_at: 100,
+          delegation_id: 'older',
+          dispatched_at: 40,
+          error: 'Interrupted',
+          goal,
+          status: 'interrupted',
+          stop_receipt: RECEIPT,
+          task_index: 0
+        }
+      ]
+    )
+    pruneFinishedSessionSubagents(SESSION)
+    const { container } = renderCard()
+    expect(container.textContent).toContain(GOAL)
+    expect(text(container, 'delegate-stop-receipt')).toBeUndefined()
+    expect(text(container, 'delegate-stop-evidence')).toBeUndefined()
+  })
+
   function renderBatch() {
     return render(
       <I18nProvider configClient={null} initialLocale="en">

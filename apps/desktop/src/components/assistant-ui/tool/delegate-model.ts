@@ -159,13 +159,15 @@ const sameDelegation = (childDelegationId: string | undefined, callDelegationId:
 export function mergeDelegateRows(
   rows: readonly DelegateRow[],
   live: readonly SubagentProgress[],
-  toolCallId = ''
+  toolCallId = '',
+  stopped: readonly SubagentProgress[] = []
 ): DelegateRow[] {
-  if (live.length === 0) {
+  if (live.length === 0 && stopped.length === 0) {
     return [...rows]
   }
 
-  const unclaimed = [...live]
+  // Cached receipts are history, not candidates for an unrelated new call's goal or order fallback.
+  const unclaimed = [...live, ...stopped]
 
   const claim = (predicate: (candidate: SubagentProgress) => boolean): SubagentProgress | undefined => {
     const index = unclaimed.findIndex(predicate)
@@ -192,7 +194,7 @@ export function mergeDelegateRows(
   // A child stamped with another call's delegation id is never this row's. A
   // child with no id (its batch had no live-transcript id) stays fuzzy-joinable.
   const ours = (row: DelegateRow, c: SubagentProgress): boolean =>
-    !row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId)
+    row.delegationId && c.delegationId ? sameDelegation(c.delegationId, row.delegationId) : !stopped.includes(c)
 
   const byGoal = rows.map(
     (row, index) =>
@@ -203,7 +205,8 @@ export function mergeDelegateRows(
 
   return rows.map((row, index) => {
     const matched =
-      byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
+      byGoal[index] ??
+      (sameShape ? claim(c => !stopped.includes(c) && ours(row, c) && c.taskIndex === index) : undefined)
 
     return matched ? fromSubagent(matched, row.id, row.goal) : row
   })

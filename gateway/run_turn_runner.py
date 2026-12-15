@@ -1083,11 +1083,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if note:
             ctx.message = note + "\n\n" + ctx.message
 
-    def _resume_history(self, entry, agent_history):
-        if self._live_resume_history is not None:
-            return self._live_resume_history
-        return resume_evidence_history(self._runner.session_store, entry, self._ctx, agent_history)
-
     def _resume_note_interactive(self) -> bool:
         """Interactive platforms report the restore and ask what next; event platforms (webhook,
         API server) continue the work — nobody is present to answer."""
@@ -1101,7 +1096,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """
         from gateway.run import (
             _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-            _last_transcript_timestamp, _prepare_resume_pending_message, build_resume_recovery_note,
+            _last_transcript_timestamp, _prepare_resume_pending_message, _uses_telegram_observed_group_context, build_resume_recovery_note,
         )
         ctx = self._ctx
         persist_override: Optional[Any] = ctx.persist_user_message
@@ -1132,12 +1127,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         mark_is_fresh = resume_pending and _is_fresh_gateway_interruption(
             getattr(entry, "last_resume_marked_at", None), window_secs=window,
         )
+
+        def evidence():
+            if self._live_resume_history is not None:
+                return self._live_resume_history
+            return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
+                                           separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
+
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(
-                resume_reason, ctx.message, interactive=self._resume_note_interactive(),
-                history=self._resume_history(entry, agent_history),
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
@@ -1158,8 +1159,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # user turn. Restricted to resume_pending sessions so caption-less image turns are untouched.
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(
-                resume_reason, "", interactive=self._resume_note_interactive(),
-                history=self._resume_history(entry, agent_history))
+                resume_reason, "", interactive=self._resume_note_interactive(), history=evidence())
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):

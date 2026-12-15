@@ -12,7 +12,7 @@ import json
 from typing import Any, Sequence
 
 from session_rules.turns import (
-    coalesce_tool_call_id, message_uid_or_none, tool_call_id_variants, tool_result_id_variants,
+    ABSORBED_MESSAGE_UIDS, coalesce_tool_call_id, message_uid_or_none, tool_call_id_variants, tool_result_id_variants, uid_list,
 )
 
 # Enough of each call's arguments to identify the action; the note is not a transcript.
@@ -21,16 +21,31 @@ _MAX_CALLS = 8
 
 
 def _last_user_uid(history: Sequence[dict]) -> str | None:
-    return next((message_uid_or_none(m) for m in reversed(history) if m.get('role') == 'user'), None)
+    for row in reversed(history):
+        if row.get('role') == 'user':
+            uid = message_uid_or_none(row)
+            absorbed = uid_list(row.get(ABSORBED_MESSAGE_UIDS))
+            return absorbed[-1] if uid and absorbed else uid
+    return None
 
 
-def resume_evidence_history(store, entry, ctx, agent_history):
-    uid = _last_user_uid(ctx.history or ())
+def _without_chatter(history):
+    return [m for m in history if not (m.get('role') == 'user' and m.get('observed') and m.get('content'))]
+
+
+def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observed: bool):
+    snapshot = ctx.history or ()
+    uid = _last_user_uid(snapshot)
     if not uid or not ctx.session_id or getattr(entry, 'session_id', None) != ctx.session_id:
         return agent_history
     raw = store.load_transcript(ctx.session_id, repair_alternation=False)
     if _last_user_uid(raw) != uid:
         return agent_history
+    if separate_observed:
+        addressed = _last_user_uid(_without_chatter(snapshot))
+        raw = _without_chatter(raw)
+        if not addressed or _last_user_uid(raw) != addressed:
+            return agent_history
     return [m for m in raw if m.get('role') not in {'system', 'session_meta'}]
 
 

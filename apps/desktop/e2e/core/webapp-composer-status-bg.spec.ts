@@ -173,7 +173,7 @@ async function switchColorMode(page: Page, mode: 'Dark' | 'Light') {
     window.location.hash = '#/settings?tab=config:appearance'
   })
 
-  const group = page.getByRole('group', { name: 'Color Mode', exact: true })
+  const group = page.getByRole('group', { name: 'Color mode', exact: true })
   await expect(group).toBeVisible({ timeout: 30_000 })
   await group.getByText(mode, { exact: true }).click()
   await expect

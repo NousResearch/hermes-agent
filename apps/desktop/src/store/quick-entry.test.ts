@@ -59,8 +59,53 @@ describe('quickComposerReducer', () => {
       submitting: false,
       target: QUICK_TARGET_CURRENT,
       unknownSubmitId: null,
-      visible: true
+      visible: true,
+      window: null,
+      windowSpent: false
     })
+  })
+
+  it('sends a reviewed window capture with the next submit only, to the chat in front', () => {
+    const capture = { id: 'cap-1', label: 'Mail \u2014 Invoice 2041.pdf', preview: 'data:image/png;base64,AA==' }
+
+    const { sent, state } = run([
+      connect,
+      { target: 'new', type: 'target' },
+      { type: 'window', window: capture },
+      { target: 'new', type: 'target' },
+      { draft: 'total?', type: 'edit' },
+      { submitId: 1, type: 'submit' }
+    ])
+
+    expect(sent).toEqual([{ target: QUICK_TARGET_CURRENT, text: 'total?', windowAttachment: 'cap-1' }])
+    expect(run([connect, { type: 'window', window: capture }, { type: 'window', window: null }]).state.window).toBeNull()
+
+    const expired = quickComposerReducer(state, quickEntryResultEvent({ code: 'window-expired', ok: false }, 1))
+    expect(expired.state.window).toBeNull()
+    expect(quickComposerReducer(state, { submitId: 1, type: 'submit-ok' }).state.window).toBeNull()
+    // Escape on an unsent surface drops the chip (main releases it too).
+    expect(run([connect, { type: 'window', window: capture }, { type: 'dismiss' }]).state.window).toBeNull()
+  })
+
+  it('never shows a capture main already used up: a failed send asks to attach the window again', () => {
+    const capture = { id: 'cap-1', label: 'Mail \u2014 Invoice 2041.pdf', preview: 'data:image/png;base64,AA==' }
+    const sending = run([connect, { type: 'window', window: capture }, { draft: 'total?', type: 'edit' }, { submitId: 1, type: 'submit' }])
+
+    for (const result of [
+      { code: 'not-connected', message: 'Hermes is not connected.', ok: false },
+      { code: 'timeout', message: 'Not confirmed yet.', ok: false }
+    ]) {
+      const failed = quickComposerReducer(sending.state, quickEntryResultEvent(result, 1)).state
+
+      expect(failed.window).toBeNull()
+      expect(failed.windowSpent).toBe(true)
+      expect(failed.draft).toBe('total?')
+    }
+
+    // A retry carries only text, never the spent handle, and a fresh pick clears the notice.
+    const failed = quickComposerReducer(sending.state, quickEntryResultEvent({ code: 'busy', ok: false }, 1)).state
+    expect(quickComposerReducer(failed, { type: 'submit', submitId: 2 }).send).toEqual({ target: QUICK_TARGET_CURRENT, text: 'total?' })
+    expect(quickComposerReducer(failed, { type: 'window', window: capture }).state.windowSpent).toBe(false)
   })
 
   it('submit sends the trimmed draft but waits for acknowledgement to clear and hide', () => {
@@ -318,6 +363,83 @@ describe('quickComposerReducer', () => {
     expect(state.error).toBe('gateway down')
     expect(state.pendingSubmitId).toBeNull()
     expect(state.visible).toBe(true)
+  })
+
+  it('restores the hidden rejected draft and spent notice, never the image, on the next summon', () => {
+    const { state } = run([
+      connect,
+      { type: 'window', window: { id: 'cap', label: 'Invoice', preview: 'data:' } },
+      { draft: 'review this invoice', type: 'edit' },
+      { submitId: 1, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'first', ok: false }, 1),
+      { type: 'blur' },
+      { correlationId: 'first', message: 'rejected', ok: false, type: 'late-result' },
+      { type: 'shown' }
+    ])
+    expect(state).toMatchObject({
+      draft: 'review this invoice',
+      error: 'rejected',
+      target: QUICK_TARGET_CURRENT,
+      visible: true,
+      window: null,
+      windowSpent: true
+    })
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 2 }).send).toEqual({
+      target: 'current',
+      text: 'review this invoice'
+    })
+    expect(run([{ type: 'dismiss' }, { type: 'shown' }], state).state.draft).toBe('')
+  })
+
+  it('preserves a hidden rejected target and never restores it over newer work', () => {
+    const { state } = run([
+      connect,
+      { target: 's2', type: 'target' },
+      { draft: 'stored chat only', type: 'edit' },
+      { submitId: 3, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'old', ok: false }, 3),
+      { type: 'blur' },
+      { type: 'state', connected: false, sessions: [] },
+      { correlationId: 'old', message: 'rejected', ok: false, type: 'late-result' },
+      { type: 'shown' }
+    ])
+    expect(state).toMatchObject({ draft: 'stored chat only', target: 's2', windowSpent: false })
+    expect(run([{ type: 'state', connected: true, sessions: [] }, { type: 'submit' }], state).sent).toEqual([])
+    const newer = run(
+      [
+        { type: 'edit', draft: 'new' },
+        { target: 's1', type: 'target' },
+        { correlationId: 'old', message: 'rejected', ok: false, type: 'late-result' }
+      ],
+      state
+    )
+    expect(newer.state).toMatchObject({ draft: 'new', target: 's1' })
+  })
+
+  it('only reconciles the owning timeout and keeps an uncertain acknowledgement non-retryable', () => {
+    const { state } = run([
+      connect,
+      { draft: 'second', type: 'edit' },
+      { submitId: 2, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'two', ok: false }, 2),
+      { correlationId: 'one', message: '', ok: true, type: 'late-result' },
+      { correlationId: 'two', message: 'unconfirmed', ok: false, type: 'late-result', uncertain: true }
+    ])
+    expect(state.draft).toBe('second')
+    expect(state.unknownSubmitId).toBe(2)
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 3 }).send).toBeNull()
+    expect(run([{ type: 'dismiss' }, { type: 'shown' }], state).state.unknownSubmitId).toBeNull()
+  })
+
+  it('treats a lost prompt receipt as unknown, even without a relay timeout', () => {
+    const { state } = run([
+      connect,
+      { draft: 'first', type: 'edit' },
+      { submitId: 1, type: 'submit' },
+      quickEntryResultEvent({ code: 'delivery-unknown', ok: false, retryable: false }, 1)
+    ])
+    expect(state.unknownSubmitId).toBe(1)
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 2 }).send).toBeNull()
   })
 
   it('a timeout is unknown, keeps the correlation, and is not retryable', () => {

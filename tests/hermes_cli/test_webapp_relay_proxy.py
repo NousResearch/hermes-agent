@@ -8,7 +8,6 @@ never acts on the serving gateway's origin, and the browser's own credentials ne
 """
 import asyncio
 import json
-import socket
 import threading
 import time
 
@@ -25,6 +24,7 @@ from hermes_cli import webapp_relay_target
 from hermes_cli.web_routers import webapp_relay_proxy
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 _REAL_RELAY_CLIENT = webapp_relay_proxy.relay_client
 OTHER = "http://other.lan:8000"
@@ -158,7 +158,7 @@ def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_
 def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
     """When the remote rejects a cached pass with 401 and the forced re-mint is refused for scope,
     the relay answers ``409 cloud_signin_required`` instead of generic ``relay_reconnect``."""
-    async def resolve(_state, connection_id, *, rejected=None, background=False):
+    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
         if rejected is not None:
             raise webapp_relay_target.SignInRequired("Insufficient scope")
         return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale-pass"})
@@ -225,12 +225,6 @@ def test_a_saved_gateway_redirect_within_itself_resolves_under_its_relay(webapp)
 
 
 # ---- On real sockets ------------------------------------------------------------------------------
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
 
 @pytest.fixture
 def live_other(webapp, monkeypatch):
@@ -535,3 +529,50 @@ async def test_sendable_rejects_rfc_reserved_codes_and_close_bounds_multibyte_re
     assert len(recorded) == 1
     assert recorded[0][0] == 4401
     assert len(recorded[0][1].encode("utf-8")) <= 123
+
+
+def _viewer_on_cloud(monkeypatch, token: str = "viewer-token") -> None:
+    """A Hermes Cloud machine whose browser is signed in: the relay names that viewer."""
+    from hermes_cli.cloud_agents import passes
+
+    monkeypatch.setattr(passes, "actor_of", lambda _session: token)
+
+
+def test_a_relayed_request_and_its_401_rotation_name_the_signed_in_viewer(webapp, monkeypatch):
+    _viewer_on_cloud(monkeypatch)
+    asked: list[tuple[bool, str]] = []
+
+    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
+        asked.append((rejected is not None, actor_token))
+        bearer = "good" if rejected is not None else "stale"
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": f"Bearer {bearer}"},
+                                          actor_token=actor_token)
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    webapp.seen["accepts"], webapp.seen["bearer"] = "none", "good"
+    assert webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles").status_code == 200
+    assert asked == [(False, "viewer-token"), (True, "viewer-token")]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_relay_ticket_carries_the_viewer_to_the_relayed_socket(webapp, monkeypatch, batched):
+    """The relay ticket keeps the viewer server-side, single or batched, and the socket it opens
+    resolves its target for that viewer."""
+    _viewer_on_cloud(monkeypatch)
+    asked: list[str] = []
+
+    async def resolve(_state, _connection_id, *, rejected=None, background=False, actor_token=""):
+        asked.append(actor_token)  # resolves nothing: the socket is refused once the viewer is read
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    if batched:
+        minted = webapp.browser.post("/api/webapp/socket-ticket", json={"sockets": ["relay"]})
+        assert minted.status_code == 200, minted.text
+        ticket = minted.json()["tickets"][0]["ticket"]
+    else:
+        ticket = _relay_ticket(webapp.browser)
+    url = f"ws://localhost/api/relay/{webapp.id}/api/audio/speak-stream?relay_ticket={ticket}"
+    with pytest.raises(WebSocketDisconnect):
+        with webapp.browser.websocket_connect(url, headers=_ORIGIN) as ws:
+            ws.receive_text()
+    assert asked == ["viewer-token"]

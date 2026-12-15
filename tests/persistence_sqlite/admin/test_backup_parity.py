@@ -182,6 +182,75 @@ def _copy_in_thread(copy, timeout: float, stop: threading.Event) -> tuple[bool, 
     return finished, result
 
 
+def _statements(monkeypatch) -> list[str]:
+    """Every SQL statement any sqlite3 connection opened from now on runs."""
+    statements: list[str] = []
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return statements
+
+
+def _cap_preflight_check(monkeypatch, max_bytes: int) -> None:
+    from hermes_cli import backup_sqlite
+    from persistence.sqlite.admin import _backup
+
+    monkeypatch.setattr(backup_sqlite, "_QUICK_CHECK_MAX_BYTES", max_bytes)
+    monkeypatch.setattr(_backup, "DEFAULT_INTEGRITY_CHECK_MAX_BYTES", max_bytes)
+
+
+def _preflight(side: str, home: Path) -> dict:
+    return preflight_state_db(home) if side == "legacy" else SQLiteStoreAdmin(home / "state.db").preflight_backup()
+
+
+@pytest.mark.parametrize("journal_mode", ["DELETE", "WAL"])
+@pytest.mark.parametrize("over_cap", [False, True], ids=["under-max-bytes", "over-max-bytes"])
+@pytest.mark.parametrize("side", ["legacy", "admin"])
+def test_preflight_quick_checks_only_a_copy_within_max_bytes(tmp_path, monkeypatch, side, over_cap, journal_mode):
+    # quick_check walks every page: on a multi-GB copy it outlasts the Desktop's pre-flight deadline.
+    home = tmp_path / "home"
+    home.mkdir()
+    _rows_db(home / "state.db", 20, journal_mode)
+    _cap_preflight_check(monkeypatch, 1 if over_cap else 2 << 30)
+    statements = _statements(monkeypatch)
+
+    published = Path(_preflight(side, home)["path"])
+
+    assert any("quick_check" in sql for sql in statements) is not over_cap
+    assert any("FROM sqlite_master" in sql for sql in statements) is over_cap
+    assert sorted(p.name for p in home.iterdir() if p.name.startswith("state.db.pre-update")) == [published.name]
+    with closing(sqlite3.connect(published)) as copy:
+        assert copy.execute("SELECT count(*) FROM messages").fetchone() == (20,)
+
+
+@pytest.mark.parametrize("side", ["legacy", "admin"])
+def test_preflight_over_max_bytes_still_refuses_a_copy_with_a_bad_header(tmp_path, monkeypatch, side):
+    from hermes_cli import backup_sqlite
+    from persistence.sqlite.admin import _backup
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _rows_db(home / "state.db", 20, "DELETE")
+    previous = home / "state.db.pre-update-emergency-2020-01-01T00-00-00-000000Z-1.bak"
+    previous.write_bytes(b"old")
+    _cap_preflight_check(monkeypatch, 1)
+
+    def damaged_copy(src: Path, dst: Path, **_kwargs) -> bool:
+        dst.write_bytes(b"\0" * 8192)
+        return True
+
+    monkeypatch.setattr(backup_sqlite if side == "legacy" else _backup, "_safe_copy_db", damaged_copy)
+
+    with pytest.raises((RuntimeError, sqlite3.DatabaseError)):
+        _preflight(side, home)
+    assert sorted(p.name for p in home.iterdir()) == sorted(["state.db", previous.name])
+
+
 @pytest.mark.parametrize("side", ["legacy", "admin"])
 def test_a_wal_snapshot_finishes_while_another_connection_keeps_writing(tmp_path, side):
     # A stepped backup restarts on every foreign write and never finishes under load.

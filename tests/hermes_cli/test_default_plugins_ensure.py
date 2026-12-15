@@ -590,7 +590,7 @@ def _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys) -> tuple[Path, Pa
     settled = default_plugins._state(home, "settled")
     record = json.loads(settled.read_text(encoding="utf-8"))
     st = cache_file.stat()
-    settled.write_text(json.dumps({**record, "live_cache_sig": f"{st.st_mtime_ns}:{st.st_size}"}), encoding="utf-8")
+    settled.write_text(json.dumps({**record, "live_cache_sig": {str(cache_file): f"{st.st_mtime_ns}:{st.st_size}"}}), encoding="utf-8")
     monkeypatch.setattr(pc, "_download_live_catalog",
                         lambda _httpx: pytest.fail("the start must not download the catalog"))
     monkeypatch.setattr(default_plugins, "_launch_ensure_child",

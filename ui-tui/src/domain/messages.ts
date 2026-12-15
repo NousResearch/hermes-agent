@@ -3,6 +3,7 @@ import type { SessionInfo } from '@hermes/shared/gateway-types'
 import { storedClarifyRows } from '../app/clarifyTranscript.js'
 import { LONG_MSG } from '../config/limits.js'
 import { t } from '../i18n/runtime.js'
+import { labelMediaNotes } from '../lib/imageNotes.js'
 import { buildToolTrailLine } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
@@ -71,6 +72,9 @@ const pushToolRow = (out: Msg[], pending: string[], { content, context, name }: 
   return []
 }
 
+// A stored user turn shows its audio/video hints as [audio: name] / [video: name] labels.
+const storedRowText = (role: string, text: string) => (role === 'user' ? labelMediaNotes(text) : text)
+
 export const toTranscriptMessages = (rows: unknown): Msg[] => {
   if (!Array.isArray(rows)) {
     return []
@@ -119,7 +123,7 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       out.push({ role, text, ...(createdAt !== undefined && { createdAt }), ...(pending.length && { tools: pending }) })
       pending = []
     } else if (role === 'user' || role === 'system') {
-      out.push({ role, text, ...(createdAt !== undefined && { createdAt }), ...storedRowId(role, row_id) })
+      out.push({ role, text: storedRowText(role, text), ...(createdAt !== undefined && { createdAt }), ...storedRowId(role, row_id) })
       pending = []
     }
   }

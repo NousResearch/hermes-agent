@@ -30,7 +30,7 @@ CALLS = {
 def test_generated_file_rpc_kwargs_correlation_and_authority(tmp_path, monkeypatch):
     from pm.shell import bash
     from tools.registry import registry
-    import tools.file_tools
+    import tools.builtin.files.tool
     import tools.web_tools
     import tools.terminal_tool
 

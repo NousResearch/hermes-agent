@@ -340,7 +340,7 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     """One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
-    download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall
+    download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
     time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
 
     outcome: str
@@ -392,9 +392,13 @@ class SharedMetricsDesktopOnboardingParams(ProfileParams):
     event: str
 
 
+class SharedMetricsDesktopOnboardingResult(OkResult):
+    recorded: bool
+
+
 method("shared_metrics.desktop_onboarding", params=SharedMetricsDesktopOnboardingParams,
-       result=OkResult,
-       doc="Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).")
+       result=SharedMetricsDesktopOnboardingResult,
+       doc="Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.")
 
 
 class SharedMetricsDesktopDislikeParams(ProfileParams):
@@ -458,6 +462,8 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
     day: str
     frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
     visible_ms: float = 0
+    # The OS the window runs on, read in the renderer (the backend may run elsewhere); absent when unknown.
+    desktop_os: Literal["linux", "macos", "windows"] | None = None
 
 
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
@@ -512,6 +518,7 @@ method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnecti
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only the on-demand providers' usage rows; builds no catalog.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -572,6 +579,20 @@ class ProviderUsageWindow(Result):
     scope: Literal["account", "model"] = "account"
 
 
+class ProviderUsageLastKnown(Result):
+    """``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last
+    good reading after a refresh that started later failed: a dated reference, never a live gauge.
+    ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;
+    ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the
+    reading reaches its bounded age and must no longer be shown, even if no new catalog arrives."""
+
+    windows: list[ProviderUsageWindow]
+    as_of: str
+    expires_at: str
+    reason: Literal["throttled", "failed"]
+    retry_at: str
+
+
 class ProviderUsageAccount(Result):
     """One account of a provider's credential pool (``hermes_cli/inventory.py::_pool_usage_accounts``).
     ``id`` is a stable non-secret account identity (never a key or URL); ``label`` may be empty (UI
@@ -594,6 +615,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of the usage so far: a proportion of one allowance, not a per-model cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -603,6 +631,19 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Set only after a failed refresh (``windows`` is then empty): the last reading, dated.
+    last_known: ProviderUsageLastKnown | None = None
+    # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
+    # the open picker's ``picker_usage`` request; the rest is display config for that heading.
+    on_demand: bool | None = None
+    unavailable: bool | None = None
+    model_shares: list[ProviderUsageShare] | None = None
+    display_mode: Literal["low_only", "persistent"] | None = None
+    precision: int | None = None
+    warn_used_percent: float | None = None
+    danger_used_percent: float | None = None
+    show_unavailable: bool | None = None
+    summary_label: str | None = None
 
 
 class ModelOptionProvider(OpenModel):
@@ -712,7 +753,7 @@ method("image.render", params=ImageRenderParams, result=ImageRenderResult,
 
 
 class GoalContractSnapshot(Result):
-    """``hermes_cli/goals.py::GoalContract.to_dict``."""
+    """``hermes_cli/goals/manager.py::GoalContract.to_dict``."""
 
     outcome: str = ""
     verification: str = ""

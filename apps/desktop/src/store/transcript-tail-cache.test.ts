@@ -55,6 +55,27 @@ describe('transcript tail cache', () => {
     expect(loaded?.[7].id).toBe('h39')
   })
 
+  it('keeps the largest complete suffix when fewer than eight heavy messages fit', () => {
+    // The old fixed 8-message retry discarded this otherwise cacheable tail:
+    // 3 x 100KB is oversized, while the newest 2 messages fit under the cap.
+    const heavy = Array.from({ length: 3 }, (_, index) => msg(`short-heavy-${index}`, 100_000))
+    saveTranscriptTail('sess-short-heavy', heavy)
+
+    const loaded = loadTranscriptTail('sess-short-heavy')
+
+    expect(loaded).toHaveLength(2)
+    expect(loaded?.map(message => message.id)).toEqual(['short-heavy-1', 'short-heavy-2'])
+  })
+
+  it('retains an intermediate suffix larger than the old eight-message fallback', () => {
+    const heavy = Array.from({ length: 40 }, (_, index) => msg(`medium-${index}`, 20_000))
+    const scope = { connectionId: 'remote', profile: 'work' }
+    saveTranscriptTail('sess-medium', heavy, scope)
+
+    expect(loadTranscriptTail('sess-medium', scope)).toEqual(heavy.slice(-13))
+    expect(loadTranscriptTail('sess-medium', { ...scope, profile: 'default' })).toBeNull()
+  })
+
   it('ignores empty saves and blank ids', () => {
     saveTranscriptTail('', [msg('1')])
     saveTranscriptTail('sess-empty', [])

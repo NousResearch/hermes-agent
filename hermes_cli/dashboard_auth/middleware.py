@@ -94,6 +94,9 @@ _OTHER_PAGE_WRITE_DETAIL = "Cookie-authenticated writes must come from this dash
 #: ``Sec-Fetch-Site`` verdicts naming a request another page made. ``same-site`` is a sibling
 #: (another port or subdomain) that ``SameSite=Lax`` still sends the session cookies from.
 _OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
+#: GET routes that run git with revisions taken from the query string: a cookie request to them
+#: that the browser says another page made is refused like a write.
+_OTHER_PAGE_REFUSED_READS = frozenset({"/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse"})
 
 
 def _own_origin_writes(request: Request) -> bool:
@@ -280,7 +283,11 @@ def _cookie_write_refusal(
     listener's own origin, any other origin is refused. Elsewhere main's rule stands (a
     Host-rewriting plain-HTTP proxy's page sends no Fetch Metadata and still writes), but a write
     the browser itself says another page made is refused."""
-    if not has_cookies or request.method in _SAFE_METHODS:
+    if not has_cookies:
+        return None
+    if request.method in _SAFE_METHODS:
+        if request.url.path in _OTHER_PAGE_REFUSED_READS and _browser_says_other_page(request):
+            return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
         return None
     if own_origin and not cookie_origin_is_allowed(request):
         return JSONResponse(status_code=403, content={"detail": _CROSS_ORIGIN_WRITE_DETAIL})

@@ -464,15 +464,30 @@ def mint_launcher(
     except (OSError, BadZipFile, KeyError):
         pass
 
+    body = _cmd_launcher_body(python_exe, script)
+    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+
+
+def _cmd_launcher_body(python_exe: Path, script: str) -> str:
+    """Canonical Windows fallback shared by publication and read-only migration checks."""
     # The script is data to Python, not interpolated shell source.
     import base64
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     code = f"import base64; exec(base64.b64decode('{encoded}'))"
-    body = (
+    return (
         "@echo off\r\n"
         f'"{python_exe}" -I -c "{code}" %*\r\n'
     )
-    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+
+
+# This is the one fragment that differs in the v0.23.6 launcher recognized by Desktop.
+_MODULE_EVICTION = """\
+    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+    # walks the live dict and can race a concurrent import (#132259).
+    for name in list(sys.modules):
+        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
+            sys.modules.pop(name, None)
+"""
 
 
 # A killed move can tear the repair's own code (``hermes_bootstrap``, ``hermes_cli``). With the
@@ -553,11 +568,7 @@ def _hermes_closure_repair():
             shutil.rmtree(staging, ignore_errors=True)
         if not verified():
             return
-    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
-    # walks the live dict and can race a concurrent import (#132259).
-    for name in list(sys.modules):
-        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
-            sys.modules.pop(name, None)
+""" + _MODULE_EVICTION + """\
     tree = os.path.normcase(os.path.realpath(root))
     sys.path[:] = [str(closure)] + [p for p in sys.path if p and os.path.normcase(os.path.realpath(p)) != tree
                                     and not os.path.normcase(os.path.realpath(p)).startswith(tree + os.sep)]
@@ -1014,7 +1025,7 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
             continue
         if (path := stage_launcher(name, root, local)) is not None:
             written.append(str(path))
-    if Path(out_dir).resolve() == local:
+    if Path(out_dir).resolve() == local.resolve():  # a linked .hermes or bin: the same directory
         return written
     if len(written) != len(WINDOWS_BIN_LAUNCHERS):
         return []

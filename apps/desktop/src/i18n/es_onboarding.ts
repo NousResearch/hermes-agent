@@ -97,5 +97,34 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} entrada / ${output} salida por Mtok`,
   change: 'Cambiar',
   startChatting: 'Empezar',
-  docs: provider => `Docs de ${provider}`
+  docs: provider => `Docs de ${provider}`,
+  cliSignIn: {
+    intro: 'Tu navegador abre la página de inicio de sesión. Apruébala allí y Hermes hace el resto.',
+    runYourself: '¿Prefieres la terminal? Ejecuta el comando tú',
+    starting: 'Abriendo la página de inicio de sesión…',
+    opened:
+      'La página de inicio de sesión está abierta en tu navegador. Apruébala allí y esto termina solo. Si la página muestra un código, pégalo abajo.',
+    startButton: 'Abrir página de inicio de sesión',
+    rowSubtitle: 'Inicia sesión desde tu navegador',
+    codeLabel: 'Código de la página de inicio de sesión',
+    codePlaceholder: 'Pega el código',
+    reopen: 'Volver a abrir la página de inicio de sesión',
+    waiting: 'Esperando a que termines en el navegador…',
+    accountAddedTitle: 'Cuenta añadida',
+    signedInAgainTitle: 'Sesión iniciada',
+    accountAdded: provider =>
+      `Se añadió otra cuenta de ${provider}. Hermes pasa a la siguiente cuando una alcanza el límite de su plan.`,
+    signedInAgain: provider => `La cuenta de ${provider} volvió a iniciar sesión.`,
+    accountsTitle: 'Cuentas',
+    accountsIntro: 'Hermes usa una cuenta a la vez y pasa a la siguiente cuando alcanza el límite de su plan.',
+    addAccount: provider => `Añadir otra cuenta de ${provider}`,
+    stateActive: 'En uso',
+    stateReady: 'Lista',
+    stateSignedOut: 'Sesión cerrada',
+    stateRateLimited: time => `Límite del plan alcanzado · vuelve a las ${time}`,
+    signInAgain: 'Volver a iniciar sesión',
+    remove: label => `Quitar ${label}`,
+    removeDetail:
+      'Hermes deja de usar esta cuenta y olvida su inicio de sesión en este equipo. La cuenta en sí no cambia.'
+  }
 }

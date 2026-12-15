@@ -8,7 +8,7 @@ import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionInfo } from '@/hermes'
-import { $approvalModes, approvalModeForProfile, reconcileApprovalModeForProfile } from '@/store/approval-mode'
+import { $approvalModes, approvalModeForOwner, reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { setMessages, setSelectedStoredSessionId, setSessions } from '@/store/session'
@@ -137,7 +137,7 @@ describe('forkBranch approval-chip owner scoping', () => {
     // All-profiles view: the open chat lives on `bot` while the gateway (and
     // the status-bar chip keyed by its name) stays on `default`.
     $activeGatewayProfile.set('default')
-    reconcileApprovalModeForProfile('default', 'manual')
+    reconcileApprovalModeForOwner({ connectionId: 'local', profile: 'default' }, 'manual')
     setSessions([storedSession({ connection_id: 'local', id: 'stored-parent', message_count: 4, profile: 'bot' })])
     setMessages([{ id: 'tail-user', role: 'user', parts: [{ type: 'text', text: 'question' }] }])
 
@@ -177,6 +177,8 @@ describe('forkBranch approval-chip owner scoping', () => {
       vi.mocked(requestGatewayForAgent).mockReset()
     }
 
-    expect(approvalModeForProfile('default')).toBe('manual')
+    expect(approvalModeForOwner({ connectionId: 'local', profile: 'default' })).toBe('manual')
+    // The branch reports the bot's own mode, filed under the bot.
+    expect(approvalModeForOwner({ connectionId: 'local', profile: 'bot' })).toBe('off')
   })
 })

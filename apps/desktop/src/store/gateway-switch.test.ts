@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope, setApiRequestConnection } from '@/api/client'
+import { completionOwner } from '@/app/chat/composer/hooks/completion-route'
+import { loadPromptHistory, promptHistoryEntries } from '@/app/chat/composer/prompt-history'
+import type { HermesGateway } from '@/hermes'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
@@ -108,6 +111,29 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     setSessionsLoading(true)
     $gatewaySwitching.set(false)
     clearTranscriptTailPaging()
+  })
+
+  it('isolates new-chat history across live gateway picks and soft re-homes', async () => {
+    const owner = completionOwner(null)
+    const client = (text: string) =>
+      ({ socketIdentity: {}, request: vi.fn().mockResolvedValue({ entries: [text] }) }) as unknown as HermesGateway
+    const a = client('private on A')
+    const b = client('private on B')
+
+    loadPromptHistory(a, owner, 'default')
+    await vi.waitFor(() => expect(promptHistoryEntries(owner, 'default', a)).toEqual(['private on A']))
+
+    // A live pick changes sockets without wiping the other registered gateways.
+    loadPromptHistory(b, owner, 'default')
+    expect.soft(promptHistoryEntries(owner, 'default', b)).toEqual([])
+    expect.soft(b.request).toHaveBeenCalledWith('prompt.history.list', { profile: 'default' })
+
+    await vi.waitFor(() => expect(promptHistoryEntries(owner, 'default', b)).toEqual(['private on B']))
+
+    // A Settings apply can reuse the same client for a different backend.
+    wipeSessionListsForGatewaySwitch()
+    expect(promptHistoryEntries(owner, 'default', a)).toEqual([])
+    expect(promptHistoryEntries(owner, 'default', b)).toEqual([])
   })
 
   it("forgets the outgoing gateway's PR link previews", () => {

@@ -134,3 +134,62 @@ class TestUnifiedDispatch:
         assert self._run({"prompt": "a dog", "image_url": big}, configured="fake")["success"] is True
         sent = provider.last_kwargs["image_url"]
         assert (sent == big) if budget is None else (sent.startswith("data:image/") and len(sent) <= budget)
+
+
+    def test_provider_that_takes_local_paths_gets_the_path_not_a_data_url(self, tmp_path):
+        """A provider declaring ``accepts_local_image_paths`` (FAL uploads them on the managed route) must
+        receive the file path itself, not a data: URL already downscaled to an inline body budget."""
+        from PIL import Image
+        src = tmp_path / "still.png"
+        Image.new("RGB", (8, 8), "red").save(src)
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image"], "accepts_local_image_paths": True,
+                                         "max_inline_image_chars": 10}
+        video_gen_registry.register_provider(provider)
+        assert self._run({"prompt": "a dog", "image_url": str(src)}, configured="fake")["success"] is True
+        assert provider.last_kwargs["image_url"] == str(src)
+
+    def test_media_inputs_follow_the_declared_spec(self):
+        """video_url/audio_url reach the provider only under a declared spec; anything outside it is refused, never dropped."""
+        from tools import video_generation_tool
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image", "video"], "resolutions": ["480p", "720p", "1080p"],
+                                         "video_input": {"operation": "edit", "params": ["resolution"], "resolutions": ["auto", "480p"]}}
+        video_gen_registry.register_provider(provider)
+        ok = self._run({"prompt": "snow", "video_url": " https://e.com/c.mp4 ", "source_request_id": "r1", "resolution": "auto"},
+                       configured="fake")
+        assert ok["success"] is True
+        assert {k: provider.last_kwargs.get(k) for k in ("video_url", "source_request_id", "aspect_ratio", "resolution")} == {
+            "video_url": "https://e.com/c.mp4", "source_request_id": "r1", "aspect_ratio": None, "resolution": "auto"}
+        provider.last_kwargs = {}
+        for bad in ({"video_url": ""}, {"video_url": "  "}, {"video_url": 7}, {"duration": 5}, {"seed": 3}, {"upscale": True},
+                    {"resolution": "1080p"}, {"resolution": " "}, {"image_url": "https://e.com/i.png"},
+                    {"reference_image_urls": ["https://e.com/r.png"]}, {"reference_video_urls": ["https://e.com/r.mp4"]},
+                    {"end_image_url": "https://e.com/e.png"}, {"camera_motion": "dolly_in"},
+                    {"audio_url": "https://e.com/a.mp3"}, {"operation": "edit"}):
+            args = {"prompt": "snow", "video_url": "https://e.com/c.mp4", **bad}
+            assert "error" in self._run(args, configured="fake"), bad
+        for bad in ({"source_request_id": "r1"}, {"resolution": "auto"}):  # edit-only values without a clip
+            assert "error" in self._run({"prompt": "snow", **bad}, configured="fake"), bad
+        assert provider.last_kwargs == {}
+        props = video_generation_tool._media_input_schema(provider.capabilities(), [])
+        assert sorted(props) == ["source_request_id", "video_url"]
+        assert video_generation_tool._media_input_schema({"modalities": ["text"]}, []) == {}
+
+    def test_avatar_numbers_are_bounded_and_schema_states_the_real_default(self):
+        from tools import video_generation_tool
+        provider = _RecordingProvider()
+        caps = {"modalities": ["image", "audio"], "resolutions": ["480p", "720p"], "default_resolution": "480p",
+                "audio_input": {"operation": "avatar", "params": ["resolution", "duration", "seed"], "resolutions": ["480p", "720p"],
+                                "min_duration": 2, "max_duration": 28, "requires_image": True}}
+        provider.capabilities = lambda: caps
+        video_gen_registry.register_provider(provider)
+        base = {"prompt": "hi", "audio_url": "https://e.com/a.mp3", "image_url": "https://e.com/f.png"}
+        for bad in ({"duration": 99}, {"duration": 1}, {"duration": True}, {"seed": -1}, {"seed": 2**32}, {"resolution": "1080p"}):
+            assert "error" in self._run({**base, **bad}, configured="fake"), bad
+        assert provider.last_kwargs == {}
+        assert self._run({**base, "duration": "4", "seed": 0}, configured="fake")["success"] is True
+        assert (provider.last_kwargs["duration"], provider.last_kwargs["seed"]) == (4, 0)
+        param = {"type": "string", "enum": ["480p", "720p"], "default": "720p"}
+        video_generation_tool._widen_resolution_for_media(param, caps)
+        assert param["default"] == "480p"

@@ -222,7 +222,7 @@ describe('first-use funnel entry points', () => {
     const sent = await record(() =>
       onboardingWalk(
         { configured: false },
-        { manual: true },
+        { manual: true, targetScope: { connectionId: null, profile: null } },
         { flow: { provider: NOUS, status: 'external_pending' } as unknown as OnboardingFlow }
       )
     )

@@ -4,4 +4,6 @@ import { atom } from 'nanostores'
 export type OnboardingPhase = 'done' | 'failed' | 'idle' | 'shown' | 'skipped'
 
 export const $onboardingPhase = atom<OnboardingPhase>('idle')
+/** The classic onboarding now showing was started by "Run onboarding again", not a first run. */
+export const $onboardingRerun = atom(false)
 export const $setupGuidePhase = atom<OnboardingPhase>('idle')

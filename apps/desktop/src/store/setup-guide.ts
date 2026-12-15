@@ -340,6 +340,7 @@ async function readAndStart(request: OnboardingRequest, scope = captureOnboardin
     const saved = state.started ? state : await pinned<OnboardingRunStateResult>('onboarding.set_run', { run: true })
 
     if (!released && current === generation && $setupGuideOnboarding.get() && saved.run) {
+      $setupGuideRerun.set(false)
       show(saved, pinned, scope)
     }
   } catch (error) {

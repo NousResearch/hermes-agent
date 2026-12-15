@@ -42,6 +42,9 @@ export type DesktopOnboardingStep =
 /** Counts only after one `after` key (`step:event`) was recorded for this profile and while no `unless` key was. */
 export interface OnboardingOrder {
   after?: readonly string[]
+  /** First-use only: the agent (`connection|profile` halves) the transition belongs to. A step for
+   *  any other agent than the bound one is dropped, never attributed to the bound one. */
+  owner?: { connectionId?: null | string; profile?: null | string } | null
   unless?: readonly string[]
 }
 

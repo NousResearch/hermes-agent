@@ -18,8 +18,9 @@ import { closeOnboardingStep, recordDislike, recordOnboarding } from '@/store/de
 import type { DesktopFirstUseStep } from '@/store/desktop-metrics-onboarding'
 import { $freeTierSignIn, type FreeTierSignInState } from '@/store/free-tier-sign-in'
 import { $desktopOnboarding, type DesktopOnboardingState } from '@/store/onboarding'
-import { $onboardingPhase, $setupGuidePhase, type OnboardingPhase } from '@/store/onboarding-phase'
-import { $setupGuideRerun } from '@/store/setup-guide'
+import { $onboardingPhase, $onboardingRerun, $setupGuidePhase, type OnboardingPhase } from '@/store/onboarding-phase'
+import type { OnboardingScope } from '@/store/onboarding-scope'
+import { $guideScope, $setupGuideRerun } from '@/store/setup-guide'
 
 const OAUTH_PENDING = new Set(['awaiting_user', 'error', 'external_pending', 'polling', 'starting', 'submitting'])
 const OAUTH_RETURNED = new Set(['cli_account_done', 'confirming_model', 'success'])
@@ -28,26 +29,45 @@ const HOSTED_PROVIDER = 'nous'
 const CHOICES = ['choice_hosted:reached', 'choice_local:reached', 'choice_other:reached']
 const AUTH_OUTCOMES = ['auth_cancel:reached', 'auth_error:reached', 'auth_return:reached']
 
-function firstExposure(): void {
-  recordOnboarding('first_exposure', 'reached')
+/** The agent a transition belongs to: `undefined` = the bound (focused) agent; a scope = exactly that
+ *  agent (a step for any other agent is dropped, never credited to the focused one). */
+type Owner = null | OnboardingScope | undefined
+
+function firstExposure(owner?: Owner): void {
+  recordOnboarding('first_exposure', 'reached', { owner })
 }
 
 /** The first explicit choice on a first-run surface: Nous (hosted), this machine (local) or another provider. */
-export function noteFirstUseChoice(choice: 'hosted' | 'local' | 'other'): void {
-  recordOnboarding(`choice_${choice}`, 'reached', { after: ['first_exposure:reached'], unless: CHOICES })
+export function noteFirstUseChoice(choice: 'hosted' | 'local' | 'other', owner?: Owner): void {
+  recordOnboarding(`choice_${choice}`, 'reached', { after: ['first_exposure:reached'], owner, unless: CHOICES })
 }
 
-function authStart(): void {
-  recordOnboarding('auth_start', 'reached', { after: ['choice_hosted:reached', 'choice_other:reached'] })
+function authStart(owner?: Owner): void {
+  recordOnboarding('auth_start', 'reached', { after: ['choice_hosted:reached', 'choice_other:reached'], owner })
 }
 
 /** The sign-in's first outcome; a retry's later outcome does not replace it. */
-function authOutcome(step: Extract<DesktopFirstUseStep, 'auth_cancel' | 'auth_error' | 'auth_return'>): void {
-  recordOnboarding(step, 'reached', { after: ['auth_start:reached'], unless: AUTH_OUTCOMES })
+function authOutcome(step: Extract<DesktopFirstUseStep, 'auth_cancel' | 'auth_error' | 'auth_return'>, owner?: Owner): void {
+  recordOnboarding(step, 'reached', { after: ['auth_start:reached'], owner, unless: AUTH_OUTCOMES })
 }
 
-function agentReady(): void {
-  recordOnboarding('agent_ready', 'reached', { after: ['first_exposure:reached'] })
+function agentReady(owner?: Owner): void {
+  recordOnboarding('agent_ready', 'reached', { after: ['first_exposure:reached'], owner })
+}
+
+/** A manual (Settings / guide) overlay acts for its pinned target, even after completion cleared it. */
+function transitionOwner(prev: DesktopOnboardingState, next: DesktopOnboardingState): Owner {
+  if (!prev.manual && !next.manual) {
+    return undefined
+  }
+
+  // A manual overlay with no captured target cannot be attributed (null never matches).
+  return next.targetScope ?? prev.targetScope ?? null
+}
+
+function isOAuthCancel(prev: DesktopOnboardingState, next: DesktopOnboardingState): boolean {
+  return next.flow.status === 'idle' && OAUTH_PENDING.has(prev.flow.status) && next.configured !== true &&
+    !next.firstRunSkipped
 }
 
 /** A turn finished with an answer (not an error or a stop): the first one after the agent was ready. */
@@ -55,7 +75,7 @@ export function noteFirstReply(): void {
   recordOnboarding('first_reply', 'reached', { after: ['agent_ready:reached'] })
 }
 
-function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState, owner: Owner): void {
   // A sign-in begins when the flow first leaves rest for a pending state (`starting`, or straight to
   // `external_pending` when the browser hand-off opens first).
   if (
@@ -64,12 +84,15 @@ function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState)
     'provider' in next.flow &&
     !OAUTH_PENDING.has(prev.flow.status)
   ) {
-    noteFirstUseChoice(next.flow.provider.id === HOSTED_PROVIDER ? 'hosted' : 'other')
-    authStart()
+    noteFirstUseChoice(next.flow.provider.id === HOSTED_PROVIDER ? 'hosted' : 'other', owner)
+    authStart(owner)
   } else if (OAUTH_RETURNED.has(next.flow.status) && OAUTH_PENDING.has(prev.flow.status)) {
-    authOutcome('auth_return')
+    authOutcome('auth_return', owner)
   } else if (next.flow.status === 'error') {
-    authOutcome('auth_error')
+    authOutcome('auth_error', owner)
+  } else if (isOAuthCancel(prev, next)) {
+    // Backed out (Cancel / Back), in a first-run or a guide-opened manual picker alike.
+    authOutcome('auth_cancel', owner)
   }
 }
 
@@ -78,30 +101,32 @@ function providerStepFor(state: DesktopOnboardingState): 'provider_api_key' | 'p
 }
 
 function firstUseTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  const owner = transitionOwner(prev, next)
+
   // The free tier carries inference with no choice made: the "Hermes is ready" screen is the first one.
   if (next.freeTierReady && !prev.freeTierReady) {
-    firstExposure()
+    firstExposure(owner)
   }
 
   // The agent becomes usable on the picker, on the free tier, or later from Settings (after "choose later").
   if ((next.configured === true && prev.configured !== true) || (next.freeTierReady && !prev.freeTierReady)) {
-    agentReady()
+    agentReady(owner)
   }
 
-  if (next.configured === false && prev.configured !== false && !next.firstRunSkipped && !next.manual) {
-    firstExposure()
+  // Only the first readiness answer of a never-configured install is a first run: a configured
+  // install that later becomes unconfigured (a removed key) is not a new user.
+  if (next.configured === false && prev.configured === null && !next.firstRunSkipped && !next.manual) {
+    firstExposure(owner)
   }
 
-  // A manual picker (opened from the guide or the free-tier screen) still counts its choice: the
-  // order gate keeps it to an attempt that had a first exposure and no choice yet.
-  const nextStep = providerStepFor(next)
-
-  if (nextStep && nextStep !== providerStepFor(prev) && (next.configured === false || next.manual)) {
-    noteFirstUseChoice(nextStep === 'provider_local' ? 'local' : 'other')
+  // An explicit "set up a local endpoint" entry is a local choice. API-key mode alone is not a choice:
+  // a failed or empty provider lookup selects it automatically (see the explicit pick in the Picker).
+  if (next.localEndpoint && !prev.localEndpoint && (next.configured === false || next.manual)) {
+    noteFirstUseChoice('local', owner)
   }
 
   if (next.flow.status !== prev.flow.status) {
-    oauthFunnel(prev, next)
+    oauthFunnel(prev, next, owner)
   }
 }
 
@@ -130,14 +155,8 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
       recordOnboarding('provider_oauth', 'completed')
     } else if (next.flow.status === 'confirming_model') {
       recordOnboarding('model_pick', 'reached')
-    } else if (
-      next.flow.status === 'idle' &&
-      OAUTH_PENDING.has(prev.flow.status) &&
-      next.configured !== true &&
-      !next.firstRunSkipped
-    ) {
-      // The sign-in was backed out of (Cancel / Back), not finished.
-      authOutcome('auth_cancel')
+    } else if (isOAuthCancel(prev, next)) {
+      // The sign-in was backed out of (Cancel / Back), not finished (auth_cancel: firstUseTransition).
       recordDislike('cancelled', 'provider_oauth')
       closeOnboardingStep('provider_oauth')
     }
@@ -183,7 +202,11 @@ export function guidePhaseTransition(prev: OnboardingPhase, next: OnboardingPhas
   }
 
   if (next === 'shown') {
-    firstExposure()
+    // "Run onboarding again" is not a first run.
+    if (!$onboardingRerun.get()) {
+      firstExposure()
+    }
+
     recordOnboarding('guide', 'reached')
   } else if (next === 'skipped') {
     recordOnboarding('guide_skip', 'completed')
@@ -202,11 +225,14 @@ export function setupGuideTransition(prev: OnboardingPhase, next: OnboardingPhas
     return
   }
 
-  firstExposure()
+  // The guide acts for the agent it was pinned to, not whichever one is focused now.
+  const owner = $guideScope.get() ?? undefined
+
+  firstExposure(owner)
   const onboarding = $desktopOnboarding.get()
 
   if (onboarding.configured === true || onboarding.freeTierReady) {
-    agentReady()
+    agentReady(owner)
   }
 }
 

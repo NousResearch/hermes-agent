@@ -635,6 +635,8 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const [apiKeyInitialEnv, setApiKeyInitialEnv] = useState<string | undefined>(undefined)
 
   const openKeyForm = (envKey?: string) => {
+    // An explicit pick of another provider's key (never the automatic fallback to the key form).
+    noteFirstUseChoice('other', manual ? ($desktopOnboarding.get().targetScope ?? null) : undefined)
     setApiKeyInitialEnv(envKey)
     setOnboardingMode('apikey')
   }
@@ -680,9 +682,8 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   // Release the guide before closing its picker, but retain durable progress.
   // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
-    if (!manual) {
-      noteFirstUseChoice('local')
-    }
+    // A manual picker (the guide's, or Settings') counts only for the agent it is pinned to.
+    noteFirstUseChoice('local', manual ? ($desktopOnboarding.get().targetScope ?? null) : undefined)
 
     suspendOnboarding()
     if (manual) {

@@ -139,8 +139,53 @@ def test_approved_bundle_is_sanitized_keeps_master_and_round_trips(qbr, tmp_path
                "--values", str(values))[0] == 0
     assert run("office_template_extract.py", "check", str(bundle), str(filled)) == (
         0, {"ok": True, "problems": []})
+    assert not any(n.startswith("docProps/thumbnail")
+                   for n in zipfile.ZipFile(bundle / "qbr.pptx").namelist())
     dropped = tmp_path / "dropped.pptx"
     assert run("pptx_edit.py", str(filled), "--remove-slide", "1",
                "--output", str(dropped))[0] == 0
     code, report = run("office_template_extract.py", "check", str(bundle), str(dropped))
     assert code == 1 and report["problems"][0]["kind"] == "layout_changed"
+
+
+def test_split_runs_manifest_text_and_forged_findings_cannot_leak_the_client(tmp_path):
+    prs = pptx.Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Acme Corp QBR"
+    para = s.placeholders[1].text_frame.paragraphs[0]
+    bold = para.add_run()
+    bold.text, bold.font.bold = "Thanks to the AC", True
+    para.add_run().text = "ME team"  # "ACME" split across differently formatted runs
+    src = tmp_path / "acme-corp-qbr.pptx"
+    prs.save(src)
+    proposal, home = tmp_path / "p.json", tmp_path / "home"
+    code, p = run("office_template_extract.py", "propose", str(src), "--field",
+                  "customer=Acme Corp", "--instructions", "Like the Acme renewal.",
+                  "--out", str(proposal))
+    blocking = {(f["kind"], f["location"]) for f in p["findings"] if f["blocking"]}
+    assert code == 1
+    assert ("residue_after_sanitize", "ppt/slides/slide1.xml") in blocking
+    assert {("example_in_manifest", "title"), ("example_in_manifest", "instructions")} <= blocking
+
+    # Dropping the findings and recomputing the (keyless) token does not get past save.
+    sys.path.insert(0, SCRIPTS)
+    import office_template_extract as ote
+    forged = dict(p, findings=[])
+    forged["approval_token"] = ote.approval_token(forged)
+    proposal.write_text(json.dumps(forged), encoding="utf-8")
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home), "--approve", forged["approval_token"])
+    assert code == 1 and "example_in_manifest" in out["refused"]
+    assert not (home / "office-templates" / "qbr").exists()
+
+    code, p = run("office_template_extract.py", "propose", str(src), "--field",
+                  "customer=Acme Corp", "--field", "customer=ACME", "--title", "QBR",
+                  "--out", str(proposal))
+    assert code == 0, p["findings"]
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home), "--approve", p["approval_token"])
+    assert code == 0, out
+    bundle = home / "office-templates" / "qbr"
+    text = all_parts_text((bundle / "qbr.pptx").read_bytes())
+    text += (bundle / "manifest.json").read_text(encoding="utf-8-sig")
+    assert "acme" not in text.casefold()

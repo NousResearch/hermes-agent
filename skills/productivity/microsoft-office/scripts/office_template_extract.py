@@ -23,11 +23,16 @@ several spellings to one token.
 
 ``save`` only runs with ``--approve`` set to the proposal's ``approval_token``,
 which hashes the source bytes and everything the user approved, so an edited
-proposal or a changed source is refused. It copies SOURCE into a staging dir
-under ``<home>/office-templates/``, replaces every example with ``{{NAME}}``,
-clears document properties, scans every XML part of the copy (nested
-embeddings too) for any example, case-insensitively, and confirms the locked
-layout survived. Any hit refuses the save and deletes the staging dir. Success
+proposal or a changed source is refused. The token has no secret, so save
+reruns every blocking check against the source instead of trusting the stored
+findings. It copies SOURCE into a staging dir under ``<home>/office-templates/``
+(refused when that folder is a symlink), replaces every example with
+``{{NAME}}``, clears document properties, drops the first-page thumbnail image,
+scans every XML part of the copy (nested embeddings too, raw and with runs
+joined) for any example, case-insensitively, checks the manifest and slug the
+same way, and confirms the locked layout survived. Any hit refuses the save and
+deletes the staging dir. Oversized or deeply nested packages are refused before
+parsing (see the MAX_* limits). Success
 publishes ``<home>/office-templates/<slug>/`` with ``manifest.json``
 (version 1, title, format, template, fields, instructions, optional preview)
 and the sanitized copy. ``<home>`` is ``--home``, else ``$HERMES_HOME``, else
@@ -70,6 +75,23 @@ CANDIDATE_RES = {
     "date": re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|"
                        r"Nov|Dec)[a-z]*\.? \d{1,2},? \d{4}\b"),
 }
+# Resource limits. Every package is opened in memory by python-pptx/docx/openpyxl
+# and every XML part is scanned as text, so oversized or deeply nested input is
+# refused before anything is parsed.
+MAX_SOURCE_BYTES = 256 * 1024 * 1024     # file on disk
+MAX_UNCOMPRESSED = 256 * 1024 * 1024     # sum of declared member sizes, per package
+MAX_MEMBERS = 10_000
+MAX_XML_PART = 32 * 1024 * 1024          # one XML part, uncompressed
+MAX_SCAN_TOTAL = 128 * 1024 * 1024       # all XML scanned, nested packages included
+MAX_DEPTH = 3                            # package -> embedded package -> ...
+MAX_JSON_BYTES = 4 * 1024 * 1024         # proposal / manifest files read back
+# What the Desktop gallery (plugins/office-templates) accepts; a manifest outside
+# these limits is hidden there, or cut off mid-instructions.
+GALLERY_MAX_FIELDS = 32
+GALLERY_MAX_TITLE = 120
+GALLERY_MAX_INSTRUCTIONS = 2000
+GALLERY_MAX_PREVIEW = 2 * 1024 * 1024
+_THUMBNAIL = re.compile(r"^docProps/thumbnail\.[A-Za-z0-9]+$")
 # Parts the editing helpers never touch; an example found here cannot be sanitized.
 _UNEDITABLE = re.compile(r"(^|/)(comments?[^/]*\.xml|comments/|threadedComments/|"
                          r"commentAuthors\.xml|docProps/custom\.xml|customXml/)", re.IGNORECASE)
@@ -89,7 +111,48 @@ def _emit(obj: dict, code: int) -> int:
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_json(path: Path, what: str) -> dict:
+    if path.stat().st_size > MAX_JSON_BYTES:
+        raise BadInput(f"{what} {path} is larger than {MAX_JSON_BYTES} bytes")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise BadInput(f"{what} {path} is not a JSON object")
+    return data
+
+
+def _check_package(zf: zipfile.ZipFile, label: str) -> None:
+    """Refuse a package whose declared sizes exceed the limits, before reading it."""
+    infos = zf.infolist()
+    if len(infos) > MAX_MEMBERS:
+        raise Refused(f"{label} has {len(infos)} parts (limit {MAX_MEMBERS})")
+    total = 0
+    for info in infos:
+        total += info.file_size
+        if info.filename.endswith((".xml", ".rels", ".vml")) and info.file_size > MAX_XML_PART:
+            raise Refused(f"{label} part {info.filename} is {info.file_size} bytes "
+                          f"uncompressed (limit {MAX_XML_PART}); not scanned")
+    if total > MAX_UNCOMPRESSED:
+        raise Refused(f"{label} unpacks to {total} bytes (limit {MAX_UNCOMPRESSED})")
+
+
+def preflight(path: Path) -> None:
+    """Size checks on the source before any library loads it into memory."""
+    if not path.is_file():
+        raise BadInput(f"{path} is not a file")
+    if path.stat().st_size > MAX_SOURCE_BYTES:
+        raise Refused(f"{path.name} is larger than {MAX_SOURCE_BYTES} bytes")
+    try:
+        with zipfile.ZipFile(path) as zf:
+            _check_package(zf, path.name)
+    except zipfile.BadZipFile as exc:
+        raise BadInput(f"{path.name} is not an Office package: {exc}") from exc
 
 
 def _format_of(path: Path) -> str:
@@ -229,17 +292,48 @@ def _parse_fields(pairs: list[str]) -> dict[str, list[str]]:
     return fields
 
 
-def _xml_parts(data: bytes, prefix: str = "") -> dict[str, str]:
-    """Every XML-ish part, unescaped, recursing into embedded Office packages."""
-    out: dict[str, str] = {}
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        for name in zf.namelist():
-            body = zf.read(name)
+def _xml_parts(package, prefix: str = "", depth: int = 0, budget: list | None = None):
+    """Yield (part, raw XML) for every XML-ish part, recursing into embedded Office
+    packages, one part in memory at a time. Refuses past the size and depth limits."""
+    budget = [MAX_SCAN_TOTAL] if budget is None else budget
+    src = package if isinstance(package, Path) else io.BytesIO(package)
+    with zipfile.ZipFile(src) as zf:
+        _check_package(zf, prefix.rstrip(":") or "package")
+        for info in zf.infolist():
+            name = info.filename
             if name.endswith((".xml", ".rels", ".vml")):
-                out[prefix + name] = html.unescape(body.decode("utf-8", "replace"))
-            elif zipfile.is_zipfile(io.BytesIO(body)):
-                out.update(_xml_parts(body, f"{prefix}{name}::"))
-    return out
+                budget[0] -= info.file_size
+                if budget[0] < 0:
+                    raise Refused(f"more than {MAX_SCAN_TOTAL} bytes of XML to scan; "
+                                  "refused rather than scanned partially")
+                yield prefix + name, zf.read(info).decode("utf-8", "replace")
+                continue
+            with zf.open(info) as fh:
+                if fh.read(4) != b"PK\x03\x04":
+                    continue
+            if depth + 1 > MAX_DEPTH:
+                raise Refused(f"{prefix}{name} nests Office packages deeper than {MAX_DEPTH}")
+            yield from _xml_parts(zf.read(info), f"{prefix}{name}::", depth + 1, budget)
+
+
+# Paragraph-like ends become line breaks; every other tag joins its neighbours, so
+# a word split across runs ("AC</a:t></a:r><a:r><a:t>ME") reads back as "ACME".
+_BREAK_TAGS = re.compile(r"</(?:\w+:)?(?:p|si|is|tc|c|row|txBody|comment)>"
+                         r"|<(?:\w+:)?(?:br|cr|tab)\b[^>]*/>")
+_ANY_TAG = re.compile(r"<[^>]*>")
+
+
+def _flat_text(raw: str) -> str:
+    return html.unescape(_ANY_TAG.sub("", _BREAK_TAGS.sub("\n", raw)))
+
+
+def text_hits(text: str, examples: list[str]) -> list[str]:
+    """Examples (case-insensitive) and distinctive name words found in text."""
+    lowered = text.casefold()
+    hits = [ex for ex in examples if ex.casefold() in lowered]
+    hits += [w for w in name_words(examples)
+             if re.search(rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])", text, re.IGNORECASE)]
+    return hits
 
 
 _SUFFIXES = {"corp", "corporation", "inc", "ltd", "llc", "plc", "gmbh", "group", "company",
@@ -258,18 +352,14 @@ def name_words(examples: list[str]) -> list[str]:
     return words
 
 
-def residue(data: bytes, examples: list[str]) -> list[dict]:
-    words = [(w, re.compile(rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])", re.IGNORECASE))
-             for w in name_words(examples)]
+def residue(package: Path, examples: list[str]) -> list[dict]:
+    """Every example or name word left in any part: in attribute values and raw
+    text (unescaped) and in the run-joined text, so split runs cannot hide one."""
     hits = []
-    for part, body in _xml_parts(data).items():
-        lowered = body.casefold()
-        for ex in examples:
-            if ex.casefold() in lowered:
-                hits.append({"part": part, "example": ex})
-        for word, rx in words:
-            if rx.search(body):
-                hits.append({"part": part, "example": word})
+    for part, raw in _xml_parts(package):
+        found = set(text_hits(html.unescape(raw), examples))
+        found.update(text_hits(_flat_text(raw), examples))
+        hits += [{"part": part, "example": ex} for ex in sorted(found)]
     return hits
 
 
@@ -326,8 +416,8 @@ def _part_findings(source: Path, fmt: str, fields, notes_policy) -> list[dict]:
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / f"dry.{fmt}"
         shutil.copyfile(source, copy)
-        SANITIZERS[fmt](copy, fields, notes_policy)
-        hits = residue(copy.read_bytes(), examples)
+        sanitize(fmt, copy, fields, notes_policy)
+        hits = residue(copy, examples)
     return [{"kind": "residue_after_sanitize", "location": h["part"], "blocking": True,
              "detail": f"{h['example']!r} would still be in {h['part']} after sanitizing"
                        + (" (a part the helpers cannot rewrite)" if _uneditable(h["part"]) else "")
@@ -356,12 +446,46 @@ def _candidates(segs, examples):
     return out
 
 
+def _summarize_lock(value) -> str:
+    """A bounded description of one lock: lists become in-order counts per distinct
+    value ("Title and Content x12"), so a long deck does not grow the instructions
+    past what the gallery shows. ``check`` still compares the full per-slide list."""
+    if not isinstance(value, list) or len(value) <= 4:
+        return str(value)
+    counts: dict[str, int] = {}
+    for item in value:
+        counts[str(item)] = counts.get(str(item), 0) + 1
+    shown = [f"{k} x{n}" if n > 1 else k for k, n in list(counts.items())[:8]]
+    more = f", +{len(counts) - 8} more" if len(counts) > 8 else ""
+    return f"{len(value)} in the template's order ({', '.join(shown)}{more})"
+
+
+def _manifest_findings(title: str, instructions: str, examples: list[str]) -> list[dict]:
+    """The manifest is shown in the gallery as-is, so it must be as clean as the copy
+    and fit what the gallery accepts."""
+    findings = []
+    for what, text in (("title", title), ("instructions", instructions)):
+        hits = text_hits(text, examples)
+        if hits:
+            findings.append({"kind": "example_in_manifest", "location": what, "blocking": True,
+                             "examples": hits,
+                             "detail": f"the manifest {what} names {', '.join(map(repr, hits))}; "
+                                       f"propose again with a neutral --{what}"})
+    if len(instructions) > GALLERY_MAX_INSTRUCTIONS:
+        findings.append({"kind": "instructions_too_long", "location": "instructions",
+                         "blocking": True,
+                         "detail": f"instructions are {len(instructions)} characters; the "
+                                   f"gallery shows {GALLERY_MAX_INSTRUCTIONS}, so shorten "
+                                   "--instructions"})
+    return findings
+
+
 def _instructions(user: str, fmt: str, locks: dict, tone_rules: list[str],
                   fields: list[dict]) -> str:
     fill = {"pptx": "scripts/pptx_from_template.py TEMPLATE OUT --values values.json",
             "docx": "scripts/docx_template.py TEMPLATE values.json OUT --strict",
             "xlsx": "scripts/xlsx_edit.py TEMPLATE --out OUT --set CELL=VALUE"}[fmt]
-    lock_lines = "; ".join(f"{k}: {v}" for k, v in locks.items())
+    lock_lines = "; ".join(f"{k}: {_summarize_lock(v)}" for k, v in locks.items())
     parts = [user.strip()] if user.strip() else []
     parts.append("Fill every field: " + ", ".join(f["token"] for f in fields)
                  + f" with `{fill}`.")
@@ -378,27 +502,47 @@ def approval_token(proposal: dict) -> str:
     return hashlib.sha256(canon).hexdigest()[:16]
 
 
-def build_proposal(source: Path, field_pairs, title, user_instructions, notes_policy) -> dict:
-    fmt = _format_of(source)
-    fields = _parse_fields(field_pairs)
+def gating_findings(source: Path, fmt: str, fields, notes_policy, title: str,
+                    instructions: str, segs=None) -> list[dict]:
+    """Every finding computed from the source itself. ``save`` reruns this rather
+    than trusting the findings stored in the proposal file."""
+    segs = segments(fmt, source) if segs is None else segs
     examples = [ex for exs in fields.values() for ex in exs]
-    segs = segments(fmt, source)
-    field_report, findings = _field_hits(fields, segs)
+    findings = _field_hits(fields, segs)[1]
     findings += _notes_findings(fields, segs, notes_policy)
     hidden = sorted({loc.split("!")[0] for loc, _ in segs if loc.lower().endswith("hidden)")})
     findings += [{"kind": "hidden_sheet", "location": sheet, "blocking": False,
                   "detail": f"hidden sheet {sheet!r} travels with the template; check it "
                             "holds nothing client-specific"} for sheet in hidden]
     findings += _part_findings(source, fmt, fields, notes_policy)
+    findings += _manifest_findings(title, instructions, examples)
+    return findings
+
+
+def build_proposal(source: Path, field_pairs, title, user_instructions, notes_policy) -> dict:
+    fmt = _format_of(source)
+    preflight(source)
+    fields = _parse_fields(field_pairs)
+    if len(fields) > GALLERY_MAX_FIELDS:
+        raise BadInput(f"{len(fields)} fields; the template gallery lists at most "
+                       f"{GALLERY_MAX_FIELDS}, so merge or drop some")
+    if title is not None and not (0 < len(title.strip()) <= GALLERY_MAX_TITLE):
+        raise BadInput(f"--title must be 1 to {GALLERY_MAX_TITLE} characters")
+    title = (title or source.stem).strip()[:GALLERY_MAX_TITLE]
+    examples = [ex for exs in fields.values() for ex in exs]
+    segs = segments(fmt, source)
+    field_report = _field_hits(fields, segs)[0]
     locks = LOCKS[fmt](source)
     tone_rules = tone(segs, examples)
+    instructions = _instructions(user_instructions or "", fmt, locks, tone_rules, field_report)
     proposal = {
         "source": str(source.resolve()), "source_sha256": _sha(source), "format": fmt,
-        "title": title or source.stem, "notes_policy": notes_policy,
+        "title": title, "notes_policy": notes_policy,
         "fields": field_report, "locked_layout": locks, "tone": tone_rules,
-        "candidates": _candidates(segs, examples), "findings": findings,
-        "instructions": _instructions(user_instructions or "", fmt, locks, tone_rules,
-                                      field_report),
+        "candidates": _candidates(segs, examples),
+        "findings": gating_findings(source, fmt, fields, notes_policy, title, instructions,
+                                    segs),
+        "instructions": instructions,
     }
     proposal["approval_token"] = approval_token(proposal)
     return proposal
@@ -470,6 +614,36 @@ def _sanitize_xlsx(path: Path, fields, _notes) -> None:
 
 SANITIZERS = {"pptx": _sanitize_pptx, "docx": _sanitize_docx, "xlsx": _sanitize_xlsx}
 
+_THUMB_REL = re.compile(r"<Relationship\b[^>]*\bTarget=\"/?docProps/thumbnail\.[A-Za-z0-9]+\""
+                        r"[^>]*/>")
+_THUMB_OVERRIDE = re.compile(r"<Override\b[^>]*\bPartName=\"/docProps/thumbnail\.[A-Za-z0-9]+\""
+                             r"[^>]*/>")
+
+
+def _drop_thumbnail(path: Path) -> None:
+    """Office saves a picture of page/slide 1 as docProps/thumbnail.*, client name
+    and all, and no text scan can see into it: remove the part and its references."""
+    with zipfile.ZipFile(path) as zin:
+        if not any(_THUMBNAIL.match(n) for n in zin.namelist()):
+            return
+        rebuilt = path.with_name(path.name + ".tmp")
+        with zipfile.ZipFile(rebuilt, "w") as zout:
+            for info in zin.infolist():
+                if _THUMBNAIL.match(info.filename):
+                    continue
+                body = zin.read(info)
+                if info.filename == "_rels/.rels":
+                    body = _THUMB_REL.sub("", body.decode("utf-8")).encode("utf-8")
+                elif info.filename == "[Content_Types].xml":
+                    body = _THUMB_OVERRIDE.sub("", body.decode("utf-8")).encode("utf-8")
+                zout.writestr(info, body, compress_type=info.compress_type)
+    os.replace(rebuilt, path)
+
+
+def sanitize(fmt: str, path: Path, fields, notes_policy) -> None:
+    SANITIZERS[fmt](path, fields, notes_policy)
+    _drop_thumbnail(path)
+
 
 def _home(arg: str | None) -> Path:
     if arg:
@@ -479,7 +653,7 @@ def _home(arg: str | None) -> Path:
 
 
 def _load_proposal(path: Path, token: str | None) -> dict:
-    proposal = json.loads(path.read_text(encoding="utf-8-sig"))
+    proposal = _read_json(path, "proposal")
     if not token:
         raise BadInput("not saved: show the proposal to the user and pass --approve "
                        f"{proposal.get('approval_token')} only after they approve it")
@@ -487,13 +661,44 @@ def _load_proposal(path: Path, token: str | None) -> dict:
         raise BadInput("proposal was edited after it was generated; run propose again")
     if token != proposal["approval_token"]:
         raise BadInput("--approve does not match this proposal's approval_token")
-    blocking = [f for f in proposal["findings"] if f.get("blocking")]
-    if blocking:
-        raise Refused(json.dumps({"blocking_findings": blocking}, ensure_ascii=False))
     source = Path(proposal["source"])
     if not source.is_file() or _sha(source) != proposal["source_sha256"]:
         raise BadInput("source file changed or moved since the proposal; run propose again")
+    fmt = proposal["format"]
+    if fmt not in SANITIZERS or _format_of(source) != fmt:
+        raise BadInput("proposal format does not match the source; run propose again")
+    preflight(source)
+    fields = {f["name"]: f["examples"] for f in proposal["fields"]}
+    if not fields or len(fields) > GALLERY_MAX_FIELDS or not all(
+            NAME_RE.match(n) and ex and all(isinstance(e, str) and e.strip() for e in ex)
+            for n, ex in fields.items()):
+        raise BadInput("proposal fields are not valid; run propose again")
+    if proposal.get("notes_policy") not in ("flag", "replace", "strip"):
+        raise BadInput("proposal notes policy is not valid; run propose again")
+    # The token only proves the file is unchanged since it was written, and anyone
+    # can recompute it, so every blocking check is rerun here from the source.
+    findings = gating_findings(source, fmt, fields, proposal["notes_policy"],
+                               str(proposal.get("title", "")),
+                               str(proposal.get("instructions", "")))
+    blocking = [f for f in findings if f.get("blocking")]
+    if blocking:
+        raise Refused(json.dumps({"blocking_findings": blocking}, ensure_ascii=False))
     return proposal
+
+
+def _templates_root(home: Path) -> Path:
+    """``<home>/office-templates``, refused when it is a symlink or not a directory:
+    the gallery ignores a symlinked root, and writes would land outside the profile."""
+    root = home / "office-templates"
+    if root.is_symlink():
+        raise BadInput(f"{root} is a symlink; templates are only saved inside the "
+                       "profile home itself")
+    if root.exists() and not root.is_dir():
+        raise BadInput(f"{root} is not a directory")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != home.resolve() / "office-templates":
+        raise BadInput(f"{root} resolves outside {home}")
+    return root
 
 
 def _render_preview(template: Path, stage: Path) -> str | None:
@@ -502,8 +707,9 @@ def _render_preview(template: Path, stage: Path) -> str | None:
         return None
     out = render(str(template), str(stage / ".render"), "page", 60)
     files = out.get("files") or []
-    if not files:
-        return None
+    if not files or Path(files[0]).stat().st_size > GALLERY_MAX_PREVIEW:
+        shutil.rmtree(stage / ".render", ignore_errors=True)
+        return None  # the gallery refuses previews over its size cap
     shutil.move(files[0], stage / "preview.png")
     shutil.rmtree(stage / ".render", ignore_errors=True)
     return "preview.png"
@@ -514,20 +720,21 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
         raise BadInput("slug must be lowercase letters, digits and dashes")
     proposal = _load_proposal(proposal_path, token)
     source = Path(proposal["source"])
-    root = _home(home_arg) / "office-templates"
-    dest = root / slug
-    if dest.exists():
-        raise BadInput(f"{dest} already exists; pick another slug or delete it yourself")
     fields = {f["name"]: f["examples"] for f in proposal["fields"]}
     examples = [ex for exs in fields.values() for ex in exs]
+    if text_hits(slug.replace("-", " "), examples) or text_hits(slug, examples):
+        raise BadInput("the slug names an example value; pick a neutral slug")
+    root = _templates_root(_home(home_arg))
+    dest = root / slug
+    if dest.exists() or dest.is_symlink():
+        raise BadInput(f"{dest} already exists; pick another slug or delete it yourself")
     before = proposal["source_sha256"]
-    root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=root))
     try:
         template = stage / f"{slug}.{proposal['format']}"
         shutil.copyfile(source, template)
-        SANITIZERS[proposal["format"]](template, fields, proposal["notes_policy"])
-        left = residue(template.read_bytes(), examples)
+        sanitize(proposal["format"], template, fields, proposal["notes_policy"])
+        left = residue(template, examples)
         if left:
             raise Refused(json.dumps({"residue_in_copy": left}, ensure_ascii=False))
         if LOCKS[proposal["format"]](template) != proposal["locked_layout"]:
@@ -538,9 +745,12 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
         preview = _render_preview(template, stage) if want_preview else None
         if preview:
             manifest["preview"] = preview
-        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False)
-                                             + "\n", encoding="utf-8")
-        os.replace(stage, dest)
+        text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+        if text_hits(text, examples):
+            raise Refused(json.dumps({"residue_in_manifest": text_hits(text, examples)},
+                                     ensure_ascii=False))
+        (stage / "manifest.json").write_text(text, encoding="utf-8")
+        os.rename(stage, dest)  # fails rather than replacing if dest appeared meanwhile
     finally:
         if stage.exists():
             shutil.rmtree(stage, ignore_errors=True)
@@ -553,13 +763,15 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
 # ---- check -------------------------------------------------------------------
 
 def check(bundle: Path, filled: Path) -> tuple[int, dict]:
-    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8-sig"))
+    manifest = _read_json(bundle / "manifest.json", "manifest")
     if manifest.get("version") != 1:
         raise BadInput("unsupported manifest version")
     template = bundle / Path(manifest["template"]).name
     fmt = manifest["format"]
     if _format_of(filled) != fmt:
         raise BadInput(f"filled file is not .{fmt}")
+    preflight(template)
+    preflight(filled)
     problems = []
     want, got = LOCKS[fmt](template), LOCKS[fmt](filled)
     for key in want:

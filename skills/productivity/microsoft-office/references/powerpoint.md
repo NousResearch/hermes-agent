@@ -150,9 +150,16 @@ template with zero slides, delete existing ones afterward with
      word such as `ACME`). Reread the note with the user, then propose again
      with `--notes replace` (swap examples, keep the rest) or `--notes strip`.
    - `residue_after_sanitize`: a dry run of the sanitizer still finds an
-     example, e.g. a chart series name or its embedded workbook. Add the
+     example, e.g. a chart series name, its embedded workbook, or a word
+     split across differently formatted runs (`AC` + `ME`). Add the
      spelling as a field or fix a working copy (`pptx_edit.py --output`),
      never the original, and propose on that copy.
+   - `example_in_manifest`: the title (the file name by default) or the
+     instructions name the customer. Propose again with a neutral `--title`
+     or `--instructions`.
+   - `instructions_too_long`: the Desktop gallery shows 2,000 characters;
+     shorten `--instructions`. It lists at most 32 fields and a 120-character
+     title, so propose refuses more.
 3. Save only after the user approves this exact proposal; pass its token:
 
    ```bash
@@ -162,8 +169,13 @@ template with zero slides, delete existing ones afterward with
 
    It refuses without the token, after any edit to the proposal or the
    source, on an existing slug, and when the sanitized copy still carries
-   an example anywhere in the package (case-insensitive, nested parts too).
-   Document properties are cleared.
+   an example anywhere in the package (case-insensitive, nested parts too)
+   or in the manifest or slug. The token only shows the proposal is unedited,
+   so save reruns every blocking check against the source itself. Document
+   properties and the first-page thumbnail image are removed. A symlinked
+   `office-templates` folder is refused, and packages over the size limits
+   (256 MB file or unpacked, 32 MB per XML part, 3 nested levels) are
+   refused before they are parsed.
 4. To reuse: fill the bundle's template with the fill command its
    `instructions` name, then `office_template_extract.py check BUNDLE OUT`
    fails on a changed slide/layout sequence or any unfilled `{{token}}`.

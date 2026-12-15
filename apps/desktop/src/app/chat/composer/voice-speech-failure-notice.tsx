@@ -1,12 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
+import type { ResolvedOwner } from '@/api/client'
 import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
 
 /** Inline "can't speak replies" line for the voice pill/strip: a failed TTS rung
@@ -22,7 +21,7 @@ export function VoiceSpeechFailureNotice({ className }: { className?: string }) 
   }
 
   if (failure.reason === 'unavailable') {
-    return <SpeechUnavailableNotice className={className} message={copy.speechUnavailable} />
+    return <SpeechUnavailableNotice className={className} message={copy.speechUnavailable} owner={failure.owner} />
   }
 
   const provider = failure.provider ?? copy.speechProviderUnknown
@@ -40,10 +39,15 @@ export function VoiceSpeechFailureNotice({ className }: { className?: string }) 
   )
 }
 
-function SpeechUnavailableNotice({ className, message }: { className?: string; message: string }) {
+interface SpeechUnavailableNoticeProps {
+  className?: string
+  message: string
+  owner: ResolvedOwner
+}
+
+function SpeechUnavailableNotice({ className, message, owner }: SpeechUnavailableNoticeProps) {
   const { t } = useI18n()
-  const connectionId = useStore($activeConnectionId)
-  const profile = useStore($activeGatewayProfile)
+  const { connectionId, profile } = owner
   const navigate = useNavigate()
 
   const openVoiceSettings = () =>

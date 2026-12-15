@@ -556,6 +556,7 @@ export const jaOverrides = {
       saving: '保存中…',
       updated: '保存済み項目を更新しました',
       keepSecretPlaceholder: '空欄で現在の値を保持',
+      editOutdated: '項目が変更されました。いったん閉じてから開き直し、最新版を編集してください。',
       editUnsupported:
         'このバージョンの Hermes では保存済み項目をまだ編集できません。Hermes を更新するか、この項目を削除して追加し直してください。',
       otpField: '認証キー',

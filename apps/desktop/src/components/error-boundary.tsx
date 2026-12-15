@@ -1,8 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { WindowControls } from '@/app/shell/window-controls'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { runtimeTranslations } from '@/i18n'
+import { isTransparentWindow } from '@/lib/transparent-windows'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { requestClassicRecovery } from '@/store/shell-presentation'
 
@@ -170,6 +172,10 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
   const portalShell =
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 
+  // Windows/Linux/WSLg windows have no native caption buttons; this fallback unmounts the shell's
+  // cluster (ContribWiring), so it paints its own above --z-crash or the window can't be closed.
+  const showWindowControls = !isTransparentWindow() && Boolean(window.hermesDesktop?.windowControls?.custom)
+
   return (
     <div
       className="fixed inset-0 z-(--z-crash) grid place-items-center bg-(--ui-chat-surface-background) p-6"
@@ -177,6 +183,7 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
       // `[data-glass-opaque]` in styles.css.
       data-glass-opaque=""
     >
+      {showWindowControls && <WindowControls isFullscreen={false} isMaximized={false} />}
       <ErrorState
         className="w-full max-w-[28rem]"
         description={

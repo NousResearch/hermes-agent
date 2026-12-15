@@ -78,7 +78,7 @@ const liveTool = (index: number) => ({
  * step (each opening with the previous step's tool card, as the stream seals
  * narration before each tool), and the bound reply carrying the last tool.
  */
-function liveWindow(): ChatMessage[] {
+function liveWindow(turn = receipt, reply = FINAL): ChatMessage[] {
   const bubbles: ChatMessage[] = Array.from({ length: STEPS }, (_, index) => ({
     id: `assistant-stream-${index + 1}`,
     role: 'assistant',
@@ -91,9 +91,9 @@ function liveWindow(): ChatMessage[] {
     {
       id: `assistant-stream-${STEPS + 1}`,
       role: 'assistant',
-      rowId: 183,
-      persistedTurn: receipt,
-      parts: [liveTool(STEPS - 1), { type: 'text', text: FINAL }]
+      rowId: turn.final_assistant_row_id ?? undefined,
+      persistedTurn: turn,
+      parts: [liveTool(STEPS - 1), { type: 'text', text: reply, sourceRowId: turn.final_assistant_row_id ?? undefined }]
     }
   ]
 }
@@ -113,15 +113,18 @@ const textIndex = (messages: ChatMessage[], needle: string) =>
 const toolRuns = (messages: ChatMessage[]) =>
   messages.flatMap(message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
 
-function expectTurnOnce(messages: ChatMessage[]) {
+function expectTurnOnce(messages: ChatMessage[], reply = FINAL) {
   expect(stepRuns(messages)).toEqual(Array.from({ length: STEPS }, (_, index) => index + 1))
   expect(toolRuns(messages)).toEqual(Array.from({ length: STEPS }, (_, index) => `call_${index}`))
   expect(messages.filter(message => message.role === 'user' && chatMessageText(message).includes(PROMPT))).toHaveLength(
     1
   )
   expect(textIndex(messages, PROMPT)).toBe(0)
-  expect(textIndex(messages, NOTICE)).toBeGreaterThan(textIndex(messages, step(STEPS)))
-  expect(textIndex(messages, FINAL)).toBe(messages.length - 1)
+  if (reply === FINAL) {
+    expect(textIndex(messages, NOTICE)).toBeGreaterThan(textIndex(messages, step(STEPS)))
+  }
+
+  expect(messages.filter(message => chatMessageText(message).includes(reply))).toEqual([messages.at(-1)])
 }
 
 describe('a turn longer than the newest page settling over its live bubbles', () => {
@@ -134,6 +137,50 @@ describe('a turn longer than the newest page settling over its live bubbles', ()
     expect(stepRuns(page)[0]).toBe(32)
 
     expectTurnOnce(graftRefreshedTailOntoBackfill(page, liveWindow()))
+  })
+
+  it.each([false, true])('draws a normal finish once with a folded reply (next turn: %s)', withNext => {
+    const reply = 'The build passed.'
+    const stored = storedTurn().slice(0, -2)
+    stored.push({ id: 182, role: 'assistant', content: reply, timestamp: at(182) } as SessionMessage)
+    const normal = {
+      ...receipt,
+      row_ids: receipt.row_ids.slice(0, -1),
+      complete: true,
+      user_row_ids: [1],
+      final_assistant_row_id: 182
+    }
+    const next = withNext ? [{ id: 183, role: 'user', content: 'continue', timestamp: at(183) } as SessionMessage] : []
+    const page = newestPage([...stored, ...next])
+    expect(textIndex(page, reply)).toBeGreaterThanOrEqual(0)
+    expect(textIndex(page, reply)).toBe(textIndex(page, step(STEPS)))
+
+    const live = [...liveWindow(normal, reply), ...toChatMessages(next)]
+    const settled = graftRefreshedTailOntoBackfill(page, live)
+    const turn = withNext ? settled.slice(0, -1) : settled
+    expectTurnOnce(turn, reply)
+    expect(turn.at(-1)?.persistedTurn).toEqual(normal)
+  })
+
+  it.each([50, 10])('keeps a bound steer after step %i with each tool on its own side', n => {
+    const reply = 'The build passed.'
+    const id = 2 * n + 2
+    const steer = { id, role: 'user', content: 'please continue', timestamp: at(id) } as SessionMessage
+    const stored = storedTurn()
+      .slice(0, -2)
+      .map((row, index) => (index < id - 1 ? row : { ...row, id: index + 2, timestamp: at(index + 2) }))
+    stored.splice(id - 1, 0, steer)
+    stored.push({ id: 183, role: 'assistant', content: reply, timestamp: at(183) } as SessionMessage)
+
+    const live = liveWindow({ ...receipt, user_row_ids: [1, id] }, reply)
+    // The steer seals the preceding tool before the next narration opens.
+    live[n].parts.push(...live[n + 1].parts.splice(0, 1))
+    live.splice(n + 1, 0, ...toChatMessages([steer]))
+
+    const settled = graftRefreshedTailOntoBackfill(newestPage(stored), live)
+    expectTurnOnce(settled, reply)
+    expect(textIndex(settled, 'please continue')).toBe(n + 1)
+    expect(toolRuns(settled.slice(0, n + 1))).toHaveLength(n)
   })
 
   it('still draws it once when a later refresh brings the next turn', () => {

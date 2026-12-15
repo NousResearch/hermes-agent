@@ -171,7 +171,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
 
     if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
       tools += 1
-      userDevice ||= ranOnUserDevice(part.args)
+      userDevice ||= ranOnUserDevice(part)
     }
 
     for (const value of [part.timestamp, part.completedAt]) {

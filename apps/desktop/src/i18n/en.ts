@@ -978,6 +978,7 @@ export const en: Translations = {
       saving: 'Saving…',
       updated: 'Saved item updated',
       keepSecretPlaceholder: 'Leave blank to keep',
+      editOutdated: 'This item changed. Close and reopen it to edit the latest version.',
       editUnsupported:
         'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',

@@ -4449,6 +4449,7 @@ export const esOverrides = {
       whitespaceShown: 'Espacios visibles',
       revealWhitespace: 'Mostrar espacios en este archivo',
       concealWhitespace: 'Ocultar espacios en este archivo',
+      diffLoadFailed: 'No se pudieron cargar las diferencias.',
       onlyWhitespace: 'En este archivo solo cambiaron espacios.',
       revert: 'Revertir',
       revertAll: 'Revertir todo',

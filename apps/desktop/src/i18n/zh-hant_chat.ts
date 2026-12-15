@@ -394,6 +394,7 @@ export const zhHantChat = {
       whitespaceShown: '已顯示空白',
       revealWhitespace: '在此檔案中顯示空白',
       concealWhitespace: '在此檔案中隱藏空白',
+      diffLoadFailed: '無法載入差異。',
       onlyWhitespace: '此檔案僅有空白變更。',
       revert: '還原',
       revertAll: '全部還原',

@@ -3436,6 +3436,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       whitespaceShown: string
       revealWhitespace: string
       concealWhitespace: string
+      diffLoadFailed: string
       onlyWhitespace: string
       revert: string
       revertAll: string

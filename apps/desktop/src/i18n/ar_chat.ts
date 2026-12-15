@@ -376,6 +376,7 @@ export const arChat = {
       whitespaceShown: 'المسافات ظاهرة',
       revealWhitespace: 'إظهار المسافات في هذا الملف',
       concealWhitespace: 'إخفاء المسافات في هذا الملف',
+      diffLoadFailed: 'تعذّر تحميل الفروقات.',
       onlyWhitespace: 'تغيّرت المسافات فقط في هذا الملف.',
       revert: 'تراجع',
       revertAll: 'التراجع عن الكل',

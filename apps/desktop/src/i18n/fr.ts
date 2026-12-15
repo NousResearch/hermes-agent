@@ -4466,6 +4466,7 @@ export const frOverrides = {
       whitespaceShown: 'Espaces affichés',
       revealWhitespace: 'Afficher les espaces dans ce fichier',
       concealWhitespace: 'Masquer les espaces dans ce fichier',
+      diffLoadFailed: 'Impossible de charger les différences.',
       onlyWhitespace: 'Seuls des espaces ont changé dans ce fichier.',
       revert: 'Rétablir',
       revertAll: 'Tout rétablir',

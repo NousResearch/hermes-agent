@@ -146,6 +146,7 @@ export const $reviewWhitespaceRevealed = atom<ReadonlySet<string>>(new Set())
 // Whether the diff on screen was fetched with whitespace hidden, so the indicator describes the
 // text actually shown rather than the setting the next fetch will use.
 export const $reviewDiffWhitespaceHidden = atom(false)
+export const $reviewDiffFailed = atom(false)
 
 const hidesWhitespaceFor = (path: string): boolean =>
   $reviewIgnoreWhitespace.get() && !$reviewWhitespaceRevealed.get().has(path)
@@ -330,6 +331,8 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   if (!ctx) {
     if (ownsSelection()) {
       $reviewDiff.set(null)
+      $reviewDiffFailed.set(true)
+      $reviewDiffLoading.set(false)
     }
 
     return
@@ -344,13 +347,15 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged, { ignoreWhitespace })
 
     if (ownsSelection()) {
+      $reviewDiffFailed.set(false)
       $reviewDiff.set(diff || '')
       $reviewDiffWhitespaceHidden.set(ignoreWhitespace)
     }
   } catch {
     if (ownsSelection()) {
+      $reviewDiffFailed.set(true)
       $reviewDiff.set('')
-      $reviewDiffWhitespaceHidden.set(ignoreWhitespace)
+      $reviewDiffWhitespaceHidden.set(false)
     }
   } finally {
     if (ownsSelection()) {
@@ -363,6 +368,7 @@ export function clearReviewSelection(): void {
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(null)
   $reviewDiff.set(null)
+  $reviewDiffFailed.set(false)
   $reviewDiffLoading.set(false)
 }
 

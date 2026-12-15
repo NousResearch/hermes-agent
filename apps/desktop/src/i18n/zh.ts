@@ -3902,6 +3902,7 @@ export const zhOverrides = {
       whitespaceShown: '已显示空白',
       revealWhitespace: '在此文件中显示空白',
       concealWhitespace: '在此文件中隐藏空白',
+      diffLoadFailed: '无法加载差异。',
       onlyWhitespace: '此文件仅有空白更改。',
       revert: '还原',
       revertAll: '全部还原',

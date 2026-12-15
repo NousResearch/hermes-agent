@@ -7100,6 +7100,7 @@
     "statusStack.coding.concealWhitespace",
     "statusStack.coding.createPr",
     "statusStack.coding.detached",
+    "statusStack.coding.diffLoadFailed",
     "statusStack.coding.generateCommitMessage",
     "statusStack.coding.ghMissing",
     "statusStack.coding.hideWhitespace",

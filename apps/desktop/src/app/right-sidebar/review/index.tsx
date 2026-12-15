@@ -18,6 +18,7 @@ import { notifyError } from '@/store/notifications'
 import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewDiffLoading,
   $reviewDiffWhitespaceHidden,
   $reviewFiles,
@@ -238,6 +239,7 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
   const c = t.statusStack.coding
   const diff = useStore($reviewDiff)
   const diffLoading = useStore($reviewDiffLoading)
+  const diffFailed = useStore($reviewDiffFailed)
   const ignoreWhitespace = useStore($reviewIgnoreWhitespace)
   const diffWhitespaceHidden = useStore($reviewDiffWhitespaceHidden)
   const diffSize = useReviewDiffSize()
@@ -252,7 +254,6 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
         >
           {displayPath(file.path)}
         </span>
-        {ignoreWhitespace && <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={file.path} />}
         <DiffCount added={file.added} className="text-[0.64rem] leading-4" removed={file.removed} />
         {isUncommitted && (
           <Tip label={file.staged ? c.unstage : c.stage}>
@@ -281,11 +282,20 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
           <Codicon name="close" size="0.8rem" />
         </Button>
       </div>
+      {ignoreWhitespace && !diffFailed && !diffLoading && (
+        <div className="flex min-w-0 px-2.5 pb-1">
+          <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={file.path} />
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
         {diffLoading ? (
           showDiffSkeleton ? (
             <DiffSkeleton />
           ) : null
+        ) : diffFailed ? (
+          <div className="px-2 py-6 text-center text-xs" role="alert">
+            {c.diffLoadFailed}
+          </div>
         ) : diff ? (
           <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={file.path} virtualized />
         ) : (
@@ -299,7 +309,7 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
 }
 
 /** While whitespace is hidden pane-wide: says which mode the selected file's diff is in, and is the
- *  per-file switch (show this file raw / hide its whitespace again). The +/- counts beside it are
+ *  per-file switch (show this file raw / hide its whitespace again). The +/- counts above it are
  *  always the raw ones. */
 function ReviewWhitespaceChip({ hidden, path }: { hidden: boolean; path: string }) {
   const { t } = useI18n()
@@ -311,7 +321,7 @@ function ReviewWhitespaceChip({ hidden, path }: { hidden: boolean; path: string 
     <Tip label={label}>
       <button
         aria-label={label}
-        className="shrink-0 rounded-sm border border-(--ui-stroke-secondary) px-1 text-[0.6rem] leading-4 text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
+        className="min-w-0 truncate rounded-sm border border-(--ui-stroke-secondary) px-1 text-[0.6rem] leading-4 text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
         data-slot="review-whitespace-chip"
         data-state={hidden ? 'hidden' : 'shown'}
         onClick={() => setReviewWhitespaceRevealed(path, !revealed)}

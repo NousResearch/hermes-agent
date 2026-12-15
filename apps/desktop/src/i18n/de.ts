@@ -4458,6 +4458,7 @@ export const deOverrides = {
       whitespaceShown: 'Leerzeichen sichtbar',
       revealWhitespace: 'Leerzeichen in dieser Datei anzeigen',
       concealWhitespace: 'Leerzeichen in dieser Datei ausblenden',
+      diffLoadFailed: 'Der Diff konnte nicht geladen werden.',
       onlyWhitespace: 'In dieser Datei haben sich nur Leerzeichen geändert.',
       revert: 'Zurücksetzen',
       revertAll: 'Alles zurücksetzen',

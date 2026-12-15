@@ -3052,6 +3052,7 @@ export const jaOverrides = {
       whitespaceShown: '空白を表示中',
       revealWhitespace: 'このファイルの空白を表示',
       concealWhitespace: 'このファイルの空白を非表示',
+      diffLoadFailed: '差分を読み込めませんでした。',
       onlyWhitespace: 'このファイルは空白のみ変更されています。',
       revert: '取り消し',
       revertAll: 'すべて取り消し',

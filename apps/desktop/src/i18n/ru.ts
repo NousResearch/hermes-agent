@@ -3257,6 +3257,7 @@ export const ruOverrides = {
       whitespaceShown: 'Пробелы показаны',
       revealWhitespace: 'Показать пробелы в этом файле',
       concealWhitespace: 'Скрыть пробелы в этом файле',
+      diffLoadFailed: 'Не удалось загрузить различия.',
       onlyWhitespace: 'В этом файле изменились только пробелы.',
       revert: 'Отменить',
       revertAll: 'Отменить всё',

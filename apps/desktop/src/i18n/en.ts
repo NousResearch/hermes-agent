@@ -3982,6 +3982,7 @@ export const en: Translations = {
       whitespaceShown: 'Whitespace shown',
       revealWhitespace: 'Show whitespace in this file',
       concealWhitespace: 'Hide whitespace in this file',
+      diffLoadFailed: 'Could not load the diff.',
       onlyWhitespace: 'Only whitespace changed in this file.',
       revert: 'Revert',
       revertAll: 'Revert all',

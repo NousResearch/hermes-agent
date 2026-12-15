@@ -204,6 +204,9 @@ describe('ReviewPane whitespace filter', () => {
             const ignoreWhitespace = options?.ignoreWhitespace === true
 
             requests.push({ ignoreWhitespace, path })
+            if (path === 'disconnected.js') {
+              throw new Error('disconnected')
+            }
 
             return ignoreWhitespace ? (path === 'spaces.js' ? '' : QUIET) : RAW
           }
@@ -219,6 +222,17 @@ describe('ReviewPane whitespace filter', () => {
     $reviewScopeCwd.set(null)
     $reviewFiles.set([])
     $reviewSelectedPath.set(null)
+  })
+
+  it('does not describe a failed read as a whitespace-only change', async () => {
+    const lost = { ...guard, path: 'disconnected.js' }
+    $reviewFiles.set([lost, spaces])
+    $reviewIgnoreWhitespace.set(true)
+    await act(() => selectReviewFile(spaces))
+    const { container } = renderPane()
+    await act(() => selectReviewFile(lost))
+    expect(container.textContent).not.toContain('Only whitespace changed in this file.')
+    expect(container.textContent).toContain('Could not load the diff.')
   })
 
   it('hides whitespace per request, keeps raw counts, reveals one file and resets on demand', async () => {

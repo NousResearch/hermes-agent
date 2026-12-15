@@ -378,6 +378,7 @@ export type BotsMessages = {
     otherControls: string
     agentControls: string
     controlTaken: string
+    withheld: string
     needsHttps: string
   }
 

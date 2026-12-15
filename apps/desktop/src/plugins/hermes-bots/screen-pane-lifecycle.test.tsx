@@ -12,7 +12,7 @@ const sockets = vi.hoisted(
       closeCodes: number[]
       closed: boolean
       close: (code?: number) => void
-      serverClose: (code: number) => void
+      serverClose: (code: number, reason?: string) => void
     }>
 )
 
@@ -56,6 +56,7 @@ vi.mock('./i18n', () => ({
     screen: {
       title: 'Screen',
       controlTaken: 'Another viewer took control',
+      withheld: 'Hidden while someone else is in control',
       youControl: 'You control',
       handBack: 'Hand back',
       takeOver: 'Take over',
@@ -103,7 +104,7 @@ vi.mock('@novnc/novnc', () => ({
 
 import { displayRequest } from './screen-connection'
 import { BotScreenPane } from './screen-pane'
-import { $screenState } from './screen-state'
+import { $screenState, setScreenLease } from './screen-state'
 
 const bot: RosterRow = { name: 'default' }
 
@@ -135,22 +136,22 @@ beforeEach(() => {
     class {
       closeCodes: number[] = []
       closed = false
-      private onClose: Array<(event: { code: number }) => void> = []
+      private onClose: Array<(event: { code: number; reason: string }) => void> = []
       constructor() {
         sockets.push(this)
       }
-      addEventListener(type: string, listener: (event: { code: number }) => void) {
+      addEventListener(type: string, listener: (event: { code: number; reason: string }) => void) {
         if (type === 'close') {
           this.onClose.push(listener)
         }
       }
       // The bridge closing us: the raw close frame reaches our listener, then noVNC
       // reports a statusless `disconnect` — the code is only on the socket event.
-      serverClose(code: number) {
+      serverClose(code: number, reason = '') {
         this.closed = true
 
         for (const listener of this.onClose) {
-          listener({ code })
+          listener({ code, reason })
         }
       }
       close(code?: number) {
@@ -258,5 +259,34 @@ it('re-attaches in watch mode after the bridge evicts us with 4000, with a bound
   expect(observes()).toBe(4)
   expect(sockets.at(-1)?.closed).toBe(true)
   expect(view.getByLabelText('Reconnect').closest('button')?.disabled).toBe(false)
+  view.unmount()
+})
+
+it('keeps the screen hidden while another viewer holds control, and comes back when the lease moves', async () => {
+  // The lease names a holder whose hash is not this window's viewer: someone else is in control.
+  vi.mocked(displayRequest).mockResolvedValue({ ...status, ticket: 'test-ticket', viewer_id: 'phone-viewer' })
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  await act(async () => {})
+
+  const observes = () =>
+    vi.mocked(displayRequest).mock.calls.filter(([, method]) => method === 'display.observe').length
+
+  act(() => {
+    sockets[0].serverClose(4000, 'human-has-control')
+    rfbs[0].emit('disconnect', { clean: true })
+  })
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)))
+  // Who holds it and the way to take over stay on screen; no re-dial loop against a refusing bridge.
+  expect(view.getByText('Hidden while someone else is in control')).toBeTruthy()
+  expect(view.queryByText('Another viewer took control')).toBeNull()
+  expect(view.getByText('Take over')).toBeTruthy()
+  expect(observes()).toBe(1)
+
+  // The holder hands back: the agent holds again, so this window watches live once more.
+  act(() => setScreenLease(bot, { ...status.lease!, holder: 'agent', viewer_hash: null, epoch: 2 }))
+  await waitFor(() => expect(sockets).toHaveLength(2))
+  expect(observes()).toBe(2)
+  expect(view.queryByText('Hidden while someone else is in control')).toBeNull()
   view.unmount()
 })

@@ -70,6 +70,9 @@ function acceptUnstampedLifecycle(previous: ExecutionAuthority | undefined, type
   return type === 'session.info' && payload?.running !== true && typeof generation === 'number' && generation >= previous.generation
 }
 
+export const isDispatchApproval = (type: string, lifetime: unknown) =>
+  lifetime === 'dispatch' && ['approval.request', 'approval.settled'].includes(type)
+
 /** Each transport consumer owns its map; epochs are opaque, never ordered. */
 export function acceptExecutionEvent(
   authorities: Map<string, ExecutionAuthority>,
@@ -85,7 +88,10 @@ export function acceptExecutionEvent(
   // Output may follow the current owner, but cannot establish another one.
   // Keep legacy unversioned output compatible; fence stamped late frames.
   if (!lifecycle) {
-    return !stamp || !previous || (previous.epoch === stamp.epoch && previous.generation === stamp.generation && !previous.terminal)
+    if (!stamp || !previous) {return true}
+    if (previous.epoch !== stamp.epoch) {return false}
+
+    return isDispatchApproval(type, payload?.lifetime) || (previous.generation === stamp.generation && !previous.terminal)
   }
 
   if (!stamp) {return acceptUnstampedLifecycle(previous, type, event)}

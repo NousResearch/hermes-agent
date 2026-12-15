@@ -24,6 +24,7 @@ import httpx
 
 from agent.errors import EmptyStreamError
 from agent.tool_history_as_text import tool_history_for_request
+from session_rules.turns import is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
 
@@ -998,7 +999,8 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
 #   issuer   — OpenAI's reasoning GPTs (gpt-6 family) reject readable reasoningText in assistant history ("This
 #              model doesn't support the reasoningContent.reasoningText.text field") and stall on another GPT's
 #              sealed blobs: only turns the answering model stamped keep reasoning, verbatim so the replayed
-#              prefix stays stable; every other turn replays none, in the in-flight loop too.
+#              prefix stays stable. A compacted prefix invalidates prior turns' reasoning even for the
+#              issuer. Foreign reasoning is never replayed, including in the in-flight loop.
 #   unsigned — every other model: prior turns carry readable reasoningText only, since their signatures and
 #              redacted blobs may be another model's (a /model switch from Claude) and non-Claude models
 #              reject them ("This model doesn't support the reasoningContent.reasoningText.signature field");
@@ -1102,6 +1104,10 @@ def convert_messages_to_converse(
     same-role neighbours merge, placeholder user turns pad the ends. ``model`` selects the reasoning
     replay policy for turns before the in-flight tool loop (None replays every carrier verbatim)."""
     policy = _converse_replay_policy(model)
+    # Even the issuing GPT can reject its sealed blocks once compaction rewrites the
+    # prefix. Apply the rule to completed turns only, never to the live tool loop.
+    compacted = policy == "issuer" and any(
+        is_compaction_summary_message(msg) for msg in messages if msg.get("role") in ("assistant", "user"))
     # Tool results are role "tool" here, so the last role "user" message opens the in-flight tool loop.
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []
@@ -1125,7 +1131,8 @@ def convert_messages_to_converse(
         elif role == "assistant":
             issuer = _issuer(msg) if model is not None else None
             own = issuer is not None and issuer == model
-            keep = _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start)
+            keep = (_without_reasoning if compacted and idx < loop_start
+                    else _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start))
             blocks = _filter_reasoning(_assistant_blocks(msg, content, claude=policy == "signed", own=own), keep)
             append_turn("assistant", blocks or [dict(_PLACEHOLDER_BLOCK)])
         elif role == "user":

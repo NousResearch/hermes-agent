@@ -99,15 +99,18 @@ def test_the_stand_in_parent_runs_on_the_sessions_own_tier_not_the_runners_last_
     assert built[0].get("service_tier") is None and "service_tier" not in (built[0]["request_overrides"] or {})
 
 
-@pytest.mark.parametrize("broken", ["route", "agent"])
-def test_a_stand_in_that_cannot_be_built_retries_later_and_never_turns_auto_resume_off(tmp_path, broken):
+@pytest.mark.parametrize("target", [
+    "gateway.run.GatewayRunner._resolve_session_agent_runtime",
+    "gateway.run_auto_resume._stand_in_parent",
+    "agent.subagents.background._persist_dispatch",
+])
+def test_failure_before_start_retries_later_and_never_turns_auto_resume_off(tmp_path, target):
     from agent.subagents.auto_resume import tick
     parent, model, sid = _limited_child_of_session(tmp_path)
     factory, start = _start(_runner(), model, [])
-    target = ("gateway.run.GatewayRunner._resolve_session_agent_runtime" if broken == "route"
-              else "gateway.run_auto_resume._stand_in_parent")
-    with patch(target, side_effect=RuntimeError("no credentials")), patch("run_agent.AIAgent", side_effect=factory):
+    with patch(target, side_effect=RuntimeError("unavailable")) as failure, patch("run_agent.AIAgent", side_effect=factory):
         assert tick(start, capacity=3) == []
+        assert failure.called
     state, _pinned, record = _db_rows(parent)[sid]
     assert (state, record.get("auto_off"), record.get("auto_attempts")) == ("resumable", None, 0)
 

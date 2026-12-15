@@ -255,5 +255,8 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
         return tool_error(err)
+    from agent.subagents.batch import admission_refused
+    if (background or auto) and admission_refused(result):  # the batch already handed the durable claim back
+        _release_resume(sid, spec)
     return result
 

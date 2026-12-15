@@ -5107,7 +5107,7 @@ export interface PromptReceiptParams {
   admission_id: string
   include_result?: boolean | null
 }
-/** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. */
+/** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none came back; ``unknown``: no evidence). It never re-runs; absent on every other admission. */
 export interface PromptReceiptResult {
   admission_id: string
   ref: CanonicalSessionRef
@@ -5118,6 +5118,7 @@ export interface PromptReceiptResult {
   execution_generation: number | null
   result?: unknown | null
   usage?: Record<string, unknown> | null
+  steer_evidence?: 'consumed' | 'needs_confirmation' | 'unknown' | null
 }
 export interface CanonicalSessionRef {
   profile_id: string

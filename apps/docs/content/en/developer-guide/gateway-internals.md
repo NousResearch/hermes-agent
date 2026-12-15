@@ -842,10 +842,12 @@ gateway/platforms/                  # core base + HTTP ingress adapters
 
 Experimental connector-backed platforms use the generic relay adapter in `gateway/relay/` instead of a direct platform module. When `GATEWAY_RELAY_URL` or `gateway.relay_url` is configured, the gateway registers the `relay` platform, dials the connector over an outbound WebSocket, and receives `descriptor`, `inbound`, and `interrupt_inbound` frames on that same socket. The connector advertises a `CapabilityDescriptor`; Hermes can send normal outbound replies, token-less `follow_up` operations, and interrupt frames back through the relay. The source-grounded wire contract lives in [Relay ↔ Connector contract](relay-connector-contract.md).
 
-Adapters implement a common interface:
-- `connect()` / `disconnect()` — lifecycle management
-- `send()` — outbound message delivery
-- inbound events are normalized into a `MessageEvent` and forwarded via `handle_message()`
+Adapters implement the four abstract methods of `BasePlatformAdapter`:
+- `connect(*, is_reconnect=False)` / `disconnect()` — lifecycle management (`is_reconnect=True` when the reconnect watcher re-establishes a dropped adapter)
+- `send(chat_id, content, reply_to=None, metadata=None)` — outbound message delivery
+- `get_chat_info(chat_id)` — chat or channel metadata
+
+Inbound events take a separate path: `GatewayRunner` installs its callback with `set_message_handler()`, and each adapter's platform listener normalizes events into a `MessageEvent` and forwards it via the base `handle_message()`.
 
 Internal push wakes use `gateway.wake.admit_internal_event`: the public
 `handle_message()` still returns `None`, but the event's process-local

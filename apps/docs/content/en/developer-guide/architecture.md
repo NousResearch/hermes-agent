@@ -164,7 +164,7 @@ User input → HermesCLI.chat()
 ### Gateway Message
 
 ```text
-Platform event → Adapter.on_message() → MessageEvent
+Platform event → adapter listener → MessageEvent → BasePlatformAdapter.handle_message()
   → GatewayRunner._handle_message()
     → authorize user
     → resolve session key

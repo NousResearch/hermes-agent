@@ -124,3 +124,23 @@ def test_switching_login_drops_the_prior_accounts_reading_at_once(monkeypatch, t
     assert _row_usage() is None
     _refresh()
     assert _row_usage() is None
+
+def test_explicitly_unknown_login_never_adopts_new_account(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _login(tmp_path, "new-account")
+    cache.remember_account_usage("openrouter", _good(92), login_id=None)
+    assert cache.cached_account_usage("openrouter") is None
+
+
+def test_offsetless_plugin_window_survives_throttle(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _login(tmp_path, "tok-a")
+    good = _good(23)
+    assert good.windows[0].reset_at is not None
+    window = dataclasses.replace(good.windows[0], reset_at=good.windows[0].reset_at.replace(tzinfo=None))
+    _answers(monkeypatch, dataclasses.replace(good, windows=(window,)))
+    _refresh()
+    _answers(monkeypatch, _throttled())
+    _refresh()
+    reset = _row_usage()["last_known"]["windows"][0]["resets_at"]
+    assert datetime.fromisoformat(reset).tzinfo is not None

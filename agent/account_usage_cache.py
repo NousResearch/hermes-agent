@@ -53,6 +53,8 @@ _failed: dict[tuple[str, str, str, str], float] = {}
 # legacy slot key → the login it was fetched under (``_login_id``): a reading never outlives a
 # switch to another account
 _logins: dict[tuple[str, str, str, str], Optional[str]] = {}
+# Real IDs are prefixed. None is meaningful: the fetch started without a unique login.
+_UNCAPTURED = ""
 
 
 def _key(provider: str, identity_id: Optional[str] = None, base_url: Optional[str] = None) -> tuple[str, str, str, str]:
@@ -117,7 +119,7 @@ def _login_id(provider: str) -> Optional[str]:
 def remember_account_usage(
     provider: Optional[str], snapshot: Optional[AccountUsageSnapshot],
     *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
-    started_monotonic: Optional[float] = None, login_id: Optional[str] = None,
+    started_monotonic: Optional[float] = None, login_id: Optional[str] = _UNCAPTURED,
 ) -> None:
     """Land one fetch result.
 
@@ -139,7 +141,7 @@ def remember_account_usage(
     if not provider or snapshot is None or not snapshot.available or not snapshot.windows:
         return
     started = time.monotonic() if started_monotonic is None else started_monotonic
-    if identity_id is None and login_id is None:
+    if identity_id is None and login_id == _UNCAPTURED:
         login_id = _login_id(provider)
     with _lock:
         targets = []
@@ -172,10 +174,10 @@ def cached_account_usage(
         if key not in _snapshots or identity_id is not None:
             return _snapshots.get(key)
         fetched_under = _logins.get(key)
-    if fetched_under == _login_id(provider):
-        with _lock:
-            return _snapshots.get(key)
+    current = _login_id(provider)
     with _lock:
+        if _logins.get(key) == current:
+            return _snapshots.get(key)
         if _logins.get(key) == fetched_under:
             for table in (_snapshots, _started, _failed, _logins):
                 table.pop(key, None)

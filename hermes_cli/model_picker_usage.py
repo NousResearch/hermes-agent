@@ -45,6 +45,11 @@ def _finite_float(value: Any) -> Optional[float]:
     return numeric if math.isfinite(numeric) else None
 
 
+def _aware(value: datetime) -> datetime:
+    """Provider plugins may omit the UTC offset. Never interpret those times in the client's zone."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
     """Every window of *snapshot* with a finite percent, in order, as ``usage.windows`` wire rows
     (catalog and explicit reads alike). Only a persistent heading picks the primary (``[0]``)."""
@@ -54,7 +59,7 @@ def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
         if used is not None:
             rows.append({
                 "label": w.label, "used_percent": used,
-                "resets_at": w.reset_at.isoformat() if w.reset_at else None, "scope": w.scope,
+                "resets_at": _aware(w.reset_at).isoformat() if w.reset_at else None, "scope": w.scope,
             })
     return rows
 
@@ -73,7 +78,7 @@ def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
                if not row["resets_at"] or datetime.fromisoformat(row["resets_at"]) > now]
     if not windows:
         return None
-    fetched_at = last_known.snapshot.fetched_at
+    fetched_at = _aware(last_known.snapshot.fetched_at)
     return {"windows": windows, "as_of": fetched_at.isoformat(),
             "expires_at": (fetched_at + timedelta(seconds=LAST_KNOWN_MAX_AGE_S)).isoformat(),
             "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat()}

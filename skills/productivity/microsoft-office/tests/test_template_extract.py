@@ -189,3 +189,40 @@ def test_split_runs_manifest_text_and_forged_findings_cannot_leak_the_client(tmp
     text = all_parts_text((bundle / "qbr.pptx").read_bytes())
     text += (bundle / "manifest.json").read_text(encoding="utf-8-sig")
     assert "acme" not in text.casefold()
+
+
+def test_propose_out_never_overwrites_the_source_or_a_link_to_it(qbr, tmp_path):
+    before = qbr.read_bytes()
+    alias = tmp_path / "alias.pptx"
+    alias.symlink_to(qbr)
+    hard = tmp_path / "hard.pptx"
+    os.link(qbr, hard)
+    for out in (qbr, alias, hard):
+        code, res = run("office_template_extract.py", "propose", str(qbr), *FIELDS,
+                        "--notes", "strip", "--out", str(out))
+        assert code == 2 and "is the source document" in res["error"], res
+        assert qbr.read_bytes() == before
+
+
+def test_original_saved_mid_run_publishes_nothing(qbr, tmp_path, monkeypatch):
+    proposal, home = tmp_path / "p.json", tmp_path / "home"
+    code, p = run("office_template_extract.py", "propose", str(qbr), *FIELDS,
+                  "--notes", "strip", "--title", "QBR", "--out", str(proposal))
+    assert code == 0, p["findings"]
+    prs = pptx.Presentation(str(qbr))
+    prs.slides[0].placeholders[1].text = "Q3 2026 results, unapproved draft"
+    edited = io.BytesIO()
+    prs.save(edited)
+
+    sys.path.insert(0, SCRIPTS)
+    import office_template_extract as ote
+    real_sha = ote._sha
+
+    def sha_then_user_saves(path):
+        digest = real_sha(path)
+        qbr.write_bytes(edited.getvalue())  # another program saves the original
+        return digest
+    monkeypatch.setattr(ote, "_sha", sha_then_user_saves)
+    with pytest.raises(ote.Refused):
+        ote.save(proposal, "qbr", p["approval_token"], str(home), False)
+    assert os.listdir(home / "office-templates") == []

@@ -653,6 +653,7 @@ def _home(arg: str | None) -> Path:
 
 
 def _load_proposal(path: Path, token: str | None) -> dict:
+    """Check the proposal file itself; nothing here reads the source document."""
     proposal = _read_json(path, "proposal")
     if not token:
         raise BadInput("not saved: show the proposal to the user and pass --approve "
@@ -661,13 +662,9 @@ def _load_proposal(path: Path, token: str | None) -> dict:
         raise BadInput("proposal was edited after it was generated; run propose again")
     if token != proposal["approval_token"]:
         raise BadInput("--approve does not match this proposal's approval_token")
-    source = Path(proposal["source"])
-    if not source.is_file() or _sha(source) != proposal["source_sha256"]:
-        raise BadInput("source file changed or moved since the proposal; run propose again")
     fmt = proposal["format"]
-    if fmt not in SANITIZERS or _format_of(source) != fmt:
+    if fmt not in SANITIZERS or _format_of(Path(proposal["source"])) != fmt:
         raise BadInput("proposal format does not match the source; run propose again")
-    preflight(source)
     fields = {f["name"]: f["examples"] for f in proposal["fields"]}
     if not fields or len(fields) > GALLERY_MAX_FIELDS or not all(
             NAME_RE.match(n) and ex and all(isinstance(e, str) and e.strip() for e in ex)
@@ -675,15 +672,23 @@ def _load_proposal(path: Path, token: str | None) -> dict:
         raise BadInput("proposal fields are not valid; run propose again")
     if proposal.get("notes_policy") not in ("flag", "replace", "strip"):
         raise BadInput("proposal notes policy is not valid; run propose again")
+    return proposal
+
+
+def _vet_snapshot(snapshot: Path, proposal: dict, fields) -> None:
+    """Every source check runs on the one copy ``save`` publishes from, so a
+    document saved by another program mid-run can never slip past them."""
+    if _sha(snapshot) != proposal["source_sha256"]:
+        raise BadInput("source file changed or moved since the proposal; run propose again")
+    preflight(snapshot)
     # The token only proves the file is unchanged since it was written, and anyone
-    # can recompute it, so every blocking check is rerun here from the source.
-    findings = gating_findings(source, fmt, fields, proposal["notes_policy"],
-                               str(proposal.get("title", "")),
+    # can recompute it, so every blocking check is rerun here from the source bytes.
+    findings = gating_findings(snapshot, proposal["format"], fields,
+                               proposal["notes_policy"], str(proposal.get("title", "")),
                                str(proposal.get("instructions", "")))
     blocking = [f for f in findings if f.get("blocking")]
     if blocking:
         raise Refused(json.dumps({"blocking_findings": blocking}, ensure_ascii=False))
-    return proposal
 
 
 def _templates_root(home: Path) -> Path:
@@ -724,6 +729,8 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
     examples = [ex for exs in fields.values() for ex in exs]
     if text_hits(slug.replace("-", " "), examples) or text_hits(slug, examples):
         raise BadInput("the slug names an example value; pick a neutral slug")
+    if not source.is_file():
+        raise BadInput("source file changed or moved since the proposal; run propose again")
     root = _templates_root(_home(home_arg))
     dest = root / slug
     if dest.exists() or dest.is_symlink():
@@ -732,7 +739,8 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
     stage = Path(tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=root))
     try:
         template = stage / f"{slug}.{proposal['format']}"
-        shutil.copyfile(source, template)
+        shutil.copyfile(source, template)  # the only read of the original
+        _vet_snapshot(template, proposal, fields)
         sanitize(proposal["format"], template, fields, proposal["notes_policy"])
         left = residue(template, examples)
         if left:
@@ -750,12 +758,13 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
             raise Refused(json.dumps({"residue_in_manifest": text_hits(text, examples)},
                                      ensure_ascii=False))
         (stage / "manifest.json").write_text(text, encoding="utf-8")
+        if not source.is_file() or _sha(source) != before:
+            raise Refused("the original changed during save; nothing saved, "
+                          "run propose again")
         os.rename(stage, dest)  # fails rather than replacing if dest appeared meanwhile
     finally:
         if stage.exists():
             shutil.rmtree(stage, ignore_errors=True)
-    if _sha(source) != before:
-        raise Refused("the original changed during save; check it")  # never expected
     return {"ok": True, "bundle": str(dest), "manifest": manifest,
             "original_unchanged": True}
 
@@ -782,6 +791,16 @@ def check(bundle: Path, filled: Path) -> tuple[int, dict]:
         for m in TOKEN_RE.finditer(text):
             problems.append({"kind": "unfilled_token", "token": m.group(0), "location": loc})
     return (1 if problems else 0), {"ok": not problems, "problems": problems}
+
+
+def _refuse_source_alias(out: Path, source: Path) -> None:
+    """``propose`` never writes the original: refuse an --out that is the source,
+    a symlink to it, or a hard link to the same file."""
+    same = out.resolve() == source.resolve()
+    if not same and out.exists() and source.exists():
+        same = os.path.samefile(out, source)
+    if same:
+        raise BadInput(f"--out {out} is the source document; write the proposal elsewhere")
 
 
 def main(argv=None) -> int:
@@ -811,6 +830,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "propose":
+            if args.out:
+                _refuse_source_alias(Path(args.out), Path(args.source))
             proposal = build_proposal(Path(args.source), args.field, args.title,
                                       args.instructions, args.notes)
             if args.out:

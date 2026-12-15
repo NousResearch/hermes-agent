@@ -15,8 +15,8 @@ import { prewarmLiveGrant } from './voice-live-grant'
  * The live voice engines the renderer can mount, by `voice.voice_chat_mode`.
  *
  * One row per vendor adapter; every adapter implements `VoiceLiveTransport`,
- * so the conversation hook (`use-voice-live-conversation.ts`) drives GPT-Live,
- * Grok Voice and Gemini Live through the same delegation plumbing. Mirrors
+ * so the conversation hook (`use-voice-live-conversation.ts`) drives all
+ * engines through the same delegation plumbing. Mirrors
  * `speech/voice/live_engines.py::LIVE_ENGINES`.
  */
 
@@ -31,6 +31,8 @@ export const LIVE_ENGINES: Record<LiveEngineMode, LiveEngine> = {
     create: (handlers, owner) => new RealtimeSocketLiveSession('elevenlabs-live', handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('elevenlabs-live', owner, history)
   },
+  // Only mint a single-use Fish token when the user starts a call.
+  'fish-live': { create: (handlers, owner) => new RealtimeSocketLiveSession('fish-live', handlers, owner) },
   'gemini-live': {
     create: (handlers, owner) => new GeminiLiveSession(handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('gemini-live', owner, history)

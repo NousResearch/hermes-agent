@@ -11,6 +11,7 @@ const getEnvVars = vi.fn()
 const setEnvVar = vi.fn()
 const deleteEnvVar = vi.fn()
 const revealEnvVar = vi.fn()
+const liveCredentialsChanged = vi.hoisted(() => vi.fn())
 
 stubResizeObserver()
 
@@ -23,6 +24,7 @@ vi.mock('@/hermes', () => ({
 }))
 
 vi.mock('@/store/confirm', () => ({ confirm: async () => true }))
+vi.mock('@/store/voice-live', () => ({ liveCredentialsChanged }))
 
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
@@ -93,6 +95,51 @@ describe('KeysSettings', () => {
     expect(screen.queryByText('GATEWAY PROXY')).toBeNull()
     expect(screen.queryByText('TELEGRAM BOT')).toBeNull()
     expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('refreshes call readiness after saving or removing the ElevenLabs key', async () => {
+    getEnvVars.mockResolvedValue({ ELEVENLABS_API_KEY: envVar('tool') })
+    setEnvVar.mockResolvedValue({ ok: true })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    await renderKeysSettings('tools', '/settings?tab=keys&key=ELEVENLABS_API_KEY')
+
+    fireEvent.change(await screen.findByPlaceholderText('Paste ELEVENLABS key'), { target: { value: 'fixture-key' } })
+    expect(liveCredentialsChanged).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(liveCredentialsChanged).toHaveBeenCalledOnce())
+    expect(setEnvVar).toHaveBeenCalledWith('ELEVENLABS_API_KEY', 'fixture-key', 'default')
+    fireEvent.focus(await screen.findByRole('textbox'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(liveCredentialsChanged).toHaveBeenCalledTimes(2))
+    expect(deleteEnvVar).toHaveBeenCalledWith('ELEVENLABS_API_KEY', 'default')
+  })
+
+  it('shows the dedicated Realtime key even when only the speech key is configured', async () => {
+    getEnvVars.mockResolvedValue({
+      FISH_API_KEY: envVar('tool', { is_set: true }),
+      FISH_REALTIME_API_KEY: envVar('tool')
+    })
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=keys']}>
+        <KeysSettings view="tools" />
+        <DeepLinkButton target="FISH_REALTIME_API_KEY" />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('FISH')).toBeTruthy()
+    expect(screen.getByText('Fish Audio Realtime')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open key' }))
+    await waitFor(() => expect(screen.getByText('Fish Audio Realtime').closest('.setting-field-highlight')).toBeTruthy())
+  })
+
+  it('removing the plugin key does not invalidate Realtime credentials', async () => {
+    getEnvVars.mockResolvedValue({ FISH_API_KEY: envVar('tool', { is_set: true }) })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    await renderKeysSettings('tools', '/settings?tab=keys&key=FISH_API_KEY')
+    fireEvent.focus(await screen.findByRole('textbox'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('FISH_API_KEY', 'default'))
+    expect(liveCredentialsChanged).not.toHaveBeenCalled()
   })
 
   it('lists settings rows and excludes tools / channel-managed credentials', async () => {
@@ -260,6 +307,7 @@ describe('KeysSettings', () => {
       })
 
       expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', 'profile-b')
+      expect(liveCredentialsChanged).not.toHaveBeenCalled()
 
       // Stored now: masked, revealable for the same profile, and removable.
       await act(async () => {

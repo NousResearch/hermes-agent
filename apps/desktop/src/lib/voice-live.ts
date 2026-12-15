@@ -8,6 +8,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { apiKeysTarget, fishAccessTarget } from '@/lib/api-keys-target'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
@@ -31,8 +32,9 @@ import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-tal
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-/** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
-export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'] as const
+/** Mirrors the gateway's AUTO_ORDER. A saved speech key alone must never opt a user into live billing. */
+export const AUTO_LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as const
+export const LIVE_ENGINE_MODES = [...AUTO_LIVE_ENGINE_MODES, 'elevenlabs-live', 'fish-live'] as const
 
 export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 
@@ -52,18 +54,15 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
   'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
 }
 
-/** The env key each live engine reads; a missing-key row opens Providers → API keys on that
- *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
-const ENGINE_KEY: Record<LiveEngineMode, string> = {
+const ENGINE_KEY: Record<Exclude<LiveEngineMode, 'fish-live'>, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
   'gpt-live': 'OPENAI_API_KEY',
   'grok-live': 'XAI_API_KEY'
 }
 
-/** Settings → Providers → API keys, scrolled to and expanding `mode`'s vendor key. */
-export function engineKeyRoute(mode: LiveEngineMode): string {
-  return `/settings?${new URLSearchParams({ key: ENGINE_KEY[mode], pview: 'keys', tab: 'providers' })}`
+export function engineKeyRoute(mode: LiveEngineMode, scope?: ProfileScope): string {
+  return mode === 'fish-live' ? fishAccessTarget(scope) : apiKeysTarget(ENGINE_KEY[mode], scope)
 }
 
 /** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
@@ -72,6 +71,7 @@ export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
 /** Whose account each live engine runs on (brand names, not translated). */
 export const LIVE_ENGINE_VENDOR: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ElevenLabs',
+  'fish-live': 'Fish Audio',
   'gemini-live': 'Google',
   'gpt-live': 'OpenAI',
   'grok-live': 'xAI'
@@ -99,7 +99,11 @@ export interface LiveEngineStatus {
   auth?: LiveAuthMode
   /** Which credentials the profile holds (never the credentials); `nous` from an engine with a
    *  Nous route (a paid Nous account can run it). */
-  credentials?: { apiKey: boolean; nous?: boolean; subscription: boolean }
+  credentials?: {
+    apiKey: boolean
+    nous?: boolean
+    subscription: boolean
+  }
   /** `refresh`: the Nous login has expired and the next call refreshes it (not verified yet). */
   nousLogin?: 'ready' | 'refresh'
 }

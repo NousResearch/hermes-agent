@@ -202,6 +202,18 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "string",
         "description": "Extra persona instructions appended for ElevenLabs Realtime",
     },
+    "voice.fish_live.voice": {
+        "type": "string",
+        "description": "Fish Audio Realtime voice ID (32 lowercase hexadecimal characters). Leave blank for Reese.",
+    },
+    "voice.fish_live.language": {
+        "type": "string",
+        "description": "Fish Audio Realtime language (auto or a BCP-47 tag). Evaluated in English only.",
+    },
+    "voice.fish_live.instructions": {
+        "type": "string",
+        "description": "Extra instructions for Fish Audio Realtime",
+    },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",
         "patient", "balanced", "snappy",

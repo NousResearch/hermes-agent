@@ -242,7 +242,8 @@ export const ruOverrides = {
       liveEnded: 'Сеанс живого голоса завершён',
       liveEndedConnectionLost: 'Сеанс живого голоса потерял соединение.',
       liveEndedClosed: 'Сервис закрыл сеанс живого голоса.',
-      liveEndedSessionLimit: 'Живой голосовой звонок достиг 10-минутного лимита сервиса.',
+      liveEndedSessionLimit: 'Время голосового звонка истекло.',
+      liveEndedSpendLimit: 'Звонок завершён, так как достигнут лимит расходов по ключу Fish Audio.',
       liveCallAgain: 'Позвонить снова',
       liveError: 'Живой голос',
       liveDelegationFailed: 'Не удалось передать запрос Hermes',
@@ -822,6 +823,11 @@ export const ruOverrides = {
           voice: 'Голос ElevenLabs Realtime',
           instructions: 'Персона ElevenLabs Realtime'
         },
+        fishLive: {
+          voice: 'ID голоса Fish Audio Realtime',
+          language: 'Язык Fish Audio Realtime',
+          instructions: 'Персона Fish Audio Realtime'
+        },
         geminiLive: {
           model: 'Модель Gemini Live',
           voice: 'Голос Gemini Live',
@@ -948,7 +954,7 @@ export const ruOverrides = {
         'Дополнительные предложения для персоны живого голоса (тон, темп, язык). Hermes сохраняет свой системный промпт.',
       'voice.gptLive.voice': 'Голос для режима GPT-Live. Можно указать ID собственного голоса.',
       'voice.voiceChatMode':
-        '«Авто» выбирает первый живой голос ниже, который может запуститься (GPT-Live, затем Grok Voice, затем Gemini Live), иначе — цепочку. Цепочка превращает вашу речь в текст для Hermes, а ответ зачитывает через провайдеров ниже. GPT-Live, Grok Voice и Gemini Live разговаривают через одну живую голосовую модель, которая передаёт настоящие задачи Hermes. GPT-Live работает по входу ChatGPT или по API-ключу OpenAI ($0.05 в минуту за голосовой слой), Grok Voice — по входу SuperGrok / X Premium+ или по API-ключу xAI, Gemini Live — по API-ключу Gemini; аккаунты ниже определяют, что использует каждый. ElevenLabs Realtime включается только вручную: он использует ваш API-ключ ElevenLabs и кредиты плана ($0.08 в минуту плюс токены модели).',
+        '«Авто» выбирает первый живой голос ниже, который может запуститься (GPT-Live, затем Grok Voice, затем Gemini Live), иначе — цепочку. Цепочка превращает вашу речь в текст для Hermes, а ответ зачитывает через провайдеров ниже. GPT-Live, Grok Voice и Gemini Live разговаривают через одну живую голосовую модель, которая передаёт настоящие задачи Hermes. GPT-Live работает по входу ChatGPT или по API-ключу OpenAI ($0.05 в минуту за голосовой слой), Grok Voice — по входу SuperGrok / X Premium+ или по API-ключу xAI, Gemini Live — по API-ключу Gemini; аккаунты ниже определяют, что использует каждый. ElevenLabs Realtime включается только вручную: он использует ваш API-ключ ElevenLabs и кредиты плана ($0.08 в минуту плюс токены модели). Fish Audio Realtime включается только при явном выборе.',
       model: 'Используется для новых чатов, если вы не выберете другую модель в композере.',
       modelContextLength: 'Оставьте 0, чтобы использовать обнаруженное окно контекста выбранной модели.',
       fallbackProviders:
@@ -1021,6 +1027,11 @@ export const ruOverrides = {
           model: 'Модель ElevenLabs Realtime: Mini — самая быстрая и дешёвая, Max рассуждает перед ответом.',
           voice: 'Голос для режима ElevenLabs Realtime (имя голоса ElevenLabs Realtime).',
           instructions: 'Дополнительные фразы для голосовой персоны ElevenLabs (тон, темп, язык). Hermes сохраняет собственный системный промпт.'
+        },
+        fishLive: {
+          voice: 'Оставьте поле пустым, чтобы использовать голос по умолчанию (Reese). Для другого голоса введите его ID из 32 шестнадцатеричных символов в нижнем регистре.',
+          language: 'Используйте auto или языковой тег BCP 47, например ru-RU. Realtime1-Mini оценивался только на английском языке.',
+          instructions: 'Опишите желаемый тон и темп речи для звонков Fish Audio Realtime.'
         },
         geminiLive: {
           model: 'Нативная аудиомодель Gemini Live для полнодуплексного голосового чата.',
@@ -2937,7 +2948,7 @@ export const ruOverrides = {
     voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: войдите в Nous или ChatGPT либо добавьте API-ключ OpenAI',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
-    voiceEngineNotInNous: 'GPT-Live работает через ваш аккаунт Nous (платный доступ), вход в ChatGPT или ключ OpenAI; другие живые голоса — через ваш собственный аккаунт xAI, Google или ElevenLabs. Распознавание речи + голос Hermes работают с Nous.',
+    voiceEngineNotInNous: 'GPT-Live работает через ваш аккаунт Nous (платный доступ), вход в ChatGPT или ключ OpenAI; другие живые голоса — через ваш собственный аккаунт xAI, Google, ElevenLabs или Fish Audio. Распознавание речи + голос Hermes работают с Nous.',
     voiceAccessDescription: 'Живые голоса работают через вход в подписку, ваш API-ключ или (GPT-Live) аккаунт Nous. В режиме «Авто» сначала используется ваша подписка, затем API-ключ, затем кредиты Nous — каждый, когда предыдущий не может принять звонок.',
     voiceAccessUse: engine => `${engine} работает через`,
     voiceAccessAuto: 'Сначала подписка, потом API-ключ',
@@ -2978,6 +2989,28 @@ export const ruOverrides = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime (полнодуплексный, делегирует Hermes)',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: добавьте API-ключ ElevenLabs',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime (0,02 $/мин, включая паузы)',
+    voiceEngineFishLiveNeedsKey: 'Подключить Fish Audio',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'Ключ API Fish Audio Realtime',
+    voiceAccessFishSaved: 'Не проверено',
+    voiceAccessFishCall: 'Fish получает звук с микрофона и последние сообщения чата. Звонок длится до 30 минут и стоит 1,20 $ в час, включая паузы.',
+    voiceFishCheck: 'Проверить доступ',
+    voiceFishCheckSave: 'Проверить и сохранить',
+    voiceFishChecking: 'Проверка…',
+    voiceFishReady: 'Готово к звонкам',
+    voiceFishChange: 'Сменить ключ',
+    voiceFishHelp: 'Создайте в Fish Audio ключ типа Scoped с разрешениями на звонки Realtime и создание временных токенов.',
+    voiceFishClassic: 'Ключи Classic не поддерживают звонки Realtime. Создайте в Fish Audio ключ типа Scoped.',
+    voiceFishInvalid: 'Fish Audio отклонил этот ключ. Убедитесь, что ключ активен, и попробуйте ещё раз.',
+    voiceFishUnavailable: 'Не удалось проверить доступ. Повторите попытку, когда Fish Audio будет доступен.',
+    voiceFishWriteFailed: 'Не удалось обновить ключ. Проверьте настройки ключей этого агента.',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? 'Разрешите звонки Realtime в Fish Audio.'
+        : access === 'tokens'
+          ? 'Разрешите создание временных токенов в Fish Audio.'
+          : 'Разрешите звонки Realtime и создание временных токенов в Fish Audio.',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `Войти через ${account}`,
     voiceDictation: 'Голосовая диктовка',

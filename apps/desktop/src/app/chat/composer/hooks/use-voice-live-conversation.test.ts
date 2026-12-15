@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
-import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
+import { chunkForCommentary, type LiveEngineMode, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
 import { delegationPrompt } from './live-voice-prompt'
@@ -143,7 +143,7 @@ vi.mock('@/lib/realtime-socket-live', () => ({
 
 const voice = en.notifications.voice
 
-function mountLive(extra: { onReconnect?: () => void } = {}) {
+function mountLive(extra: { mode?: LiveEngineMode; onReconnect?: () => void } = {}) {
   return renderHook(() =>
     useVoiceLiveConversation({
       busy: false,
@@ -203,7 +203,7 @@ describe('Voice-live toast copy', () => {
 
     cleanup()
     resetToasts()
-    handlers = await openSession()
+    handlers = await openSession({ onReconnect: vi.fn() })
 
     act(() => {
       handlers.onClosed('quota_exhausted', 12)
@@ -211,32 +211,38 @@ describe('Voice-live toast copy', () => {
 
     // Server strings are unbounded: no mapping, no redaction claim.
     expect($notifications.get()[0].message).toBe('quota_exhausted (12s)')
+    // A vendor refusal is not ours to retry.
+    expect($notifications.get()[0].action).toBeUndefined()
   })
 
-  it('names the service session limit and offers to call again after an end the service caused', async () => {
-    const onReconnect = vi.fn()
-    let handlers = await openSession({ onReconnect })
-
-    act(() => {
-      handlers.onClosed('session_limit', 600)
-    })
+  it('explains a spend limit without offering another paid call', async () => {
+    const handlers = await openSession({ onReconnect: vi.fn() })
+    act(() => handlers.onClosed('spend_limit', 27))
 
     const [ended] = $notifications.get()
+    expect(ended.message).toBe(`${voice.liveEndedSpendLimit} (27s)`)
+    expect(ended.action).toBeUndefined()
+  })
+
+  it.each([
+    ['gpt-live', 'warning'],
+    ['fish-live', 'info']
+  ] as const)('returns to idle and offers to call again at the %s session limit', async (mode, kind) => {
+    const onReconnect = vi.fn()
+    const hook = mountLive({ mode, onReconnect })
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const [handlers] = mode === 'fish-live' ? transport.socketHandlers : transport.handlers
+    act(() => handlers.onClosed('session_limit', 600))
+
+    expect(hook.result.current.status).toBe('idle')
+    const [ended] = $notifications.get()
+    expect(ended.kind).toBe(kind)
     expect(ended.message).toBe(`${voice.liveEndedSessionLimit} (600s)`)
     expect(ended.action?.label).toBe(voice.liveCallAgain)
     ended.action?.onClick()
     expect(onReconnect).toHaveBeenCalledTimes(1)
-
-    cleanup()
-    resetToasts()
-    handlers = await openSession({ onReconnect })
-
-    act(() => {
-      handlers.onClosed('quota_exhausted', 12)
-    })
-
-    // A vendor refusal is not ours to retry.
-    expect($notifications.get()[0].action).toBeUndefined()
   })
 
   it('maps a getUserMedia DOMException to the recorder mic copy and leaves non-mic failures alone', async () => {

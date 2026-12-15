@@ -37,7 +37,7 @@ export const arChat = {
     voiceEngineGeminiLive: 'Gemini Live (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: سجّل الدخول إلى Nous أو ChatGPT، أو أضف مفتاح OpenAI API',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: أضف مفتاح Gemini API',
-    voiceEngineNotInNous: 'يعمل GPT-Live عبر حسابك في Nous (وصول مدفوع) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI؛ وتعمل الأصوات المباشرة الأخرى عبر حسابك الخاص في xAI أو Google أو ElevenLabs. يعمل تحويل الكلام إلى نص + صوت Hermes مع Nous.',
+    voiceEngineNotInNous: 'يعمل GPT-Live عبر حسابك في Nous (وصول مدفوع) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI؛ وتعمل الأصوات المباشرة الأخرى عبر حسابك الخاص في xAI أو Google أو ElevenLabs أو Fish Audio. يعمل تحويل الكلام إلى نص + صوت Hermes مع Nous.',
     voiceAccessDescription: 'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو مفتاح API الخاص بك أو (GPT-Live) حسابك في Nous. في الوضع التلقائي يُستخدم اشتراكك أولاً، ثم مفتاح API، ثم رصيد Nous، كلٌّ منها عندما لا يستطيع السابق تولي المكالمة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,
     voiceAccessAuto: 'الاشتراك أولاً، ثم مفتاح API',
@@ -78,6 +78,28 @@ export const arChat = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: أضف مفتاح ElevenLabs API',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime ‏(0.02 دولار للدقيقة، بما في ذلك فترات الصمت)',
+    voiceEngineFishLiveNeedsKey: 'ربط Fish Audio',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'مفتاح API لخدمة Fish Audio Realtime',
+    voiceAccessFishSaved: 'لم يتم التحقق بعد',
+    voiceAccessFishCall: 'يتلقى Fish صوت الميكروفون ورسائل المحادثة الأخيرة. تستمر كل مكالمة حتى 30 دقيقة بتكلفة 1.20 دولار للساعة، بما في ذلك فترات الصمت.',
+    voiceFishCheck: 'التحقق من الوصول',
+    voiceFishCheckSave: 'التحقق والحفظ',
+    voiceFishChecking: 'جارٍ التحقق…',
+    voiceFishReady: 'جاهز للمكالمات',
+    voiceFishChange: 'تغيير المفتاح',
+    voiceFishHelp: 'أنشئ في Fish Audio مفتاحًا من نوع Scoped يمنحك صلاحية إجراء مكالمات Realtime وإنشاء رموز مؤقتة.',
+    voiceFishClassic: 'لا تدعم مفاتيح Classic مكالمات Realtime. أنشئ مفتاحًا من نوع Scoped في Fish Audio.',
+    voiceFishInvalid: 'رفضت خدمة Fish Audio هذا المفتاح. تحقّق من أنه مفعّل وحاول مجددًا.',
+    voiceFishUnavailable: 'تعذّر التحقق من الوصول. حاول مجددًا عند توفّر خدمة Fish Audio.',
+    voiceFishWriteFailed: 'تعذّر تحديث المفتاح. تحقّق من إعدادات المفاتيح لهذا الوكيل.',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? 'اسمح بمكالمات Realtime في Fish Audio.'
+        : access === 'tokens'
+          ? 'اسمح بإنشاء رموز مؤقتة في Fish Audio.'
+          : 'اسمح بمكالمات Realtime وإنشاء رموز مؤقتة في Fish Audio.',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `تسجيل الدخول عبر ${account}`,
     wakeWord: phrase => `كلمة التنبيه "${phrase}"`,

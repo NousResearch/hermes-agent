@@ -23,7 +23,7 @@ const en = {
   needsKey: (vendor: string) => `Needs: ${vendor} API key`,
   menuLive: (engine: string) => `Calls use live voice (${engine})`,
   menuChat: 'Calls use Voice Chat (not live)',
-  menuLiveHint: 'Live voice needs a Nous account with paid access, a ChatGPT sign-in, or an OpenAI, xAI or Gemini key'
+  menuLiveHint: 'Live voice needs a Nous account with paid access, a ChatGPT sign-in, or an OpenAI, xAI or Gemini key. You can also select ElevenLabs or Fish Audio Realtime with a compatible key.'
 }
 
 type VoiceKindsCopy = typeof en
@@ -46,7 +46,7 @@ const copy = {
     needsKey: vendor => `Nécessite une clé API ${vendor}`,
     menuLive: engine => `Les appels utilisent la voix en direct (${engine})`,
     menuChat: 'Les appels utilisent Voice Chat (pas en direct)',
-    menuLiveHint: 'La voix en direct nécessite un compte Nous avec accès payant, une connexion ChatGPT ou une clé OpenAI, xAI ou Gemini'
+    menuLiveHint: 'La voix en direct nécessite un compte Nous avec accès payant, une connexion ChatGPT ou une clé OpenAI, xAI, Gemini, ElevenLabs ou Fish Audio'
   },
   de: {
     autoOption: 'Auto: live, wenn bereit',
@@ -64,7 +64,7 @@ const copy = {
     needsKey: vendor => `Braucht einen ${vendor}-API-Schlüssel`,
     menuLive: engine => `Anrufe nutzen die Live-Stimme (${engine})`,
     menuChat: 'Anrufe nutzen Voice Chat (nicht live)',
-    menuLiveHint: 'Die Live-Stimme braucht ein Nous-Konto mit bezahltem Zugang, eine ChatGPT-Anmeldung oder einen OpenAI-, xAI- oder Gemini-Schlüssel'
+    menuLiveHint: 'Die Live-Stimme braucht ein Nous-Konto mit bezahltem Zugang, eine ChatGPT-Anmeldung oder einen OpenAI-, xAI-, Gemini-, ElevenLabs- oder Fish Audio-Schlüssel'
   },
   es: {
     autoOption: 'Auto: en vivo si está lista',
@@ -82,7 +82,7 @@ const copy = {
     needsKey: vendor => `Necesita una clave API de ${vendor}`,
     menuLive: engine => `Las llamadas usan voz en vivo (${engine})`,
     menuChat: 'Las llamadas usan Voice Chat (no en vivo)',
-    menuLiveHint: 'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI o Gemini'
+    menuLiveHint: 'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI, Gemini, ElevenLabs o Fish Audio'
   },
   ja: {
     autoOption: '自動：準備できたらライブ',
@@ -100,7 +100,7 @@ const copy = {
     needsKey: vendor => `${vendor} API キーが必要です`,
     menuLive: engine => `通話はライブ音声を使用（${engine}）`,
     menuChat: '通話は Voice Chat を使用（ライブではない）',
-    menuLiveHint: 'ライブ音声には、有料アクセスのある Nous アカウント、ChatGPT へのサインイン、または OpenAI・xAI・Gemini のキーが必要です'
+    menuLiveHint: 'ライブ音声には、有料アクセスのある Nous アカウント、ChatGPT へのサインイン、または OpenAI・xAI・Gemini・ElevenLabs・Fish Audio のキーが必要です'
   },
   zh: {
     autoOption: '自动：就绪时实时',
@@ -118,7 +118,7 @@ const copy = {
     needsKey: vendor => `需要 ${vendor} API 密钥`,
     menuLive: engine => `通话使用实时语音（${engine}）`,
     menuChat: '通话使用 Voice Chat（非实时）',
-    menuLiveHint: '实时语音需要有付费权限的 Nous 账户、登录 ChatGPT，或 OpenAI、xAI、Gemini 密钥'
+    menuLiveHint: '实时语音需要有付费权限的 Nous 账户、登录 ChatGPT，或 OpenAI、xAI、Gemini、ElevenLabs 或 Fish Audio 密钥'
   },
   'zh-hant': {
     autoOption: '自動：就緒時即時',
@@ -136,7 +136,7 @@ const copy = {
     needsKey: vendor => `需要 ${vendor} API 金鑰`,
     menuLive: engine => `通話使用即時語音（${engine}）`,
     menuChat: '通話使用 Voice Chat（非即時）',
-    menuLiveHint: '即時語音需要有付費權限的 Nous 帳戶、登入 ChatGPT，或 OpenAI、xAI、Gemini 金鑰'
+    menuLiveHint: '即時語音需要有付費權限的 Nous 帳戶、登入 ChatGPT，或 OpenAI、xAI、Gemini、ElevenLabs 或 Fish Audio 金鑰'
   },
   ru: {
     autoOption: 'Авто: живой, когда готов',
@@ -154,7 +154,7 @@ const copy = {
     needsKey: vendor => `Нужен API-ключ ${vendor}`,
     menuLive: engine => `Звонки используют живой голос (${engine})`,
     menuChat: 'Звонки используют Voice Chat (не в реальном времени)',
-    menuLiveHint: 'Для живого голоса нужен аккаунт Nous с платным доступом, вход через ChatGPT или ключ OpenAI, xAI или Gemini'
+    menuLiveHint: 'Для живого голоса нужен аккаунт Nous с платным доступом, вход через ChatGPT или ключ OpenAI, xAI, Gemini, ElevenLabs или Fish Audio'
   },
   ar: {
     autoOption: 'تلقائي: مباشر عند الجاهزية',
@@ -172,7 +172,7 @@ const copy = {
     needsKey: vendor => `يحتاج إلى مفتاح API من ${vendor}`,
     menuLive: engine => `تستخدم المكالمات الصوت المباشر (${engine})`,
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
-    menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
+    menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini أو ElevenLabs أو Fish Audio'
   }
 } satisfies Record<BundledLocale, VoiceKindsCopy>
 

@@ -21,6 +21,11 @@ export const ENGINE_COPY: Record<
     needsKey: c.voiceEngineElevenLabsLiveNeedsKey,
     short: c.voiceEngineElevenLabsLiveShort
   }),
+  'fish-live': c => ({
+    label: c.voiceEngineFishLive,
+    needsKey: c.voiceEngineFishLiveNeedsKey,
+    short: c.voiceEngineFishLiveShort
+  }),
   'gemini-live': c => ({
     label: c.voiceEngineGeminiLive,
     needsKey: c.voiceEngineGeminiLiveNeedsKey,

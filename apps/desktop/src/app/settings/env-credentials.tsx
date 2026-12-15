@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isLiveVoiceKey } from '@/lib/api-keys-target'
 import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { liveCredentialsChanged } from '@/store/voice-live'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
@@ -122,9 +124,13 @@ export function useEnvCredentials(
   }
 
   // Settings search caches its own GET /api/env; custom keys enter and leave it on every write.
-  function invalidateEnvConsumers(requested: { closed: boolean }) {
+  function invalidateEnvConsumers(key: string, requested: { closed: boolean }) {
     void queryClient.invalidateQueries({ queryKey: ['model-options'] })
     void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
+    // The composer outlives this page and refreshes its own active profile.
+    if (isLiveVoiceKey(key)) {
+      liveCredentialsChanged()
+    }
     // Env-backed account cards read their `logged_in` from the OAuth provider list. Re-read it
     // here so Keys → Accounts never shows the state from before the key was saved. A failed
     // refresh must never turn a successful write into an error toast. A write that landed after
@@ -185,7 +191,7 @@ export function useEnvCredentials(
         clearLocalState(key, editKey)
       }
 
-      invalidateEnvConsumers(requested)
+      invalidateEnvConsumers(key, requested)
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -217,7 +223,7 @@ export function useEnvCredentials(
         clearLocalState(key)
       }
 
-      invalidateEnvConsumers(requested)
+      invalidateEnvConsumers(key, requested)
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -283,7 +289,7 @@ export function useEnvCredentials(
         clearLocalState(key, editKey)
       }
 
-      invalidateEnvConsumers(requested)
+      invalidateEnvConsumers(key, requested)
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))

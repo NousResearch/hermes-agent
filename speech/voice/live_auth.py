@@ -52,6 +52,7 @@ NOUS_LOGIN_REFUSED = 401
 QUOTA_STATUSES = frozenset({429})
 # Where Desktop edits a vendor key; the env name in the message serves the CLI.
 KEYS_PAGE = "Settings → Providers → API keys"
+_TOOL_KEYS = frozenset({"ELEVENLABS_API_KEY", "VOICE_TOOLS_OPENAI_KEY"})
 _KEY_WORDS = re.compile(r"api[ _-]?key", re.IGNORECASE)
 # A 403 is about the key only when its sentence says so: region, spending-limit and WAF refusals
 # share the status (the classifier tells those apart) and replacing the key fixes none of them.
@@ -194,14 +195,17 @@ def rejects_key(status: int, body: str) -> bool:
 class KeyRejected(RuntimeError):
     """A vendor refused the API key: the vendor's reason and the one place to replace it.
 
-    ``key`` is that place (the env var the key was read from, or its ``voice.*`` config path); the
+    ``key`` is that place (the env var to set, or its ``voice.*`` config path). The
     dashboard route hands it to Desktop, whose Keys action opens that row."""
 
-    def __init__(self, engine: str, vendor: str, status: int, reason: str, key: str):
+    def __init__(self, engine: str, vendor: str, status: int, reason: str, key: str, *,
+                 recovery: str = ""):
         # The first sentence: OpenAI's goes on to "You can find your API key at <url>".
         said = re.split(r"(?<=[.!?])\s", reason.strip(), maxsplit=1)[0].rstrip(".")
-        where = f"{key} in config.yaml" if key.startswith("voice.") else f"your {vendor} API key ({key}) in {KEYS_PAGE}"
-        super().__init__(f"{engine}: {vendor} rejected the API key ({status}: {said}). Replace {where}.")
+        page = "Settings → Tools & Keys" if key in _TOOL_KEYS else KEYS_PAGE
+        where = f"{key} in config.yaml" if key.startswith("voice.") else f"your {vendor} API key ({key}) in {page}"
+        action = recovery or f"Replace {where}."
+        super().__init__(f"{engine}: {vendor} rejected the API key ({status}: {said}). {action}")
         self.key = key
 
 

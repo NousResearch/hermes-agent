@@ -6,7 +6,11 @@ import type { VoiceLiveHandlers } from '@/lib/voice-live'
 
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
-const transport = vi.hoisted(() => ({ handlers: [] as VoiceLiveHandlers[] }))
+const transport = vi.hoisted(() => ({
+  handlers: [] as VoiceLiveHandlers[],
+  socketWordsSettled: true,
+  speak: vi.fn()
+}))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
   const actual = (await importOriginal()) as Record<string, unknown>
@@ -21,7 +25,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       progress = vi.fn()
       sessionId: null | string = null
       setMuted = vi.fn()
-      speak = vi.fn()
+      speak = transport.speak
       think = vi.fn()
       wrapUp = vi.fn()
 
@@ -34,6 +38,94 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       async start(): Promise<void> {}
     }
   }
+})
+
+vi.mock('@/lib/realtime-socket-live', async () => {
+  const { VoiceLiveSession } = await import('@/lib/voice-live')
+
+  return {
+    RealtimeSocketLiveSession: class extends VoiceLiveSession {
+      constructor(_engine: string, handlers: VoiceLiveHandlers) {
+        super(handlers)
+      }
+
+      userWordsSettled = () => transport.socketWordsSettled
+    }
+  }
+})
+
+describe('Fish Audio Realtime hand-off during approval', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    transport.handlers.length = 0
+    transport.socketWordsSettled = true
+    transport.speak.mockClear()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('a socket hand-off without the caller’s words cannot answer a spoken approval or replace the task', async () => {
+    const prompt = {
+      choices: [],
+      key: 'approval:r1',
+      kind: 'approval' as const,
+      question: 'Allow access to the folder?',
+      sessionId: 's1'
+    }
+    let pending: null | typeof prompt = null
+    const answer = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          mode: 'fish-live',
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => [],
+          voicePrompts: { answer, pending: () => pending, speech: p => p.question }
+        }),
+      { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+
+    await act(async () => {
+      await handlers.onDelegation('d1', [], { action: 'ask', request: 'List my files.', utterance: 1 })
+    })
+    pending = prompt
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    expect(transport.speak).toHaveBeenCalledWith('d1', prompt.question)
+
+    const request = { action: 'ask' as const, request: 'Yes.', utterance: 2 }
+    await act(async () => {
+      // The latest input is still pending. Even a previous "yes" in context is not approval.
+      transport.socketWordsSettled = false
+      await handlers.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'Yes.' }], request)
+      transport.socketWordsSettled = true
+      await handlers.onDelegation('d3', [], request)
+    })
+    expect(answer).not.toHaveBeenCalled()
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      await handlers.onDelegation('d4', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'No.' }], request)
+    })
+    expect(answer).toHaveBeenCalledExactlyOnceWith(prompt, 'No.')
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
 })
 
 // Recorded live (v1.0.4 sign-off, gpt-live barge2): at call start GPT-Live voiced a monologue of

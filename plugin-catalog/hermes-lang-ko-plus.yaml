@@ -1,6 +1,6 @@
 name: hermes-lang-ko-plus
 repo: https://github.com/KimDaeHwan99/hermes-lang-ko-plus
-sha: 9f42d22dbcf6100c51846cb6c73b5acb7257c8b0
+sha: d33f1731432b4c5805b27089170a93dde94584cf
 description: |-
   Hermes Desktop의 메뉴, 설정, 대화 화면을 한국어로 바꿔 주는 언어 팩입니다. (한글화 · 한글 패치)
   Hermes 1.0.4의 새 인터페이스까지 번역했고, 문구를 하나씩 영어 원문과 대조해 검토했습니다.
@@ -19,13 +19,13 @@ tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/KimDaeHwan99/hermes-lang-ko-plus#readme
-version: "0.3.1"
-image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/9f42d22dbcf6100c51846cb6c73b5acb7257c8b0/docs/catalog-cover.jpg
+version: "0.3.2"
+image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/d33f1731432b4c5805b27089170a93dde94584cf/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/9f42d22dbcf6100c51846cb6c73b5acb7257c8b0/docs/screenshots/settings-home.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/9f42d22dbcf6100c51846cb6c73b5acb7257c8b0/docs/screenshots/settings-display.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/9f42d22dbcf6100c51846cb6c73b5acb7257c8b0/docs/screenshots/composer-placeholder.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/9f42d22dbcf6100c51846cb6c73b5acb7257c8b0/docs/screenshots/desktop-half-switch.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/d33f1731432b4c5805b27089170a93dde94584cf/docs/screenshots/settings-home.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/d33f1731432b4c5805b27089170a93dde94584cf/docs/screenshots/settings-display.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/d33f1731432b4c5805b27089170a93dde94584cf/docs/screenshots/composer-placeholder.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/d33f1731432b4c5805b27089170a93dde94584cf/docs/screenshots/desktop-half-switch.jpg
 platforms: []
 capabilities:
   provides_tools: []

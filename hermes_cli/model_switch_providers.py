@@ -402,16 +402,27 @@ def _is_aws_sdk(pconfig) -> bool:
     return bool(pconfig) and getattr(pconfig, "auth_type", "") == "aws_sdk"
 
 
+def _uses_curated_openrouter(slug: str) -> bool:
+    from hermes_cli.models import _configured_relay_base_url
+    return slug == "openrouter" and not _configured_relay_base_url(slug)
+
+
 def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_models_dev: bool = True,
                          non_blocking: bool = False) -> list:
-    """``cached_provider_model_ids`` (the SAME disk-cached list ``hermes model`` builds), falling
-    back to the curated list (merged with models.dev for preferred providers) when live is empty.
+    """Read the provider catalog, falling back to the curated list when live is empty.
     ``non_blocking`` (GUI read path) reads the disk cache only — a provider that is slow or down
     contributes its curated list instead of stalling the whole picker (#114215)."""
-    from hermes_cli.models import _MODELS_DEV_PREFERRED, _merge_with_models_dev, cached_provider_model_ids
     from hermes_cli.chat_catalog import without_generation_models
+    from hermes_cli.models import (
+        _MODELS_DEV_PREFERRED, _merge_with_models_dev,
+        cached_provider_model_ids, fetch_openrouter_models,
+    )
 
-    model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
+    # Only OpenRouter's curated cache tracks the manifest. A relay owns its own catalog instead.
+    if _uses_curated_openrouter(slug):
+        model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
+    else:
+        model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
     if not model_ids:
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
@@ -693,9 +704,9 @@ def _collect_authed_provider_slugs(
         if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
             _emit(cp.slug, cp.slug)
 
-    # Nous excluded: its picker branch builds from the curated list and never reads the
-    # api_key-only cache entry a prefetch would write.
-    return [s for s in slugs if s != "nous"]
+    # The curated readers never use the generic cache. Prefetch would force a live
+    # download and make even a picker with a saved list wait for it.
+    return [s for s in slugs if s != "nous" and not _uses_curated_openrouter(s)]
 
 
 @dataclass
@@ -987,7 +998,8 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
                                              non_blocking=b.non_blocking_catalogs)
         b.add_builtin_row(
-            cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical", uncapped_ok=False)
+            cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical",
+            uncapped_ok=cp.slug == "openrouter")
 
 
 def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
@@ -1267,8 +1279,8 @@ def list_authenticated_providers(
     if refresh:
         non_blocking_catalogs = False  # an explicit refresh is allowed to block on live probes
         try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
+            from hermes_cli.model_catalog import refresh_catalogs
+            refresh_catalogs()
         except Exception:
             pass
 
@@ -1401,13 +1413,10 @@ def list_picker_providers(
     probe_current_custom_provider: bool = False) -> list[dict]:
     """Interactive-picker variant of :func:`list_authenticated_providers`.
 
-    OpenRouter's list is replaced with :func:`hermes_cli.models.fetch_openrouter_models` (curated
-    snapshot filtered against the live catalog) and rows left with no models are dropped — except
-    custom endpoints, where the user may supply their own model set through config.
+    Drop empty rows except custom endpoints, where the user may supply models through config.
     ``non_blocking_catalogs`` makes every catalog read cache-only: provider catalogs warm in the
     background, OpenRouter's stale disk copy is served as-is; the ``probe_*`` flags are forwarded."""
     from hermes_cli.model_switch import list_authenticated_providers
-    from hermes_cli.models import fetch_openrouter_models
     providers = list_authenticated_providers(
         current_provider=current_provider, current_base_url=current_base_url,
         user_providers=user_providers, custom_providers=custom_providers, max_models=max_models,
@@ -1421,15 +1430,6 @@ def list_picker_providers(
 
     filtered: list[dict] = []
     for p in providers:
-        if str(p.get("slug", "")).lower() == "openrouter":
-            try:
-                live_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking_catalogs)]
-            except Exception:
-                live_ids = list(p.get("models", []))
-            p = dict(p)
-            p["models"] = _cap_models(live_ids, max_models, "openrouter")
-            p["total_models"] = len(live_ids)
-
         is_custom_endpoint = bool(p.get("is_user_defined")) and bool(p.get("api_url"))
         if p.get("models") or is_custom_endpoint:
             filtered.append(p)
@@ -1513,6 +1513,25 @@ def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]
                 or (isinstance(value, str) and value.strip())):
             table[key] = ("model.aliases", value)
     return table
+
+
+def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[str, str]) -> bool:
+    """Keep a matching named route: bare ``custom`` may itself name an unrelated entry."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.profile_model_seed import _routing_view
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    # Expand routing fields only: compare the runtime's normalized endpoint and stripped
+    # references, not today's credential values, which can rotate independently.
+    view = _routing_view(read_user_config_raw())
+    entry = _get_named_custom_provider(target, config=view, resolve_credentials=False)
+    if not entry:
+        return False
+    url = normalize_route_base_url(entry["base_url"])
+    # A key_cmd outranks key_env at launch, so the alias's reference never matches it.
+    fields = {k: entry[k] for k in ("api_key", "key_env", "key_cmd") if entry.get(k)}
+    return url != normalize_route_base_url(base_url) or fields != credential
 
 
 def alias_route_provider(target: str, user_providers: Any) -> str:

@@ -561,7 +561,7 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
     if (
         snapshot["value"] != 1 or snapshot["dimensions"]["memory_provider"] != "builtin"
         # The smoke config leaves compression.prepare_ahead at its default.
-        or snapshot["dimensions"]["compression_prepare_ahead"] != "off"
+        or snapshot["dimensions"]["compression_prepare_ahead"] != "on"
         # The smoke home is a root profile with no group chats yet.
         or snapshot["dimensions"]["group_chat_count_bucket"] != "0"
     ):

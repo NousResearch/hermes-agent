@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -129,6 +129,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     profile_id: str | None = None
     profile_name: str | None = None
     cwd: str | None = None
+    # The session's frozen terminal backend (``local``, ``docker``, ``ssh``, ...), as the dashboard reports it.
+    terminal_backend: str | None = None
     edit_approval_policy: Literal['ask', 'workspace_session', 'session'] | None = None
     launch_request: dict[str, JsonValue] | None = None
     # ``session.info``'s ``client``: create and resume return the same projection.
@@ -143,6 +145,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -265,6 +269,7 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    voice_aside: VoiceAside | None = None
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -321,6 +326,7 @@ class CanonicalInterruptParams(CanonicalControlParams):
 
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
+    voice_aside: VoiceAside | None = None
 
 
 class CanonicalCorrectionAck(Result):

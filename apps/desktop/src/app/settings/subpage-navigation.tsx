@@ -11,12 +11,15 @@ export function SettingsSubpageHeader({
   description,
   group,
   groupNavigable = true,
-  child
+  child,
+  trailing
 }: {
   description?: ReactNode
   group: OverlayNavGroup
   groupNavigable?: boolean
   child?: OverlayNavLink
+  /** Controls at the end of the H1 row (the page's own actions, mounted into the frame's slot). */
+  trailing?: ReactNode
 }) {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -40,6 +43,7 @@ export function SettingsSubpageHeader({
       onRootClick={openHome}
       rootLabel={t.commandCenter.settings}
       showRootBreadcrumb
+      trailing={trailing}
     />
   )
 }

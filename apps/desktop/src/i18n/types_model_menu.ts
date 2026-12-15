@@ -20,6 +20,10 @@ export interface ModelMenuTranslations {
   limitedTip: (provider: string, time: null | string) => string
   modelResets: (time: string) => string
   modelLimitedTip: (time: string) => string
+  allowanceUsed: (percent: string) => string
+  allowanceRemaining: (percent: string) => string
+  modelShares: string
+  usageUnavailable: string
   usageLeft: (percent: number, time: null | string) => string
   poolAccounts: (count: number) => string
   poolLimited: (limited: number, total: number) => string

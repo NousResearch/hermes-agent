@@ -9,6 +9,12 @@
   --portal-motion-slow: 240ms;
   --portal-motion-spin: 1.2s;
   --portal-motion-orbit: 2.2s;
+  /* The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the
+     2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it
+     still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144
+     (HADESK-759). Keep each count at its period × 24 when a period changes. */
+  --portal-ease-indicator-spin: steps(29);
+  --portal-ease-indicator-orbit: steps(53);
   --portal-motion-type-erase-step: 14ms;
   --portal-motion-type-out: 70ms;
   --portal-motion-type-in-step: 32ms;

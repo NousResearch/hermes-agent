@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Generator, Iterator, List, Optional
 
 from agent.lazy_forward import forward as _forward
+from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -44,7 +45,7 @@ class TurnFacadeMixin:
         stream_callback: Optional[callable]=None, persist_user_message: Optional[Any]=None,
         persist_user_timestamp: Optional[float]=None, persist_user_display_kind: Optional[str]=None,
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
-        persist_user_platform_id: Optional[str]=None, moa_config: Optional[dict[str, Any]]=None,
+        persist_user_platform_id: Optional[str]=None,
         turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
@@ -170,7 +171,8 @@ class TurnFacadeMixin:
             # masks any inherited fork context, while a fork worker already owns its binding.
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
-                  bind_session_data_use(data_use_requirement(conversation_history))):
+                  bind_session_data_use(data_use_requirement(conversation_history)),
+                  bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
                         lease.start()
@@ -180,7 +182,7 @@ class TurnFacadeMixin:
                         persist_user_timestamp=persist_user_timestamp,
                         persist_user_display_kind=persist_user_display_kind,
                         persist_user_display_metadata=persist_user_display_metadata,
-                        persist_user_platform_id=persist_user_platform_id, moa_config=moa_config,
+                        persist_user_platform_id=persist_user_platform_id,
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.dead_profile_home import stale_writer_shell
+
 from hermes_cli import profile_cmd, profiles, profiles_remove
 from hermes_constants import named_profile_has_identity
 
@@ -119,11 +121,17 @@ def test_a_refused_delete_is_shown_as_delete_incomplete_until_retried(profile, m
     assert unfinished in rows
     for refused in (lambda: profiles.resolve_profile_env("owned-delete"),  # the -p resolution
                     lambda: profile_cmd._profile_use(argparse.Namespace(profile_name="owned-delete")),
-                    lambda: profiles.create_profile("owned-delete", no_alias=True)):
+                    lambda: profiles.create_profile("owned-delete", no_alias=True),
+                    lambda: profile_cmd._profile_show(argparse.Namespace(profile_name="owned-delete")),
+                    lambda: profile_cmd._profile_alias(
+                        argparse.Namespace(profile_name="owned-delete", remove=False, alias_name=None)),
+                    lambda: profile_cmd._profile_alias(
+                        argparse.Namespace(profile_name="owned-delete", remove=True, alias_name="od"))):
         with pytest.raises((FileNotFoundError, FileExistsError, SystemExit)) as exc:
             refused()
         text = str(exc.value) if exc.type is not SystemExit else capsys.readouterr().out
         assert unfinished in text and "hermes profile delete owned-delete" in text
+        assert text.index("hermes profile rename owned-delete") < text.index("hermes profile delete owned-delete")
         assert "does not exist" not in text and "profile use" not in text
     monkeypatch.setattr(hermes_main.sys, "argv", ["hermes", "-p", "owned-delete", "config", "show"])
     with pytest.raises(SystemExit):
@@ -331,7 +339,7 @@ def test_a_retried_partial_delete_leaves_a_replaceable_post_delete_shell(profile
             profiles.delete_profile("owned-delete", yes=True)
     profiles.delete_profile("owned-delete", yes=True)
     assert not profile.exists()
-    profile.mkdir()  # a stale writer re-creates the deleted home
+    stale_writer_shell(profile)  # a pre-guard stale writer re-created the deleted home
     assert profiles.create_profile("owned-delete", no_alias=True, no_skills=True).is_dir()
 
 
@@ -377,3 +385,15 @@ def test_import_and_rename_onto_an_unfinished_delete_name_it(profile, tmp_path, 
     profile_cmd._profile_list(argparse.Namespace())
     rows = capsys.readouterr().out.splitlines()
     assert [line.split()[0] for line in rows if "delete incomplete" in line] == ["owned-delete"]
+
+
+def test_an_incomplete_record_over_a_missing_home_names_no_leftovers(profile, capsys):
+    """Killed between the rmtree and ``record_delete_finished``: the record still reads ``incomplete``,
+    but there are no files left, so ``use`` must not say the directory still holds them."""
+    from hermes_constants import mark_named_profile_deleted
+    shutil.rmtree(profile)
+    mark_named_profile_deleted(profile, incomplete=True)
+    with pytest.raises(SystemExit):
+        profile_cmd._profile_use(argparse.Namespace(profile_name="owned-delete"))
+    out = capsys.readouterr()
+    assert "does not exist" in out.out + out.err and "still holds its files" not in out.out + out.err

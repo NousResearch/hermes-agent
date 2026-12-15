@@ -18,8 +18,8 @@ export const SettingsBreadcrumbContext = createContext(false)
 // surface (e.g. the boot-failure recovery card owns its own padding).
 export function SettingsContent({ children, bare = false }: { children: ReactNode; bare?: boolean }) {
   return (
-    <section className="min-h-0 overflow-hidden" data-slot={bare ? undefined : 'settings-content'}>
-      <div className={cn('h-full min-h-0 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}>
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden" data-slot={bare ? undefined : 'settings-content'}>
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}>
         {children}
       </div>
     </section>
@@ -319,14 +319,16 @@ export function ListRowSkeleton({ wide = false }: { wide?: boolean }) {
 // over one or more sections, each an optional heading above a run of rows.
 // `<SettingsSkeleton search sections={[{ heading, rows }]} />`.
 export function SettingsSkeleton({
+  inline = false,
   search = false,
   sections = [{ rows: 4 }]
 }: {
+  inline?: boolean
   search?: boolean
   sections?: { heading?: boolean; rows: number }[]
 }) {
-  return (
-    <SettingsContent>
+  const body = (
+    <>
       {search && <Skeleton className="mb-3 h-8 w-full" />}
       {sections.map((section, i) => (
         <section className={cn(i > 0 && 'mt-6')} key={i}>
@@ -338,8 +340,10 @@ export function SettingsSkeleton({
           </div>
         </section>
       ))}
-    </SettingsContent>
+    </>
   )
+
+  return inline ? body : <SettingsContent>{body}</SettingsContent>
 }
 
 // Canonical implementation lives in components/ui; re-exported so the many

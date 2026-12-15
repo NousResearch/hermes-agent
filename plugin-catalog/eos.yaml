@@ -1,0 +1,19 @@
+name: eos
+title: EOS (Epic Operating System)
+repo: https://github.com/novaspivack/eos
+sha: 90029a59055f4ac0e8721981a42c340d55910407
+subdir: plugins/agent-plugin
+version: "1.3.1"
+description: "Git-native execution memory, zero-trust multi-agent coordination, Chief of Staff MCP tools (readonly 14, cos 27, full 29), and verified work cards for AI coding agents. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — runs your locally installed `eos` CLI (`eos mcp serve --profile cos`, installed separately and not covered by this pin) over stdio against local Git repositories, where its tools create and update work cards and board messages; no telemetry and no credentials; the only network traffic is card and board events posted to webhook targets you configure yourself in an untracked local EOS webhooks file (none by default); requires a one-time local install of EOS (`pip install epic-operating-system` or `scripts/install_global.py` with `~/.eos/bin` on `PATH`)."
+maintainer: Nova Spivack
+tier: community
+category: automation
+docs_url: https://github.com/novaspivack/eos/tree/main/plugins/agent-plugin
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

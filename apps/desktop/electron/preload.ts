@@ -58,8 +58,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getEmbedHostOrigin: () => ipcRenderer.invoke('hermes:embed-host:origin'),
   // Registry-scoped backend resolution: { connectionId, profile } → descriptor.
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
-  getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
-  revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
+  getProfileRoutes: (profiles, connectionId) =>
+    ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
+    ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
     ipcRenderer
       .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)
@@ -255,6 +257,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // Main cannot invoke the primary renderer, so it receives this ack (#85590).
     ackSubmit: (correlationId, result) => ipcRenderer.send('hermes:quick-entry:ack', { correlationId, result }),
     dismiss: () => ipcRenderer.send('hermes:quick-entry:dismiss'),
+    // Quick window only: other apps' windows by name, capture of the one picked,
+    // and dropping a captured image the user removed before sending.
+    listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
+    captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
+    releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
@@ -538,6 +545,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   desktopPluginsRoot: () => ipcRenderer.invoke('hermes:fs:desktopPluginsRoot'),
   reconcileDesktopPlugins: async () => (await ipcRenderer.invoke('hermes:fs:reconcileDesktopPlugins')).published,
   reconcileDesktopPluginsReport: () => ipcRenderer.invoke('hermes:fs:reconcileDesktopPlugins'),
+  adoptDesktopHalf: payload => ipcRenderer.invoke('hermes:fs:adoptDesktopHalf', payload),
   logsRoot: (profile?: string) => ipcRenderer.invoke('hermes:fs:logsRoot', profile),
   renamePath: (targetPath, newName) => ipcRenderer.invoke('hermes:fs:rename', targetPath, newName),
   writeTextFile: (filePath, content) => ipcRenderer.invoke('hermes:fs:writeText', filePath, content),
@@ -606,12 +614,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   userDevice: {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
-    setMode: mode => ipcRenderer.invoke('hermes:user-device:set-mode', mode),
-    authorize: params => ipcRenderer.invoke('hermes:user-device:authorize', params),
-    grant: (sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', sessionId, scope),
-    exec: params => ipcRenderer.invoke('hermes:user-device:exec', params),
-    cancel: params => ipcRenderer.invoke('hermes:user-device:cancel', params),
-    release: params => ipcRenderer.invoke('hermes:user-device:release', params),
+    setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
+    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
+    cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
+    release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),
     onChanged: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:user-device:changed', listener)
@@ -626,7 +634,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
   },
   onPreviewNav: callback => {
-    const listener = (_event, command) => callback(command)
+    const listener = (_event, command, requestId?: unknown) => {
+      const claimed = callback(command) === true
+
+      if (typeof requestId === 'number') {
+        ipcRenderer.send('hermes:preview-nav-result', requestId, claimed)
+      }
+    }
+
     ipcRenderer.on('hermes:preview-nav', listener)
 
     return () => ipcRenderer.removeListener('hermes:preview-nav', listener)

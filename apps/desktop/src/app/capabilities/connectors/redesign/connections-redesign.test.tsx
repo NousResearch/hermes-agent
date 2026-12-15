@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,14 +12,24 @@ import { previewInterfaceMode } from '@/store/interface-mode'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type WriteOutcome } from '../data/mutations'
+import { $accountOperations, type AccountOperation } from '../data/account-operations'
+import { EMPTY_POLICY, joinHostedConnectors } from '../data/join'
+import { useConnectConnector, type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
-import { asConnectorError } from '../data/rpc'
-import type { AccountRow, ConnectorCardModel } from '../types'
+import { asConnectorError, removeConnectorAccount } from '../data/rpc'
+import { cardKey, deriveCards, localWay, mergeCard } from '../derive'
+import type {
+  AccountRow,
+  ConnectorCardModel,
+  ConnectorState,
+  ConnectorStateWord,
+  LocalServerStatus
+} from '../types'
 
 import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage, type ConnectionToolsPageProps } from './connection-tools-page'
+import { ConnectorAppRow } from './connections-directory'
 import { ConnectionsView, type ConnectionsViewProps } from './connections-view'
 
 const { TOOLS } = vi.hoisted(() => ({
@@ -72,6 +82,8 @@ vi.mock('../data/rpc', async importOriginal => {
 
   return {
     ...actual,
+    removeConnectorAccount: vi.fn(async () => ({})),
+    respondToAccountOperation: vi.fn(async () => ({})),
     setConnectorPolicy: (scope: unknown, change: unknown, expected: unknown) => SAVE_POLICY(scope, change, expected)
   }
 })
@@ -113,6 +125,7 @@ function hostedView(overrides: Partial<HostedConnectorsView> = {}): HostedConnec
   return {
     accounts: [],
     accountsLoaded: true,
+    accountsStatus: 'ready',
     listSlugs: new Set(),
     phase: 'ready',
     policy: {
@@ -333,6 +346,34 @@ describe('ConnectionsView directory', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(screen.getByRole('heading', { level: 1, name: 'Slack Tools' })).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
+  })
+
+  it('keeps the app drawer open on its accounts when a tools page Disconnect turns into removing one', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const gmail = hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true })
+    renderDirectory({
+      cards: [gmail],
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) })
+    })
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Review all/ }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeTruthy()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More options' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+
+    const confirm = await screen.findByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove one account instead' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    const drawer = screen.getByRole('dialog', { name: 'Gmail' })
+    expect(screen.queryByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeNull()
+    expect(drawer.querySelector('.conn-card-accounts')?.textContent).toContain('Personal')
   })
 
   it('reopens the app sheet from the app crumb and closes the tools page', () => {
@@ -556,6 +597,7 @@ describe('ConnectionSheet', () => {
 
     await openAccountMenu()
     const confirm = screen.getByRole('alertdialog', { name: 'Remove “Work”?' })
+    expect(confirm.textContent).toContain('Disconnecting deletes nothing in Hermes')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
 
     expect(onRemoveAccount).toHaveBeenCalledWith(WORK)
@@ -595,6 +637,300 @@ describe('ConnectionSheet', () => {
     await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledTimes(1))
   })
 
+  it('names every account a disconnect signs out, says Hermes deletes nothing, and offers removing just one', () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(ok)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(confirm.textContent).toContain('Accounts that stop working: “Work” and “Personal”.')
+    expect(confirm.textContent).toContain('Disconnecting deletes nothing in Hermes')
+    expect(confirm.textContent).not.toMatch(/erased|wiped|history (is|was) deleted/i)
+
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove one account instead' }))
+    expect(screen.queryByRole('alertdialog', { name: 'Disconnect Gmail?' })).toBeNull()
+    expect(onDisconnectApp).not.toHaveBeenCalled()
+  })
+
+  it('drops a failed app-wide disconnect once the user chooses to remove one account instead', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t disconnect Gmail')
+    // The confirmation names exactly the accounts it showed; a retry may never widen that set.
+    expect(onDisconnectApp).toHaveBeenCalledWith(['ca_work', 'ca_personal'])
+
+    fireEvent.pointerDown(
+      within(screen.getByRole('dialog', { name: 'Gmail' })).getAllByRole('button', { name: 'More options' })[0],
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: 'mouse'
+      }
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', {
+        name: 'Remove one account instead'
+      })
+    )
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a disconnect answer that lands after the drawer went away', async () => {
+    let settle: (outcome: WriteOutcome) => void = () => undefined
+    const onClose = vi.fn()
+    const view = renderSheet({
+      initialDisconnect: true,
+      onClose,
+      onDisconnectApp: () => new Promise<WriteOutcome>(resolve => (settle = resolve))
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    view.unmount()
+    await act(async () => settle({ ok: true }))
+
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('tells apart accounts that share an unnamed label', () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true
+    })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(confirm.textContent).toContain('Accounts that stop working: “Gmail (1)” and “Gmail (2)”.')
+  })
+
+  it('keeps the numbered name of the account picked for removal through its confirmation and result', async () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    const onRemoveAccount = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      onRemoveAccount
+    })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[1], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Remove “Gmail (2)”?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
+
+    expect(onRemoveAccount).toHaveBeenCalledWith(second)
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t remove “Gmail (2)”.')
+  })
+
+  it('asks to confirm again, never widening, when the accounts change under an open confirmation', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    const onDisconnectApp = vi.fn(ok)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        initialDisconnect: true,
+        onDisconnectApp
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK, personal])} />
+      </I18nProvider>
+    )
+
+    // Work is replaced by a new account under the same name while the button is held down.
+    const button = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' })
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late, personal])} />
+      </I18nProvider>
+    )
+    fireEvent.click(button)
+
+    expect(onDisconnectApp).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).toBeTruthy()
+    // Same words, different account: the change is said out loud before the second confirmation.
+    expect(screen.getByRole('status').textContent).toContain('The accounts changed')
+
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledWith(['ca_late', 'ca_personal']))
+  })
+
+  it('never closes as done before the accounts it would disconnect are known', async () => {
+    const onDisconnectApp = vi.fn(ok)
+    const onClose = vi.fn()
+    const refetch = vi.fn()
+    const props = (accounts: AccountRow[], accountsLoaded: boolean) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({
+          accounts,
+          accountsLoaded,
+          accountsStatus: accountsLoaded ? 'ready' : 'pending',
+          listSlugs: new Set(['gmail']),
+          refetch
+        }),
+        initialDisconnect: true,
+        onClose,
+        onDisconnectApp
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([], false)} />
+      </I18nProvider>
+    )
+
+    const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' })
+    expect(screen.getByRole('alertdialog').textContent).toContain('Loading the accounts')
+    expect((confirm() as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(confirm())
+
+    // Loaded, but the connected app lists no account: say so and offer a fresh read, never a success.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([], true)} />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('alertdialog').textContent).toContain('Couldn’t load the Gmail accounts')
+    expect((confirm() as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Try again' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK], true)} />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('alertdialog').textContent).toContain('Accounts that stop working: “Work”.')
+    fireEvent.click(confirm())
+
+    await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledWith(['ca_work']))
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a failed removal by the label its account shows now, not one another account took', async () => {
+    const work: AccountRow = { ...WORK, alias: null, label: 'Work' }
+    const dup: AccountRow = { ...work, active: false, connection_id: 'ca_dup' }
+    const literal: AccountRow = { ...work, connection_id: 'ca_late', label: 'Work (1)' }
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        onRemoveAccount: vi.fn(fail)
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([work, dup])} />
+      </I18nProvider>
+    )
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[0], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    // A vendor account literally called "Work (1)" arrives: ca_work's number has to move.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([literal, work, dup])} />
+      </I18nProvider>
+    )
+    const rows = () =>
+      [
+        ...(screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement).querySelectorAll(
+          '.conn-account-row'
+        )
+      ].map(row => row.querySelector('p')?.textContent)
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+
+    const alert = await screen.findByRole('alert')
+    const workLabel = rows()[1]
+    expect(rows()[0]).toBe('Work (1)')
+    expect(workLabel).not.toBe('Work (1)')
+    expect(alert.textContent).toContain(`Couldn’t remove “${workLabel}”`)
+  })
+
+  it('drops a failed bulk retry once a single account is picked from its row', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await screen.findByRole('button', { name: 'Try again' })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[0], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a removed account again when its lost receipt is retried', async () => {
+    const onRemoveAccount = vi.fn(fail)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        onRemoveAccount
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK])} />
+      </I18nProvider>
+    )
+    await openAccountMenu()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    // The fresh read after the failure no longer lists Work.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late])} />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    expect(onRemoveAccount).toHaveBeenCalledTimes(1)
+  })
+
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {
     const onDisconnectDismiss = vi.fn()
     renderSheet({ initialDisconnect: true, onDisconnectDismiss })
@@ -617,6 +953,280 @@ describe('ConnectionSheet', () => {
     expect(screen.getByText('Starts off')).toBeTruthy()
     expect(screen.getAllByText('Starts on').length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+  })
+})
+
+function shopifyOperation(
+  state: 'expired' | 'failed' | 'pending',
+  { connectUrl = null, detail = '' }: { connectUrl?: null | string; detail?: string } = {}
+): AccountOperation {
+  return {
+    connectors: ['shopify'],
+    deadlineAt: Date.now() / 1000 + 600,
+    opId: 'op_shop',
+    request: { reconnect: false },
+    scope: 'default',
+    seq: 2,
+    settled: false,
+    settledBy: null,
+    targets: [
+      {
+        action: 'connect',
+        connectUrl,
+        connectionId: '',
+        detail,
+        discoveryError: null,
+        instructions: null,
+        kind: 'connector',
+        name: 'shopify',
+        requiredEnv: [],
+        state,
+        tools: []
+      }
+    ]
+  }
+}
+
+describe('ConnectionSheet sign-in that could not start', () => {
+  const SHOPIFY = hostedCard('Shopify', 'shopify')
+
+  afterEach(() => {
+    $accountOperations.set({})
+  })
+
+  function renderShopify(operation: AccountOperation, overrides: Partial<ConnectionSheetProps> = {}) {
+    $accountOperations.set({ [operation.opId]: operation })
+
+    return renderSheet({ card: SHOPIFY, hosted: hostedView({ listSlugs: new Set(['shopify']) }), ...overrides })
+  }
+
+  it('shows the failure and its reason at once, with no waiting state and no reopen link', () => {
+    const onRetry = vi.fn()
+    const onGiveUp = vi.fn()
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    renderShopify(operation, { onGiveUp, onRetry })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledWith(operation)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel connection' }))
+    expect(onGiveUp).toHaveBeenCalledWith('op_shop')
+  })
+
+  it('says the sign-in did not finish when the vendor gave no reason', () => {
+    renderShopify(shopifyOperation('failed'))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The sign-in did not finish.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('shows the reason an expired sign-in gave instead of the generic text', () => {
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.queryByText('The sign-in did not finish.')).toBeNull()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
+  })
+
+  it('offers reopen only once a pending sign-in has a link to reopen', () => {
+    const open = vi.fn(async () => undefined)
+    window.hermesDesktop = { ...window.hermesDesktop, openExternal: open } as typeof window.hermesDesktop
+
+    renderShopify(shopifyOperation('pending'))
+    expect(screen.getByText('Waiting for Shopify…')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+    cleanup()
+
+    renderShopify(shopifyOperation('pending', { connectUrl: 'https://vendor.test/oauth' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen sign-in page' }))
+    expect(open).toHaveBeenCalledWith('https://vendor.test/oauth')
+  })
+
+  function joinedShopify(accounts: AccountRow[]): ConnectorCardModel {
+    const [card] = deriveCards({
+      hosted: joinHostedConnectors({
+        accounts,
+        catalog: [{ category: 'sales', description: 'Store', name: 'Shopify', slug: 'shopify' }],
+        list: [],
+        policy: EMPTY_POLICY
+      }),
+      local: [],
+      titles: { shopify: 'Shopify' }
+    })
+
+    return card
+  }
+
+  const shopifyAccount = (overrides: Partial<AccountRow>): AccountRow => ({
+    ...WORK,
+    connection_id: 'ca_shop_1',
+    connector: 'shopify',
+    label: 'Shopify',
+    ...overrides
+  })
+
+  it('shows an expired first sign-in even though its pending account row marks the app connected', () => {
+    const expired = shopifyAccount({
+      active: false,
+      alias: null,
+      connection_id: 'ca_shop_expired',
+      status: 'expired',
+      status_reason: 'The authorization window expired'
+    })
+    const card = joinedShopify([expired])
+    expect(card.ways.hosted?.connected).toBe(true)
+
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }), {
+      card,
+      hosted: hostedView({ accounts: [expired], listSlugs: new Set(['shopify']) })
+    })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add another account' })).toBeNull()
+  })
+
+  it('shows a failed Add another account above the accounts an already-connected app keeps', () => {
+    const work = shopifyAccount({})
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    const onRetry = vi.fn()
+    renderShopify(
+      { ...operation, request: { alias: 'Second shop', reconnect: false } },
+      {
+        card: joinedShopify([work]),
+        hosted: hostedView({ accounts: [work], listSlugs: new Set(['shopify']) }),
+        onRetry
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+    const work = shopifyAccount({})
+    const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
+    const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })
+    renderShopify(
+      { ...operation, request: { connectionId: 'ca_shop_old', reconnect: true } },
+      {
+        card: joinedShopify([work, stale]),
+        hosted: hostedView({ accounts: [work, stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The shop revoked access')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByText('Old shop')).toBeTruthy()
+  })
+
+  it('keeps a named expired account and its controls under a failed Reconnect of that account', () => {
+    const stale = shopifyAccount({ active: false, alias: 'Original', status: 'expired' })
+    const operation = shopifyOperation('expired', { detail: 'The authorization window expired' })
+    operation.targets[0].connectionId = stale.connection_id
+    renderShopify(
+      { ...operation, request: { connectionId: stale.connection_id, reconnect: true } },
+      {
+        card: joinedShopify([stale]),
+        hosted: hostedView({ accounts: [stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.getByText('Original')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+  })
+
+  it.each(['expired', 'failed'] as const)(
+    'cancels a Reconnect whose sign-in %s without removing the account it was repairing',
+    async state => {
+      const operation = shopifyOperation(state)
+      operation.targets[0].connectionId = 'ca_shop_1'
+      $accountOperations.set({ op_shop: { ...operation, request: { connectionId: 'ca_shop_1', reconnect: true } } })
+      const { result } = renderHook(() => useConnectConnector('default'))
+
+      await act(async () => {
+        await result.current.giveUp('op_shop')
+      })
+
+      expect(vi.mocked(removeConnectorAccount)).not.toHaveBeenCalled()
+      expect($accountOperations.get().op_shop).toBeUndefined()
+    }
+  )
+
+  it('cancels a failed new sign-in by removing its provisional pending account', async () => {
+    const operation = shopifyOperation('expired')
+    operation.targets[0].connectionId = 'ca_shop_new'
+    $accountOperations.set({ op_shop: operation })
+    const { result } = renderHook(() => useConnectConnector('default'))
+
+    await act(async () => {
+      await result.current.giveUp('op_shop')
+    })
+
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledWith('default', 'ca_shop_new')
+  })
+
+  it('keeps Try again disabled while its retry is in flight, so a second click sends nothing', async () => {
+    let settle = () => {}
+    const retried = vi.fn()
+
+    function RetryHarness() {
+      const [busyKey, setBusyKey] = useState<null | string>(null)
+
+      return (
+        <ConnectionsView
+          {...baseViewProps({ cards: [SHOPIFY], hosted: hostedView({ listSlugs: new Set(['shopify']) }) })}
+          busyKey={busyKey}
+          onRetrySignIn={card => {
+            retried()
+            setBusyKey(cardKey(card))
+            void new Promise<void>(resolve => {
+              settle = resolve
+            }).then(() => setBusyKey(null))
+          }}
+          openCard={SHOPIFY}
+        />
+      )
+    }
+
+    $accountOperations.set({ op_shop: shopifyOperation('failed', { detail: 'Shop domain is required' }) })
+    render(
+      <I18nProvider>
+        <RetryHarness />
+      </I18nProvider>
+    )
+
+    await screen.findByRole('heading', { level: 3, name: 'Could not connect Shopify' })
+    // A loading button hides its label from the accessibility tree, so hold the element across the click.
+    const tryAgain = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement
+    expect(tryAgain.disabled).toBe(false)
+
+    fireEvent.click(tryAgain)
+    expect(tryAgain.disabled).toBe(true)
+    expect(tryAgain.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(tryAgain)
+    expect(retried).toHaveBeenCalledTimes(1)
+
+    settle()
+    await waitFor(() => expect(tryAgain.disabled).toBe(false))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBe(tryAgain)
   })
 })
 
@@ -740,5 +1350,103 @@ describe('ConnectionToolsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ConnectorAppRow MCP connection state', () => {
+  /** One local server through the real join → derive path, so the test sees what the tab sees. */
+  function localCard(name: string, status: LocalServerStatus): ConnectorCardModel {
+    return mergeCard({
+      inCatalog: false,
+      name,
+      slug: name,
+      ways: {
+        hosted: null,
+        local: localWay({ enabled: true, name, status, target: `npx -y ${name}` })
+      }
+    })
+  }
+
+  /** A state no local status produces today (expired), drawn straight onto a card model. */
+  function rawStatusCard(state: ConnectorState, stateWord: ConnectorStateWord): ConnectorCardModel {
+    return {
+      inCatalog: false,
+      name: `server-${state}`,
+      residency: 'local',
+      slug: `server-${state}`,
+      state,
+      stateWord,
+      ways: { hosted: null, local: { state } }
+    }
+  }
+
+  function renderRows(cards: readonly ConnectorCardModel[]) {
+    return render(
+      <I18nProvider>
+        {cards.map(card => (
+          <ConnectorAppRow busy={false} card={card} key={card.slug} onCta={vi.fn()} onOpen={vi.fn()} />
+        ))}
+      </I18nProvider>
+    )
+  }
+
+  function statuses(container: HTMLElement): HTMLElement[] {
+    return Array.from(container.querySelectorAll<HTMLElement>('[data-slot="connection-status"]'))
+  }
+
+  it('draws connected, connecting, broken and needs-auth as distinct dots and words', () => {
+    const { container } = renderRows([
+      localCard('ok-server', 'ok'),
+      localCard('probing-server', 'probing'),
+      localCard('error-server', 'error'),
+      localCard('auth-server', 'needs-auth')
+    ])
+
+    const dots = statuses(container)
+
+    expect(dots.map(dot => dot.dataset.state)).toEqual(['connected', 'connecting', 'broken', 'broken'])
+    expect(dots.map(dot => dot.dataset.tone)).toEqual(['online', 'waiting', 'error', 'error'])
+    expect(dots.map(dot => dot.textContent)).toEqual(['On', 'Connecting…', 'Error', 'Needs authentication'])
+    expect(dots.every(dot => dot.querySelector('.conn-app-status-dot') !== null)).toBe(true)
+  })
+
+  it('puts a broken or unauthenticated server reason on its row', () => {
+    renderRows([localCard('error-server', 'error'), localCard('auth-server', 'needs-auth')])
+
+    expect(screen.getByText('The server refused the connection.')).toBeTruthy()
+    expect(screen.getByText('Sign in to let this server answer.')).toBeTruthy()
+  })
+
+  it('gives an expired server a dot of its own, apart from broken and connecting', () => {
+    const { container } = renderRows([
+      localCard('error-server', 'error'),
+      localCard('probing-server', 'probing'),
+      rawStatusCard('expired', 'serverError')
+    ])
+
+    const tones = statuses(container).map(dot => dot.dataset.tone)
+
+    expect(tones[2]).toBe('expired')
+    expect(new Set(tones).size).toBe(3)
+  })
+
+  it('leaves hosted app rows untouched: no probe status beside a hosted name', () => {
+    const { container } = renderRows([SLACK])
+
+    expect(statuses(container)).toHaveLength(0)
+  })
+
+  it('carries a local server state onto the redesigned directory row', () => {
+    const { container } = render(
+      <I18nProvider>
+        <DirectoryHarness cards={[localCard('filesystem', 'ok')]} />
+      </I18nProvider>
+    )
+
+    const [dot] = statuses(container)
+
+    expect(dot).toBeTruthy()
+    expect(dot.dataset.state).toBe('connected')
+    expect(dot.textContent).toBe('On')
   })
 })

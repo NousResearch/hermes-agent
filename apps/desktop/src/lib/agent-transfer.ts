@@ -123,7 +123,9 @@ export class RestoreUnknown extends Error {
     readonly action: string,
     readonly paused: number,
     readonly archive: null | string,
-    cause: unknown
+    cause: unknown,
+    /** The import is an accepted Undo, not a transfer's restore. */
+    readonly undo = false
   ) {
     super('Restore status unavailable', { cause })
   }
@@ -424,7 +426,8 @@ export async function undoTransfer(
   target: TransferEndpoint,
   undoArchive: string,
   onLine: (line: string) => void = () => undefined,
-  timing: TransferTiming = realTiming
+  timing: TransferTiming = realTiming,
+  polling?: AbortSignal
 ): Promise<void> {
   if (!undoArchive) {
     throw new Error('The cloud agent did not keep a backup to undo with.')
@@ -436,7 +439,27 @@ export async function undoTransfer(
     path: '/api/ops/import'
   })
 
-  await waitForAction(request, target, started.name || 'import', onLine, { timing, tolerateFailures: POLL_FAILURES })
+  await pollUndo(request, target, started.name || 'import', onLine, polling, timing)
+}
+
+/** Status only: an accepted Undo whose status is lost stays unknown and is never imported again.
+ *  Without a polling signal a lost status is an ordinary failure. */
+export async function pollUndo(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  action: string,
+  onLine: (line: string) => void = () => undefined,
+  polling?: AbortSignal,
+  timing: TransferTiming = realTiming
+): Promise<void> {
+  try {
+    await waitForAction(request, target, action, onLine, { polling, timing, tolerateFailures: POLL_FAILURES })
+  } catch (error) {
+    if (error instanceof StatusUnavailable) {
+      throw new RestoreUnknown(action, 0, null, error.cause, true)
+    }
+    throw error
+  }
 }
 
 export interface TransferOptions {

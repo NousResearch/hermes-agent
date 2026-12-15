@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
-import { $agentTransfers, checkRestore, pauseRestore, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import { $agentTransfers, $busyTransferTargets, checkRestore, pauseRestore, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
 import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
 import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
@@ -438,6 +438,52 @@ it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
     }
   }
 )
+
+it.each(['reconnects', 'still offline'])('keeps an accepted Undo reserved when its status is lost: %s', async outcome => {
+  savedGateway()
+  const backend = fakeBackends(new Uint8Array(2))
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  const imports = () => backend.calls.filter(({ req }) => req.path === '/api/ops/import')
+  let offline = false
+  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+    if (offline && req.path.startsWith('/api/actions/import/status')) {
+      throw new Error('502: gateway restarting')
+    }
+    return backend.request(owner, req)
+  })
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent)
+    await vi.runAllTimersAsync()
+    expect(current().status.kind).toBe('done')
+    offline = true
+    void undoAgentTransfer(current())
+    await vi.runAllTimersAsync()
+    const lost = current()
+    expect(lost.status.kind).toBe('unknown')
+    expect($busyTransferTargets.get().activity(agent, lost.target)).toBeTruthy()
+    // Neither Retry nor Undo may start the import again while the first one may still run.
+    retryTransfer(lost)
+    void undoAgentTransfer(lost)
+    await vi.runAllTimersAsync()
+    expect(imports()).toHaveLength(1)
+    offline = outcome === 'still offline'
+    void checkRestore(current())
+    await vi.runAllTimersAsync()
+    expect(imports()).toHaveLength(1)
+    if (outcome === 'reconnects') {
+      expect(current()).toBeUndefined()
+    } else {
+      expect(current().status.kind).toBe('unknown')
+      expect($busyTransferTargets.get().activity(agent, current().target)).toBeTruthy()
+    }
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
 
 it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
   const row = savedGateway()

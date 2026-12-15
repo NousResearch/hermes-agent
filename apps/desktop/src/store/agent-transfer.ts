@@ -7,6 +7,7 @@ import {
   cloudEndpoint,
   createUndoLedger,
   pollRestore,
+  pollUndo,
   RestoreUnknown,
   transferAgent,
   type TransferEndpoint,
@@ -305,6 +306,19 @@ export async function checkRestore(selected: Operation) {
   if (!key || !target || status.kind !== 'unknown' || $agentTransfers.get()[key] !== selected) {
     return
   }
+  if (status.error.undo) {
+    const undoTarget = points.get(agent.id)?.target ?? target
+    const undo: Operation = {
+      ...selected,
+      controller: new AbortController(),
+      polling: new AbortController(),
+      status: { kind: 'undoing' }
+    }
+    $agentTransfers.setKey(key, undo)
+    return settleUndo(undo, pollUndo(boundRequest(undo, undoTarget), undoTarget, status.error.action, line =>
+      publish(undo, { kind: 'undoing', line }), undo.polling.signal
+    ))
+  }
   const operation: Operation = {
     ...selected,
     controller: new AbortController(),
@@ -384,17 +398,27 @@ export async function undoAgentTransfer(operation: Operation) {
     return
   }
 
-  const undo: Operation = { ...operation, controller: new AbortController(), status: { kind: 'undoing' } }
+  const undo: Operation = {
+    ...operation,
+    controller: new AbortController(),
+    polling: new AbortController(),
+    status: { kind: 'undoing' }
+  }
   $agentTransfers.setKey(key, undo)
+  await settleUndo(undo, undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
+    publish(undo, { kind: 'undoing', line }), undefined, undo.polling.signal
+  ))
+}
+
+// An accepted Undo keeps the agent reserved until its outcome is known.
+async function settleUndo(undo: Operation, running: Promise<void>) {
   try {
-    await undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
-      publish(undo, { kind: 'undoing', line })
-    )
+    await running
     const attempt = currentAttempt(undo.controller)
     if (attempt) {
       $agentTransfers.setKey(attempt[0], undefined)
     }
   } catch (error) {
-    publish(undo, { action: 'undo', error, kind: 'failed' })
+    publish(undo, error instanceof RestoreUnknown ? { kind: 'unknown', error } : { action: 'undo', error, kind: 'failed' })
   }
 }

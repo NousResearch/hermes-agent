@@ -21,6 +21,7 @@ import { hiddenAgentCopy } from '@/app/chat/sidebar/hidden-agent-copy'
 import { portalBranchCopyFor } from '@/app/chat/sidebar/portal/portal-branch-copy'
 import { pinnedEmptyCopy } from '@/app/chat/sidebar/portal/portal-pinned-empty'
 import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
+import { searchMoveCopy } from '@/app/chat/sidebar/portal/search-move-copy'
 import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
@@ -73,6 +74,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   readingWidthLabels,
   redesignNavigationCopy,
   routinesCopy,
+  searchMoveCopy,
   settingsHomeCopy,
   settingsPagesCopy,
   usageStatsCopy,

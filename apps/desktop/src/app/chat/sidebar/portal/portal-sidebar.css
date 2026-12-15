@@ -3051,3 +3051,23 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
 }
+
+/* Search select mode lists the matching chats as a checklist in place of the agent cards. */
+.portal-sidebar-sections[data-selecting] [data-slot='agent-section'] {
+  display: none;
+}
+
+.portal-search-move-meta {
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.portal-search-move-text {
+  font-size: var(--portal-type-ui-size);
+}
+
+.portal-search-move-heading {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: 500;
+}

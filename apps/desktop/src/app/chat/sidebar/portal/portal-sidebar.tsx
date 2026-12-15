@@ -85,6 +85,7 @@ import {
 import { PortalPathResults } from './portal-path-results'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+import { PortalSearchMove } from './portal-search-move'
 import { PortalSectionHeader } from './portal-section-header'
 import { sortPortalSessions } from './portal-session-filter'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
@@ -433,6 +434,15 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  // Select mode lists the matching chats with checkboxes in place of the agent cards.
+  const [selecting, setSelecting] = useState(false)
+
+  useEffect(() => {
+    if (!searching) {
+      setSelecting(false)
+    }
+  }, [searching])
+
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed && !paths.pending && !paths.failed
   // Project and file answers count as matches too (they are never listed outside a search).
@@ -472,6 +482,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
+          data-selecting={selecting || undefined}
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
@@ -503,6 +514,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               searchBox.inputRef.current?.focus({ preventScroll: true })
             }}
           />
+          {searching && rows.length > 0 && (
+            <PortalSearchMove agents={agents} onSelectingChange={setSelecting} selecting={selecting} />
+          )}
           <SimplifiedAgentList
             agents={agents}
             allSessions={all}

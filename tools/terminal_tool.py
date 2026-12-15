@@ -66,7 +66,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 # The terminal tool polls this during command execution so it can kill
 # long-running subprocesses immediately instead of blocking until timeout.
 # ---------------------------------------------------------------------------
-from tools.interrupt import is_interrupted, _interrupt_event  # re-exported
+from tools.interrupt import is_interrupted  # re-exported
 from tools.registry import tool_error
 from tools.shell_heredoc import strip_inert_heredoc_bodies
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
@@ -3585,7 +3585,7 @@ def terminal_tool(
             if spill_file_path:
                 try:
                     _sp = Path(spill_file_path)
-                    raw_spill = _sp.read_text(encoding="utf-8", errors="replace")
+                    raw_spill = _sp.read_text(encoding="utf-8-sig", errors="replace")
                     from tools.spill_safety import write_text_exclusive
 
                     # Rewrite in place via lstat-checked unlink + exclusive

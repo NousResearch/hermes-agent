@@ -20,6 +20,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -182,12 +183,28 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
+# Trace-only reason codes for why the planner serialized a call (see ``_plan_tool_batch_segments``).
+SERIAL_INTERACTIVE_BARRIER = "interactive_barrier"
+SERIAL_UNPARSEABLE_ARGS = "unparseable_args"
+SERIAL_EXTENDED_DEADLINE = "extended_deadline"
+SERIAL_UNKNOWN_SCOPE = "unknown_scope"
+SERIAL_SERVER_OPT_OUT = "server_opt_out"
+SERIAL_NOT_PARALLEL_SAFE = "not_parallel_safe"
+SERIAL_OVERLAPPING_WRITER = "overlapping_writer"
+
+
 def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
     ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
+    admission = _classify_batch_admission(tool_call, execution_cwd)
+    return None if isinstance(admission, str) else admission
+
+
+def _classify_batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | str:
+    """``_batch_admission`` with the barrier's ``SERIAL_*`` reason code in place of ``None``."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
-        return None
+        return SERIAL_INTERACTIVE_BARRIER
     try:
         function_args = json.loads(tool_call.function.arguments)
     except Exception:
@@ -196,23 +213,27 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
             "Could not parse args for %s — treating as sequential barrier; raw=%s",
             tool_name, _raw[:200] if isinstance(_raw, str) else repr(_raw)[:200],
         )
-        return None
+        return SERIAL_UNPARSEABLE_ARGS
     if not isinstance(function_args, dict):
         logging.debug("Non-dict args for %s (%s) — treating as sequential barrier", tool_name, type(function_args).__name__)
-        return None
+        return SERIAL_UNPARSEABLE_ARGS
 
     name, args = _peel_bridge_call(tool_name, function_args)
-    if name in _NEVER_PARALLEL_TOOLS or _requires_extended_tool_deadline(name):
-        return None
+    if name in _NEVER_PARALLEL_TOOLS:
+        return SERIAL_INTERACTIVE_BARRIER
+    if _requires_extended_tool_deadline(name):
+        return SERIAL_EXTENDED_DEADLINE
     if name in _PATH_SCOPED_TOOLS:
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
-        return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
+        return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else SERIAL_UNKNOWN_SCOPE
     if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
         return name, [], False
-    return None
+    return SERIAL_SERVER_OPT_OUT if name.startswith(MCP_TOOL_NAME_PREFIX) else SERIAL_NOT_PARALLEL_SAFE
 
 
-def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = None) -> list[tuple]:
+def _plan_tool_batch_segments(
+    tool_calls, *, execution_cwd: Optional[Path] = None, trace: Optional[list[dict[str, Any]]] = None,
+) -> list[tuple]:
     """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
 
     Call order is preserved exactly (a later call never crosses an earlier barrier), so
@@ -222,10 +243,15 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
     reader↔reader overlap stays parallel; any overlap involving a writer closes the run so
     the call starts a NEW run after the conflicting one lands. Runs shorter than two calls
     demote to sequential (it owns the richer inline dispatch); adjacent sequential merge.
+
+    *trace*, when given, receives one ``{"index", "reason"}`` entry (plus ``"waits_for"``, the
+    earlier call index, for ``overlapping_writer``) per call that was serialized or that split a
+    run: call positions and ``SERIAL_*`` codes only, never arguments or paths. It never changes
+    the plan.
     """
     segments: list[tuple] = []
     current: list = []
-    reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
+    reserved_paths: list[tuple[Path, bool, int]] = []  # (canonical_path, is_writer, call index) for the current run
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -241,20 +267,26 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _extend_sequential(current)
         current, reserved_paths = [], []
 
-    for tool_call in tool_calls:
-        admission = _batch_admission(tool_call, execution_cwd)
-        if admission is None:
+    for index, tool_call in enumerate(tool_calls):
+        admission = _classify_batch_admission(tool_call, execution_cwd)
+        if isinstance(admission, str):
+            if trace is not None:
+                trace.append({"index": index, "reason": admission})
             _close_parallel()
             _extend_sequential([tool_call])
             continue
         _name, scoped_paths, is_writer = admission
-        if any(
-            (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
+        conflict = next((
+            existing_index
             for scoped_path in scoped_paths
-            for existing, existing_is_writer in reserved_paths
-        ):
+            for existing, existing_is_writer, existing_index in reserved_paths
+            if (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
+        ), None)
+        if conflict is not None:
+            if trace is not None:
+                trace.append({"index": index, "reason": SERIAL_OVERLAPPING_WRITER, "waits_for": conflict})
             _close_parallel()
-        reserved_paths.extend((p, is_writer) for p in scoped_paths)
+        reserved_paths.extend((p, is_writer, index) for p in scoped_paths)
         current.append(tool_call)
 
     _close_parallel()

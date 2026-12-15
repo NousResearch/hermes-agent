@@ -155,9 +155,9 @@ def test_separate_processes_never_lose_or_tear_a_save(tmp_path):
     repo = Path(__file__).resolve().parents[2]
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HERMES_HOME")}
     env.update(HERMES_HOME=str(tmp_path), PYTHONPATH=str(repo))
-    workers = [subprocess.Popen([sys.executable, "-c", _WORKER, "25", chr(ord("a") + i)], cwd=repo, env=env,
+    workers = [subprocess.Popen([sys.executable, "-c", _WORKER, "25", marker], cwd=repo, env=env,
                                 stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-               for i in range(6)]
+               for marker in "abcdef"]
     errors = [w.communicate(timeout=120)[1] for w in workers]
     assert [w.returncode for w in workers] == [0] * 6, errors
     final = json.loads((tmp_path / "image_brief.json").read_text(encoding="utf-8-sig"))

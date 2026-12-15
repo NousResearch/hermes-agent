@@ -811,11 +811,31 @@ function recomputeUnread(): void {
     return Boolean(bucket?.includes(durableId) || bucket?.includes(row.id))
   }
 
+  // A live completion can arrive before its row. Remove every loaded alias
+  // from the pending set as we go, instead of rescanning all lists per dot.
+  const current = $unreadFinishedSessionIds.get()
+  const pending = new Set(current)
+
+  function loaded(row: SessionInfo) {
+    if (!pending.size) {
+      return
+    }
+
+    pending.delete(row.id)
+    if (row._lineage_root_id != null) {
+      pending.delete(row._lineage_root_id)
+    }
+    for (const id of row._lineage_ids ?? []) {
+      pending.delete(id)
+    }
+  }
+
   // Watermark + marker unread for chat and cron rows. The selected skip stays
   // profile-blind here (unlike the persisted writes): the paint layer is keyed
   // by row id, so dotting a same-id row from another profile would just put a
   // dot on the session you have open.
   for (const row of rowsFor([$sessions.get(), $cronSessions.get()])) {
+    loaded(row)
     if (isOnScreen(row, onScreen)) {
       continue
     }
@@ -833,21 +853,18 @@ function recomputeUnread(): void {
 
   // Messaging rows: explicit (live-edge) markers only — see header comment.
   for (const row of $messagingSessions.get()) {
+    loaded(row)
     if (!isOnScreen(row, onScreen) && isMarked(row, sessionPinId(row))) {
       unread.push(row.id)
     }
   }
 
-  // Preserve live-edge ids whose row isn't loaded yet.
-  const loadedRows = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
-
-  for (const id of $unreadFinishedSessionIds.get()) {
-    if (!onScreen.includes(id) && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
+  for (const id of pending) {
+    if (!onScreen.includes(id)) {
       unread.push(id)
     }
   }
 
-  const current = $unreadFinishedSessionIds.get()
   const next = stableArray(current, unread)
 
   if (next !== current) {

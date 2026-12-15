@@ -180,6 +180,15 @@ describe('persisted unread (session-unread)', () => {
     expect($unreadFinishedSessionIds.get()).toContain('fresh')
   })
 
+  it('retains only unlisted live completions in order, including when loaded aliases overlap', () => {
+    $messagingSessions.set([session({ id: 'inbox' })])
+    $cronSessions.set([session({ id: 'job', _lineage_root_id: 'job-root' })])
+    $unreadFinishedSessionIds.set(['z', 'root', 'inbox', 'job-root', 'middle', 'a', 'z', 'tip'])
+    setSessions([session({ id: 'tip', _lineage_root_id: 'root', _lineage_ids: ['root', 'middle', 'tip'] })])
+
+    expect($unreadFinishedSessionIds.get()).toEqual(['z', 'a'])
+  })
+
   it('keeps same-id sessions in different profiles independent', () => {
     // Session ids are caller-supplied and every profile backend is its own
     // namespace, so "s1" in alpha and "s1" in beta are different sessions —

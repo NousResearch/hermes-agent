@@ -438,7 +438,7 @@ export function PreviewPane({
   // the live address through this mirror instead of a stale closure.
   const targetUrlRef = useRef(target.url)
   targetUrlRef.current = target.url
-  const ownerSessionIdRef = useRef(sessionId)  // tab owner, read by the guest effect to resolve its partition
+  const ownerSessionIdRef = useRef(sessionId) // tab owner, read by the guest effect to resolve its partition
   ownerSessionIdRef.current = sessionId
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [history, setHistory] = useState({ back: false, forward: false })
@@ -504,7 +504,16 @@ export function PreviewPane({
   const usesWebview = webSurface === 'webview'
 
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
-  const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
+  const reloads = usePreviewReloads(
+    setLoadError,
+    isRemoteHtml,
+    isRemoteHtmlTarget,
+    isWebPreview,
+    navigationRef,
+    remoteHtml.reload,
+    target.url,
+    webviewRef
+  )
   const reloadPreview = reloads.reloadPreview
 
   const currentLabel = compactUrl(currentUrl)
@@ -895,21 +904,24 @@ export function PreviewPane({
   // surface inside the pane (the browser bar's address input, an annotate
   // note), Escape keeps its native meaning for that control and does not
   // also navigate.
-  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') {
-      return
-    }
+  const onPaneKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Escape') {
+        return
+      }
 
-    const target = event.target as HTMLElement | null
+      const target = event.target as HTMLElement | null
 
-    if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
-      return
-    }
+      if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
+        return
+      }
 
-    if (goBack()) {
-      event.preventDefault()
-    }
-  }, [goBack])
+      if (goBack()) {
+        event.preventDefault()
+      }
+    },
+    [goBack]
+  )
 
   // Gestures that land on the app's chrome (⌘R from the address bar, a mouse
   // button over the frame). A gesture made INSIDE the page is answered by main
@@ -1644,11 +1656,7 @@ function PreviewAnnotateAndConsoleOverlays({
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
-        <PortalAnnotatePill
-          commentCount={annotate.stack.pins.length}
-          onAdd={onFlushComments}
-          onStop={onStopAnnotate}
-        />
+        <PortalAnnotatePill commentCount={annotate.stack.pins.length} onAdd={onFlushComments} onStop={onStopAnnotate} />
       ) : null}
       {usesWebview && consoleOpen && (!portal || advanced) && (
         <div

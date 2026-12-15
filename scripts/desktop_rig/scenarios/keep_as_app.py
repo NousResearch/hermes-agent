@@ -188,6 +188,9 @@ def _drive(leg) -> None:
     leg.record("app_dirs", len(app_files(leg)))
 
     open_from_library(leg)
+    # The kept page runs scripts only: no same-origin, popups, forms or top navigation.
+    leg.record("frame_sandbox", leg.eval(
+        "document.querySelector('[data-slot=\"kept-app-view\"] iframe').getAttribute('sandbox')"))
     type_in_app(leg, "Dune")
     leg.hold(2.0)
     leg.shot("app-with-entry")

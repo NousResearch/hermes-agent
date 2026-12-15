@@ -54,6 +54,21 @@ def test_keep_refuses_unknown_upkeep_and_empty_input(params):
     assert _call("apps.list")["apps"] == []
 
 
+def test_an_app_kept_in_one_profile_is_invisible_to_another(tmp_path, monkeypatch):
+    launch = get_hermes_home()
+    work = launch / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("model:\n  default: fixture\n")
+    kept = _call("apps.keep", {"title": "Work log", "html": "<p>w</p>", "upkeep": "stateful",
+                               "profile": "work"})["app"]
+    assert (work / "apps" / kept["id"] / "index.html").is_file()
+    assert not (launch / "apps").exists()
+    assert _call("apps.list")["apps"] == []
+    assert _error("apps.get", {"id": kept["id"]}) == 5082
+    assert _error("apps.data.set", {"id": kept["id"], "entries": {"k": "v"}}) == 5082
+    assert [a["id"] for a in _call("apps.list", {"profile": "work"})["apps"]] == [kept["id"]]
+
+
 def test_static_app_keeps_no_entries_and_unknown_ids_never_reach_the_disk():
     kept = _call("apps.keep", {"title": "Clock", "html": "<p>tick</p>", "upkeep": "static"})["app"]
     assert _error("apps.data.set", {"id": kept["id"], "entries": {"k": "v"}}) == 5083

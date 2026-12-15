@@ -115,6 +115,35 @@ export const arArtifacts = {
       sentMessage: count => `أُضيف ${count} ${count === 1 ? 'إدخال سجل' : 'إدخالات سجل'} إلى المُنشئ`
     },
     web: {
+      evidence: {
+        start: 'تسجيل الخطوات',
+        startHint: 'تُحفظ لقطات علامة التبويب محليًا ويتوقف التسجيل مؤقتًا عند تسجيل الدخول.',
+        recording: (elapsed, frames) => `جارٍ التسجيل · ${elapsed} · عدد اللقطات: ${frames}`,
+        paused: 'توقف مؤقت: إدخال بيانات حساب أو تعذر فحص الصفحة. لا تُلتقط صور.',
+        localOnly: 'محلي فقط · لا يتم الإرسال',
+        stepPlaceholder: 'اسم الخطوة',
+        markStep: 'تحديد خطوة',
+        stop: 'إيقاف',
+        cancel: 'إلغاء وحذف',
+        revision: (revision) => `الإصدار ${revision}`,
+        revisionUnknown: 'الإصدار غير معروف',
+        heldBack: (count) => `عدد اللقطات المستبعدة للخصوصية: ${count}`,
+        ended: reason =>
+          ({
+            'guest-gone': 'توقف لإغلاق الصفحة',
+            'left-tab': 'توقف لمغادرة علامة التبويب',
+            'limit-bytes': 'تم بلوغ حد الحجم',
+            'limit-duration': 'توقف بعد دقيقتين',
+            'limit-frames': 'تم بلوغ حد اللقطات',
+            'stopped': 'متوقف'
+          })[reason] ?? 'متوقف',
+        frameOf: (index, total) => `لقطة ${index} من ${total}`,
+        steps: 'الخطوات',
+        noFrames: 'لم تُلتقط أي صور.',
+        discard: 'حذف التسجيل',
+        recordAgain: 'إعادة التسجيل',
+        replayTitle: 'عرض التسجيل'
+      },
       embeddedPreviewHint: 'تمنع بعض المواقع المعاينات المضمّنة. افتح الصفحة الأصلية في علامة تبويب بالمتصفح.',
       appFailedToBoot: 'فشل إقلاع تطبيق المعاينة',
       serverNotFound: 'الخادم غير موجود',

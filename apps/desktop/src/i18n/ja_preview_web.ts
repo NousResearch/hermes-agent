@@ -4,6 +4,35 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by ja.ts.
 export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: '操作を記録',
+    startHint: 'このタブの静止画を端末内で記録します。ログイン時は一時停止します。',
+    recording: (elapsed, frames) => `記録中 · ${elapsed} · ${frames} 枚`,
+    paused: 'アカウント入力中かページを確認できないため、記録を一時停止しています。',
+    localOnly: '端末内のみ · 送信なし',
+    stepPlaceholder: '手順名',
+    markStep: '手順を記す',
+    stop: '停止',
+    cancel: 'キャンセルして破棄',
+    revision: (revision) => `リビジョン ${revision}`,
+    revisionUnknown: 'リビジョン不明',
+    heldBack: (count) => `プライバシー保護のため ${count} 枚を除外`,
+    ended: reason =>
+      ({
+        'guest-gone': 'ページが閉じたため停止',
+        'left-tab': 'タブを離れたため停止',
+        'limit-bytes': 'サイズ上限で停止',
+        'limit-duration': '2 分の上限で停止',
+        'limit-frames': '枚数の上限で停止',
+        'stopped': '停止済み'
+      })[reason] ?? '停止済み',
+    frameOf: (index, total) => `${index} / ${total} 枚目`,
+    steps: '手順',
+    noFrames: '画像は記録されませんでした。',
+    discard: '記録を破棄',
+    recordAgain: '再記録',
+    replayTitle: '記録を再生'
+  },
   embeddedPreviewHint: '埋め込みプレビューを許可しないサイトもあります。元のページをブラウザーのタブで開いてください。',
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',
   serverNotFound: 'サーバーが見つかりません',

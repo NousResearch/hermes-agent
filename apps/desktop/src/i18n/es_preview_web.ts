@@ -4,6 +4,35 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by es.ts.
 export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Grabar recorrido',
+    startHint: 'Captura imágenes de esta pestaña en este equipo. Se pausa al iniciar sesión.',
+    recording: (elapsed, frames) => `Grabando · ${elapsed} · imágenes: ${frames}`,
+    paused: 'En pausa: acceso a una cuenta o página no verificable. No se captura nada.',
+    localOnly: 'Solo local · no se envía nada',
+    stepPlaceholder: 'Nombre del paso',
+    markStep: 'Marcar paso',
+    stop: 'Detener',
+    cancel: 'Cancelar y descartar',
+    revision: (revision) => `Revisión ${revision}`,
+    revisionUnknown: 'Revisión desconocida',
+    heldBack: (count) => `Imágenes omitidas por privacidad: ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Detenido: página cerrada',
+        'left-tab': 'Detenido: saliste de la pestaña',
+        'limit-bytes': 'Límite de tamaño alcanzado',
+        'limit-duration': 'Detenido tras 2 minutos',
+        'limit-frames': 'Límite de imágenes alcanzado',
+        'stopped': 'Detenido'
+      })[reason] ?? 'Detenido',
+    frameOf: (index, total) => `Imagen ${index} de ${total}`,
+    steps: 'Pasos',
+    noFrames: 'No se capturaron imágenes.',
+    discard: 'Descartar grabación',
+    recordAgain: 'Volver a grabar',
+    replayTitle: 'Revisar recorrido'
+  },
   embeddedPreviewHint:
     'Algunos sitios bloquean las vistas previas incrustadas. Abre la página original en una pestaña del navegador.',
   appFailedToBoot: 'La app de vista previa no arrancó',

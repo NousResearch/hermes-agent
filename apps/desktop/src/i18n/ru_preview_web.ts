@@ -5,6 +5,35 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by ru.ts.
 export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Записать действия',
+    startHint: 'Снимки вкладки сохраняются локально. При входе в аккаунт запись приостанавливается.',
+    recording: (elapsed, frames) => `Запись · ${elapsed} · кадров: ${frames}`,
+    paused: 'Пауза: ввод данных аккаунта или страница недоступна для проверки. Запись не ведётся.',
+    localOnly: 'Только локально · без отправки',
+    stepPlaceholder: 'Название шага',
+    markStep: 'Отметить шаг',
+    stop: 'Стоп',
+    cancel: 'Отменить и удалить',
+    revision: (revision) => `Ревизия ${revision}`,
+    revisionUnknown: 'Ревизия неизвестна',
+    heldBack: (count) => `Пропущено для защиты данных: ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Остановлено: страница закрыта',
+        'left-tab': 'Остановлено: вы покинули вкладку',
+        'limit-bytes': 'Достигнут предел размера',
+        'limit-duration': 'Остановлено через 2 минуты',
+        'limit-frames': 'Достигнут предел кадров',
+        'stopped': 'Остановлено'
+      })[reason] ?? 'Остановлено',
+    frameOf: (index, total) => `Кадр ${index} из ${total}`,
+    steps: 'Шаги',
+    noFrames: 'Кадров нет.',
+    discard: 'Удалить запись',
+    recordAgain: 'Записать заново',
+    replayTitle: 'Просмотр записи'
+  },
   embeddedPreviewHint:
     'Некоторые сайты блокируют встроенный предпросмотр. Откройте исходную страницу во вкладке браузера.',
   appFailedToBoot: 'Приложение предпросмотра не запустилось',

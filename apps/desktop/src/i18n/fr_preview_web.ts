@@ -4,6 +4,35 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by fr.ts.
 export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Enregistrer le parcours',
+    startHint: 'Captures locales de cet onglet. Pause lors de la connexion.',
+    recording: (elapsed, frames) => `Enregistrement · ${elapsed} · images : ${frames}`,
+    paused: 'En pause : saisie de compte ou page impossible à vérifier. Aucune capture.',
+    localOnly: 'En local · aucun envoi',
+    stepPlaceholder: 'Nom de l’étape',
+    markStep: 'Marquer l’étape',
+    stop: 'Arrêter',
+    cancel: 'Annuler et supprimer',
+    revision: (revision) => `Révision ${revision}`,
+    revisionUnknown: 'Révision inconnue',
+    heldBack: (count) => `Images omises par confidentialité : ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Arrêt : page fermée',
+        'left-tab': 'Arrêt : onglet quitté',
+        'limit-bytes': 'Taille limite atteinte',
+        'limit-duration': 'Arrêt après 2 minutes',
+        'limit-frames': 'Nombre maximal d’images atteint',
+        'stopped': 'Arrêté'
+      })[reason] ?? 'Arrêté',
+    frameOf: (index, total) => `Image ${index} sur ${total}`,
+    steps: 'Étapes',
+    noFrames: 'Aucune image capturée.',
+    discard: 'Supprimer l’enregistrement',
+    recordAgain: 'Réenregistrer',
+    replayTitle: 'Revoir le parcours'
+  },
   embeddedPreviewHint:
     "Certains sites bloquent les aperçus intégrés. Ouvrez la page d'origine dans un onglet du navigateur.",
   appFailedToBoot: "Échec du démarrage de l'application d'aperçu",

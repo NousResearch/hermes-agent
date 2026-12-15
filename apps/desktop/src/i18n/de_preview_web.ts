@@ -4,6 +4,35 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by de.ts.
 export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Ablauf aufnehmen',
+    startHint: 'Diesen Tab als Einzelbilder lokal aufzeichnen. Bei Anmeldefeldern pausiert die Aufnahme.',
+    recording: (elapsed, frames) => `Aufnahme · ${elapsed} · Bilder: ${frames}`,
+    paused: 'Pausiert: Kontoeingabe erkannt oder Seite nicht prüfbar. Keine Aufnahme.',
+    localOnly: 'Nur lokal · kein Versand',
+    stepPlaceholder: 'Schrittname',
+    markStep: 'Schritt markieren',
+    stop: 'Stopp',
+    cancel: 'Abbrechen und verwerfen',
+    revision: (revision) => `Revision ${revision}`,
+    revisionUnknown: 'Revision unbekannt',
+    heldBack: (count) => `Aus Datenschutzgründen ausgelassene Bilder: ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Gestoppt: Seite geschlossen',
+        'left-tab': 'Gestoppt: Tab verlassen',
+        'limit-bytes': 'Größenlimit erreicht',
+        'limit-duration': 'Nach 2 Minuten gestoppt',
+        'limit-frames': 'Bildlimit erreicht',
+        'stopped': 'Gestoppt'
+      })[reason] ?? 'Gestoppt',
+    frameOf: (index, total) => `Bild ${index} von ${total}`,
+    steps: 'Schritte',
+    noFrames: 'Keine Bilder aufgenommen.',
+    discard: 'Aufnahme verwerfen',
+    recordAgain: 'Erneut aufnehmen',
+    replayTitle: 'Ablauf ansehen'
+  },
   embeddedPreviewHint:
     'Manche Websites blockieren eingebettete Vorschauen. Öffne die Originalseite in einem Browser-Tab.',
   appFailedToBoot: 'Die Vorschau-App konnte nicht gestartet werden',

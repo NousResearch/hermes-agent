@@ -117,6 +117,35 @@ export const zhHantArtifacts = {
       sentMessage: count => `已將 ${count} 條記錄新增至輸入框`
     },
     web: {
+      evidence: {
+        start: '錄製操作',
+        startHint: '以靜態畫面記錄此分頁，僅存於本機。出現登入欄位時暫停。',
+        recording: (elapsed, frames) => `錄製中 · ${elapsed} · ${frames} 張`,
+        paused: '已暫停：偵測到帳戶輸入或無法檢查頁面。不會擷取畫面。',
+        localOnly: '僅限本機 · 不傳送',
+        stepPlaceholder: '步驟名稱',
+        markStep: '標記步驟',
+        stop: '停止',
+        cancel: '取消並捨棄',
+        revision: (revision) => `版本 ${revision}`,
+        revisionUnknown: '版本未知',
+        heldBack: (count) => `為保護隱私已略過 ${count} 張`,
+        ended: reason =>
+          ({
+            'guest-gone': '已停止：頁面已關閉',
+            'left-tab': '已停止：已離開此分頁',
+            'limit-bytes': '已達大小上限',
+            'limit-duration': '已達 2 分鐘上限',
+            'limit-frames': '已達畫面數上限',
+            'stopped': '已停止'
+          })[reason] ?? '已停止',
+        frameOf: (index, total) => `第 ${index} 張，共 ${total} 張`,
+        steps: '步驟',
+        noFrames: '未擷取任何畫面。',
+        discard: '捨棄錄製內容',
+        recordAgain: '重新錄製',
+        replayTitle: '操作重播'
+      },
       embeddedPreviewHint: '部分網站不允許嵌入式預覽。請在瀏覽器分頁中開啟原始頁面。',
       appFailedToBoot: '預覽應用程式啟動失敗',
       serverNotFound: '找不到伺服器',

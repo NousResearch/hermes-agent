@@ -35,7 +35,7 @@ NEEDS_TARGET = ("click", "hover", "type", "press")
 
 def _viewport_fields(size: Optional[str]) -> dict | str:
     """``size`` → the renderer's payload, or the refusal text."""
-    wanted = (size or "").strip().lower().replace(" ", "")
+    wanted = size.strip().lower().replace(" ", "") if isinstance(size, str) else ""
     if wanted == "reset":
         return {"reset": True}
     match = _SIZE_RE.match(wanted)

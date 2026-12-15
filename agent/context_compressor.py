@@ -34,7 +34,7 @@ from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, execute_code_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1630,9 +1630,7 @@ def _sum_delegate_task(name, args, content, content_len, line_count):
 
 
 def _sum_execute_code(name, args, content, content_len, line_count):
-    code_str = _str_arg(args, "code")
-    code_preview = code_str[:60].replace("\n", " ") + ("..." if len(code_str) > 60 else "")
-    return f"[execute_code] `{code_preview}` ({line_count} lines output)"
+    return execute_code_stub(args, content, line_count)
 
 
 def _sum_skill_view(name, args, content, content_len, line_count):

@@ -767,6 +767,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         targetStartedInCurrentView = true
       }
 
+      // A caller that showed its payload going to one chat (Quick Entry files) must not have it
+      // re-homed by the route override above: refuse before anything is uploaded or sent.
+      if (
+        options?.pinnedStoredSessionId !== undefined &&
+        (targetStoredSessionId ?? null) !== options.pinnedStoredSessionId
+      ) {
+        options.onTargetChanged?.()
+
+        return false
+      }
+
       const captured =
         options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 

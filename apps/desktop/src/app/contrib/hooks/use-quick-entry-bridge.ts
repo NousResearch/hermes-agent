@@ -269,19 +269,22 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       // Files were shown going to one chat. If another chat, machine or agent
       // is in front now (or that chat is gone), nothing is sent and the quick
       // window keeps the draft and chips.
+      const targetChanged: QuickEntrySubmitResult = {
+        code: 'target-changed',
+        message: 'The chat in front changed since the files were attached.',
+        ok: false,
+        retryable: true
+      }
+
       if (files?.length && !sameQuickEntryRecipient(recipient, quickEntryCurrentRecipient())) {
-        ack({
-          code: 'target-changed',
-          message: 'The chat in front changed since the files were attached.',
-          ok: false,
-          retryable: true
-        })
+        ack(targetChanged)
 
         return
       }
 
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
       let uncertain = false
+      let retargeted = false
       const unknown: QuickEntrySubmitResult = {
         code: 'delivery-unknown',
         message: 'Delivery unconfirmed. Check the chat before sending again.',
@@ -296,6 +299,14 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
             ...(image ? [quickEntryWindowAttachment(image)] : []),
             ...(files ?? []).map(quickEntryFileAttachment)
           ],
+          // The check above reads the selection; Send may still re-home a stale one onto the
+          // durable route (after a reconnect). Pin the files to the chat they were shown going to.
+          ...(files?.length && {
+            pinnedStoredSessionId: $selectedStoredSessionId.get() ?? null,
+            onTargetChanged: () => {
+              retargeted = true
+            }
+          }),
           onDeliveryUnknown: () => {
             uncertain = true
           },
@@ -304,7 +315,13 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
           }
         })
 
-        ack(!submitted && uncertain ? unknown : quickEntrySubmitAck(submitted, acceptedIdentity))
+        ack(
+          !submitted && retargeted
+            ? targetChanged
+            : !submitted && uncertain
+              ? unknown
+              : quickEntrySubmitAck(submitted, acceptedIdentity)
+        )
       } catch (error) {
         ack(
           uncertain

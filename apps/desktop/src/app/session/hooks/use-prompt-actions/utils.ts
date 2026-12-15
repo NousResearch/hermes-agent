@@ -908,6 +908,12 @@ export interface SubmitTextOptions {
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
   /** A prompt was dispatched but no admission or definite refusal came back. */
   onDeliveryUnknown?: () => void
+  /** The stored chat this send was shown going to (null = a draft), e.g. Quick Entry's pinned
+   *  recipient. When the foreground target resolves elsewhere (the durable route replacing a
+   *  stale selection after a reconnect), nothing leaves: `onTargetChanged` fires and the call
+   *  resolves false. Omit for every ordinary send. */
+  pinnedStoredSessionId?: null | string
+  onTargetChanged?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */

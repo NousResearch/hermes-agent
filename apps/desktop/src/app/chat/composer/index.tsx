@@ -116,6 +116,7 @@ import {
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
+import { SideQuestionCard } from './side-question-card'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
@@ -259,6 +260,7 @@ function ComposerSurfaceBanners({
   return (
     <>
       <ComposerTopSlot sessionId={sessionId} />
+      <SideQuestionCard sessionId={sessionId} />
       <RestoredDraftNotice
         freshDraft={activeQueueSessionKey === null}
         onUndone={clearDraft}

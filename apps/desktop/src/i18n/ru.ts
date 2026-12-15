@@ -2879,6 +2879,15 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    sideQuestion: {
+      title: 'Побочный вопрос о выделенном фрагменте',
+      placeholder: 'Спросите об этом…',
+      ask: 'Спросить',
+      dismiss: 'Закрыть побочный вопрос',
+      fromYourMessage: 'Об этом фрагменте вашего сообщения:',
+      fromReply: 'Об этом фрагменте ответа:',
+      fromReplyTo: (prompt: string) => `Об этом фрагменте ответа на «${prompt}»:`
+    },
     ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
@@ -3958,6 +3967,7 @@ export const ruOverrides = {
     tabActions: title => `Действия: ${title}`
   },
   contextMenu: {
+    askSideQuestion: 'Задать побочный вопрос',
     link: {
       openInApp: 'Открыть во встроенном браузере',
       openExternal: 'Открыть во внешнем браузере',

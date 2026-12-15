@@ -3153,6 +3153,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   composer: {
     message: string
+    sideQuestion: {
+      title: string
+      placeholder: string
+      ask: string
+      dismiss: string
+      fromYourMessage: string
+      fromReply: string
+      fromReplyTo: (prompt: string) => string
+    }
     switchingProfile: (profile: string) => string
     switchingProfileSlow: string
     switchProfileFailed: (profile: string) => string
@@ -4271,6 +4280,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   contextMenu: {
+    askSideQuestion: string
     link: {
       openInApp: string
       openExternal: string

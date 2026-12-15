@@ -4075,6 +4075,15 @@ export const deOverrides = {
     markAllRead: 'Alle als gelesen markieren'
   },
   composer: {
+    sideQuestion: {
+      title: 'Nebenfrage zu einem markierten Auszug',
+      placeholder: 'Frage dazu…',
+      ask: 'Fragen',
+      dismiss: 'Nebenfrage verwerfen',
+      fromYourMessage: 'Zu diesem Auszug aus deiner Nachricht:',
+      fromReply: 'Zu diesem Auszug aus der Antwort:',
+      fromReplyTo: (prompt: string) => `Zu diesem Auszug aus der Antwort auf „${prompt}“:`
+    },
     ...portalComposerCopy.de,
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
@@ -5293,6 +5302,7 @@ export const deOverrides = {
     tabActions: title => `Aktionen für ${title}`
   },
   contextMenu: {
+    askSideQuestion: 'Nebenfrage stellen',
     link: {
       openInApp: 'Im In-App-Browser öffnen',
       openExternal: 'Im externen Browser öffnen',

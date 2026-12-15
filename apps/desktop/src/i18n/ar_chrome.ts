@@ -671,6 +671,7 @@ export const arChrome = {
     tabActions: title => `إجراءات ${title}`
   },
   contextMenu: {
+    askSideQuestion: 'اطرح سؤالًا جانبيًا',
     link: {
       openInApp: 'فتح في متصفح التطبيق',
       openExternal: 'فتح في المتصفح الخارجي',

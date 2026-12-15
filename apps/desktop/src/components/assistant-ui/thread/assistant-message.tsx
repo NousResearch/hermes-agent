@@ -331,6 +331,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+      data-message-id={messageId}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping

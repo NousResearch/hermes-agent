@@ -44,7 +44,9 @@ export const $stagedSideQuestions = atom<Record<string, StagedSideQuestion>>({})
 const clip = (text: string, max: number): { text: string; truncated: boolean } => {
   const chars = Array.from(text)
 
-  return chars.length > max ? { text: `${chars.slice(0, max).join('').trimEnd()}…`, truncated: true } : { text, truncated: false }
+  return chars.length > max
+    ? { text: `${chars.slice(0, max).join('').trimEnd()}…`, truncated: true }
+    : { text, truncated: false }
 }
 
 const closestElement = (node: Node | null): Element | null =>
@@ -74,9 +76,15 @@ function turnPromptFor(message: Element, viewport: Element): string {
  * Resolve a live DOM selection to a stageable excerpt. The selection must lie
  * inside ONE message of ONE transcript that names its pane and session.
  */
-export function captureSideQuestion(selection: Pick<Selection, 'rangeCount' | 'getRangeAt' | 'toString'> | null): SideQuestionCapture {
+export function captureSideQuestion(
+  selection: Pick<Selection, 'rangeCount' | 'getRangeAt' | 'toString'> | null
+): SideQuestionCapture {
   const raw = selection?.toString() ?? ''
-  const normalized = raw.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 
   if (!selection || !selection.rangeCount || !normalized) {
     return { ok: false, reason: 'empty' }

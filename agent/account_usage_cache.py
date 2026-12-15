@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import threading
 import time
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 if TYPE_CHECKING:
@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 # A picker opened again within this long reuses what it has; usage windows move in minutes, not seconds.
 REFRESH_AFTER_S = 120.0
+# Both workers run in a fresh copy_context; interactive /usage must always be able to retry.
+in_inventory_refresh = ContextVar("in_inventory_refresh", default=False)
 # A snapshot older than this renders as state ``unknown`` instead of a confident gauge: a benched
 # credential's windows stop updating, and reporting stale numbers as live would mislabel an
 # account that may have recovered (or worsened) in the meantime.
@@ -200,6 +202,7 @@ def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thre
 def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
     from agent.account_usage import fetch_account_usage
 
+    in_inventory_refresh.set(True)
     started, ok = time.monotonic(), False
     try:
         snapshot = fetch_account_usage(provider)  # remembers its own result
@@ -240,6 +243,7 @@ def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[thread
 def _refresh_entries(requests: list[dict]) -> None:
     from agent.account_usage import fetch_account_usage
 
+    in_inventory_refresh.set(True)
     for request in requests:
         provider = request["provider"]
         key = _key(provider, request["identity_id"])

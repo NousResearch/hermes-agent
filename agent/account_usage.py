@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -626,10 +629,51 @@ def redeem_codex_reset_credit(
     return _codex_reset_outcome(body, available, token)
 
 
+# A 403 can be temporary. Remember only the credential fingerprint, never the HTTP
+# exception (its request holds the Authorization header). Inference is unaffected.
+_USAGE_FORBIDDEN_S = 3600
+_forbidden_until: dict[tuple[str, bytes], float] = {}
+_forbidden_lock = threading.Lock()
+
+
+def _usage_forbidden_deadline(response: httpx.Response, now: float) -> float:
+    # Only an explicit scope refusal lasts for the life of this token in this process.
+    # A proxy's HTML error or an unfamiliar payload must still recover automatically.
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        body = None
+    match body:
+        case {"error": {"details": {"error_code": "oauth_scope_insufficient"}}}:
+            return math.inf
+    return now + _USAGE_FORBIDDEN_S
+
+
 def _get_anthropic_usage_payload(token: str) -> dict:
+    from agent.account_usage_cache import in_inventory_refresh
+    from hermes_constants import hermes_home_key
+
+    key = (hermes_home_key(), hashlib.sha256(token.encode()).digest())
+    now = time.monotonic()
+    with _forbidden_lock:
+        if in_inventory_refresh.get() and _forbidden_until.get(key, 0) > now:
+            raise UsageCredentialUnavailable()
+
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
                "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
-    return _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    try:
+        payload = _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            deadline = _usage_forbidden_deadline(exc.response, now)
+            with _forbidden_lock:
+                for stale in [k for k, end in _forbidden_until.items() if end <= now]:
+                    del _forbidden_until[stale]
+                _forbidden_until[key] = max(deadline, _forbidden_until.get(key, 0))
+        raise
+    with _forbidden_lock:
+        _forbidden_until.pop(key, None)
+    return payload
 
 
 def _load_anthropic_pool():

@@ -11,13 +11,16 @@ default) a bot answering the reply this bot delivered to it is not answered agai
 
 After a turn there fails on billing or authentication (``hold``), no bot message starts a turn in that
 conversation until a human message arrives or a turn succeeds (or, for a limit with a reset time, until it resets):
-every such turn would fail the same way (#143940).
+every such turn would fail the same way (#143940). A rate-limit or overload failure is not an account wall:
+it holds at most until the named reset (capped), or not at all when the failure says a retry can fix it and
+names no reset, so a bot message can start a turn again without a human message.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -33,6 +36,12 @@ __all__ = ["BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user", "load_
 _TRUTHY = frozenset({"true", "1", "yes", "on"})
 # Turn failures no retry fixes until someone fixes the account (agent.error_classifier.FailoverReason).
 _HOLDING_FAILURE_REASONS = frozenset({"billing", "billing_unverified", "auth", "auth_permanent"})
+# Transient provider capacity: wait for the named reset, or let the next message be the retry.
+_TRANSIENT_HOLD_REASONS = frozenset({"rate_limit", "upstream_rate_limit", "overloaded"})
+# A transient hold with no provider reset still expires, so a lost reset cannot lock the chat.
+_TRANSIENT_HOLD_DEFAULT_SECONDS = 60.0
+# Cap a named reset: a stale or wrongly parsed pool time must not hold a chat for hours.
+_TRANSIENT_HOLD_MAX_SECONDS = 3600.0
 _FALSY = frozenset({"false", "0", "no", "off"})
 
 
@@ -201,37 +210,64 @@ class BotLoopGuard:
 
     def settle_turn(self, conversation: Hashable, result) -> None:
         """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable`` / ``completed``):
-        a billing or authentication failure no retry fixes holds the conversation, a completed turn
-        releases it, anything else (interrupted, deferred, other failures) leaves it alone."""
+        a billing or authentication failure no retry fixes holds the conversation, a rate-limit or overload
+        failure holds only until its named reset (capped) and never permanently, a completed turn releases
+        it, anything else (interrupted, deferred, other failures) leaves it alone."""
         result = result if isinstance(result, dict) else {}
         if not self._settings().enabled:
             return
         if result.get("completed") is True and not result.get("failed") and not result.get("interrupted"):
             self.release(conversation)
-        elif result.get("failure_reason") in _HOLDING_FAILURE_REASONS and result.get("failure_retryable") is not True:
-            resets_at = result.get("failure_resets_at")
-            if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
-                self.hold(conversation)
+            return
+        reason = result.get("failure_reason")
+        retryable = result.get("failure_retryable") is True
+        resets_at = result.get("failure_resets_at")
+        if (not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool)
+                or not math.isfinite(resets_at)):
+            resets_at = None
+        if reason in _TRANSIENT_HOLD_REASONS:
+            remaining = (resets_at - time.time()) if resets_at is not None else 0.0
+            if remaining > 0 or not retryable:
+                seconds = min(remaining, _TRANSIENT_HOLD_MAX_SECONDS) if remaining > 0 else _TRANSIENT_HOLD_DEFAULT_SECONDS
+                if self.hold(conversation, seconds=seconds, reason=reason):
+                    logger.info("Bot loop guard is holding %r for %.0fs after a %s failure.",
+                                conversation, seconds, reason)
+            return
+        if reason in _HOLDING_FAILURE_REASONS and not retryable:
+            if resets_at is None:
+                self.hold(conversation, reason=reason)
                 logger.info("Bot loop guard is holding %r after a %s failure: bot messages start no turn until a "
-                            "human message arrives.", conversation, result.get("failure_reason"))
+                            "human message arrives.", conversation, reason)
             elif (remaining := resets_at - time.time()) > 0:
-                self.hold(conversation, seconds=remaining)
+                self.hold(conversation, seconds=remaining, reason=reason)
                 logger.info("Bot loop guard is holding %r for %.0fs, until its %s limit resets.",
-                            conversation, remaining, result.get("failure_reason"))
+                            conversation, remaining, reason)
 
-    def hold(self, conversation: Hashable, *, seconds: float | None = None) -> None:
+    def hold(self, conversation: Hashable, *, seconds: float | None = None, reason: str = "") -> bool:
         """A turn in ``conversation`` failed on billing or authentication: bot messages start no turn
         there until a human message or a succeeding turn (``release``) ends the hold, or, for a limit
-        the provider says resets (``seconds``), until then. Without a reset time it never times out:
-        a retry cannot succeed until someone fixes the account."""
+        the provider says resets (``seconds``), until then. Without a reset time a permanent reason
+        never times out: a retry cannot succeed until someone fixes the account. A transient reason
+        (rate limit, overload) always expires: its named reset is capped and a missing reset uses a
+        short default. Returns whether the hold was set."""
         if not self._settings().enabled:
-            return
+            return False
+        transient = reason in _TRANSIENT_HOLD_REASONS
+        if transient:
+            if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+                seconds = _TRANSIENT_HOLD_DEFAULT_SECONDS
+            seconds = min(seconds, _TRANSIENT_HOLD_MAX_SECONDS)
         with self._lock:
             now = self._clock()
             chain = self._chains.setdefault(conversation, _Chain())
+            if (transient and chain.held and chain.held_reason not in _TRANSIENT_HOLD_REASONS
+                    and (chain.held_until is None or now < chain.held_until)):
+                return False
             chain.held = True
             chain.held_until = None if seconds is None else now + seconds
+            chain.held_reason = reason
             chain.updated = now
+            return True
 
     def release(self, conversation: Hashable) -> None:
         """A turn in ``conversation`` succeeded, so the account works again: end any hold. A human
@@ -270,10 +306,11 @@ class BotLoopGuard:
 
 class _Chain:
     """One bot-to-bot exchange since the last human message in a conversation."""
-    __slots__ = ("asks", "held", "held_until", "hops", "replied_to", "updated")
+    __slots__ = ("asks", "held", "held_reason", "held_until", "hops", "replied_to", "updated")
 
     def __init__(self) -> None:
         self.held = False
+        self.held_reason = ""
         self.held_until: float | None = None  # guard clock (counts suspend); None = until a human or a success
         self.hops = 0
         self.asks: set[tuple[str, str]] = set()

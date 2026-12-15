@@ -254,7 +254,7 @@ IDs.
 an agent to decide what to say, schedule a cron job — the agent's final
 response is auto-delivered to the configured `deliver:` target (the agent
 no longer fires messages itself). If you need a scheduled run with LLM-generated content,
-use `cronjob(action='create', prompt=...)` with `deliver='telegram:...'`.
+use `cronjob_manage(action='create', prompt=...)` with `deliver='telegram:...'`.
 If you just need to pipe a raw string, reach for `hermes send`.
 
 ---

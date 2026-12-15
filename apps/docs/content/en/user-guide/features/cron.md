@@ -171,9 +171,9 @@ A cron job can load one or more skills before it runs the prompt. Each skill loa
 ### Single skill
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
-    skill="blogwatcher",
+    skills=["blogwatcher"],
     prompt="Check the configured feeds and summarize anything new.",
     schedule="0 9 * * *",
     name="Morning feeds",
@@ -185,7 +185,7 @@ cronjob(
 Skills are loaded in order. The prompt becomes the task instruction layered on top of those skills.
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     skills=["blogwatcher", "maps"],
     prompt="Look for new local events and interesting nearby places, then combine them into one short brief.",
@@ -209,7 +209,7 @@ hermes cron create "0 9 * * *" \
 
 ```python
 # From a chat, via the cronjob tool
-cronjob(
+cronjob_manage(
     action="create",
     schedule="0 9 * * *",
     workdir="/home/me/projects/acme",
@@ -242,7 +242,7 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - An offset-less one-shot timestamp (`2026-06-01T09:00:00`) is also read in the job's zone; a timestamp that carries its own offset is already an instant.
 - Changing the zone recomputes `next_run_at` immediately, so the next fire happens at the new zone's wall clock.
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
-- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
+- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob_manage(action="list")` show the pinned zone next to the schedule.
 
 ### Pinned and local-time jobs in a shipped agent [#pinned-and-local-time-jobs-in-a-shipped-profile]
 
@@ -461,7 +461,7 @@ cadence, or run a "cron librarian" job that reconciles the whole table
   (`local`, `all`, `telegram:<chat_id>`) are honored verbatim.
 - **A job may remove itself and still report.** The "watch for X, tell me
   once, then stop" pattern — a recurring job whose run calls
-  `cronjob(action="remove", job_id=<its own id>)` and then answers — delivers
+  `cronjob_manage(action="remove", job_id=<its own id>)` and then answers — delivers
   that final response and records the run as `completed`; the job record and
   its `cron/output/<job_id>/` directory are gone afterwards and the final run
   is not written there. Deleting the record from *outside* the run (another
@@ -905,7 +905,7 @@ hermes cron edit <job_id> --wrap-response                               # force 
 hermes cron edit <job_id> --inherit-wrap-response                       # follow the global setting again
 ```
 
-Through the `cronjob` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
+Through the `cronjob_manage` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
 
 ### Push notifications (`cron.delivery.notify`)
 
@@ -952,7 +952,7 @@ has no record of what it said. Set a job **continuable** and the delivered brief
 becomes a conversation you can reply into — the agent has the brief in context
 instead of asking "what is Task #2?".
 
-Opt-in, **default off**. Enable globally in config, or per-job via the `cronjob`
+Opt-in, **default off**. Enable globally in config, or per-job via the `cronjob_manage`
 tool's `attach_to_session` (which overrides the global setting for that one job):
 
 ```yaml
@@ -1195,7 +1195,7 @@ Ping me on Telegram if RAM is over 85%, every 5 minutes.
 Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, then call:
 
 ```python
-cronjob(action="create", schedule="every 5m",
+cronjob_manage(action="create", schedule="every 5m",
         script="memory-watchdog.sh", no_agent=True,
         deliver="telegram", name="memory-watchdog")
 ```
@@ -1210,7 +1210,7 @@ Cron jobs run in isolated sessions with no memory of previous runs. But sometime
 
 ```python
 # Job 1: Collect raw data
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Fetch the top 10 AI/ML stories from Hacker News. Save them to ~/.hermes/data/briefs/raw.md in markdown format with title, URL, and score.",
     schedule="0 7 * * *",
@@ -1218,8 +1218,8 @@ cronjob(
 )
 
 # Job 2: Triage — receives Job 1's output as context
-# Get Job 1's ID from: cronjob(action="list")
-cronjob(
+# Get Job 1's ID from: cronjob_manage(action="list")
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/raw.md. Score each story 1–10 for engagement potential and novelty. Output the top 5 to ~/.hermes/data/briefs/ranked.md.",
     schedule="30 7 * * *",
@@ -1228,7 +1228,7 @@ cronjob(
 )
 
 # Job 3: Ship — receives Job 2's output as context
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/ranked.md. Write 3 tweet drafts (hook + body + hashtags). Deliver to telegram:7976161601.",
     schedule="0 8 * * *",
@@ -1258,7 +1258,7 @@ Outputs are concatenated in the order listed.
 Set `continuity=true` and the job injects its *own* most recent output into each run. Recurring jobs normally start every run with amnesia — a news scout re-reports the same stories, a monitor re-alerts on the same condition. With continuity on, the job wakes up seeing what it reported last time and can dedupe and continue where it left off:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Scan HN and arXiv for new agent-tooling papers. Report only items NOT already covered in your previous run's output.",
     schedule="every 6h",
@@ -1436,7 +1436,7 @@ Times accept `9am`, `9:30pm`, `14:00`, bare 24-hour hours (`at 7`), `noon`, and 
 You can override it:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     prompt="...",
     schedule="every 2h",
@@ -1446,23 +1446,24 @@ cronjob(
 
 ## Managing jobs programmatically
 
-The agent-facing API is one tool:
+The agent uses `cronjob_manage`. These examples show tool arguments, not a Python import. Older sessions may use the alias `cronjob`.
 
 ```python
-cronjob(action="create", ...)
-cronjob(action="list")
-cronjob(action="update", job_id="...")
-cronjob(action="pause", job_id="...")
-cronjob(action="resume", job_id="...")
-cronjob(action="run", job_id="...")
-cronjob(action="remove", job_id="...")
+cronjob_manage(action="create", ...)
+cronjob_manage(action="list")
+cronjob_manage(action="update", job_id="...")
+cronjob_manage(action="pause", job_id="...")
+cronjob_manage(action="resume", job_id="...")
+cronjob_manage(action="run", job_id="...")
+cronjob_manage(action="cancel", job_id="...")
+cronjob_manage(action="remove", job_id="...")
 ```
 
 For `update`, pass `skills=[]` to remove all attached skills.
 
 ### Manual runs are asynchronous
 
-In a chat that supports asynchronous replies, `cronjob(action="run")` fires the job immediately **in the background** (like
+In a chat that supports asynchronous replies, `cronjob_manage(action="run")` fires the job immediately **in the background** (like
 `delegate_task`): the tool call returns at once with a handle, and the job's
 outcome — success/failure, delivery target and next scheduled run — re-enters
 the conversation as a new message when the run finishes. The output excerpt is
@@ -1476,7 +1477,7 @@ You can also pass `prompt` with `action="run"` to inject transient per-run
 context:
 
 ```python
-cronjob(action="run", job_id="...", prompt="CONTEXT: focus on the EU region today")
+cronjob_manage(action="run", job_id="...", prompt="CONTEXT: focus on the EU region today")
 ```
 
 The context is appended to the job's stored prompt under a `## Run Context`
@@ -1500,7 +1501,7 @@ hermes tools
 Tighter per-job control is available via the `enabled_toolsets` field on `cronjob.create` (or on an existing job via `cronjob.update`):
 
 ```text
-cronjob(action="create", name="weekly-news-summary",
+cronjob_manage(action="create", name="weekly-news-summary",
         schedule="every sunday 9am",
         enabled_toolsets=["web", "file"],      # just web + file, no terminal/browser/etc.
         prompt="Summarize this week's AI news: ...")
@@ -1557,7 +1558,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="process-feed",
+cronjob_manage(action="create", name="process-feed",
         schedule="every 30m",
         script="feed-changed.sh",
         prompt="A new ~/data/feed.json has landed. Summarize what changed.")
@@ -1577,7 +1578,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="nightly-analysis",
+cronjob_manage(action="create", name="nightly-analysis",
         schedule="0 9 * * *",
         script="flag-ready.sh",
         prompt="Run the nightly analysis over today's batch.")
@@ -1600,7 +1601,7 @@ else:
 ```
 
 ```text
-cronjob(action="create", name="summarize-new-msgs",
+cronjob_manage(action="create", name="summarize-new-msgs",
         schedule="every 2h",
         script="new-rows.py",
         prompt="Summarize the new messages from the last 2 hours.")
@@ -1619,7 +1620,7 @@ Credit: this recipe set was prompted by @iankar8's exploration in [#2654](https:
 A cron job can consume the most recent successful output of one or more other jobs by listing their names (or IDs) in `context_from`:
 
 ```text
-cronjob(action="create", name="daily-digest",
+cronjob_manage(action="create", name="daily-digest",
         schedule="every day 7am",
         context_from=["ai-news-fetch", "github-prs-fetch"],
         prompt="Write the daily digest using the outputs above.")

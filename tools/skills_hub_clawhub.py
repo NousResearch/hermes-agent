@@ -270,8 +270,6 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                 if "SKILL.md" not in files and isinstance(nested, dict):
                     files = self._extract_files(nested) or files
         if "SKILL.md" not in files:
-            if not self.is_rate_limited and self._last_fetch_failure_reason is None:
-                self._last_fetch_failure_reason = "empty_bundle"
             logger.warning(
                 "ClawHub fetch for %s resolved version %s but could not retrieve file content", slug, latest_version,
             )
@@ -586,6 +584,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                             files[name] = zf.read(info.filename).decode("utf-8")
                         except (UnicodeDecodeError, KeyError):
                             logger.debug("Skipping non-text file in ZIP: %s", name)
+                if "SKILL.md" not in files:
+                    self._last_fetch_failure_reason = "empty_bundle"
                 return files
             except zipfile.BadZipFile:
                 self._last_fetch_failure_reason = "http_error"

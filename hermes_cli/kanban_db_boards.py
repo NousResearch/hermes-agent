@@ -73,7 +73,7 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
-    project_profile: Optional[str] = None,
+    project_profile: Optional[str] = None, self_claim_pool: Optional[dict] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
@@ -96,6 +96,8 @@ def write_board_metadata(
                        ("project_profile", project_profile)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if self_claim_pool is not None:  # opt-in team self-claim (kanban_db_self_claim); {} = off
+        meta["self_claim_pool"] = dict(self_claim_pool)
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)

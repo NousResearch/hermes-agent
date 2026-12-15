@@ -17,7 +17,12 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
-from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
+from agent.subagents.config import (
+    _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation, _subagent_auto_approve,
+    child_reasoning_and_source,
+)
+from agent.subagents import config as delegation_config
+from pathlib import Path
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
@@ -99,15 +104,47 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     route = getattr(child, "_delegate_route", None)
     if not isinstance(route, dict):
         return None
+    return {**route, **_effective_route(child),
+            **({"fallback_activated": True} if getattr(child, "_fallback_activated", False) is True else {})}
+
+
+def _effective_route(child: Any) -> dict[str, Any]:
+    """Provider, model, reasoning effort (None = the provider's default) and speed tier the built child runs on."""
     from agent.fast_mode import service_tier_word
     reasoning = getattr(child, "reasoning_config", None)
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"
-    return {**route, "provider": _str_or_none(getattr(child, "provider", None)),
+    return {"provider": _str_or_none(getattr(child, "provider", None)),
             "model": _str_or_none(getattr(child, "model", None)), "reasoning_effort": _str_or_none(effort),
-            "service_tier": service_tier_word(_tier_in_effect(child)),
-            **({"fallback_activated": True} if getattr(child, "_fallback_activated", False) is True else {})}
+            "service_tier": service_tier_word(_tier_in_effect(child))}
+
+
+def route_disclosure(child: Any, route: Any, parent_agent: Any) -> dict[str, Any]:
+    """The durable route report every child gets in its batch manifest, the default backend's unlabelled route
+    included: what the task route asked for (None = not pinned), which of those the child inherited from its
+    parent, what it runs on (``provider_default`` when no effort applies), the delegating session and how its
+    dangerous commands are answered. Read off the route, not the rebuilt child, so a continue (which pins the
+    stored model) still reads as inherited. Endpoints and keys are never written."""
+    creds = route.creds if isinstance(route.creds, dict) else {}
+    cfg = delegation_config._load_config()
+    _, effort_source = child_reasoning_and_source(parent_agent, cfg, route.reasoning_effort)
+    raw_effort = {"route": route.reasoning_effort, "delegation": cfg.get("reasoning_effort")}.get(effort_source)
+    requested = {
+        "provider": _str_or_none(creds.get("provider")), "model": _str_or_none(creds.get("model")),
+        "reasoning_effort": None if raw_effort is None else "none" if raw_effort is False else str(raw_effort).lower(),
+    }
+    pinned = {"provider": bool(creds.get("provider") or creds.get("base_url")), "model": bool(creds.get("model")),
+              "reasoning_effort": effort_source != "parent"}
+    effective = _effective_route(child)
+    effective["reasoning_effort"] = effective["reasoning_effort"] or "provider_default"
+    return {
+        "backend": route.backend, **({"label": route.label} if route.label else {}),
+        **({"profile": Path(route.profile_home).name} if route.profile_home else {}),
+        "inherited": sorted(k for k, v in pinned.items() if not v), "requested": requested, "effective": effective,
+        "parent_session_id": _str_or_none(getattr(parent_agent, "session_id", None)),
+        "dangerous_commands": "approve" if _get_subagent_approval_callback() is _subagent_auto_approve else "deny",
+    }
 
 def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: float = 0) -> dict[str, Any]:
     """Result entry for a child that raised, never finished, or was abandoned."""

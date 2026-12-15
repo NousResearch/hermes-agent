@@ -570,20 +570,26 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
     """Child reasoning config: a :class:`ResolvedReasoning` route value as-is, else the route's raw effort >
     ``delegation.reasoning_effort`` > the parent's level. Keep the raw value — a YAML ``false`` must disable
     thinking, not coerce to "" and inherit."""
+    return child_reasoning_and_source(parent_agent, delegation_cfg, route_effort, warn=True)[0]
+
+
+def child_reasoning_and_source(parent_agent, delegation_cfg: dict, route_effort: Any, *,
+                               warn: bool = False) -> tuple[Any, str]:
+    """:func:`_child_reasoning` plus where its value came from: ``profile`` (a profile route's own config),
+    ``route`` (the task route's effort), ``delegation`` (``delegation.reasoning_effort``) or ``parent``."""
     if isinstance(route_effort, ResolvedReasoning):
-        return route_effort.config
-    child_reasoning = getattr(parent_agent, "reasoning_config", None)
-    delegation_effort = route_effort
-    if not (delegation_effort or delegation_effort is False):
-        delegation_effort = (delegation_cfg or {}).get("reasoning_effort")
-    if delegation_effort or delegation_effort is False:
-        from hermes_constants import parse_reasoning_effort
-        parsed = parse_reasoning_effort(delegation_effort)
-        if parsed is None:
-            logger.warning("Unknown delegation.reasoning_effort '%s', inheriting parent level", delegation_effort)
-        else:
-            child_reasoning = parsed
-    return child_reasoning
+        return route_effort.config, "profile"
+    from hermes_constants import parse_reasoning_effort
+    for source, effort in (("route", route_effort), ("delegation", (delegation_cfg or {}).get("reasoning_effort"))):
+        if not (effort or effort is False):
+            continue
+        parsed = parse_reasoning_effort(effort)
+        if parsed is not None:
+            return parsed, source
+        if warn:
+            logger.warning("Unknown delegation.reasoning_effort '%s', inheriting parent level", effort)
+        break  # an unparseable set value inherits the parent's level; it never falls through to the next rung
+    return getattr(parent_agent, "reasoning_config", None), "parent"
 
 
 def _resolve_child_runtime(

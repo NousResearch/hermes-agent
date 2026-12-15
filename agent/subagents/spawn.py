@@ -28,6 +28,7 @@ from agent.subagents import config as delegate_tool_config
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
+    route_disclosure,
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
@@ -508,7 +509,7 @@ def _build_children(
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
     gives per-task builder kwargs (toolsets, model, subagent_id, session_id) that replace the spawn defaults."""
-    from agent.subagents.live_log import wrap_progress_callback
+    from agent.subagents.live_log import record_task_routes, wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
     children = []
     for i, t in enumerate(task_list):
@@ -558,6 +559,10 @@ def _build_children(
             if isinstance(_ident_ref, dict):
                 _ident_ref["delegation_id"] = live_deleg_id
         children.append((i, t, child))
+    if live_deleg_id:
+        with _quiet("Could not record child routes in the batch manifest", exc_info=True):
+            record_task_routes(live_deleg_id, {i: route_disclosure(c, routes[i], parent_agent) for i, _, c in children},
+                               home=_parent_live_home(parent_agent))
     return children, None
 
 

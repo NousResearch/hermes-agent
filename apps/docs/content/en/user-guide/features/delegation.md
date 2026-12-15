@@ -623,6 +623,28 @@ tail -f ~/.hermes/cache/delegation/live/deleg_ab12cd34/task-0.log
 
 Each line is timestamped and shows the child's assistant text, thinking snippets, tool calls (`-> tool_name({args})`), tool results, and a final status marker. A `manifest.json` in the same directory describes the batch (goals, task count, per-task status). The logs persist after completion — they are a compact operational record alongside the summary (long lines are truncated and credentials redacted; the child's stored session holds the full text) — and directories older than 7 days are pruned automatically on new dispatches. Because they live under `cache/delegation`, they are also readable from remote terminal backends (Docker/Modal/SSH).
 
+Each task in `manifest.json` also carries a `route` report once its child is built. Every child gets one, including children on the default route that inherit everything from the parent:
+
+```json
+"route": {
+  "backend": "default",
+  "inherited": ["model", "provider", "reasoning_effort"],
+  "requested": {"provider": null, "model": null, "reasoning_effort": null},
+  "effective": {"provider": "openrouter", "model": "anthropic/claude-sonnet-4",
+                "reasoning_effort": "medium", "service_tier": "normal"},
+  "parent_session_id": "20261214_101500_ab12cd",
+  "dangerous_commands": "deny"
+}
+```
+
+- `requested` is what the task's route pinned. For the `default` backend, the route is your `delegation:` section. `null` means the route did not pin that field.
+- `inherited` lists the fields the child took from its parent instead.
+- `effective` is what the child runs on. `reasoning_effort` reads `provider_default` when neither the route, `delegation.reasoning_effort` nor the parent sets one.
+- `dangerous_commands` shows how the child's dangerous-command prompts are answered (`delegation.subagent_auto_approve`).
+- A labelled route adds `label`, and an agent route adds `profile`.
+
+The report never contains an endpoint URL or key. A continued child, including one continued after a restart, writes a new report to its new manifest. Its `inherited` list still names what the original route left to the parent, even though the continue runs on the stored model. The result entry the parent model receives stays as before: only non-default backends add their `route` block there (see the delegation backend plugin guide).
+
 ## Depth Limit and Nested Orchestration
 
 By default, delegation is **flat**: a parent (depth 0) spawns children (depth 1), and those children cannot delegate further. This prevents runaway recursive delegation.

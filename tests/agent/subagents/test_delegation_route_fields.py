@@ -186,6 +186,52 @@ def test_every_backend_routed_result_names_its_backend_and_the_default_keeps_its
     assert "route" not in entry_of(plain)
 
 
+def _manifest_routes(child):
+    from agent.subagents.live_log import _manifest_path
+    manifest = json.loads(_manifest_path(child._delegation_id, None).read_text(encoding="utf-8"))
+    return [t.get("route") for t in manifest["tasks"]]
+
+
+def test_the_batch_manifest_reports_inherited_and_pinned_routes_without_endpoints():
+    """Every child, the default backend's unlabelled one too, gets a durable route report: what the route asked for,
+    what the child runs on, who it inherited from and how its dangerous commands are answered. A rebuilt child (the
+    continue a restart goes through pins the stored model) still reads as inherited; no endpoint or key is written."""
+    from agent.delegation_registry import get_active_provider
+    from agent.subagents.spawn import _build_children
+
+    parent = _parent()
+    parent.session_id = "parent-sid"
+    _, _, (plain,) = _spawn([None], parent=parent, provider=get_active_provider({}))
+    (report,) = _manifest_routes(plain)
+    assert report == {
+        "backend": "default", "inherited": ["model", "provider", "reasoning_effort"],
+        "requested": {"provider": None, "model": None, "reasoning_effort": None},
+        "effective": {"provider": "openrouter", "model": "anthropic/claude-sonnet-4", "reasoning_effort": "medium",
+                      "service_tier": "normal"},
+        "parent_session_id": "parent-sid", "dangerous_commands": "deny"}
+
+    _, _, (pinned,) = _spawn([{**LOCAL, "label": "local"}], cfg={"subagent_auto_approve": True})
+    (report,) = _manifest_routes(pinned)
+    assert report["requested"] == {"provider": "custom", "model": "qwen3-local", "reasoning_effort": None}
+    assert report["inherited"] == ["reasoning_effort"] and report["dangerous_commands"] == "approve"
+    assert "127.0.0.1" not in json.dumps(report) and not {"api_key", "base_url"} & set(report)
+
+    # Effort nobody set and the parent does not carry: the provider's default, said so.
+    bare = _parent()
+    bare.reasoning_config = None
+    _, _, (child,) = _spawn([None], parent=bare, provider=get_active_provider({}))
+    assert _manifest_routes(child)[0]["effective"]["reasoning_effort"] == "provider_default"
+
+    from agent.subagents.routes import resolve_task_routes
+    with (patch("agent.subagents.config._load_config", return_value={}), patch("run_agent.AIAgent", side_effect=_construct)):
+        routes, _ = resolve_task_routes([{"goal": "g"}], {}, parent)
+        _build_children(
+            [{"goal": "g"}], [None], routes, top_role="leaf", max_iterations=5, parent_agent=parent,
+            live_deleg_id=plain._delegation_id, live_writers=[],
+            rebuild=[{"model": "anthropic/claude-sonnet-4"}])
+    assert _manifest_routes(plain)[0]["inherited"] == ["model", "provider", "reasoning_effort"]
+
+
 def test_an_inherited_fast_tier_is_reported_as_what_ran():
     """An empty backend route inherits the parent's request settings, fast tier included: the report says fast."""
     from agent.subagents.child_run import _SchemaOutcome, _build_result_entry

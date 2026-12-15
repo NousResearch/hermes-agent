@@ -74,4 +74,24 @@ describe('project commands', () => {
     expect($projectCommandResults.get()[a]?.code).toBe(0)
     expect($projectCommandResults.get()[b]?.code).toBe(2)
   })
+
+  it('keeps another window\'s results when saving one, and shows them when they arrive', () => {
+    const key = 'hermes.desktop.projectCommands.results.v1'
+    const mine = projectCommandResultKey('/repo/.worktrees/a', 'test')
+    const theirs = projectCommandResultKey('/repo/.worktrees/b', 'test')
+    const fromOtherWindow = JSON.stringify({ [theirs]: { at: 5, code: 1, signal: null } })
+
+    // Another window saved a result; this window's copy has not seen it.
+    localStorage.setItem(key, fromOtherWindow)
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: fromOtherWindow }))
+    expect($projectCommandResults.get()[theirs]?.code).toBe(1)
+
+    $projectCommandResults.set({})
+    recordProjectCommandResult(mine, { code: 0, signal: null }, 6)
+
+    const saved = JSON.parse(localStorage.getItem(key) || '{}')
+    expect(saved[theirs]?.code).toBe(1)
+    expect(saved[mine]?.code).toBe(0)
+    expect($projectCommandResults.get()[theirs]?.code).toBe(1)
+  })
 })

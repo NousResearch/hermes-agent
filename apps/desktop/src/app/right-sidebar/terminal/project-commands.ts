@@ -73,18 +73,32 @@ export function trustProjectCommands(project: string, sha256: string): void {
 
 export const projectCommandResultKey = (root: string, id: string) => `${root}\n${id}`
 
+// Every window shares the stored record, so it (not a window's atom) is the source of truth: a
+// save merges into what storage holds now, and the atom follows other windows' saves.
 export const $projectCommandResults = atom<Record<string, ProjectCommandResult>>(
   readRecord<ProjectCommandResult>(RESULTS_KEY)
 )
 
-export function recordProjectCommandResult(key: string, exit: HermesTerminalExit, at = Date.now()): void {
-  const next = { ...$projectCommandResults.get(), [key]: { at, code: exit.code, signal: exit.signal } }
-  const newest = Object.entries(next)
-    .sort(([, a], [, b]) => b.at - a.at)
-    .slice(0, MAX_RESULTS)
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === RESULTS_KEY || event.key === null) {
+      $projectCommandResults.set(readRecord<ProjectCommandResult>(RESULTS_KEY))
+    }
+  })
+}
 
-  $projectCommandResults.set(Object.fromEntries(newest))
-  writeKey(RESULTS_KEY, JSON.stringify(Object.fromEntries(newest)))
+export function recordProjectCommandResult(key: string, exit: HermesTerminalExit, at = Date.now()): void {
+  const next = { ...readRecord<ProjectCommandResult>(RESULTS_KEY), [key]: { at, code: exit.code, signal: exit.signal } }
+
+  const newest = Object.fromEntries(
+    Object.entries(next)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, MAX_RESULTS)
+  )
+
+  writeKey(RESULTS_KEY, JSON.stringify(newest))
+  // Mirror storage; when it refused the write, this window still shows its own run.
+  $projectCommandResults.set({ ...readRecord<ProjectCommandResult>(RESULTS_KEY), [key]: next[key] })
 }
 
 /** The worktree's commands for this platform, or null when there is no file (or no local git). */

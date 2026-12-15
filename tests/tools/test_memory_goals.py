@@ -108,6 +108,23 @@ def test_context_breakdown_strips_each_nonadjacent_block(tmp_path, monkeypatch):
     assert not any(f"{n}_SENTINEL" in rest for n in ("MEMORY", "USER", "GOALS"))
 
 
+def test_warm_agent_drops_goals_the_turn_memory_is_turned_off(tmp_path, monkeypatch):
+    from agent.prompt_refresh import adopt_memory_opt_out
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("memory: {memory_enabled: true}\n")
+    goals_def = {"type": "function", "function": {"name": "memory", "parameters": {
+        "properties": {"target": {"enum": ["memory", "user", "goals"]}}}}}
+    prompt = f"Identity\n\n{MEMORY_BLOCK_HEADERS['goals']}\nship it"
+    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[goals_def],
+                            valid_tool_names={"memory"}, _cached_system_prompt=prompt, _session_db=None)
+    adopt_memory_opt_out(agent)  # setting unchanged: same prompt bytes, same tools
+    assert agent._cached_system_prompt == prompt and agent.tools == [goals_def]
+    (tmp_path / "config.yaml").write_text("memory: {memory_enabled: false}\n")
+    adopt_memory_opt_out(agent)
+    assert agent._cached_system_prompt is None and agent._memory_enabled is False
+    assert agent.tools[0]["function"]["parameters"]["properties"]["target"]["enum"] == ["user"]
+
+
 def test_opting_out_stops_replaying_goals_on_resume(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     stored = f"Identity\n\n{MEMORY_BLOCK_HEADERS['goals']}\nship it"

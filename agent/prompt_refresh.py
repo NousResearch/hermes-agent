@@ -18,6 +18,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from agent.tool_snapshot import _agent_tools_lock, _def_name, _drop_opted_out_goals_target, persist_agent_tool_names
+from tools.memory_tool import get_builtin_memory_store_flags
+from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
+from tools.registry import registry
+from tools.schema_sanitizer import sanitize_tool_schemas
+
 logger = logging.getLogger(__name__)
 
 # model_config key: the refresh epoch the session's stored prompt already satisfies.
@@ -127,3 +133,28 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
     epoch = requested_epoch(agent)
     if epoch > seen:
         rebuild_for_refresh(agent, system_message, conversation_history, epoch)
+
+
+def adopt_memory_opt_out(agent: Any) -> None:
+    """A warm agent (gateway agent cache, TUI/Desktop/classic CLI session) whose user turned
+    ``memory.memory_enabled`` off since it was built stops carrying GOALS.md from this turn: memory
+    writes refuse, the memory tool loses its ``goals`` target (or drops, with the user profile off
+    too), and a cached prompt holding the goals block is cleared, so the restore path rebuilds it
+    (``_stored_prompt_matches_runtime`` refuses the stored goals bytes). While the setting is
+    unchanged nothing is touched: same tools, same prompt bytes."""
+    store = agent._memory_store
+    if store is None or not agent._memory_enabled:
+        return
+    memory_on, user_on = get_builtin_memory_store_flags()
+    if memory_on:
+        return
+    agent._memory_enabled = store.memory_enabled = False
+    current = registry.definition_for("memory") if user_on else None  # None: the tool backs no store now
+    fresh = {"memory": sanitize_tool_schemas([current])[0]} if current else {}
+    tools = _drop_opted_out_goals_target(agent, list(agent.tools or []), fresh)
+    if tools != agent.tools:
+        with _agent_tools_lock:
+            agent.tools, agent.valid_tool_names = tools, {_def_name(t) for t in tools}
+        persist_agent_tool_names(agent)
+    if agent._cached_system_prompt and MEMORY_BLOCK_HEADERS["goals"] in agent._cached_system_prompt:
+        agent._cached_system_prompt = None

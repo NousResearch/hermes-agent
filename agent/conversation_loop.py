@@ -1005,7 +1005,7 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
         return False
     # Goals opted out since this prompt was stored: replaying it would keep showing the old goals.
-    goals_on = getattr(agent, "_memory_store", None) is not None and getattr(agent, "_memory_enabled", False)
+    goals_on = agent._memory_store is not None and agent._memory_enabled  # set by agent_init._init_memory
     if not goals_on and MEMORY_BLOCK_HEADERS["goals"] in prompt:
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the

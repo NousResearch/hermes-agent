@@ -429,6 +429,16 @@ export const ruOverrides = {
     noResults: 'Языки не найдены'
   },
   settings: {
+    localModels: {
+      pillVisionTip: 'Поставляется с адаптером изображений и сам читает скриншоты и фото',
+      pillTextOnly: 'Только текст',
+      pillTextOnlyTip: 'Нет адаптера изображений: эта модель не может сама читать скриншоты и фото. Текстовые задачи, например пересказ и извлечение данных, работают как обычно.',
+      pillTested: 'Проверено Hermes',
+      pillTestedTip: 'Именно эта сборка была полностью запущена на реальном оборудовании до публикации',
+      pillNotYetTested: 'Ещё не проверено',
+      pillNotYetTestedTip: 'Подобрано под ваш компьютер, но Hermes ещё не запускал эту сборку полностью',
+      notTestedByHermes: 'не проверено Hermes'
+    },
     memoryLayers: ruMemoryLayers,
     personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.

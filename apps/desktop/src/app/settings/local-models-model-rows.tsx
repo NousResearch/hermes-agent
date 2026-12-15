@@ -128,6 +128,43 @@ function DeleteModelButton({ modelId }: ModelIdProps): ReactElement {
   )
 }
 
+type LocalModelsCopy = LocalModelsActionScope['copy']
+type EvidencePill = readonly [label: keyof LocalModelsCopy, tip: keyof LocalModelsCopy, tone: 'muted' | 'success']
+
+// What the catalog can vouch for before a download, keyed by the backend's own fields: a vision
+// projector ships with the build or it does not, and a build was run end to end on real hardware
+// or it was not. A field an older backend leaves out shows nothing rather than a guess.
+const IMAGE_PILLS: Record<'false' | 'true', EvidencePill> = {
+  true: ['pillVision', 'pillVisionTip', 'muted'],
+  false: ['pillTextOnly', 'pillTextOnlyTip', 'muted']
+}
+
+const TESTED_PILLS: Record<'false' | 'true', EvidencePill> = {
+  true: ['pillTested', 'pillTestedTip', 'success'],
+  false: ['pillNotYetTested', 'pillNotYetTestedTip', 'muted']
+}
+
+function CatalogEvidencePills({ model }: { model: LocalCatalogModel }): ReactElement {
+  const { copy } = useLocalModelsActionScope()
+
+  const pills: [string, EvidencePill][] = [
+    ['images', model.vision === undefined ? null : IMAGE_PILLS[`${model.vision}`]],
+    ['tested', model.quant_validated === undefined ? null : TESTED_PILLS[`${model.quant_validated}`]]
+  ].filter((entry): entry is [string, EvidencePill] => entry[1] !== null)
+
+  return (
+    <>
+      {pills.map(([kind, [label, tip, tone]]) => (
+        <Tip key={kind} label={copy[tip] as string}>
+          <Pill data-evidence={kind} data-slot="local-model-evidence" tone={tone}>
+            {copy[label] as string}
+          </Pill>
+        </Tip>
+      ))}
+    </>
+  )
+}
+
 export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
@@ -255,7 +292,7 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
 
             {!model.fits && <Pill>{copy.pillUpTo(model.native_context_label)}</Pill>}
 
-            {model.vision && <Pill>{copy.pillVision}</Pill>}
+            <CatalogEvidencePills model={model} />
           </span>
 
           {isActive && !isLoaded && !isLoadingNow && status.server_running && (
@@ -325,7 +362,7 @@ export function SideloadedModelRow({ model: m, status, jobs }: SideloadedModelRo
           <DeleteModelButton modelId={m.id} />
         </div>
       }
-      description={<span>{copy.addedByYou}</span>}
+      description={<span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>}
       title={
         <span className="inline-flex items-center gap-2">
           <span className="truncate font-mono text-[0.8rem]">{m.id}</span>

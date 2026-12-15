@@ -69,13 +69,16 @@ Then mention it in any chat of the same profile:
 Make a summer poster featuring @ref:product on a beach
 ```
 
-The attached block gives the agent the saved copy's path and says where image generation would
-send it: the configured image provider and model, or that the configured model cannot take
-reference images. The photo is attached only where you typed `@ref:<name>`; the library lives in
+The attached block gives the agent the saved copy's path, or says the configured image model
+cannot take reference images. Before image generation uploads a saved photo, it asks you, naming
+the provider and model that will actually receive it and the photo's sha256; the photo is then
+sent as exactly the bytes you approved. With nobody to ask (no terminal user and no gateway), the
+upload is refused. The photo is attached only where you typed `@ref:<name>`; the library lives in
 `<HERMES_HOME>/image_references/`, so another profile never sees it, and a session started with
 `--ignore-user-config` (which reads no user state) attaches nothing. A name that does not exist,
-or was removed, attaches nothing and adds a warning instead. Sessions on a non-local terminal
-backend cannot read the saved copy from the host.
+or was removed, attaches nothing and adds a warning instead. On a non-local terminal backend the
+saved copy is read inside the sandbox (for example through a `docker_volumes` mount of the
+library), and the same approval applies; without such a mount it cannot be read.
 
 ## Line Ranges
 

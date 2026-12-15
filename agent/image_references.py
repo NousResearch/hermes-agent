@@ -3,8 +3,8 @@
 The library is profile-local (``<HERMES_HOME>/image_references/``), so another profile never sees
 it. Only the user adds to it (``hermes images save``) or removes from it (``hermes images remove``);
 a name is attached to a turn only where the user typed ``@ref:<name>`` (``agent.context_references``),
-the attached block says where the photo goes if it is used for image generation, and
-``image_generate`` asks the user before it uploads a saved photo (``upload_approval``).
+the attached block says the photo is uploaded only after the user approves it, and
+``image_generate`` asks the user before it uploads a saved photo (``approve_saved_uploads``).
 
 Every function takes the owning profile's ``home``; ``None`` is the bound profile. One process
 serves several profiles, so a caller that knows the session's owner passes it explicitly.
@@ -213,15 +213,12 @@ def remove_reference(name: str, home: str | Path | None = None) -> SavedReferenc
     return ref
 
 
-def image_destination() -> str:
-    """``provider · model`` a reference photo would be uploaded to, read now in the bound profile;
-    ``""`` when the configured image model takes no reference images. Only the attached-photo note
-    uses it: the upload approval names the route ``image_generate`` actually sends to."""
+def takes_reference_images() -> bool:
+    """Whether the configured image model takes reference images, read now in the bound profile.
+    The attached-photo note names no provider: which route receives the photo is decided only when
+    ``image_generate`` sends, and its approval names that route."""
     from tools.image_generation_tool import _active_image_capabilities  # never raises
-    caps = _active_image_capabilities()
-    if "image" not in set(caps.get("modalities") or ()):
-        return ""
-    return " · ".join(part for part in (caps.get("provider"), caps.get("model")) if part) or "the image provider"
+    return "image" in set(_active_image_capabilities().get("modalities") or ())
 
 
 @contextmanager
@@ -241,9 +238,9 @@ def expand_reference(raw: str, name: str, home: str | Path | None = None) -> tup
         ref = get_reference(name, home)
         if ref is None:
             return f"{raw}: no saved image reference named '{name}' in this profile", None
-        destination = image_destination()
-    use = (f"Using it as an image generation reference uploads it to {destination}; "
-           "image_generate asks the user first." if destination else
+        usable = takes_reference_images()
+    use = ("Using it as an image generation reference uploads it to the image provider that handles "
+           "that request; image_generate asks the user first, naming that provider." if usable else
            "The configured image model cannot take reference images, so it cannot use this photo.")
     block = (
         f"🖼️ {raw}: saved image reference '{ref.name}' (attached by the user by name)\n"

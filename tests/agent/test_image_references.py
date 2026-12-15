@@ -47,7 +47,13 @@ def test_saved_reference_attaches_only_by_name_in_its_own_profile(tmp_path, monk
     assert saved.path.read_bytes() == photo.read_bytes()  # the refused duplicate changed nothing
 
     used = _expand("Put @ref:product on a beach poster", tmp_path)
-    assert str(saved.path) in used.message and "uploads it to" in used.message
+    assert str(saved.path) in used.message and "asks the user first, naming that provider" in used.message
+    # The note names no provider: a Krea model with no Krea gateway is sent to FAL, so only the
+    # approval (asked at the route that sends) can name the destination.
+    (owner / "config.yaml").write_text("image_gen:\n  model: krea-2-medium\n", encoding="utf-8")
+    krea = _expand("@ref:product", tmp_path)
+    assert str(saved.path) in krea.message and "Krea" not in krea.message and "FAL" not in krea.message
+    (owner / "config.yaml").unlink()
 
     assert _expand("no mention here", tmp_path).message == "no mention here"
     bypass = _expand("@ref:product", tmp_path, plugins=False)  # a bypass session reads no user state

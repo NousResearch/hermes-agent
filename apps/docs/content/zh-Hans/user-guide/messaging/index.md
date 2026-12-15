@@ -453,17 +453,17 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 
 网关通常同时运行多个适配器（Telegram + Discord + Slack 等）。以下章节涵盖跨所有平台的日常运维操作。
 
-### `/platform` 命令
+### `/platforms` 命令
 
-网关运行后，可从任意已连接的 CLI 会话或聊天使用 `/platform` 斜杠命令检查和控制单个适配器，无需重启整个网关：
+网关运行后，可从任意已连接的 CLI 会话或聊天使用 `/platforms` 斜杠命令检查和控制单个适配器，无需重启整个网关：
 
 ```
-/platform list                  # 显示所有适配器及其状态
-/platform pause <name>          # 停止向某个适配器分发新消息
-/platform resume <name>         # 重新启用已暂停的适配器
+/platforms list                  # 显示所有适配器及其状态
+/platforms pause <name>          # 停止向某个适配器分发新消息
+/platforms resume <name>         # 重新启用已暂停的适配器
 ```
 
-`/platform list` 显示每个适配器是 `running`（运行中）、`paused`（手动暂停）还是 `paused-by-breaker`（见下文）。暂停会保持适配器加载状态及其后台循环——传入消息被丢弃，但连接本身保持开启，因此恢复是即时的。
+`/platforms list` 显示每个适配器是 `running`（运行中）、`paused`（手动暂停）还是 `paused-by-breaker`（见下文）。暂停会保持适配器加载状态及其后台循环——传入消息被丢弃，但连接本身保持开启，因此恢复是即时的。
 
 另请参阅更广泛的状态汇总命令 [`/platforms`](../../reference/slash-commands.md#info)。
 
@@ -471,17 +471,17 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 
 每个适配器都包裹在熔断器中。反复出现的可重试失败（网络抖动、限流回复、上游 5xx 响应、websocket 断开）会导致熔断器触发——适配器被自动暂停，当配置了主频道时向另一个存活平台的主频道发送运营通知，并输出结构化日志行。
 
-熔断器**不会自动恢复**——它保持断开状态，直到你手动运行 `/platform resume <name>`。这是有意为之：如果某个平台持续故障，你不希望网关不断重试重连。
+熔断器**不会自动恢复**——它保持断开状态，直到你手动运行 `/platforms resume <name>`。这是有意为之：如果某个平台持续故障，你不希望网关不断重试重连。
 
 ### 适配器暂停时的排查步骤
 
 当适配器暂停时，检查：
 
 1. **网关日志**（`~/.hermes/logs/gateway.log` 或 systemd / launchd 单元日志）。搜索平台名称以及 `circuit breaker`、`paused` 或 `disabled`。触发事件包含失败次数和最后一个错误。
-2. **`/platform list`** 输出——显示当前状态和最后原因。
+2. **`/platforms list`** 输出——显示当前状态和最后原因。
 3. **提供商状态页面**（Telegram bot API 状态、Discord 状态等）。熔断器触发是因为平台不健康；在平台恢复之前不要尝试恢复。
 
-上游恢复正常后，`/platform resume <name>` 清除熔断器并重新激活适配器。
+上游恢复正常后，`/platforms resume <name>` 清除熔断器并重新激活适配器。
 
 ### 重启通知
 

@@ -17,6 +17,9 @@ See also:
 - [Bundled Skills Catalog](../../reference/skills-catalog.md)
 - [Official Optional Skills Catalog](../../reference/optional-skills-catalog.md)
 
+
+`skills.index_desc_limit` limits the description shown for each skill in the model’s index (default 60 characters, range 60–1024). It does not truncate the instructions loaded when the skill is used.
+
 ## Desktop install links [#install-from-the-website]
 
 Skill cards on the [Hermes Marketplace](https://hermesagent.com/marketplace) have an **Install in Hermes**

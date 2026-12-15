@@ -360,7 +360,7 @@ hermes profile export coder   # pack into ~/.hermes/profile-exports/coder-<times
 hermes profile import coder.tar.gz   # install an archive as a new profile
 ```
 
-In chat, the same two live as `/export` and `/import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
+In chat, the same two live as `/backup export` and `/backup import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
 
 ### Naming the default agent [#naming-the-default-profile]
 
@@ -444,7 +444,7 @@ The default agent is simply `~/.hermes` itself. No migration needed — existing
 
 An agent you built on one machine can go to another — your own workstation, a teammate's laptop, or the community. Two paths:
 
-**Send a file.** `/export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/import`.
+**Send a file.** `/backup export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/backup import`.
 
 Machine-specific PM state is not portable. Export, import, and distribution
 install exclude `installs/`, `tools/`, and `cache/` at an agent's root.

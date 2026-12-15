@@ -1236,3 +1236,7 @@ HERMES_TELEGRAM_NOTIFICATIONS=all
 切勿公开分享你的机器人 token。如果泄露，请立即通过 BotFather 的 `/revoke` 命令撤销。
 
 更多详情，请参阅[安全文档](../security.md)。你也可以使用 [DM 配对](./index.md#dm-pairing-alternative-to-allowlists) 进行更动态的用户授权方式。
+
+## 群组提及与话题环境变量
+
+`TELEGRAM_REQUIRE_MENTION` 和 `TELEGRAM_MENTION_PATTERNS` 控制提及要求和唤醒模式。`TELEGRAM_BOTS_REQUIRE_MENTION` 用于其他机器人发出的消息。`TELEGRAM_EXCLUSIVE_BOT_MENTIONS` 避免回复发给其他机器人的消息。`TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES` 控制是否保留未提及机器人的消息作为上下文。`TELEGRAM_ALLOWED_TOPICS` 限定允许的话题；`TELEGRAM_FREE_RESPONSE_TOPICS` 只免除提及要求，不绕过访问检查。

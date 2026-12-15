@@ -15,6 +15,9 @@ Hermes 使用两类模型槽位：
 [Nous Portal](./features/tool-gateway.md) 在单一订阅下提供 300+ 个模型。全新安装后，运行 `hermes setup --portal` 即可登录并一键将 Nous 设为提供商。使用 `hermes portal info` 查看当前配置。
 :::
 
+
+若只需要短时间加速，可用 `/fast auto` 在每轮开始的 `agent.fast_auto_seconds` 秒内加速，或用 `/fast cold` 只在没有历史对话的第一轮使用这个窗口。窗口结束后新请求恢复正常速度。
+
 ## Models 页面
 
 打开仪表板，点击侧边栏中的 **Models**。页面分为两个区域：

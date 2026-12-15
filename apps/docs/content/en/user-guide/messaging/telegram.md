@@ -1675,3 +1675,8 @@ Always set `TELEGRAM_ALLOWED_USERS` to restrict who can interact with your bot. 
 Never share your bot token publicly. If compromised, revoke it immediately via BotFather's `/revoke` command.
 
 For more details, see the [Security documentation](../security.md). You can also use [DM pairing](./index.md#dm-pairing-alternative-to-allowlists) for a more dynamic approach to user authorization.
+
+
+## Group mention and topic variables
+
+For deployments using environment variables, `TELEGRAM_REQUIRE_MENTION` and `TELEGRAM_MENTION_PATTERNS` control the mention requirement and wake patterns. `TELEGRAM_BOTS_REQUIRE_MENTION` applies to messages from bots. `TELEGRAM_EXCLUSIVE_BOT_MENTIONS` avoids replies addressed to another bot; `TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES` controls whether to keep unaddressed messages as context. `TELEGRAM_ALLOWED_TOPICS` limits eligible topics; `TELEGRAM_FREE_RESPONSE_TOPICS` exempts matching topics from the mention requirement, not from access checks.

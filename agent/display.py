@@ -3,6 +3,7 @@
 Pure display functions with no AIAgent dependency; used for CLI feedback.
 """
 
+import json
 import logging
 import os
 import re
@@ -1068,11 +1069,27 @@ def is_neutral_failure(tool_name: str, result: Any) -> bool:
     return _UNSAFE_FAILURE_MARKER not in str(error or "")
 
 
+def _tool_result_data(result: Any) -> Any:
+    """A tool result's JSON body, also when the runtime appended a note paragraph after it
+    (``agent.tool_guardrails.append_tool_result_note``: a loop warning on a repeated failure)."""
+    if isinstance(result, dict):
+        return result
+    data = safe_json_loads(result)
+    if data is None and isinstance(result, str) and result.startswith("{"):
+        try:
+            body, end = json.JSONDecoder().raw_decode(result)
+        except ValueError:
+            return None
+        if result[end:].startswith("\n\n"):
+            return body
+    return data
+
+
 def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     """Return ``(is_failure, suffix)`` for a tool result, e.g. ``(True, " [exit 1]")``."""
     if result is None or file_mutation_result_landed(tool_name, result):
         return False, ""
-    data = result if isinstance(result, dict) else safe_json_loads(result)
+    data = _tool_result_data(result)
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
     # counting it would escalate refusals into ``repeated_exact_failure_steer``.

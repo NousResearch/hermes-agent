@@ -20,7 +20,6 @@ def cards(monkeypatch):
     mod._gateway_queues.clear()
     mod._gateway_notify_cbs.clear()
     mod._session_approved.clear()
-    mod.repeat_denials.note_user_instruction(SESSION_KEY)
     for k in ("HERMES_CRON_SESSION", "HERMES_YOLO_MODE", "HERMES_INTERACTIVE"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
@@ -36,7 +35,6 @@ def cards(monkeypatch):
     mod.register_gateway_notify(SESSION_KEY, notify)
     yield SimpleNamespace(shown=shown, answers=answers)
     mod.unregister_gateway_notify(SESSION_KEY)
-    mod.repeat_denials.note_user_instruction(SESSION_KEY)
 
 
 def _propose(command=SEND):

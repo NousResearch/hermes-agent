@@ -863,6 +863,18 @@ def _state_db_write_guard(request, monkeypatch):
 # approvals from one test's session into another's.
 
 
+@pytest.fixture(autouse=True)
+def _forget_approval_denials():
+    """``approval.repeat_denials`` refuses an operation the person denied until their next message,
+    and approval tests reuse one session key and command across tests: one test's Deny must not
+    refuse the next test's prompt. One ``sys.modules`` lookup while the module is not imported."""
+    mod = sys.modules.get("approval.repeat_denials")
+    if mod is not None:
+        with mod._lock:
+            mod._denied.clear()
+    yield
+
+
 # ── tui_gateway.server shared-module state isolation ───────────────────────
 #
 # ``tui_gateway.server`` registers its RPC handlers in a module-level

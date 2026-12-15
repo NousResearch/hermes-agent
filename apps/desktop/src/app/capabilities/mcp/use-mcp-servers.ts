@@ -20,7 +20,8 @@ import {
   readToolsFilter,
   setDisabledTools,
   toggleToolInServer,
-  type ToolsFilterMode
+  type ToolsFilterMode,
+  withToolsFilter
 } from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
 import { notify, notifyError } from '@/store/notifications'
@@ -325,7 +326,9 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     mode?: ToolsFilterMode
   ): Promise<boolean> => {
     if (serverName in servers) {
-      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered, mode))
+      return writeEntry(serverName, entry =>
+        setDisabledTools(baseFilter ? withToolsFilter(entry, baseFilter) : entry, disabled, discovered, mode)
+      )
     }
 
     if (profilePending) {

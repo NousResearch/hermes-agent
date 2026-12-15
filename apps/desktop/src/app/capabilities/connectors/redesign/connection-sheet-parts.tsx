@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -19,7 +19,13 @@ import type { McpToolAnnotations, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import type { McpServerEntry } from '@/lib/mcp-servers'
-import { isToolEnabled, readToolsFilter } from '@/lib/mcp-tool-filter'
+import {
+  isToolEnabled,
+  type McpToolsFilter,
+  readToolsFilter,
+  setDisabledTools,
+  type ToolsFilterMode
+} from '@/lib/mcp-tool-filter'
 import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { readableError } from '@/store/notifications'
@@ -67,6 +73,8 @@ export interface SheetBannerState {
 export interface LocalToolsModel {
   discovered: readonly string[]
   onSave: (disabled: string[]) => Promise<SaveResult>
+  /** A tool or new-tools write is queued or in flight (both go through one serial writer). */
+  pending: boolean
   /** The saved filter is an allowlist (`include`): a tool the server adds later stays off until turned on. */
   reviewNewTools: boolean
   rows: readonly ToolRowModel[]
@@ -165,23 +173,74 @@ export function useLocalTools(
     () => toolRows(inputs, new Set(savedDisabled), new Set(managedExclude)),
     [inputs, managedExclude, savedDisabled]
   )
-  const reviewNewTools = readToolsFilter(effectiveEntry).include !== undefined
-  const onSave = useCallback(
-    async (disabled: string[]) =>
-      (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter)) ? 'saved' : 'failed',
-    [controller, discovered, name, pluginToolsFilter]
+  // Tool saves and the new-tools switch each replace the whole filter, so they share ONE serial writer:
+  // every write waits for the previous one and starts from the filter that write left (not the render
+  // it was clicked in, whose props lag a save that just landed). Otherwise the later landing write
+  // drops the other's change (#170336 review).
+  const savedFilter = useMemo(() => compactFilter(readToolsFilter(effectiveEntry)), [effectiveEntry])
+  const savedKey = `${name}\u0000${JSON.stringify(savedFilter ?? null)}`
+  // The filter the last write left, until the saved filter read from props moves past it.
+  const [written, setWritten] = useState<{ filter: McpToolsFilter | undefined; sinceKey: string } | null>(null)
+  const current = written?.sinceKey === savedKey ? written.filter : savedFilter
+  // Each queued write resolves with the filter it left, so the next one starts from it.
+  const queue = useRef<Promise<{ filter: McpToolsFilter | undefined } | null>>(Promise.resolve(null))
+  const inflight = useRef(0)
+  const [pending, setPending] = useState(false)
+
+  const write = useCallback(
+    (disabled: string[], mode?: ToolsFilterMode): Promise<SaveResult> => {
+      const sinceKey = savedKey
+      let result: SaveResult = 'failed'
+
+      const run = async (previous: { filter: McpToolsFilter | undefined } | null) => {
+        const from = previous ? previous.filter : current
+
+        if (!(await controller.setServerTools(name, disabled, discovered, from, mode))) {
+          return previous
+        }
+
+        const filter = compactFilter(
+          readToolsFilter(setDisabledTools(from ? { tools: from } : {}, disabled, discovered, mode))
+        )
+
+        result = 'saved'
+        setWritten({ filter, sinceKey })
+
+        return { filter }
+      }
+
+      inflight.current += 1
+      setPending(true)
+
+      const job = queue.current.then(run).catch(() => null)
+
+      queue.current = job
+
+      return job.then(() => {
+        inflight.current -= 1
+
+        if (inflight.current === 0) {
+          queue.current = Promise.resolve(null)
+          setPending(false)
+        }
+
+        return result
+      })
+    },
+    [controller, current, discovered, name, savedKey]
   )
+
+  const reviewNewTools = current?.include !== undefined
+  const onSave = useCallback((disabled: string[]) => write(disabled), [write])
   const setReviewNewTools = useCallback(
-    async (review: boolean, disabled: string[]) =>
-      (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter, review ? 'include' : 'exclude'))
-        ? 'saved'
-        : 'failed',
-    [controller, discovered, name, pluginToolsFilter]
+    (review: boolean, disabled: string[]) => write(disabled, review ? 'include' : 'exclude'),
+    [write]
   )
 
   return {
     discovered,
     onSave,
+    pending,
     reviewNewTools,
     rows,
     savedDisabled,
@@ -189,6 +248,14 @@ export function useLocalTools(
     status: localToolsStatus(card, probe)
   }
 }
+
+const compactFilter = (filter: McpToolsFilter): McpToolsFilter | undefined =>
+  filter.include === undefined && filter.exclude === undefined
+    ? undefined
+    : {
+        ...(filter.exclude !== undefined ? { exclude: filter.exclude } : {}),
+        ...(filter.include !== undefined ? { include: filter.include } : {})
+      }
 
 export function SheetBanner({
   banner,

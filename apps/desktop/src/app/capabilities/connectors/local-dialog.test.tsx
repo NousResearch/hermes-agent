@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { readToolsFilter, setDisabledTools } from '@/lib/mcp-tool-filter'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { McpServersController } from '../mcp/use-mcp-servers'
@@ -88,6 +89,7 @@ describe('LocalConnectorDialog for a plugin MCP server', () => {
         'meshy',
         ['create_model'],
         ['list_models', 'create_model', 'delete_model'],
+        undefined,
         undefined
       )
     )
@@ -110,9 +112,43 @@ describe('LocalConnectorDialog for a plugin MCP server', () => {
         'meshy',
         ['create_model'],
         ['list_models', 'create_model', 'delete_model'],
-        undefined,
+        { exclude: ['create_model'] },
         'include'
       )
     )
+  })
+
+  it('queues a tool save behind a slow new-tools write, so neither change is lost', async () => {
+    // Each call resolves only when the test says so, and stores what the real plugin path writes.
+    let stored: ReturnType<typeof readToolsFilter> | undefined
+    const releases: (() => void)[] = []
+    const setServerTools = vi.fn<McpServersController['setServerTools']>(
+      (_name, disabled, discovered, baseFilter, mode) =>
+        new Promise<boolean>(resolve => {
+          releases.push(() => {
+            stored = readToolsFilter(
+              setDisabledTools(baseFilter ? { tools: baseFilter } : {}, disabled, discovered, mode)
+            )
+            resolve(true)
+          })
+        })
+    )
+    renderDialog(setServerTools)
+
+    showAllTools()
+    fireEvent.click(await screen.findByRole('switch', { name: 'Turn on new tools automatically' }))
+    await waitFor(() => expect(setServerTools).toHaveBeenCalledTimes(1))
+
+    // Still waiting on the switch: turn a tool off and save.
+    fireEvent.click(screen.getByRole('switch', { name: 'Turn Create model off' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(setServerTools).toHaveBeenCalledTimes(1)
+
+    releases[0]()
+    await waitFor(() => expect(setServerTools).toHaveBeenCalledTimes(2))
+    releases[1]()
+
+    await waitFor(() => expect(stored).toEqual({ exclude: undefined, include: ['list_models', 'delete_model'] }))
   })
 })

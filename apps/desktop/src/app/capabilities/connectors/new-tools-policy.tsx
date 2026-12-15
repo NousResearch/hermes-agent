@@ -46,7 +46,7 @@ export function NewToolsPolicy({ disabled = false, isOn, rows, tools }: NewTools
       <Switch
         aria-describedby={`${id}-hint`}
         checked={autoOn}
-        disabled={disabled || pending}
+        disabled={disabled || pending || tools.pending}
         id={id}
         onCheckedChange={next => void change(next)}
       />

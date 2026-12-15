@@ -169,5 +169,23 @@ export function setDisabledTools(
   return next
 }
 
+/** `entry` with its include/exclude replaced by `filter`; other `tools` keys (resources, prompts) are kept. */
+export function withToolsFilter(entry: ServerConfig, filter: McpToolsFilter): ServerConfig {
+  const tools = { ...toolsObject(entry) }
+
+  delete tools.include
+  delete tools.exclude
+
+  if (filter.include !== undefined) {
+    tools.include = filter.include
+  }
+
+  if (filter.exclude !== undefined) {
+    tools.exclude = filter.exclude
+  }
+
+  return { ...entry, tools }
+}
+
 export const countEnabledTools = (server: ServerConfig | null | undefined, names: string[]): number =>
   names.filter(name => isToolEnabled(server, name)).length

@@ -47,5 +47,8 @@ export const zhHantImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `未設定形狀：將產生 ${shape}（${size}）`,
   resolvedDefault: '將使用後端預設的形狀和尺寸產生',
   staleWarning:
-    '在你的確認送達之前，簡報或圖像後端已變更。未確認任何內容：請檢查更新後的資訊，然後重新確認。'
+    '在你的確認送達之前，簡報或圖像後端已變更。未確認任何內容：請檢查更新後的資訊，然後重新確認。',
+  unreadable: '已儲存的圖像簡報已損壞，無法讀取。清除後即可重新開始。',
+  clearConfirm: '清除已儲存的圖像簡報？此操作無法復原。',
+  clearUnreadableConfirm: '清除已損壞的圖像簡報？其內容無法復原，此操作無法撤銷。'
 }

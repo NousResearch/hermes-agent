@@ -117,6 +117,43 @@ describe('image brief dialog', () => {
     )
     expect(screen.queryByTestId('image-brief-converted')).toBeNull()
   })
+
+  it('recovers a damaged brief: explains it, and clears only after an explicit confirmation', async () => {
+    let damaged = true
+    api.reply.mockImplementation(async (request: { method?: string }) => {
+      if (request.method === 'DELETE') {
+        damaged = false
+
+        return state({ brief: { preserve_text: '', reference: '', shape: '', starter: '' }, exists: false })
+      }
+
+      if (damaged) {
+        throw new Error(`409: ${JSON.stringify({ detail: { code: 'brief_unreadable', message: 'bad json' } })}`)
+      }
+
+      return state()
+    })
+    render(<ImageBriefDialog onOpenChange={() => {}} open scope={{ profile: 'work' }} />)
+
+    await waitFor(() => expect(screen.getByTestId('image-brief-unreadable').textContent).toContain('damaged'))
+    expect(screen.queryByText('Could not load the image brief from this backend.')).toBeNull()
+    expect((screen.getByTestId('image-brief-save') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('image-brief-confirm') as HTMLButtonElement).disabled).toBe(true)
+
+    // Clear is reachable without a loaded state, but asks first; Cancel deletes nothing.
+    fireEvent.click(screen.getByTestId('image-brief-clear'))
+    expect(screen.getByTestId('image-brief-clear-confirm').textContent).toContain('can’t be recovered')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.calls.some(c => c.method === 'DELETE')).toBe(false)
+
+    fireEvent.click(screen.getByTestId('image-brief-clear'))
+    fireEvent.click(screen.getByTestId('image-brief-clear-yes'))
+    await waitFor(() => expect(screen.getByTestId('image-brief-status').textContent).toBe('Draft, not confirmed'))
+    expect(api.calls.filter(c => c.method === 'DELETE')).toEqual([
+      expect.objectContaining({ path: '/api/image-brief?profile=work' })
+    ])
+    expect(screen.queryByTestId('image-brief-unreadable')).toBeNull()
+  })
 })
 
 describe('image brief wire', () => {

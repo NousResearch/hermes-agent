@@ -49,5 +49,9 @@ export const esImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `Formato sin definir: se generará ${shape} (${size})`,
   resolvedDefault: 'Se generará con el formato y el tamaño predeterminados del backend',
   staleWarning:
-    'El brief o el backend de imágenes cambió antes de que llegara tu confirmación. No se confirmó nada: revisa los datos actualizados y vuelve a confirmar.'
+    'El brief o el backend de imágenes cambió antes de que llegara tu confirmación. No se confirmó nada: revisa los datos actualizados y vuelve a confirmar.',
+  unreadable: 'El brief de imagen guardado está dañado y no se puede leer. Bórralo para empezar uno nuevo.',
+  clearConfirm: '¿Borrar el brief de imagen guardado? No se puede deshacer.',
+  clearUnreadableConfirm:
+    '¿Borrar el brief de imagen dañado? Su contenido no se puede recuperar y no se puede deshacer.'
 }

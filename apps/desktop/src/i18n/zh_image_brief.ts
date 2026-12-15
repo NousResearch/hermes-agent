@@ -47,5 +47,8 @@ export const zhImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `未设置形状：将生成 ${shape}（${size}）`,
   resolvedDefault: '将使用后端默认的形状和尺寸生成',
   staleWarning:
-    '在你的确认送达之前，简报或图像后端已更改。未确认任何内容：请检查更新后的信息，然后重新确认。'
+    '在你的确认送达之前，简报或图像后端已更改。未确认任何内容：请检查更新后的信息，然后重新确认。',
+  unreadable: '已保存的图像简报已损坏，无法读取。清除后即可重新开始。',
+  clearConfirm: '清除已保存的图像简报？此操作无法撤销。',
+  clearUnreadableConfirm: '清除已损坏的图像简报？其内容无法恢复，此操作无法撤销。'
 }

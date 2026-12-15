@@ -26,6 +26,7 @@ import {
   ImageBriefStaleError,
   type ImageBriefState,
   type ImageBriefTarget,
+  ImageBriefUnreadableError,
   targetChanged
 } from './image-brief'
 
@@ -43,10 +44,14 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
+  // The saved brief file is damaged: no state can load, only Clear (confirmed first) recovers.
+  const [unreadable, setUnreadable] = useState(false)
+  const [confirmingClear, setConfirmingClear] = useState(false)
 
   const adopt = useCallback((next: ImageBriefState) => {
     setState(next)
     setDraft(next.brief)
+    setUnreadable(false)
   }, [])
 
   const run = useCallback(
@@ -54,6 +59,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
       setBusy(true)
       setError('')
       setStale(false)
+      setConfirmingClear(false)
 
       try {
         adopt(await action())
@@ -62,6 +68,9 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
           // Nothing was confirmed: show what changed and make the user look before confirming again.
           adopt(err.state)
           setStale(true)
+        } else if (err instanceof ImageBriefUnreadableError) {
+          setState(null)
+          setUnreadable(true)
         } else {
           setError(c.loadFailed)
         }
@@ -156,40 +165,65 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
             </p>
           )}
           {state && <BackendPanel copy={c} state={state} />}
+          {unreadable && (
+            <div className="text-sm text-destructive" data-testid="image-brief-unreadable" role="alert">
+              {c.unreadable}
+            </div>
+          )}
           {error && <FieldHint error>{error}</FieldHint>}
         </div>
 
-        <DialogFooter className="items-center gap-2 sm:justify-between">
-          <Button
-            data-testid="image-brief-clear"
-            disabled={busy || !state?.exists}
-            onClick={() => void run(() => imageBriefApi.clear(scope))}
-            type="button"
-            variant="ghost"
-          >
-            {c.clear}
-          </Button>
-          <div className="flex items-center gap-2">
-            {dirty && state?.exists && state.confirmed && <FieldHint>{c.unsavedHint}</FieldHint>}
+        {confirmingClear ? (
+          <DialogFooter className="items-center gap-2 sm:justify-between" data-testid="image-brief-clear-confirm">
+            <FieldHint>{unreadable ? c.clearUnreadableConfirm : c.clearConfirm}</FieldHint>
+            <div className="flex items-center gap-2">
+              <Button disabled={busy} onClick={() => setConfirmingClear(false)} type="button" variant="ghost">
+                {t.common.cancel}
+              </Button>
+              <Button
+                data-testid="image-brief-clear-yes"
+                disabled={busy}
+                onClick={() => void run(() => imageBriefApi.clear(scope))}
+                type="button"
+                variant="destructive"
+              >
+                {busy ? c.working : c.clear}
+              </Button>
+            </div>
+          </DialogFooter>
+        ) : (
+          <DialogFooter className="items-center gap-2 sm:justify-between">
             <Button
-              data-testid="image-brief-save"
-              disabled={busy || !dirty || !state}
-              onClick={() => state && void run(() => imageBriefApi.save(scope, state.brief, draft))}
+              data-testid="image-brief-clear"
+              disabled={busy || !(unreadable || state?.exists)}
+              onClick={() => setConfirmingClear(true)}
               type="button"
-              variant="outline"
+              variant="ghost"
             >
-              {busy ? c.working : c.save}
+              {c.clear}
             </Button>
-            <Button
-              data-testid="image-brief-confirm"
-              disabled={busy || dirty || !state?.exists || state.status === 'confirmed'}
-              onClick={() => state && void run(() => imageBriefApi.confirm(scope, state))}
-              type="button"
-            >
-              {state && targetChanged(state) ? c.confirmChanged : c.confirm}
-            </Button>
-          </div>
-        </DialogFooter>
+            <div className="flex items-center gap-2">
+              {dirty && state?.exists && state.confirmed && <FieldHint>{c.unsavedHint}</FieldHint>}
+              <Button
+                data-testid="image-brief-save"
+                disabled={busy || !dirty || !state}
+                onClick={() => state && void run(() => imageBriefApi.save(scope, state.brief, draft))}
+                type="button"
+                variant="outline"
+              >
+                {busy ? c.working : c.save}
+              </Button>
+              <Button
+                data-testid="image-brief-confirm"
+                disabled={busy || dirty || !state?.exists || state.status === 'confirmed'}
+                onClick={() => state && void run(() => imageBriefApi.confirm(scope, state))}
+                type="button"
+              >
+                {state && targetChanged(state) ? c.confirmChanged : c.confirm}
+              </Button>
+            </div>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   )

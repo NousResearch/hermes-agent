@@ -37,4 +37,7 @@ export interface ImageBriefCopy {
   resolvedUnset: (shape: string, size: string) => string
   resolvedDefault: string
   staleWarning: string
+  unreadable: string
+  clearConfirm: string
+  clearUnreadableConfirm: string
 }

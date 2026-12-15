@@ -49,5 +49,9 @@ export const frImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `Format non défini : rendu prévu en ${shape} (${size})`,
   resolvedDefault: 'Rendu au format et à la taille par défaut du backend',
   staleWarning:
-    'Le brief ou le backend d’images a changé avant l’arrivée de votre confirmation. Rien n’a été confirmé : vérifiez les informations mises à jour, puis confirmez à nouveau.'
+    'Le brief ou le backend d’images a changé avant l’arrivée de votre confirmation. Rien n’a été confirmé : vérifiez les informations mises à jour, puis confirmez à nouveau.',
+  unreadable: 'Le brief d’image enregistré est endommagé et illisible. Effacez-le pour en commencer un nouveau.',
+  clearConfirm: 'Effacer le brief d’image enregistré ? Cette action est irréversible.',
+  clearUnreadableConfirm:
+    'Effacer le brief d’image endommagé ? Son contenu est irrécupérable et cette action est irréversible.'
 }

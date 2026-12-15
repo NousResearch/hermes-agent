@@ -48,5 +48,8 @@ export const enImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `Shape not set: will render ${shape} (${size})`,
   resolvedDefault: 'Will render at the backend’s default shape and size',
   staleWarning:
-    'The brief or the image backend changed before your confirmation arrived. Nothing was confirmed: review the updated details, then confirm again.'
+    'The brief or the image backend changed before your confirmation arrived. Nothing was confirmed: review the updated details, then confirm again.',
+  unreadable: 'The saved image brief is damaged and can’t be read. Clear it to start a new one.',
+  clearConfirm: 'Clear the saved image brief? This can’t be undone.',
+  clearUnreadableConfirm: 'Clear the damaged image brief? Its contents can’t be recovered, and this can’t be undone.'
 }

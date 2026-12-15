@@ -49,5 +49,10 @@ export const deImageBrief: ImageBriefCopy = {
   resolvedUnset: (shape, size) => `Kein Format gesetzt: wird als ${shape} (${size}) gerendert`,
   resolvedDefault: 'Wird im Standardformat und in der Standardgröße des Backends gerendert',
   staleWarning:
-    'Das Briefing oder das Bild-Backend hat sich geändert, bevor deine Bestätigung ankam. Es wurde nichts bestätigt: Prüfe die aktualisierten Angaben und bestätige dann erneut.'
+    'Das Briefing oder das Bild-Backend hat sich geändert, bevor deine Bestätigung ankam. Es wurde nichts bestätigt: Prüfe die aktualisierten Angaben und bestätige dann erneut.',
+  unreadable:
+    'Das gespeicherte Bild-Briefing ist beschädigt und kann nicht gelesen werden. Lösche es, um neu zu beginnen.',
+  clearConfirm: 'Gespeichertes Bild-Briefing löschen? Das kann nicht rückgängig gemacht werden.',
+  clearUnreadableConfirm:
+    'Beschädigtes Bild-Briefing löschen? Sein Inhalt lässt sich nicht wiederherstellen, und das kann nicht rückgängig gemacht werden.'
 }

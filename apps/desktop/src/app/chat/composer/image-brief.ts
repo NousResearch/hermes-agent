@@ -131,6 +131,12 @@ export class ImageBriefStaleError extends Error {
 }
 
 /**
+ * The 409 `brief_unreadable` refusal: the saved brief file is damaged, so every route except
+ * DELETE answers it. There is no state to show; the only way forward is clearing the brief.
+ */
+export class ImageBriefUnreadableError extends Error {}
+
+/**
  * The REST bridge rejects with `Error("409: {\"detail\": …}")` (optionally wrapped in Electron's
  * "Error invoking remote method" prefix); pull out the `detail` envelope when there is one.
  */
@@ -163,7 +169,15 @@ function request(scope: ImageBriefScope, suffix: string, method: string, body?: 
     method,
     path: `${IMAGE_BRIEF_PATH}${suffix}?profile=${encodeURIComponent(profile)}`,
     profile
-  }).then(normalizeImageBrief)
+  }).then(normalizeImageBrief, (error: unknown) => {
+    const parsed = restErrorDetail(error)
+
+    if (parsed?.status === 409 && record(parsed.detail).code === 'brief_unreadable') {
+      throw new ImageBriefUnreadableError(str(record(parsed.detail).message))
+    }
+
+    throw error
+  })
 }
 
 export const imageBriefApi = {

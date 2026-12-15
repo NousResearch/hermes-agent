@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
@@ -27,6 +28,7 @@ import { setModelPickerOpen } from '@/store/session'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { MeetDialog } from '../meet-dialog'
 import type { ChatBarState } from '../types'
 import { useWakeUnheardNotice } from '../wake-unheard'
 
@@ -51,6 +53,7 @@ export function PortalMoreMenu({
 }: PortalMoreMenuProps) {
   const { t } = useI18n()
   const c = t.composer
+  const [meetOpen, setMeetOpen] = useState(false)
   const navigate = useNavigate()
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
@@ -61,7 +64,7 @@ export function PortalMoreMenu({
   const wakeProblem = unheard || wakeWordProblem(wake)
   const phrase = wake.phrase || 'hey hermes'
 
-  return (
+  const menu = (
     <DropdownMenu>
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.moreOptions} placement="control">
         <DropdownMenuTrigger asChild>
@@ -150,6 +153,9 @@ export function PortalMoreMenu({
             </DropdownMenuSub>
           </>
         )}
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={() => setMeetOpen(true)}>
+          {t.meet.menuItem}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           className={dropdownMenuRow}
@@ -169,5 +175,12 @@ export function PortalMoreMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+
+  return (
+    <>
+      {menu}
+      {meetOpen && <MeetDialog onOpenChange={setMeetOpen} open />}
+    </>
   )
 }

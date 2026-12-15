@@ -1,15 +1,16 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { FanMenu, type FanMenuItem } from '@/components/ui/fan-menu'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { Ear, EarOff, iconSize, Loader2, Square, Volume2, VolumeX } from '@/lib/icons'
+import { Ear, EarOff, iconSize, Loader2, NotebookTabs, Square, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
+import { MeetDialog } from './meet-dialog'
 import type { ChatBarState, VoiceStatus } from './types'
 
 export interface VoiceFanProps {
@@ -23,7 +24,7 @@ export interface VoiceFanProps {
 
 /**
  * The voice toggles behind one hub. The mic is the button in the row; hovering
- * it fans the other two — spoken replies and the wake word — out of it.
+ * it reveals spoken replies, the wake word and meeting notes.
  * Starting a conversation stays on the primary button beside it.
  *
  * The hub is the mic and reports dictation only (recording, transcribing);
@@ -35,6 +36,7 @@ export interface VoiceFanProps {
 export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, onToggleAutoSpeak }: VoiceFanProps) {
   const { t } = useI18n()
   const c = t.composer
+  const [meetOpen, setMeetOpen] = useState(false)
   const wake = useStore($wakeWord)
 
   const phrase = wake.phrase || 'hey hermes'
@@ -101,10 +103,22 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
           triggerHaptic(wakeListening ? 'close' : 'open')
           void toggleWakeWord()
         }
+      },
+      {
+        id: 'meet',
+        disabled,
+        icon: <NotebookTabs className={iconSize.sm} />,
+        label: t.meet.menuItem,
+        onSelect: () => setMeetOpen(true)
       }
     ],
-    [autoSpeak, c, disabled, onToggleAutoSpeak, phrase, wakeListening, wakePending]
+    [autoSpeak, c, disabled, onToggleAutoSpeak, phrase, t.meet.menuItem, wakeListening, wakePending]
   )
 
-  return <FanMenu direction="vertical" hub={hub} items={items} label={c.voiceControls} />
+  return (
+    <>
+      <FanMenu direction="vertical" hub={hub} items={items} label={c.voiceControls} />
+      {meetOpen && <MeetDialog onOpenChange={setMeetOpen} open />}
+    </>
+  )
 }

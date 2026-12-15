@@ -181,6 +181,7 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.getByText('Say "Hey Hermes" to start')).toBeTruthy()
     expect(screen.getByRole('menuitemcheckbox', { name: /Read replies aloud/ })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /Voice settings/ })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /Meeting notes/ })).toBeTruthy()
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
   })
 

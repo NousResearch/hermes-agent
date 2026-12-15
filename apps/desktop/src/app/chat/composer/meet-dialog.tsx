@@ -393,12 +393,9 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
 
   // Any way the dialog goes away (close button, Escape, outside click, or the
   // host unmounting it) discards the in-memory recording.
-  useEffect(() => {
-    if (!open) {
-      cleanupMeetOnDismiss()
-    }
-  }, [open])
-  useEffect(() => () => cleanupMeetOnDismiss(), [])
+  // Other composer surfaces also mount a closed dialog. Only the instance
+  // that actually opened may discard a recording when it goes away.
+  useEffect(() => (open ? () => cleanupMeetOnDismiss() : undefined), [open])
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>

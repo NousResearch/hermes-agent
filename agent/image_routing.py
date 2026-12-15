@@ -211,11 +211,15 @@ def _resolve_inference_value(
     lowered = {n.lower() for n in names}
     providers_cfg = _dict_or_empty(cfg.get("providers"))
     entries = [e for e in map(providers_cfg.get, names) if isinstance(e, dict)]
-    entries += [
-        e for e in _custom_provider_list(cfg)
+    # A ``providers:`` entry may spell its endpoint ``api``, ``url`` or ``base_url``, as the runtime resolver reads it.
+    from hermes_cli.providers import user_provider_base_url
+
+    values = [user_provider_base_url(e) if key == "base_url" else e.get(key) for e in entries]
+    values += [
+        e.get(key) for e in _custom_provider_list(cfg)
         if _clean_str(e.get("name")) in names or _clean_str(e.get("name")).lower() in lowered
     ]
-    return next((v for v in (_clean_str(e.get(key)) for e in entries) if v), "")
+    return next((v for v in map(_clean_str, values) if v), "")
 
 
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:

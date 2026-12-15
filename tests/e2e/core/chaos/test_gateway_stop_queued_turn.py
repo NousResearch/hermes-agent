@@ -25,6 +25,9 @@ FIRST_REPLY, QUEUED_REPLY, LATER_REPLY = (
 BUSY_QUEUE = "display:\n  busy_input_mode: queue\n"
 # Logged by the agent when a built agent's run is aborted before its first model call.
 AGENT_ABORTED = "session turn lease wait aborted by interrupt"
+# The /stop replies that prove it ended the claimed turn in setup: the run-generation path
+# (gateway.stop.stopped_pending) or a Stop latched for the claim (STOPPED_BEFORE_START).
+SETUP_STOP_ACKS = ("The agent hadn't started yet", "Stopped before this turn started")
 
 
 def _last_user(record: dict[str, Any]) -> str:
@@ -61,14 +64,22 @@ def run(root: Path, say: Callable[[str], None] = lambda _m: None) -> dict[str, A
             gw.send_user(FIRST)
             srv.wait_for_requests(1, timeout=60)
             say(f"user: {QUEUED!r}  (arrives while the first turn runs: queued)")
-            gw.send_user(QUEUED)
+            queued_id = gw.send_user(QUEUED)
             held = gw.wait_for(lambda e: e.ev == "send_held", 60, "first reply send held")
             assert held is not None, gw.log_tail()
-            say("first turn finished; the queue admitted the queued question as a new turn")
+            # The queued question's own processing start: the queue claimed it as a new turn, whose
+            # setup now waits on the first turn's lease (held by the open send). A /stop before this
+            # would only drop it from the queue and never reach the setup guard.
+            claimed = gw.wait_for(lambda e: e.ev == "start" and e.data.get("id") == queued_id, 30,
+                                  "queued question claimed as a turn")
+            say(f"queue claimed the queued question as a new turn: {'yes' if claimed else 'NO'}")
             mark = gw.mark()
             say("user: '/stop'  (lands while that turn is still setting up)")
             gw.send_user("/stop")
-            gw.wait_for(lambda e: e.ev == "send", 30, "stop acknowledged", since=mark)
+            ack = gw.wait_for(lambda e: e.ev == "send" and any(a in (e.data.get("text") or "") for a in SETUP_STOP_ACKS),
+                              30, "stop acknowledged as a setup stop", since=mark)
+            say(f"stop acknowledged as a setup stop: {(ack.data.get('text') or '')[:60]!r}" if ack else
+                "stop acknowledged as a setup stop: NO")
             say("platform finishes delivering the first reply")
             gw.send_op("release_send")
             # Past the stop grace (3 s) the stopped turn has done whatever it does; a reply to the
@@ -89,14 +100,14 @@ def run(root: Path, say: Callable[[str], None] = lambda _m: None) -> dict[str, A
             say(f"model calls for the queued question after /stop: {queued_calls}")
             for text in sends:
                 say(f"  sent to chat: {text[:70]!r}")
-            return {"queued_calls": queued_calls, "aborted_agents": aborted, "later_answered": later is not None,
-                    "sends": sends}
+            return {"claimed": claimed is not None, "stop_acked": ack is not None, "queued_calls": queued_calls,
+                    "aborted_agents": aborted, "later_answered": later is not None, "sends": sends}
         finally:
             gw.stop()
 
 
 def _ok(outcome: dict[str, Any]) -> bool:
-    return (outcome["queued_calls"] == 0 and outcome["aborted_agents"] == 0 and outcome["later_answered"]
+    return (outcome["claimed"] and outcome["stop_acked"] and outcome["queued_calls"] == 0 and outcome["aborted_agents"] == 0 and outcome["later_answered"]
             and not any(QUEUED_REPLY in s for s in outcome["sends"]))
 
 

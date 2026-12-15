@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp cancelado. Las herramientas MCP no han cambiado."
     always_followup: "ℹ️ Las próximas llamadas a `/reload mcp` se ejecutarán sin confirmación. Reactiva mediante `approvals.mcp_reload_confirm: true` en `config.yaml`."
+    always_save_failed: "⚠️ No se pudo guardar esa preferencia, así que `/reload mcp` volverá a preguntar la próxima vez. Para silenciarlo de forma permanente, establece `approvals.mcp_reload_confirm: false` en config.yaml."
     confirm_prompt: "⚠️ **Confirmar /reload mcp**\n\nRecargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e **invalida la caché de prompt del proveedor** — el siguiente mensaje reenviará los tokens de entrada completos. En modelos de contexto largo o de razonamiento alto esto puede resultar costoso.\n\nElige:\n• **Aprobar una vez** — recargar ahora\n• **Aprobar siempre** — recargar ahora y silenciar esta confirmación permanentemente\n• **Cancelar** — dejar las herramientas MCP sin cambios\n\n_Alternativa de texto: responde `/approve`, `/always` o `/cancel`._"
     header: "🔄 **Servidores MCP recargados**\n"
     reconnected: "♻️ Reconectados: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "No hay servidores MCP conectados."
     tools_available: "\n🔧 {tools} herramienta(s) disponibles de {servers} servidor(es)"
     failed: "❌ Falló la recarga de MCP: {error}"
+    not_connected: "⚠️ No se conectaron: {names}"
   reload_skills:
     header: "🔄 **Skills recargadas**\n"
     no_new: "No se detectaron nuevas skills."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "Activar/desactivar el runtime app-server de codex para modelos OpenAI/Codex"
     status-egress: "Mostrar el estado del proxy de salida de Docker"
     help-pages: "Explorar todos los comandos y skills (paginado)"
+    reload-mcp: "Recargar los servidores MCP"
+    reload-skills: "Volver a escanear {home}/skills/ en busca de skills nuevas o eliminadas"
   rewind:
     description: "Rebobinar a un prompt anterior para editarlo y reenviarlo, o bifurcar desde ahí (Esc Esc)"
   approve:

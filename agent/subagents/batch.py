@@ -23,6 +23,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority
 from agent.subagents.results import _finalize_child_results
+from agent.subagents.review import review_held
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -102,13 +103,18 @@ def _report_child_done(parent_agent, spinner_ref, entry, tag, task_labels, n_tas
     status = entry.get("status", "?")
     _slot = f"{tag} · {idx+1}/{n_tasks}" if tag else f"{idx+1}/{n_tasks}"
     schema_invalid = entry.get("schema_valid") is False and status == "completed"
-    icon = "⚠" if schema_invalid else ("✓" if status == "completed" else "✗")
+    held = review_held(entry) and status == "completed"
+    icon = "⚠" if schema_invalid or held else ("✓" if status == "completed" else "✗")
     completion_line = f"{icon} [{_slot}] {label}  ({entry.get('duration_seconds', 0)}s)"
     _err_line = (
         describe_subagent_failure(entry.get("failure_reason"), entry.get("error"), max_chars=120)
         if status in SUBAGENT_FAILURE_STATUSES else "")
     if schema_invalid:
         _err_line = "output_schema not satisfied — raw text returned (schema_valid=false)"
+    if held:
+        _warnings = len(entry["review"].get("warnings") or ())
+        _err_line = f"review: {entry['review'].get('verdict')}" + (
+            f" · {_warnings} warning{'s' if _warnings != 1 else ''}" if _warnings else "")
     if _err_line:
         completion_line += f" — {_err_line}"
     _print_completion_line(parent_agent, spinner_ref, completion_line)

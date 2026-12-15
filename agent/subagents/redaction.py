@@ -200,6 +200,11 @@ def redact_child_result(result: dict[str, Any], output_schema=None, *, force: bo
             cleaned["schema_note"] = (
                 "Secret redaction changed the delivered summary; do not treat it as validated output."
             )
+            review = cleaned.get("review")
+            if isinstance(review, dict) and review.get("gate") == "pass":
+                # Only a validated approval passes (agent/subagents/review.py).
+                cleaned["review"] = {**review, "verdict": "needs_review", "gate": "hold",
+                                     "reason": "the approval was not revalidated after secret redaction"}
     return cleaned
 
 

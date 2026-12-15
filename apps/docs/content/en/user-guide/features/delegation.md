@@ -83,6 +83,34 @@ delegate_task(
 
 Keep schemas forgiving: require only the fields you will actually read. Tasks without an `output_schema` are unaffected.
 
+### Review verdicts
+
+`status: completed` only says a child finished its run; it never means a reviewer approved anything. A task whose `output_schema` declares a top-level `verdict` property is treated as a review, and its result gains a separate `review` block read from the child's final answer:
+
+| Field | Meaning |
+|---|---|
+| `verdict` | `approve`, `request_changes` or `needs_review` as returned by the child. Anything else becomes `needs_review`: no JSON, a missing or unknown verdict, an `approve` that failed the schema, or a run that did not complete. |
+| `gate` | `pass` only for a schema-valid `approve` from a completed run; every other case is `hold`. |
+| `warnings`, `evidence` | The child's `warnings` and `evidence` strings (references such as `path::symbol` or URLs). |
+| `reason` | Why the verdict was downgraded to `needs_review`, when it was. |
+
+The child's report stays in `summary` untouched. A held review is marked ⚠ in the CLI progress line, its completion card reads "Changes Requested" or "Needs Review" instead of "Completed", and the parent's completion notice leads with `REVIEW VERDICT: …` plus a reminder not to act on or report the work as approved until someone explicitly accepts it.
+
+The standard envelope (`agent.subagents.review.REVIEW_ENVELOPE_SCHEMA`) is:
+
+```json
+{
+  "type": "object",
+  "required": ["verdict", "summary"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["approve", "request_changes", "needs_review"]},
+    "summary": {"type": "string"},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "evidence": {"type": "array", "items": {"type": "string"}}
+  }
+}
+```
+
 ## How Subagent Context Works
 
 :::warning[Critical: Subagents Know Nothing]

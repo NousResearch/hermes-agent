@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
+from agent.subagents.review import is_review_schema, review_disposition
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
     _unregister_subagent,
@@ -806,6 +807,8 @@ def _build_result_entry(
                 + "; `summary` is the child's raw, UNVALIDATED final text — extract what you need from it "
                 "yourself (see schema_errors) rather than re-running the task."
             )
+        if is_review_schema(schema.schema):
+            entry["review"] = review_disposition(summary, schema_valid=schema.valid, run_completed=status == "completed")
 
     # A steer queued after the final assistant turn had no tool batch to land
     # in; name it so the parent sees it was MISSED rather than silently absorbed.

@@ -1,5 +1,5 @@
 {
-  "_comment": "SYNTHETIC EXAMPLE: invented venues, OSM-style tags and example.org links for trying table_availability.py. Run with --now 2026-12-18T18:00:00-05:00 to reproduce the card. Replace with real OSM tags (--osm-lookup) and provider observations you actually read.",
+  "_comment": "SYNTHETIC EXAMPLE: invented venues, OSM-style tags and example.org links for trying table_availability.py. Run with --now 2026-12-18T18:00:00-05:00 to reproduce the card. noodle-bar has an explicit empty slot list (provider answered: no tables); bistro has no inventory (nobody checked). Replace with real OSM tags (--osm-lookup) and provider observations you actually read.",
   "timezone": "America/New_York",
   "party_size": 4,
   "requested": {"date": "2026-12-18", "time": "19:30", "flex_min": 60},
@@ -14,9 +14,10 @@
       "inventory": {
         "provider": "Example Tables",
         "source_url": "https://tables.example.org/r/trattoria?covers=4&date=2026-12-18",
-        "booking_url": "https://tables.example.org/r/trattoria/book?covers=4&time=19:45&email=someone@example.org",
+        "booking_url": "https://tables.example.org/r/trattoria/book?covers=4&date=2026-12-18&time=19:45&email=someone@example.org&utm_source=agent#pay",
         "observed_at": "2026-12-18T17:52:00-05:00",
         "party_size": 4,
+        "date": "2026-12-18",
         "slots": ["18:15", "19:45", "20:30", "22:00"]
       }
     },
@@ -31,6 +32,7 @@
         "booking_url": "https://tables.example.org/r/noodle-bar",
         "observed_at": "2026-12-18T17:55:00-05:00",
         "party_size": 4,
+        "date": "2026-12-18",
         "slots": []
       }
     },
@@ -57,6 +59,7 @@
         "booking_url": "https://tables.example.org/r/oyster",
         "observed_at": "2026-12-18T16:40:00-05:00",
         "party_size": 4,
+        "date": "2026-12-18",
         "slots": ["19:30"]
       }
     }

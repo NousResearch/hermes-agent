@@ -219,16 +219,23 @@ current.
    them live (Nominatim `extratags`, bounded to a box around each venue's lat/lon).
 3. Slots: no supported provider has a documented keyless availability API, so
    record only what you read on a provider's public page as `inventory`
-   (`source_url`, `observed_at` with offset, `party_size`, `slots`). No page read =
-   no `inventory` key. Shape: `templates/availability-example.json` (synthetic).
+   (`source_url`, `observed_at` with offset, `party_size`, `date`, `slots`).
+   No page read = no `inventory` key; page read but no slot list = omit `slots`
+   (unknown); provider showed no tables = `"slots": []`. Shape:
+   `templates/availability-example.json` (synthetic).
 4. `python ~/.hermes/skills/maps/scripts/table_availability.py req.json`
    (`--format json` for data). Relay the card's words: "availability unknown"
-   (nothing checked; open hours are not tables), "unavailable" (provider returned
-   no tables, or closed by hours), STALE (older than `freshness_min`, default 15).
+   (nothing checked, no slot list, another party size or date, an observation
+   time in the future, or an unsafe source link; open hours are not tables),
+   "unavailable" (provider listed no upcoming tables, or closed by hours),
+   STALE (older than `freshness_min`, default 15). A requested time already
+   past, or one a DST change skips or repeats, is refused: ask for another.
 5. Before sharing a link, re-read the provider page, update `observed_at`, then
-   `--handoff VENUE_ID`. It refuses stale data (exit 3) and strips name, email
-   and phone fields from the link. Never book, sign in or send identity; opening
-   the link is not a reservation.
+   `--handoff VENUE_ID`. It hands off only fresh upcoming slots for the same
+   party and date (exit 3 otherwise). Links must be plain http(s); credentials,
+   `#fragments` and every query parameter except matching party size, date and
+   time are removed. Never book, sign in or send identity; opening the link is
+   not a reservation.
 
 ## Pitfalls
 

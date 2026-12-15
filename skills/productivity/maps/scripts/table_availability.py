@@ -12,8 +12,10 @@ It never books, holds, signs in or sends anything about the user. Two inputs:
    user's own location is never inferred).
 2. Slot inventory: no supported provider exposes a documented keyless
    availability API, so slots only come from what the agent read on a
-   provider's public page, recorded as venues[].inventory with source_url and
-   observed_at. Missing inventory stays "availability unknown".
+   provider's public page, recorded as venues[].inventory with source_url,
+   observed_at, party_size and date. Missing inventory, a missing slots key,
+   another party size or date, or an observation from the future all stay
+   "availability unknown"; only an explicit "slots": [] means "no tables".
 
 REQUEST fields:
   timezone        venue IANA zone (maps_client.py timezone LAT LON)
@@ -22,7 +24,13 @@ REQUEST fields:
   freshness_min   inventory older than this must be refreshed (default 15)
   venues[]        id, name, lat, lon, optional osm{}, accessibility_note,
                   inventory{provider, source_url, booking_url, observed_at
-                  (ISO with offset), party_size, slots: ["HH:MM", ...]}
+                  (ISO with offset), party_size, date (YYYY-MM-DD),
+                  slots: ["HH:MM", ...]}
+
+The requested time must be in the future and exist exactly once on the
+venue's wall clock (no DST gap or repeated hour). Links (source and
+confirmation) must be plain http(s); credentials, fragments and query
+parameters other than party size, date and time are removed.
 """
 
 from __future__ import annotations
@@ -34,12 +42,18 @@ import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from math import isfinite
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
-IDENTITY_KEYS = {"name", "first_name", "firstname", "last_name", "lastname", "email", "phone", "tel",
-                 "mobile", "guest", "guest_name", "customer", "user", "user_id", "userid", "account"}
+# The only query parameters a link may carry: party size, date and time. Anything else (names,
+# email, phone, tracking, session or payment fields) is removed, so no identity rides along.
+PARTY_KEYS = {"covers", "party", "party_size", "partysize", "size", "people", "seats"}
+DATE_KEYS = {"date", "day"}
+TIME_KEYS = {"time"}
+UNSAFE_CHARS = re.compile(r"[\s<>\"'`\\\x00-\x1f\x7f]")
+SLOT_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 RESERVATION_POLICY = {
     "yes": "takes reservations (OSM)",
     "required": "reservation required (OSM)",
@@ -112,21 +126,67 @@ def hours_status(osm: dict, when: datetime) -> str:
     return "closed"
 
 
-def strip_identity(url: str | None) -> tuple[str | None, list[str]]:
+def safe_link(url, party: int, day: date) -> tuple[str | None, list[str]]:
+    """Return (clean http(s) link or None, notes). Keeps only party/date/time params that match."""
     if not url:
         return None, []
+    url = str(url).strip()
     parts = urlsplit(url)
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    kept = [(k, v) for k, v in pairs if k.lower() not in IDENTITY_KEYS]
-    dropped = [k for k, _ in pairs if k.lower() in IDENTITY_KEYS]
-    return urlunsplit(parts._replace(query=urlencode(kept))), dropped
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or UNSAFE_CHARS.search(url):
+        return None, ["link refused: not a plain http(s) URL"]
+    notes = []
+    if parts.username is not None or parts.password is not None:
+        notes.append("removed credentials from the link")
+    if parts.fragment:
+        notes.append("removed #fragment from the link")
+    kept, dropped = [], []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        k = key.lower()
+        ok = ((k in PARTY_KEYS and value == str(party)) or (k in DATE_KEYS and value == day.isoformat())
+              or (k in TIME_KEYS and SLOT_RE.fullmatch(value) is not None))
+        (kept if ok else dropped).append((key, value))
+    if dropped:
+        notes.append("removed link parameters: " + ", ".join(sorted({k for k, _ in dropped})))
+    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    clean = urlunsplit((parts.scheme.lower(), host, parts.path or "/", urlencode(kept, safe=":"), ""))
+    return clean, notes
 
 
 def _local(day: date, hhmm: str, zone: ZoneInfo, where: str) -> datetime:
-    try:
-        return datetime.fromisoformat(f"{day.isoformat()}T{hhmm}").replace(tzinfo=zone)
-    except ValueError as exc:
-        raise RequestError(f"{where}: expected HH:MM, got {hhmm!r}") from exc
+    """Wall time on ``day`` in ``zone``; refuses times a DST change skips or repeats."""
+    if not SLOT_RE.fullmatch(str(hhmm)):
+        raise RequestError(f"{where}: expected HH:MM, got {hhmm!r}")
+    naive = datetime.fromisoformat(f"{day.isoformat()}T{hhmm}")
+    first, second = naive.replace(tzinfo=zone), naive.replace(tzinfo=zone, fold=1)
+    if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != naive:
+        raise RequestError(f"{where}: {day} {hhmm} does not exist in {zone.key} (DST gap)")
+    if first.utcoffset() != second.utcoffset():
+        raise RequestError(f"{where}: {day} {hhmm} happens twice in {zone.key} (DST repeat); pick another time")
+    return first
+
+
+def _minutes(later: datetime, earlier: datetime) -> float:
+    """Real elapsed minutes (UTC), never wall-clock arithmetic across a DST change."""
+    return (later.astimezone(UTC) - earlier.astimezone(UTC)).total_seconds() / 60
+
+
+def _unknown(base: dict, why: str) -> dict:
+    return {**base, "state": "unknown", "slots": [], "text": f"availability unknown: {why}"}
+
+
+def _evidence_gap(inv: dict, req: dict, age: float) -> str | None:
+    """Why an observation cannot speak for this request, or None when it can."""
+    if age < -1:
+        return f"observed_at is {-age:.0f} min in the future; re-read the provider page"
+    if inv.get("party_size") != req["party_size"] or isinstance(inv.get("party_size"), bool):
+        return f"provider was checked for party of {inv.get('party_size', 'unstated')}, not {req['party_size']}"
+    if str(inv.get("date")) != req["day"].isoformat():
+        return f"provider was checked for date {inv.get('date', 'unstated')}, not {req['day']}"
+    if "slots" not in inv:
+        return "provider page was read but no slot list was recorded"
+    if not isinstance(inv["slots"], list):
+        raise RequestError(f"{req['vid']}: inventory.slots must be a list of HH:MM")
+    return None
 
 
 def _inventory(inv: dict | None, req: dict, now: datetime) -> dict:
@@ -135,23 +195,30 @@ def _inventory(inv: dict | None, req: dict, now: datetime) -> dict:
         return {"state": "unknown", "text": "availability unknown: no supported provider returned inventory", "slots": []}
     if not inv.get("source_url") or not inv.get("observed_at"):
         raise RequestError(f"{req['vid']}: inventory needs source_url and observed_at")
-    observed = datetime.fromisoformat(inv["observed_at"])
+    try:
+        observed = datetime.fromisoformat(str(inv["observed_at"]))
+    except ValueError as exc:
+        raise RequestError(f"{req['vid']}: observed_at must be ISO 8601") from exc
     if observed.tzinfo is None:
         raise RequestError(f"{req['vid']}: observed_at needs a UTC offset")
-    age = (now - observed).total_seconds() / 60
-    base = {"provider": inv.get("provider") or "provider not named", "source_url": inv["source_url"],
-            "observed_at": observed.isoformat(), "age_min": round(age, 1)}
-    if inv.get("party_size") not in (None, req["party_size"]):
-        return {**base, "state": "unknown", "slots": [],
-                "text": f"availability unknown: provider was checked for party of {inv['party_size']}, not {req['party_size']}"}
-    slots = sorted(_local(req["day"], s, req["zone"], req["vid"]) for s in inv.get("slots") or [])
-    in_window = [s for s in slots if abs((s - req["target"]).total_seconds()) <= req["flex_min"] * 60]
+    age = _minutes(now, observed)
+    source, source_notes = safe_link(inv["source_url"], req["party_size"], req["day"])
+    base = {"provider": inv.get("provider") or "provider not named", "source_url": source,
+            "observed_at": observed.isoformat(), "age_min": round(age, 1), "link_notes": source_notes}
+    if source is None:
+        return _unknown(base, "source_url is not a plain http(s) link")
+    gap = _evidence_gap(inv, req, age)
+    if gap:
+        return _unknown(base, gap)
+    slots = sorted(_local(req["day"], s, req["zone"], req["vid"]) for s in inv["slots"])
+    upcoming = [s for s in slots if s > now]
+    in_window = [s for s in upcoming if abs(_minutes(s, req["target"])) <= req["flex_min"]]
     if age > req["freshness_min"]:
         return {**base, "state": "stale", "slots": in_window,
                 "text": f"STALE: observed {age:.0f} min ago (limit {req['freshness_min']:g}); refresh before handoff"}
     if not in_window:
         return {**base, "state": "none", "slots": [],
-                "text": f"unavailable at {base['provider']}: no tables returned for party of {req['party_size']} "
+                "text": f"unavailable at {base['provider']}: no upcoming tables listed for party of {req['party_size']} "
                         f"within {req['flex_min']:g} min of {req['target']:%H:%M}"}
     return {**base, "state": "slots", "slots": in_window,
             "text": f"{len(in_window)} slot(s) listed by {base['provider']}"}
@@ -173,14 +240,24 @@ def _venue(raw: dict, req: dict, now: datetime) -> dict:
         notes.append("open per OSM hours, but opening hours are not table availability")
     if hours == "unknown":
         notes.append("opening hours " + ("not understood: " + osm["opening_hours"] if osm.get("opening_hours") else "not in OSM"))
-    booking, dropped = strip_identity((raw.get("inventory") or {}).get("booking_url") or osm.get("website"))
-    if dropped:
-        notes.append(f"removed identity fields from the link: {', '.join(dropped)}")
+    booking, link_notes = safe_link((raw.get("inventory") or {}).get("booking_url") or osm.get("website"),
+                                    req["party_size"], req["day"])
+    notes += [f"confirmation {n}" for n in link_notes] + [f"source {n}" for n in inv.pop("link_notes", [])]
     access = raw.get("accessibility_note") or (f"wheelchair={osm['wheelchair']} (OSM)" if osm.get("wheelchair") else "not stated")
     return {"id": vid, "name": str(raw.get("name") or vid), "lat": raw["lat"], "lon": raw["lon"],
             "hours": hours, "opening_hours": osm.get("opening_hours"),
             "reservation_policy": RESERVATION_POLICY.get(str(osm.get("reservation", "")).lower(), "not stated"),
             "accessibility": access, "inventory": inv, "confirmation_url": booking, "notes": notes}
+
+
+def _number(value, name: str, default: float) -> float:
+    try:
+        out = float(default if value is None else value)
+    except (TypeError, ValueError) as exc:
+        raise RequestError(f"{name} must be a number") from exc
+    if not isfinite(out) or out < 0 or isinstance(value, bool):
+        raise RequestError(f"{name} must be a non-negative number")
+    return out
 
 
 def build(request: dict, now: datetime) -> dict:
@@ -190,31 +267,39 @@ def build(request: dict, now: datetime) -> dict:
         raise RequestError(f"timezone must be an IANA zone, got {request.get('timezone')!r}") from exc
     asked = request.get("requested") or {}
     party = request.get("party_size")
-    if not isinstance(party, int) or party < 1:
+    if not isinstance(party, int) or isinstance(party, bool) or party < 1:
         raise RequestError("party_size must be a positive integer")
     try:
         day = date.fromisoformat(str(asked.get("date")))
     except ValueError as exc:
         raise RequestError("requested.date must be YYYY-MM-DD") from exc
-    req = {"zone": zone, "day": day, "party_size": party, "target": _local(day, str(asked.get("time")), zone, "requested"),
-           "flex_min": float(asked.get("flex_min", 60)), "freshness_min": float(request.get("freshness_min", 15))}
+    target = _local(day, str(asked.get("time")), zone, "requested")
+    if target <= now:
+        raise RequestError(f"requested time {target:%Y-%m-%d %H:%M %Z} has already passed")
+    req = {"zone": zone, "day": day, "party_size": party, "target": target,
+           "flex_min": _number(asked.get("flex_min"), "requested.flex_min", 60),
+           "freshness_min": _number(request.get("freshness_min"), "freshness_min", 15)}
     venues = [_venue(v, req, now.astimezone(zone)) for v in request.get("venues") or []]
-    return {"timezone": zone.key, "party_size": party, "target": req["target"], "flex_min": req["flex_min"],
+    return {"timezone": zone.key, "party_size": party, "target": target, "flex_min": req["flex_min"],
             "now": now.astimezone(zone), "venues": venues}
 
 
 def handoff(card: dict, venue_id: str) -> tuple[int, str]:
+    """Share a confirmation link only for fresh, matching, upcoming slots read from a provider page."""
     venue = next((v for v in card["venues"] if v["id"] == venue_id), None)
     if venue is None:
         return 2, f"error: no venue {venue_id!r}"
     inv = venue["inventory"]
     if inv["state"] == "stale":
         return 3, f"REFRESH REQUIRED: {venue['name']} inventory is {inv['age_min']:g} min old. Re-read {inv['source_url']} first."
+    if inv["state"] != "slots":
+        return 3, f"NO HANDOFF: {venue['name']}: {inv['text']}. A handoff needs fresh upcoming slots read for this party and date."
     if not venue["confirmation_url"]:
-        return 3, f"No provider link for {venue['name']}; nothing to hand off."
-    lead = "Slots listed: " + ", ".join(f"{s:%H:%M}" for s in inv["slots"]) if inv["state"] == "slots" else inv["text"]
+        return 3, f"NO HANDOFF: no safe provider link for {venue['name']}."
+    slots = ", ".join(f"{s:%H:%M}" for s in inv["slots"])
     return 0, (f"Handoff for {venue['name']} (party of {card['party_size']}, {card['target']:%a %Y-%m-%d %H:%M %Z})\n"
-               f"{lead}\nOpen to confirm: {venue['confirmation_url']}\n{NOTICE} Opening this link is not a reservation.")
+               f"Slots listed: {slots} (seen {inv['age_min']:g} min ago at {inv['source_url']})\n"
+               f"Open to confirm: {venue['confirmation_url']}\n{NOTICE} Opening this link is not a reservation.")
 
 
 def osm_lookup(venue: dict) -> dict:
@@ -260,7 +345,7 @@ def to_markdown(card: dict) -> str:
         if inv["state"] in ("slots", "stale"):
             lines.append(f"- {'Last seen' if inv['state'] == 'stale' else 'Slots'}: {slots}")
         if inv.get("source_url"):
-            lines.append(f"- Source: {inv['source_url']} (observed {inv['observed_at']})")
+            lines.append(f"- Source: {inv['source_url'] or 'refused (unsafe link)'} (observed {inv['observed_at']})")
         lines.append(f"- Confirm at: {v['confirmation_url'] or 'no provider link'}")
         lines += [f"- Note: {n}" for n in v["notes"]]
     return "\n".join(lines) + "\n"
@@ -271,7 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("request", type=Path)
     parser.add_argument("--format", choices=("md", "json"), default="md")
     parser.add_argument("--osm-lookup", action="store_true", help="read venue OSM tags live from Nominatim (read-only)")
-    parser.add_argument("--handoff", metavar="VENUE_ID", help="print the confirmation link if inventory is fresh")
+    parser.add_argument("--handoff", metavar="VENUE_ID",
+                        help="print the confirmation link only for fresh, matching, upcoming slots")
     parser.add_argument("--now", help="ISO time with offset (default: current time)")
     args = parser.parse_args(argv)
     try:

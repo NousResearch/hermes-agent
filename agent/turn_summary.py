@@ -56,6 +56,19 @@ _VERB_PRIORITY: tuple[str, ...] = ("edited", "read", "ran")
 _DIFF_RESULT_TOOLS = frozenset({"patch"})
 
 
+_STAGED_MEMORY = ("staged", "memory change", "memory changes")  # "staged 2 memory changes": not saved yet
+
+
+def _is_staged(result: Any) -> bool:
+    """A memory result the approval gate held back (``"staged": true``) rather than wrote."""
+    if isinstance(result, str) and result.lstrip().startswith("{"):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    return isinstance(result, dict) and result.get("staged") is True
+
+
 @dataclass
 class TurnTally:
     """What a single turn did, as observed from the tool-progress feed."""
@@ -120,6 +133,8 @@ class TurnSummaryCollector:
             return
 
         group = _VERB_GROUPS.get(tool_name)
+        if tool_name == "memory" and _is_staged(result):  # held for approval: nothing was saved yet
+            group = _STAGED_MEMORY
         if group is None:
             self._tally.other_tools += 1
             return

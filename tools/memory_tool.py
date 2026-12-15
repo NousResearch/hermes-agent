@@ -15,7 +15,8 @@ from typing import Dict, Any, List, Optional, Tuple
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
 from tools.skill_provenance import is_background_review
-from approval.context import _is_cron_approval_context, _is_unattended_platform_approval_context
+from approval.context import (
+    _is_cron_approval_context, _is_unattended_platform_approval_context, _is_unattended_turn_approval_context)
 from approval.write_approval import _slash_review_surface
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
@@ -104,6 +105,10 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
     return None if result.get("success") else json.dumps(result, ensure_ascii=False)
 
 
+# The classic CLI prompt folds a longer command behind "view", where "once" approves unseen text.
+_INLINE_GOAL_CHARS = 70
+
+
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
@@ -112,8 +117,11 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     except Exception:
         return None
     # Goal changes always ask the user (inline prompt, else staged for /memory pending), gate on or off.
-    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail,
-                                require=payload.get("target") == "goals")
+    goals = payload.get("target") == "goals"
+    if goals:  # the prompt shows exactly what is saved; anything it would fold is staged for /memory pending
+        detail = "\n".join(wa.goal_change_lines(payload))
+    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail, require=goals,
+                                inline=not goals or (len(detail) <= _INLINE_GOAL_CHARS and "\n" not in detail))
     if decision.allow:
         return None
     if decision.blocked:
@@ -348,10 +356,11 @@ def check_memory_requirements() -> bool:
 
 def _no_user_to_authorize_goals(store: MemoryStore) -> bool:
     """True where no human can approve a goal change: any background review fork (an attended
-    ``/refine`` included: it was not asked to set goals), cron, kanban workers and programmatic
-    platforms. Their goal writes are refused outright rather than staged for later."""
+    ``/refine`` included: it was not asked to set goals), cron, kanban workers, programmatic
+    platforms and turns Hermes started itself (a Kanban wake, a process or delegation result). Their goal writes are refused outright rather than staged for later."""
     return (store.no_user or is_background_review() or _is_cron_approval_context()
-            or _is_unattended_platform_approval_context() or not _slash_review_surface())
+            or _is_unattended_platform_approval_context() or _is_unattended_turn_approval_context()
+            or not _slash_review_surface())
 
 
 def _memory_target_error(

@@ -24,7 +24,8 @@ from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_su
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
-from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
+from agent.prompt_refresh import (
+    opted_out_memory_in_prompt, rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch)
 from agent.prompt_caching import (
     build_prompt_cache_plan,
     effective_cache_ttl,
@@ -63,7 +64,6 @@ from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
-from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
 from session_rules.turns import (
@@ -845,7 +845,8 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
-    if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt):
+    if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt) \
+            and not _stored_prompt_shows_opted_out_memory(agent, stored_prompt):
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _bot_chat_prompt_stale(agent, stored_prompt):
             logger.info(
@@ -977,6 +978,14 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     stamp_prompt_epoch(agent, refresh_epoch)
 
 
+def _stored_prompt_shows_opted_out_memory(agent, prompt: str) -> bool:
+    """True when the stored prompt carries a MEMORY.md or GOALS.md block but memory is off now:
+    replaying it would keep showing what the user opted out of. Read only by the restore path, whose
+    agent always went through agent_init._init_memory (``_memory_store`` / ``_memory_enabled`` set)."""
+    memory_on = agent._memory_store is not None and agent._memory_enabled
+    return not memory_on and opted_out_memory_in_prompt(prompt)
+
+
 def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     """Return False when the persisted runtime-identity lines are stale."""
     # Model/provider identity, then cwd drift.  A cwd change is a real content change (context
@@ -1003,10 +1012,6 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
         return False
     from agent.user_device_prompt import stored_prompt_matches_device
     if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
-        return False
-    # Goals opted out since this prompt was stored: replaying it would keep showing the old goals.
-    goals_on = agent._memory_store is not None and agent._memory_enabled  # set by agent_init._init_memory
-    if not goals_on and MEMORY_BLOCK_HEADERS["goals"] in prompt:
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by

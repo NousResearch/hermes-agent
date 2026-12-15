@@ -18,12 +18,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from agent.tool_snapshot import _agent_tools_lock, _def_name, _drop_opted_out_goals_target, persist_agent_tool_names
-from tools.memory_tool import get_builtin_memory_store_flags
-from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
-from tools.registry import registry
-from tools.schema_sanitizer import sanitize_tool_schemas
-
 logger = logging.getLogger(__name__)
 
 # model_config key: the refresh epoch the session's stored prompt already satisfies.
@@ -137,17 +131,25 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
 
 def adopt_memory_opt_out(agent: Any) -> None:
     """A warm agent (gateway agent cache, TUI/Desktop/classic CLI session) whose user turned
-    ``memory.memory_enabled`` off since it was built stops carrying GOALS.md from this turn: memory
-    writes refuse, the memory tool loses its ``goals`` target (or drops, with the user profile off
-    too), and a cached prompt holding the goals block is cleared, so the restore path rebuilds it
-    (``_stored_prompt_matches_runtime`` refuses the stored goals bytes). While the setting is
-    unchanged nothing is touched: same tools, same prompt bytes."""
+    ``memory.memory_enabled`` off since it was built stops carrying MEMORY.md and GOALS.md from this
+    turn: memory writes refuse, the memory tool loses its ``goals`` target (or drops, with the user
+    profile off too), and a cached prompt holding either block is cleared so the restore path
+    rebuilds it (``_stored_prompt_shows_opted_out_memory`` refuses the stored bytes). While the
+    setting is unchanged nothing is touched: same tools, same prompt bytes."""
     store = agent._memory_store
     if store is None or not agent._memory_enabled:
         return
+    # health: allow PLC0415 -- runs every turn in restricted children (update) that must not import the tool layer
+    from tools.memory_tool import get_builtin_memory_store_flags
     memory_on, user_on = get_builtin_memory_store_flags()
     if memory_on:
         return
+    # health: allow PLC0415 -- only on the opt-out transition; see above
+    from agent.tool_snapshot import _agent_tools_lock, _def_name, _drop_opted_out_goals_target, persist_agent_tool_names
+    # health: allow PLC0415 -- only on the opt-out transition; see above
+    from tools.registry import registry
+    # health: allow PLC0415 -- only on the opt-out transition; see above
+    from tools.schema_sanitizer import sanitize_tool_schemas
     agent._memory_enabled = store.memory_enabled = False
     current = registry.definition_for("memory") if user_on else None  # None: the tool backs no store now
     fresh = {"memory": sanitize_tool_schemas([current])[0]} if current else {}
@@ -156,5 +158,12 @@ def adopt_memory_opt_out(agent: Any) -> None:
         with _agent_tools_lock:
             agent.tools, agent.valid_tool_names = tools, {_def_name(t) for t in tools}
         persist_agent_tool_names(agent)
-    if agent._cached_system_prompt and MEMORY_BLOCK_HEADERS["goals"] in agent._cached_system_prompt:
+    if agent._cached_system_prompt and opted_out_memory_in_prompt(agent._cached_system_prompt):
         agent._cached_system_prompt = None
+
+
+def opted_out_memory_in_prompt(prompt: str) -> bool:
+    """Whether *prompt* carries a MEMORY.md or GOALS.md block (both follow ``memory.memory_enabled``)."""
+    # health: allow PLC0415 -- keeps the tool layer out of this module's import (restricted update child)
+    from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
+    return any(MEMORY_BLOCK_HEADERS[k] in prompt for k in ("memory", "goals"))

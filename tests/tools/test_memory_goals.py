@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.context_breakdown import _memory_blocks, _strip_blocks
-from agent.conversation_loop import _stored_prompt_matches_runtime
+from agent.conversation_loop import _stored_prompt_shows_opted_out_memory
 from agent.system_prompt import _memory_parts
 from agent.tool_snapshot import _drop_opted_out_goals_target
 from tools import skill_provenance, terminal_tool
@@ -125,14 +125,29 @@ def test_warm_agent_drops_goals_the_turn_memory_is_turned_off(tmp_path, monkeypa
     assert agent.tools[0]["function"]["parameters"]["properties"]["target"]["enum"] == ["user"]
 
 
+def test_warm_agent_drops_memory_block_without_any_goals(tmp_path, monkeypatch):
+    from agent.prompt_refresh import adopt_memory_opt_out
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("memory: {memory_enabled: false}\n")
+    prompt = f"Identity\n\n{MEMORY_BLOCK_HEADERS['memory']}\nMEMO_S"
+    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[],
+                            valid_tool_names=set(), _cached_system_prompt=prompt, _session_db=None)
+    adopt_memory_opt_out(agent)
+    assert agent._cached_system_prompt is None
+    off = SimpleNamespace(_memory_store=None, _memory_enabled=False)
+    assert _stored_prompt_shows_opted_out_memory(off, prompt) is True
+    minimal = SimpleNamespace(_memory_store=None, _memory_enabled=False, _cached_system_prompt="P")
+    adopt_memory_opt_out(minimal)  # never had memory: explicit runtime disables stay as built
+    assert minimal._cached_system_prompt == "P"
+
+
 def test_opting_out_stops_replaying_goals_on_resume(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     stored = f"Identity\n\n{MEMORY_BLOCK_HEADERS['goals']}\nship it"
-    base = dict(model="", provider="", session_id="s", pass_session_id=False)
-    on = SimpleNamespace(**base, _memory_store=_session(), _memory_enabled=True)
-    off = SimpleNamespace(**base, _memory_store=None, _memory_enabled=False)
-    assert _stored_prompt_matches_runtime(on, stored) is True  # flags unchanged: stored bytes reused
-    assert _stored_prompt_matches_runtime(off, stored) is False  # opted out: rebuilt without goals
+    on = SimpleNamespace(_memory_store=_session(), _memory_enabled=True)
+    off = SimpleNamespace(_memory_store=None, _memory_enabled=False)
+    assert _stored_prompt_shows_opted_out_memory(on, stored) is False  # flags unchanged: stored bytes reused
+    assert _stored_prompt_shows_opted_out_memory(off, stored) is True  # opted out: rebuilt without goals
 
     def memory_def(enum):
         return {"type": "function", "function": {"name": "memory", "parameters": {
@@ -142,3 +157,61 @@ def test_opting_out_stops_replaying_goals_on_resume(tmp_path, monkeypatch):
     assert _drop_opted_out_goals_target(on, pinned, {"memory": fresh}) == pinned  # bytes kept
     assert _drop_opted_out_goals_target(off, pinned, {"memory": fresh})[0] == fresh
     assert [t["function"]["name"] for t in _drop_opted_out_goals_target(off, pinned, {})] == ["read_file"]
+
+
+def test_goal_approval_shows_every_operation_and_binds_to_that_batch(tmp_path, monkeypatch):
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    terminal_tool.set_approval_callback(None)
+    long = "Complete the bakery website; " + "watch checkout, photos, analytics. " * 4
+    ops = [{"action": "add", "content": long}, {"action": "add", "content": "EXTRA_HIDDEN"}]
+    staged = json.loads(memory_tool(target="goals", store=_session(), operations=ops))
+    rid, goals = staged["pending_id"], tmp_path / "memories" / "GOALS.md"
+    listing = handle_pending_subcommand(wa.MEMORY, ["pending"], memory_store=_session())
+    assert long.strip() in listing and "EXTRA_HIDDEN" in listing  # every operation, untruncated
+    assert wa.goal_change_lines({"action": "add", "content": "a\u202e\x1b[2Kb"}) == ['add goal: "a\\u202e\\u001b[2Kb"']
+    code = listing.split(f"/memory approve {rid} ")[1].split()[0]
+    for args in (["approve", rid], ["approve", "all"], ["approve", rid, "00000000"]):
+        handle_pending_subcommand(wa.MEMORY, args, memory_store=_session())
+        assert not goals.exists()  # nothing unseen is saved: id alone, 'all', a wrong code
+    assert "Approved 1" in handle_pending_subcommand(wa.MEMORY, ["approve", rid, code], memory_store=_session())
+    assert "EXTRA_HIDDEN" in goals.read_text()
+
+
+def test_inline_goal_prompt_shows_the_whole_change_or_stages(tmp_path, monkeypatch, approve):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seen = []
+    terminal_tool.set_approval_callback(lambda cmd, *a, **k: seen.append(cmd) or "once")
+    assert _goal(_session(), {"action": "add", "content": "Ship v2"})["success"]
+    assert seen == ['add goal: "Ship v2"']  # the prompt carries exactly the saved operation
+    two = json.loads(memory_tool(target="goals", store=_session(), operations=[
+        {"action": "add", "content": "A"}, {"action": "add", "content": "B"}]))
+    assert two.get("staged") is True and len(seen) == 1  # would fold behind "view": staged, never prompted
+
+
+def test_turn_summary_says_staged_not_saved():
+    from agent.turn_summary import TurnSummaryCollector
+    c = TurnSummaryCollector()
+    c.begin()
+    c.record_tool("memory", result=json.dumps({"success": True, "staged": True}), is_error=False)
+    assert "staged 1 memory change" in c.render(1.0) and "updated" not in c.render(1.0)
+    c.begin()
+    c.record_tool("memory", result=json.dumps({"success": True}), is_error=False)
+    assert "staged" not in c.render(1.0)  # a real write keeps its normal wording
+
+
+@pytest.mark.parametrize("origin", ["kanban_wake", "process_notification", "delegation_result"])
+def test_turns_hermes_started_itself_cannot_propose_goals(tmp_path, monkeypatch, origin):
+    from gateway.session_context import _SESSION_TURN_EVENT
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    terminal_tool.set_approval_callback(None)
+    add = {"action": "add", "content": "Goal from a wake"}
+    token = _SESSION_TURN_EVENT.set(SimpleNamespace(turn_origin=lambda: origin, user_id="u"))
+    try:
+        assert "no user can approve" in _goal(_session(), add)["error"]  # refused: not even staged
+        assert json.loads(memory_tool(target="memory", store=_session(), operations=[add]))["success"]
+    finally:
+        _SESSION_TURN_EVENT.reset(token)
+    assert not (tmp_path / "pending").exists() and not (tmp_path / "memories" / "GOALS.md").exists()
+    assert _goal(_session(), add).get("staged") is True  # control: a user's own turn still stages

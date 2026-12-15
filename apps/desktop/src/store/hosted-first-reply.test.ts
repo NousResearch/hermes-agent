@@ -61,12 +61,16 @@ beforeEach(() => {
   fetchMock = vi.fn(async () => new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
   vi.spyOn(Date, 'now').mockReturnValue(T0 + 1000)
-  delete (window as { hermesDesktop?: unknown }).hermesDesktop
+  vi.stubEnv('VITE_HOSTED_FIRST_REPLY_RECEIPT', '1')
+  // The Webapp's browser bridge marks the host and installs its own window.hermesDesktop.
+  document.documentElement.dataset.hermesDesktopHost = 'browser'
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = {}
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   Object.defineProperty(window, 'location', { configurable: true, value: realLocation })
 })
 
@@ -114,6 +118,15 @@ describe('consumeHostedLaunchMarker', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
+  it('strips but never arms a bundle built without the deploy switch', () => {
+    vi.stubEnv('VITE_HOSTED_FIRST_REPLY_RECEIPT', '')
+    at(`${HOSTED}/?hermes_launch=1`)
+
+    expect(consumeHostedLaunchMarker(T0)).toBe(false)
+    expect(window.location.href).toBe(`${HOSTED}/`)
+    expect(sessionStorage.length).toBe(0)
+  })
+
   it('leaves self-hosted and unrelated hosts untouched', () => {
     for (const url of ['http://127.0.0.1:9119/?hermes_launch=1', 'https://hermes.example.com/?hermes_launch=1']) {
       at(url)
@@ -126,7 +139,7 @@ describe('consumeHostedLaunchMarker', () => {
   })
 
   it('never arms native Desktop', () => {
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {}
+    delete document.documentElement.dataset.hermesDesktopHost
     at(`${HOSTED}/?hermes_launch=1`)
 
     expect(consumeHostedLaunchMarker(T0)).toBe(false)

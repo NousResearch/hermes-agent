@@ -19,7 +19,7 @@ description: >-
 maintainer: airub
 tier: community
 category: models
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.21.6"
 docs_url: https://github.com/airub-ru/hermes-provider-airub#readme
 version: "0.1.0"
 platforms: []

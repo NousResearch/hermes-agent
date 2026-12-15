@@ -154,15 +154,19 @@ def _claim_owner_is_dead(claim: dict[str, Any]) -> bool:
     HERMES_MACHINE_ID, or any liveness-probe failure returns False (fail safe: only a proven
     death shortens the TTL). ``adopted_by`` overrides ``by`` for liveness (#136188): a
     restart-safe worker that adopted the fire outlives the dispatching gateway, so the claim
-    must die with the WORKER, not with the gateway pid ``by`` still names."""
-    parts = str(claim.get("adopted_by") or claim.get("by") or "").split(":")
-    if len(parts) < 2 or not parts[1].isdigit():
-        return False
+    must die with the WORKER, not with the gateway pid ``by`` still names. The host is matched
+    whole, never split on ``:``: macOS can name a host after its MAC address
+    (``Unknown_aa:bb:cc:dd:ee:ff``), and splitting read part of that name as the pid."""
+    owner = str(claim.get("adopted_by") or claim.get("by") or "")
     try:
         import socket
-        if parts[0] != socket.gethostname():
+        host = socket.gethostname()
+        if not owner.startswith(f"{host}:"):
+            return False
+        pid = owner[len(host) + 1:].split(":", 1)[0]
+        if not pid.isdigit():
             return False
         from gateway.status import _pid_exists
-        return not _pid_exists(int(parts[1]))
+        return not _pid_exists(int(pid))
     except Exception:
         return False

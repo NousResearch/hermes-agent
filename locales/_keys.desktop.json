@@ -29,6 +29,7 @@
     "agents.steerPlaceholder",
     "agents.steerQueued",
     "agents.stopCallsFailed",
+    "agents.stopCallsOmitted",
     "agents.stopCallsSkipped",
     "agents.stopCallsSucceeded",
     "agents.stopCallsUnknown",

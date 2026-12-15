@@ -28,7 +28,13 @@ export type EvidenceLimits = { [K in keyof typeof EVIDENCE_LIMITS]: number }
 
 export type EvidenceStatus = 'discarded' | 'idle' | 'paused' | 'recording' | 'stopped'
 
-export type EvidenceEndReason = 'guest-gone' | 'left-tab' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped'
+export type EvidenceEndReason =
+  | 'guest-gone'
+  | 'left-tab'
+  | 'limit-bytes'
+  | 'limit-duration'
+  | 'limit-frames'
+  | 'stopped'
 
 export interface EvidenceFrame {
   at: number
@@ -73,17 +79,21 @@ export interface EvidenceGuest {
  */
 export const EVIDENCE_ACCOUNT_ENTRY_PROBE =
   '(() => {' +
+  'const SENSITIVE = \'input[type="password" i], input[autocomplete~="current-password" i],' +
+  ' input[autocomplete~="new-password" i], input[autocomplete~="one-time-code" i], input[autocomplete^="cc-" i]\';' +
   'const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);' +
   ' return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" };' +
-  'const sensitive = Array.from(document.querySelectorAll(' +
-  '\'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i],' +
-  ' input[autocomplete~="one-time-code" i], input[autocomplete^="cc-" i], input[autocomplete~="cc-number" i]\'' +
-  ')).some(visible);' +
+  // Open shadow roots hide their fields from document.querySelectorAll.
+  'const roots = [document];' +
+  'for (let i = 0; i < roots.length && i < 500; i++) {' +
+  ' for (const el of roots[i].querySelectorAll("*")) { if (el.shadowRoot) roots.push(el.shadowRoot) } }' +
+  'if (roots.length > 500) return { sensitive: true, opaqueFrames: 0 };' +
+  'const sensitive = roots.some(root => Array.from(root.querySelectorAll(SENSITIVE)).some(visible));' +
   'let opaqueFrames = 0;' +
-  'for (const frame of Array.from(document.querySelectorAll("iframe, frame, embed, object"))) {' +
+  'for (const root of roots) for (const frame of Array.from(root.querySelectorAll("iframe, frame, embed, object"))) {' +
   ' if (!visible(frame)) continue;' +
   ' try { const doc = frame.contentDocument; if (!doc) { opaqueFrames++; continue }' +
-  '  if (doc.querySelector(\'input[type="password" i], input[autocomplete~="one-time-code" i]\')) return { sensitive: true, opaqueFrames };' +
+  '  if (doc.querySelector(SENSITIVE)) return { sensitive: true, opaqueFrames };' +
   ' } catch { opaqueFrames++ } }' +
   'return { sensitive, opaqueFrames, url: location.href };' +
   '})()'

@@ -248,9 +248,11 @@ def _make_http_rejection_recorder(sink: dict):
                       url=_shown_url(str(response.request.url)),
                       # _sanitize_error too: the log lines that append this detail do not
                       # sanitize, so a Bearer token in the body must be masked here.
+                      # Redact before truncating: cutting first can slice a secret
+                      # value in half, and the field patterns then miss the
+                      # unterminated remainder and leak its head.
                       body=_sanitize_error(redact_sensitive_text(
-                          body[:_HTTP_REJECTION_BODY_CHARS],
-                          redact_url_credentials=True)))
+                          body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS])
         sink.update(detail)
         if rejections is not None and rid is not None:
             rejections[rid] = detail

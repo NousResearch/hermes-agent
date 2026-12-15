@@ -159,6 +159,49 @@ def test_desktop_transfer_address_corpus(webapp, monkeypatch, address, canonical
     assert not sent
 
 
+@pytest.mark.parametrize("address, pin", [
+    (r"https://gateway.test\prefix", "https://gateway.test/prefix"),
+    ("https://%65xample.com", "https://example.com/"),
+    ("https://other.example/a\x01b", "https://other.example/a%01b"),
+    ("https://example.com:8443/A^B", "https://example.com:8443/A%5EB"),
+    ("http://127.1", "http://127.0.0.1/"),
+    ("https://%65xample.com", None),
+])
+def test_saved_transfer_dispatch_uses_the_checked_route(webapp, monkeypatch, address, pin):
+    from hermes_cli import gateway_connections
+
+    saved, _ = gateway_connections.save_connection(
+        {"kind": "remote", "label": "Source", "url": address, "authMode": "token", "token": TOKEN})
+    sent = []
+
+    def upstream(request):
+        url = request.url
+        sent.append((url.scheme, url.host, url.port, url.raw_path))
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    headers = {**_ORIGIN, "X-Hermes-Transfer-Url": pin} if pin else _ORIGIN
+    result = webapp.browser.post(f"/api/relay/{saved['id']}/api/ops/import", headers=headers, json={})
+    assert result.status_code == 200
+    expected = httpx.URL((pin or address).rstrip("/") + "/api/ops/import")
+    assert sent == [(expected.scheme, expected.host, expected.port, expected.raw_path)]
+
+
+def test_pinned_url_construction_error_refuses_before_sending(webapp, monkeypatch):
+    client = webapp_relay_proxy.relay_client(webapp.server.app.state)
+
+    def invalid_url(*args, **kwargs):
+        raise httpx.InvalidURL("invalid route")
+
+    monkeypatch.setattr(client, "build_request", invalid_url)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client", lambda _state: client)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    assert not webapp.seen.get("requests")
+
+
 def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):
     async def resolve(_state, connection_id, *, rejected=None, **_kwargs):
         if rejected is not None:

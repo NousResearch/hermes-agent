@@ -195,8 +195,10 @@ def _transfer_base(value: str) -> str:
         url = AnyHttpUrl(value)
     except ValueError as exc:
         raise _TransferTargetChanged from exc
-    base = str(url).partition("#")[0].partition("?")[0].rstrip("/")
-    return base if (url.path or "").rstrip("/") else base + "/"
+    path = url.path or ""
+    authority = str(url).partition("#")[0].partition("?")[0].removesuffix(path)
+    # Desktop's URL parser escapes a literal caret in a path; Pydantic leaves it alone.
+    return authority + (path.rstrip("/").replace("^", "%5E") or "/")
 
 
 async def _send(request: Request, row: reach.Target, method: str, target: str, headers: dict[str, str],
@@ -208,10 +210,20 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     async def once(to: reach.Target) -> httpx.Response:
         # A pin can only refuse a send, never select a route, including after a credential refresh.
         pins = request.headers.getlist(_TRANSFER_PIN)
-        if pins and (len(pins) != 1 or _transfer_base(pins[0]) != _transfer_base(to.base_url)):
-            raise _TransferTargetChanged
-        upstream = client.build_request(method, f"{to.base_url}{target}", headers={**headers, **to.headers},
-                                        content=request.stream() if has_body else None)
+        base = to.base_url
+        if pins:
+            # HTTPX parses some raw saved addresses differently. Dispatch exactly what we checked.
+            checked = _transfer_base(base)
+            if len(pins) != 1 or _transfer_base(pins[0]) != checked:
+                raise _TransferTargetChanged
+            base = checked.rstrip("/")
+        try:
+            upstream = client.build_request(method, f"{base}{target}", headers={**headers, **to.headers},
+                                            content=request.stream() if has_body else None)
+        except (httpx.InvalidURL, ValueError) as exc:
+            if pins:
+                raise _TransferTargetChanged from exc
+            raise
         return await client.send(upstream, stream=True)
 
     response = await once(row)

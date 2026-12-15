@@ -364,6 +364,17 @@ If Desktop closes before an image message is acknowledged, reopen its original c
 
 The **Artifacts** view collects what your sessions generate — **images, files, and links** — into one searchable, browsable gallery. Open it from the sidebar, the command palette (**Artifacts — Browse generated outputs**), or a `nav.artifacts` shortcut you bind yourself. It indexes recent session outputs automatically; every artifact shows which session produced it with a jump back to that chat, and images and files open in a preview with download / open-in-browser / copy actions.
 
+#### Keep a generated page as an app
+
+When a chat produces an interactive HTML page (a tracker, a calculator, a small dashboard), open it in the preview and press **Keep as app**. The page is copied into the agent's own folder (`<profile home>/apps/<id>/index.html`, a plain file you can edit), and it reopens from **Library → Apps** after a restart or after the chat is deleted. Each agent (profile) has its own apps; another agent never lists or opens them.
+
+The dialog asks for two choices:
+
+- **What it keeps**: *Static* opens the page as kept every time; *Saves entries* stores what you enter in the page (its `localStorage`) in `data.json` beside it, so entries survive restarts.
+- **Allow internet access** (off by default): while off, the page cannot load scripts, fonts, images or data from the web.
+
+A kept app never calls a model and never runs on a schedule, so keeping it costs nothing. The page runs in a sandboxed frame with scripts only: it cannot reach the app around it, open popups, submit forms or navigate the window. When the chat later produces a new version of the same page, the button reads **Update app**: the page is replaced (every revision is kept under `revisions/`) and saved entries stay as they were. Keep as app is offered in the redesigned shell only.
+
 ### Windows, tabs & panes
 
 The app is built for working on several things at once:

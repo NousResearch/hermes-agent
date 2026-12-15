@@ -118,13 +118,15 @@ _UNTOUCHED_ENDINGS = {
     "lf_file_lone_cr": b"HEADER\nbar 10%\rbar 100%\nx = 1\n",
     "crlf_file_lf_line": b"HEADER\r\nkeep\nalso\r\nx = 1\r\n",
     "crlf_file_lone_cr": b"HEADER\r\nbar 10%\rbar 100%\r\nx = 1\r\n",
+    "bom_lf_file_crlf_suffix": b"\xef\xbb\xbfHEADER\nx = 1\nunchanged\r\n",
+    "bom_crlf_file_lf_suffix": b"\xef\xbb\xbfHEADER\r\nx = 1\r\nunchanged\n",
 }
 
 
 def _edit(mode, target, old, new):
     fops = ShellFileOperations(LocalEnvironment(cwd=str(target.parent)), cwd=str(target.parent))
-    if mode == "replace":
-        res = fops.patch_replace(str(target), old, new)
+    if mode.startswith("replace"):
+        res = fops.patch_replace(str(target), old, new, replace_all=mode == "replace_all")
     else:
         ops_list, err = parse_v4a_patch(_make_v4a_update(str(target), old.split("\n"), new.split("\n")))
         assert err is None
@@ -132,7 +134,7 @@ def _edit(mode, target, old, new):
     assert res.success is True, res.error
 
 
-@pytest.mark.parametrize("mode", ["replace", "v4a"])
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
 @pytest.mark.parametrize("case", sorted(_UNTOUCHED_ENDINGS))
 def test_one_line_edit_changes_only_that_lines_ending(tmp_path, mode, case):
     original = _UNTOUCHED_ENDINGS[case]

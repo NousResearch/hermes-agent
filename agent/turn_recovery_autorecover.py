@@ -19,14 +19,16 @@ would refuse a real provider outage on that route afterwards.
 The ladder is sized for a provider that is briefly away, not for a machine that has lost its own
 network: when the failure is a connect-class error with no HTTP response AND this route's first hop
 (the configured proxy, else the ``base_url`` host) does not accept a TCP connection, the turn instead
-waits for that hop to come back — polled every 5-15 s, no retry or cycle spent — then resumes the
-SAME API call. ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
+waits for that hop to come back — polled every 5-15 s (each check, DNS included, bounded to 2 s and
+abandoned on Stop), no retry or cycle spent — then resumes the SAME API call.
+``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
 """
 
 from __future__ import annotations
 
 import logging
 import socket
+import threading
 import time
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -132,6 +134,8 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     base_url = str(agent.base_url or "")
     target = _get_proxy_for_base_url(base_url) or base_url
     parts = urlsplit(target if "://" in target else f"//{target}")
+    if parts.scheme and parts.scheme.lower() not in _DEFAULT_PORTS:
+        return None  # not a TCP route (http+unix://, ...): nothing to probe
     try:
         port = parts.port or _DEFAULT_PORTS.get((parts.scheme or "https").lower(), 443)
     except ValueError:
@@ -139,13 +143,62 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     return (parts.hostname, port) if parts.hostname else None
 
 
-def hop_reachable(hop: tuple[str, int]) -> bool:
-    """One cheap TCP connect (DNS included) to the first hop; any OSError means not reachable."""
+def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> None:
+    """Resolve ``hop`` and try each address until ``deadline``; appends the verdict to ``outcome``."""
     try:
-        with socket.create_connection(hop, timeout=_PROBE_TIMEOUT_S):
-            return True
+        for family, kind, proto, _name, address in socket.getaddrinfo(*hop, type=socket.SOCK_STREAM):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            with socket.socket(family, kind, proto) as sock:
+                sock.settimeout(left)
+                try:
+                    sock.connect(address)
+                    outcome.append(True)
+                    return
+                except OSError:
+                    continue
     except OSError:
-        return False
+        pass
+    outcome.append(False)
+
+
+# One probe worker per hop: a resolver stuck past the probe bound is waited on again by the next
+# poll instead of stacking a fresh blocked thread every 5-15 s.
+_PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool]]] = {}
+_PROBES_LOCK = threading.Lock()
+
+
+def hop_reachable(agent: Any, hop: tuple[str, int]) -> Optional[bool]:
+    """One cheap TCP connect to the first hop, DNS and every address inside one ``_PROBE_TIMEOUT_S``
+    bound. ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it."""
+    if agent._interrupt_requested:
+        return None
+    with _PROBES_LOCK:
+        worker, outcome = _PROBES.get(hop, (None, []))
+        if worker is None or not worker.is_alive():
+            outcome = []
+            worker = threading.Thread(target=_connect_any, args=(hop, time.monotonic() + _PROBE_TIMEOUT_S, outcome),
+                                      name="hermes-network-probe", daemon=True)
+            _PROBES[hop] = (worker, outcome)
+            worker.start()
+    deadline = time.monotonic() + _PROBE_TIMEOUT_S
+    while worker.is_alive() and time.monotonic() < deadline and not agent._interrupt_requested:
+        worker.join(0.05)
+    if agent._interrupt_requested:
+        return None
+    return bool(outcome and outcome[0])
+
+
+def _announce_wait(agent: Any, hop: tuple[str, int], cap_s: float, waited: float) -> None:
+    hint = _stop_hint(agent)
+    notice = (f"🌐 Waiting for network — can't reach {hop[0]}:{hop[1]}. The turn continues by itself "
+              f"when it's back (up to {cap_s / 60:.0f} min)")
+    notice = f"{notice}; {hint}" if hint else notice
+    agent._emit_diagnostic_status(notice)
+    agent._emit_diagnostic_wait(notice)
+    logger.warning("%sNetwork unreachable (%s:%s) — waiting for connectivity, budget %.0fs left %s",
+                   agent.log_prefix, hop[0], hop[1], cap_s - waited, agent._client_log_context())
 
 
 def wait_for_network(
@@ -164,18 +217,16 @@ def wait_for_network(
             or not is_connect_failure(api_error) or _answer_streamed(agent)):
         return None
     hop = first_hop(agent)
-    if hop is None or hop_reachable(hop):
+    if hop is None:
         return None
-    hint = _stop_hint(agent)
-    notice = (f"🌐 Waiting for network — can't reach {hop[0]}:{hop[1]}. The turn continues by itself "
-              f"when it's back (up to {cap_s / 60:.0f} min)")
-    notice = f"{notice}; {hint}" if hint else notice
-    agent._emit_diagnostic_status(notice)
-    agent._emit_diagnostic_wait(notice)
-    logger.warning("%sNetwork unreachable (%s:%s) — waiting for connectivity, budget %.0fs left %s",
-                   agent.log_prefix, hop[0], hop[1], cap_s - waited, agent._client_log_context())
-    started, polls = time.monotonic(), 0
-    while True:
+    reachable = hop_reachable(agent, hop)
+    if reachable:
+        return None
+    started, polls, announced = time.monotonic(), 0, False
+    while not reachable:
+        if reachable is False and not announced and not agent._interrupt_requested:
+            announced = True
+            _announce_wait(agent, hop, cap_s, waited)
         elapsed = time.monotonic() - started
         slice_s = min(_OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)], cap_s - waited - elapsed)
         if slice_s <= 0:
@@ -194,8 +245,7 @@ def wait_for_network(
             return {"action": "return", "result": interrupted}
         if _retry.restart_with_redirected_messages:
             return {"action": "break"}
-        if hop_reachable(hop):
-            break
+        reachable = hop_reachable(agent, hop)
     elapsed = time.monotonic() - started
     _retry.offline_waited_s = waited + elapsed
     agent._emit_diagnostic_status(f"🌐 Network back after {elapsed:.0f}s — continuing.")

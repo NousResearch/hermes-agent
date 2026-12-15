@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from hermes_cli._subprocess_compat import WorkspaceGit
+from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, WorkspaceGit, bounded_probe_run
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,15 @@ _IDENTITY = {
 }
 # Raw bytes in, raw bytes out: no line-ending conversion on either side of the round trip.
 _RAW_CONFIG = (("core.autocrlf", "false"), ("core.safecrlf", "false"), ("core.eol", "lf"))
+# A ref write is a metadata update: it takes milliseconds once the object it names is in this
+# repository. Anything slower is git chasing an object it does not have, and in a partial clone that
+# means a promisor-remote fetch per attempt -- and ``_create_ref`` has up to 49 names to try. Measured
+# on 2026-12-14/15: 49 lazy fetches at ~98% CPU each took a server to load 16 and dropped every chat
+# client on websocket keepalive. Content commands keep the 300 s default; ref writes do not get it.
+_REF_TIMEOUT = 30.0
+# ``cat-file -e`` of a local commit is a single object read. No budget here buys a fetch: see
+# _commit_is_local, whose timeout is a verdict ("not usable locally"), not a failure to retry.
+_PROBE_TIMEOUT = 20.0
 
 
 class ArchiveError(RuntimeError):
@@ -82,10 +91,26 @@ def with_env(guarded: WorkspaceGit, **values: str) -> WorkspaceGit:
 
 
 def _run(args, cwd, env: WorkspaceGit, timeout: float = 300, stdin_text: Optional[str] = None):
-    return subprocess.run([env.git, *args], cwd=str(cwd), env=env.env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
-                          encoding="utf-8", errors="surrogateescape", timeout=timeout,
-                          input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL,
-                          check=False)
+    """One git child process, bounded by a timeout that actually fires.
+
+    ``subprocess.run(timeout=…)`` cannot carry this contract: when it expires it kills the direct
+    child and then drains the captured pipes with an *unbounded* ``communicate()``, and a descendant
+    that still holds those fds — the lazy ``git fetch`` a partial clone starts for an object it is
+    missing, ``git-remote-https`` — keeps the read from ever reaching EOF. The caller parks, no
+    timeout is ever reported, and a sweep of 49 ref names pins a core for hours (#138672).
+    :func:`bounded_probe_run` gives the child its own process group, tree-kills it on expiry, drains
+    for one bounded second, and contains it in a Job Object on Windows.
+
+    A child that outlived *timeout* is reported as exit 124 (a child that never spawned is
+    indistinguishable here) so every caller keeps its ``returncode`` verdict: an archive that cannot
+    finish raises :class:`ArchiveError`, which keeps the tree, instead of hanging the sweep.
+    """
+    argv = [env.git, *args]
+    result = bounded_probe_run(argv, timeout=timeout, env=env.env, cwd=str(cwd),
+                               errors="surrogateescape", input=stdin_text)
+    if result is not None:
+        return result
+    return subprocess.CompletedProcess(argv, 124, "", f"git {args[0]} did not finish within {timeout:g}s")
 
 
 def _ok(args, cwd, env, **kw) -> str:
@@ -251,12 +276,40 @@ def _split_oversized(wt: Path, untracked: list[str], max_mb: float) -> list[dict
     return skipped
 
 
+def _commit_is_local(repo_root: str, sha: str, env: WorkspaceGit) -> tuple[bool, str]:
+    """``(commit *sha* is in the local object store, why it is not)``; never contacts a remote.
+
+    A partial clone (``remote.<name>.promisor=true``, ``--filter=blob:none``) answers a missing
+    object by starting a fetch of the promisor remote — minutes at ~1 core — and the remote replies
+    ``not our ref`` for a commit that was garbage-collected and never pushed. ``git update-ref``
+    verifies the object it is handed, so without this probe every ref name in :func:`_create_ref`
+    paid for that fetch. :data:`NO_LAZY_FETCH_ENV` makes git refuse instead (git >= 2.44; older git
+    ignores the variable), and the probe stays time-boxed for that older git: a probe that cannot
+    finish is reported as *not usable here*, which keeps the tree instead of gambling another fetch.
+    """
+    result = bounded_probe_run([env.git, "cat-file", "-e", f"{sha}^{{commit}}"], timeout=_PROBE_TIMEOUT,
+                               env={**env.env, **NO_LAZY_FETCH_ENV}, cwd=str(repo_root))
+    if result is None:
+        return False, f"the local-object probe did not finish within {_PROBE_TIMEOUT:g}s"
+    if result.returncode != 0:
+        return False, (result.stderr or "").strip()[-200:] or f"git cat-file exited {result.returncode}"
+    return True, ""
+
+
 def _create_ref(repo_root: str, name: str, sha: str, env) -> str:
     base = ARCHIVE_PREFIX + ref_safe(name)
+    present, why = _commit_is_local(repo_root, sha, env)
+    if not present:
+        raise ArchiveError(f"archive commit {sha[:12]} is not in the local object store ({why}); the tree is kept")
+    # Both bounds below guard the same failure: a lost object makes every one of these attempts a
+    # remote round trip. NO_LAZY_FETCH turns it into a millisecond refusal; the per-attempt timeout
+    # bounds what neither of them can see (a git wedged for any other reason).
+    capped = with_env(env, **NO_LAZY_FETCH_ENV)
     stamp = time.strftime("%Y%m%dT%H%M%S")
     for ref in (base, f"{base}--{stamp}", *(f"{base}--{stamp}-{i}" for i in range(2, 50))):
         # Empty old value = create only: two racing sweeps never overwrite each other's archive.
-        if _run(["update-ref", "-m", "hermes worktree archive", ref, sha, ""], repo_root, env).returncode == 0:
+        if _run(["update-ref", "-m", "hermes worktree archive", ref, sha, ""],
+                repo_root, capped, timeout=_REF_TIMEOUT).returncode == 0:
             return ref
     raise ArchiveError(f"could not create an archive ref for {name}")
 
@@ -367,9 +420,13 @@ def prune_expired_archives(repo_root: str, retention_days: float, *, now: Option
     if dry_run or not expired:
         return [a.ref for a in expired]
     env = _env(repo_root)
+    # The old-value check below compares the stored sha, so it must never fetch that object from a
+    # promisor remote to answer "does this ref still point here"; a pruned archive object used to
+    # turn each expired ref into a lazy fetch (see _commit_is_local).
+    capped = with_env(env, **NO_LAZY_FETCH_ENV)
     deleted = []
     for arc in expired:
-        if _run(["update-ref", "-d", arc.ref, arc.sha], repo_root, env).returncode == 0:
+        if _run(["update-ref", "-d", arc.ref, arc.sha], repo_root, capped, timeout=_REF_TIMEOUT).returncode == 0:
             deleted.append(arc.ref)
     return deleted
 

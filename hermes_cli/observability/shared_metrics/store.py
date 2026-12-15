@@ -165,7 +165,24 @@ logger = logging.getLogger(__name__)
 # ones no runtime owns alike (the root profile's host-level active-profiles accumulator, the Desktop
 # store). ``os._exit`` skips each store's atexit drain, so a hard exit drains this set instead.
 _DEFERRING_STORES: list[SharedMetricsStore] = []
-_DEFERRING_STORES_LOCK = threading.Lock()
+_DEFERRING_STORES_LOCK = threading.Condition()
+_IN_FLIGHT: dict[SharedMetricsStore, int] = {}
+
+
+@contextmanager
+def _writing_batch(store: SharedMetricsStore) -> Iterator[None]:
+    # Publish ownership before detaching rows, including the very first write. Do not
+    # hold the condition during SQLite work or while acquiring a store's queue lock.
+    with _DEFERRING_STORES_LOCK:
+        _IN_FLIGHT[store] = _IN_FLIGHT.get(store, 0) + 1
+    try:
+        yield
+    finally:
+        with _DEFERRING_STORES_LOCK:
+            _IN_FLIGHT[store] -= 1
+            if not _IN_FLIGHT[store]:
+                del _IN_FLIGHT[store]
+                _DEFERRING_STORES_LOCK.notify_all()
 
 
 def drain_deferring_stores(deadline: float) -> None:
@@ -173,8 +190,11 @@ def drain_deferring_stores(deadline: float) -> None:
     than ``deadline`` (``time.monotonic``). Each deferred write runs against the store that deferred
     it, so one profile's rows never land in another's database."""
     with _DEFERRING_STORES_LOCK:
-        stores = list(_DEFERRING_STORES)
+        stores = dict.fromkeys([*_DEFERRING_STORES, *_IN_FLIGHT])
     for store in stores:
+        with _DEFERRING_STORES_LOCK:
+            if store in _IN_FLIGHT:
+                _DEFERRING_STORES_LOCK.wait_for(lambda: store not in _IN_FLIGHT, deadline - time.monotonic())
         remaining_ms = int((deadline - time.monotonic()) * 1000)
         if remaining_ms <= 0:
             return
@@ -479,6 +499,10 @@ class SharedMetricsStore:
         """Run ``write`` (after any deferred ones) in one write transaction. A store another writer
         holds past the short busy timeout keeps them in memory for the next write or process exit
         instead of losing them or stalling the caller."""
+        with _writing_batch(self):
+            self._write_batch(write)
+
+    def _write_batch(self, write: Callable[[sqlite3.Connection], None]) -> None:
         with self._deferred_lock:
             pending, self._deferred = [*self._deferred, write], []
         claimed, resource = self._claim_overflow()
@@ -558,6 +582,10 @@ class SharedMetricsStore:
 
     def drain_deferred(self, busy_timeout_ms: int = _SCHEMA_BUSY_TIMEOUT_MS) -> None:
         """Write the deferred writes (process exit / export waits longer than the user's path does)."""
+        with _writing_batch(self):
+            self._drain_batch(busy_timeout_ms)
+
+    def _drain_batch(self, busy_timeout_ms: int) -> None:
         with self._deferred_lock:
             pending, self._deferred = self._deferred, []
         if not pending:

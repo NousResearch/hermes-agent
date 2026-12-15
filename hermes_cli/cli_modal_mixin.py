@@ -1217,13 +1217,12 @@ class CLIModalMixin:
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
-                           smart_denied: bool = False, title: str | None = None) -> str:
+                           smart_denied: bool = False) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
         commands. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
-        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``title`` heads
-        a consent that is not a command (a card fill, a browser handback, a memory write).
+        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered.
         """
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
 
@@ -1233,7 +1232,6 @@ class CLIModalMixin:
             self._approval_state = {
                 "command": command,
                 "description": description,
-                "title": title or "",
                 "choices": self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,

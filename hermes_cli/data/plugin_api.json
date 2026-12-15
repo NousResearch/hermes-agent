@@ -148,6 +148,7 @@
         "agent.tts_provider",
         "cron.execution_identity",
         "hermes_cli.dashboard_auth",
+        "hermes_cli.kanban_worker_lanes",
         "hermes_cli.platform_actions",
         "hermes_cli.plugins:PluginContext",
         "hermes_cli.plugins_ledger:PluginRegistration",

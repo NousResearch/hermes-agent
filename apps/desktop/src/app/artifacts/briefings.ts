@@ -12,7 +12,12 @@ export interface BriefingSeries {
 
 const profileOf = (record: Pick<ArtifactRecord, 'profile'>) => record.profile || 'default'
 
-export const briefingSeriesKey = (profile: string, series: string) => `${profile}\u0000${series}`
+const declaredAt = (record: ArtifactRecord) => record.report?.declaredAt ?? record.timestamp
+const newestFirst = (a: ArtifactRecord, b: ArtifactRecord) => declaredAt(b) - declaredAt(a)
+const ownerKey = (profile: string, connectionId = '') => JSON.stringify([connectionId, profile])
+
+export const briefingSeriesKey = (profile: string, series: string, connectionId = '') =>
+  JSON.stringify([connectionId, profile, series])
 
 /**
  * Group report editions into series and pick each series' current edition.
@@ -23,48 +28,46 @@ export const briefingSeriesKey = (profile: string, series: string) => `${profile
  * good edition supersedes; creation time only breaks a tie between two such heads.
  */
 export function resolveBriefingSeries(records: readonly ArtifactRecord[]): BriefingSeries[] {
-  const groups = new Map<string, ArtifactRecord[]>()
-
+  const groups = new Map<string, Map<string, ArtifactRecord>>()
   for (const record of records) {
-    if (!record.report || record.report.failed || record.origin === 'uploaded') {
+    if (!record.report || record.origin === 'uploaded') {
       continue
     }
-
-    const key = briefingSeriesKey(profileOf(record), record.report.series)
-    const editions = groups.get(key) ?? []
-
-    // One edition per file in a series: the newest declaration of that file wins.
+    const key = briefingSeriesKey(profileOf(record), record.report.series, record.connectionId)
+    const editions = groups.get(key) ?? new Map<string, ArtifactRecord>()
     const identity = artifactIdentity(record.value)
-    const existing = editions.findIndex(edition => artifactIdentity(edition.value) === identity)
-
-    if (existing === -1) {
-      editions.push(record)
-    } else if (record.timestamp > editions[existing]!.timestamp) {
-      editions[existing] = record
+    const prior = editions.get(identity)
+    // A failed overwrite invalidates the old bytes. Merely mentioning a path isn't a new edition.
+    if (
+      !prior ||
+      declaredAt(record) > declaredAt(prior) ||
+      (declaredAt(record) === declaredAt(prior) && record.report.failed)
+    ) {
+      editions.set(identity, record)
     }
-
     groups.set(key, editions)
   }
 
   const out: BriefingSeries[] = []
-
-  for (const [key, editions] of groups) {
-    const byIdentity = new Map(editions.map(edition => [artifactIdentity(edition.value), edition]))
-
-    const superseded = new Set(
-      editions
-        .map(edition => edition.report?.supersedes)
-        .filter((path): path is string => Boolean(path))
-        .map(artifactIdentity)
-        .filter(identity => byIdentity.has(identity))
-    )
-
-    const heads = editions
-      .filter(edition => !superseded.has(artifactIdentity(edition.value)))
-      .sort((left, right) => right.timestamp - left.timestamp)
-
-    // Every edition superseded means a cycle: fall back to the newest rather than hide the series.
-    const current = heads[0] ?? [...editions].sort((left, right) => right.timestamp - left.timestamp)[0]!
+  for (const [key, byIdentity] of groups) {
+    const editions = [...byIdentity.values()].filter(record => !record.report?.failed).sort(newestFirst)
+    if (!editions.length) {
+      continue
+    }
+    // Failed editions are links, not candidates. C -> failed B -> A still supersedes A.
+    const superseded = new Set<string>()
+    for (const edition of editions) {
+      let link = edition.report?.supersedes
+      while (link) {
+        const id = artifactIdentity(link)
+        if (superseded.has(id)) {
+          break
+        }
+        superseded.add(id)
+        link = byIdentity.get(id)?.report?.supersedes
+      }
+    }
+    const current = editions.find(edition => !superseded.has(artifactIdentity(edition.value))) ?? editions[0]!
     out.push({
       key,
       series: current.report!.series,
@@ -74,7 +77,7 @@ export function resolveBriefingSeries(records: readonly ArtifactRecord[]): Brief
     })
   }
 
-  return out.sort((left, right) => right.current.timestamp - left.current.timestamp)
+  return out.sort((left, right) => newestFirst(left.current, right.current))
 }
 
 function predecessors(current: ArtifactRecord, byIdentity: ReadonlyMap<string, ArtifactRecord>): ArtifactRecord[] {
@@ -91,14 +94,16 @@ function predecessors(current: ArtifactRecord, byIdentity: ReadonlyMap<string, A
     }
 
     seen.add(identity)
-    chain.push(edition)
+    if (!edition.report?.failed) {
+      chain.push(edition)
+    }
     link = edition.report?.supersedes
   }
 
   return chain
 }
 
-const LAST_OPENED_STORAGE_KEY = 'hermes.desktop.briefings.last-opened.v1'
+const LAST_OPENED_STORAGE_KEY = 'hermes.desktop.briefings.last-opened.v2'
 const MAX_TRACKED_SERIES_PER_PROFILE = 100
 
 type LastOpenedStore = Record<string, Record<string, { id: string; at: number }>>
@@ -114,8 +119,12 @@ function readStore(): LastOpenedStore {
 }
 
 /** When the user last opened an edition of a series. Kept on this device, per profile. */
-export function briefingLastOpened(profile: string, series: string): { id: string; at: number } | null {
-  const entry = readStore()[profile]?.[series]
+export function briefingLastOpened(
+  profile: string,
+  series: string,
+  connectionId = ''
+): { id: string; at: number } | null {
+  const entry = readStore()[ownerKey(profile, connectionId)]?.[series]
 
   return entry && typeof entry.at === 'number' && typeof entry.id === 'string' ? entry : null
 }
@@ -123,11 +132,12 @@ export function briefingLastOpened(profile: string, series: string): { id: strin
 export function recordBriefingOpened(
   profile: string,
   series: string,
-  record: Pick<ArtifactRecord, 'id'>,
+  record: Pick<ArtifactRecord, 'id' | 'connectionId'>,
   at = Date.now()
 ) {
   const store = readStore()
-  const entries = { ...store[profile], [series]: { id: record.id, at } }
+  const owner = ownerKey(profile, record.connectionId)
+  const entries = { ...store[owner], [series]: { id: record.id, at } }
 
   // Keep the most recently opened series only, so a long-lived profile cannot grow the entry forever.
   const kept = Object.entries(entries)
@@ -137,7 +147,7 @@ export function recordBriefingOpened(
   try {
     window.localStorage.setItem(
       LAST_OPENED_STORAGE_KEY,
-      JSON.stringify({ ...store, [profile]: Object.fromEntries(kept) })
+      JSON.stringify({ ...store, [owner]: Object.fromEntries(kept) })
     )
   } catch {
     // Storage full or disabled: last-opened is a convenience, never a reason to fail the open.

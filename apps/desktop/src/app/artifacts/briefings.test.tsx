@@ -82,6 +82,27 @@ describe('briefing series', () => {
     expect(briefingLastOpened('home', 'Morning brief')).toBeNull()
   })
 
+  it('keeps machines separate and follows history through a failed rewrite', async () => {
+    const records = await indexed()
+    const a = records.find(r => r.value === '/r/brief-1.md')!
+    const b = records.find(r => r.value === '/r/brief-2.md')!
+    const failed = { ...b, timestamp: day(3) * 1000, report: { ...b.report!, failed: true, declaredAt: day(3) * 1000 } }
+    const mention = { ...b, timestamp: day(9) * 1000, report: { ...b.report!, declaredAt: day(2) * 1000 } }
+    const c = {
+      ...a,
+      value: '/r/4.md',
+      timestamp: day(4) * 1000,
+      report: { series: 'Morning brief', supersedes: b.value }
+    }
+    expect(resolveBriefingSeries([a, b, failed, mention])[0]?.current.value).toBe(a.value)
+    expect(resolveBriefingSeries([a, failed, c])[0]?.previous.map(r => r.value)).toEqual([a.value])
+    const remote = { ...a, connectionId: 'studio' }
+    expect(resolveBriefingSeries([a, remote])).toHaveLength(2)
+    recordBriefingOpened('work', 'Morning brief', remote)
+    expect(briefingLastOpened('work', 'Morning brief', 'studio')?.id).toBe(a.id)
+    expect(briefingLastOpened('work', 'Morning brief')).toBeNull()
+  })
+
   it('caps stored series per profile', () => {
     for (let index = 0; index < 120; index += 1) {
       recordBriefingOpened('p', `s${index}`, { id: `r${index}` }, index)

@@ -29,6 +29,8 @@ def workflows(tmp_path, monkeypatch):
 
     def human(tool_name, reason, *, rule_key="", approval_callback=None, detail=""):
         asks.append({"reason": reason, "rule_key": rule_key, "detail": detail})
+        if state.get("on_ask"):
+            state.pop("on_ask")()
         approved = state["answer"]
         return {"approved": approved, "message": None if approved else "BLOCKED: user denied"}
 
@@ -224,6 +226,68 @@ def test_old_compacted_events_stay_selectable_and_rewound_ones_are_refused(workf
     spec["stages"][0]["events"] = [rewound]
     refused = json.dumps(workflows.call({"action": "run", "spec": spec}))
     assert "rewound" in refused and len(workflows.asks) == 1 and len(workflows.launches) == 2
+
+
+def test_an_event_whose_compressed_copy_was_rewound_is_refused_even_after_approval(workflows):
+    """Compression copies a failure into the child conversation; a rewind there removes the copy, so the
+    parent's original id is no longer in the display history. Selecting it is refused, also when the rewind
+    lands while the approval card is open."""
+    from agent.context_compressor import SUMMARY_PREFIX
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope())
+    db.sessions.create(NewSession("sess-root", "cli"))
+    call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    tail = [{"role": "user", "content": "run it"}, {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "content": json.dumps({"output": "undone boom", "exit_code": 2}),
+             "tool_name": "terminal", "tool_call_id": "c1"}, {"role": "assistant", "content": "it failed"}]
+    db.messages.append_batch("sess-root", [NewMessage.from_live(m) for m in [
+        {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}, *tail]])
+    original = next(r.as_wire_row()["id"] for r in db.messages.read_transcript_page(
+        "sess-root", TranscriptRead(view=TranscriptView.DISPLAY)).rows if r.as_wire_row()["role"] == "tool")
+    assert db.coordination.try_acquire_compression_lock(session_id="sess-root", holder="t")
+    db.lineage.publish_compression_child("sess-root", CompressionChild(session_id="sess-wf", source="cli"), [
+        NewMessage.from_live(m) for m in [{"role": "user", "content": SUMMARY_PREFIX + "\nsummary"}, *tail]],
+        compression_lock_holder="t")
+    db.coordination.release_compression_lock(session_id="sess-root", holder="t")
+
+    spec = _spec()
+    spec["stages"][0]["events"] = [original]
+    workflows.state["on_ask"] = lambda: db.messages.rewind_user_turn("sess-wf", 0)
+    during = json.dumps(workflows.call({"action": "run", "spec": spec}))
+    assert len(workflows.asks) == 1 and workflows.launches == [] and "undone boom" not in during, during
+
+    after = json.dumps(workflows.call({"action": "run", "spec": spec}))
+    assert "rewound" in after and len(workflows.asks) == 1 and workflows.launches == [], after
+
+
+def test_long_results_are_classified_by_their_outer_fields_and_skipped_by_prompt_searches(workflows):
+    """A long result is a failure only when its own top-level fields say so (a nested ``error`` is data), and a
+    search for prompts never classifies tool rows, so many long results cannot end it before the prompt."""
+    from hermes_state import SessionDB
+
+    db = SessionDB(workflows.home / "state.db")
+    db.create_session("sess-wf", source="cli")
+    pad = "x" * 20000
+    prompt = db.append_message("sess-wf", role="user", content="please fix the parser")
+    for n in range(20):
+        db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id=f"ok{n}",
+                          content=json.dumps({"output": pad, "exit_code": 0}))
+    nested = db.append_message("sess-wf", role="tool", tool_name="web", tool_call_id="nested",
+                               content=json.dumps({"data": {"error": "example"}, "output": pad, "success": True}))
+    failed = db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id="bad",
+                               content=json.dumps({"exit_code": 1, "output": pad}))
+    db.close()
+
+    prompts = workflows.call({"action": "events", "kinds": ["user"]})
+    assert [e["id"] for e in prompts["events"]] == [prompt] and prompts["more"] is False, prompts
+    errors = workflows.call({"action": "events", "kinds": ["tool_error"], "last": 2})
+    assert [e["id"] for e in errors["events"]] == [failed], errors
+    results = workflows.call({"action": "events", "kinds": ["tool_result"], "tools": ["web"]})
+    assert [e["id"] for e in results["events"]] == [nested], results
 
 
 def test_approval_shows_every_task_and_children_get_exactly_the_approved_tools(workflows):

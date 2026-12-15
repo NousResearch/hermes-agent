@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any, Iterable, Optional
 
 from agent.redact import redact_sensitive_text
@@ -30,7 +29,13 @@ PREVIEW_CHARS = 2 * EVENT_MAX_BYTES
 # this many such rows per listing, after which the listing stops early (``more: true``).
 FULL_CLASSIFY_MAX = 16
 KINDS = ("tool_error", "tool_result", "user", "assistant")
-_FAILURE_HEAD = re.compile(r'"(?:error)"\s*:\s*(?!null\b|""|false\b)|"success"\s*:\s*false\b|"exit_code"\s*:\s*-?[1-9]')
+# The kinds a row of each role can be listed as.
+_ROLE_KINDS = {"tool": {"tool_error", "tool_result"}, "user": {"user"}, "assistant": {"assistant"}}
+
+
+def _outer_failure(body: dict[str, Any]) -> bool:
+    exit_code = body.get("exit_code")
+    return bool(body.get("error")) or body.get("success") is False or (type(exit_code) is int and exit_code != 0)
 
 
 def _is_failure(content: str) -> bool:
@@ -38,10 +43,34 @@ def _is_failure(content: str) -> bool:
         body = json.loads(content)
     except (TypeError, ValueError):
         return content.lstrip().lower().startswith(("error", "blocked"))
-    if not isinstance(body, dict):
-        return False
-    exit_code = body.get("exit_code")
-    return bool(body.get("error")) or body.get("success") is False or (type(exit_code) is int and exit_code != 0)
+    return isinstance(body, dict) and _outer_failure(body)
+
+
+def _outer_fields(head: str) -> Optional[dict[str, Any]]:
+    """The top-level ``error``/``success``/``exit_code`` members that are complete in *head*, the start of a
+    JSON object cut short (``None`` when it is not one). Members nested inside other values are never read."""
+    decoder, out = json.JSONDecoder(), {}
+
+    def skip(i: int, chars: str = " \t\r\n") -> int:
+        while i < len(head) and head[i] in chars:
+            i += 1
+        return i
+
+    i = skip(0)
+    if head[i:i + 1] != "{":
+        return None
+    i += 1
+    while True:
+        try:
+            key, i = decoder.raw_decode(head, skip(i, " \t\r\n,"))
+            i = skip(i)
+            if not isinstance(key, str) or head[i:i + 1] != ":":
+                return out
+            value, i = decoder.raw_decode(head, skip(i + 1))
+        except ValueError:
+            return out  # the cut: the members after it are unknown
+        if key in ("error", "success", "exit_code"):
+            out[key] = value
 
 
 def _kind(row: dict[str, Any]) -> Optional[str]:
@@ -79,7 +108,10 @@ def _preview_kind(store: Any, session_id: str, row: dict[str, Any], budget: list
     its full row decides (``budget`` counts those reads; ``None`` with the budget spent means stop)."""
     if row.get("role") != "tool" or not row.get("content_truncated"):
         return _kind(row)
-    if _FAILURE_HEAD.search(str(row.get("content") or "")):
+    outer = _outer_fields(str(row.get("content") or ""))
+    if outer is None:  # not a JSON object: its start alone decides, and the preview holds it
+        return _kind(row)
+    if _outer_failure(outer):
         return "tool_error"
     if budget[0] <= 0:
         return None
@@ -124,6 +156,8 @@ def list_events(session_id: Optional[str], *, kinds: Iterable[str] = (), tools: 
                 break
             if wanted_tools and row.get("tool_name") not in wanted_tools:
                 continue
+            if not _ROLE_KINDS.get(row.get("role"), set()) & wanted_kinds:
+                continue  # never classified: a long tool row cannot use up the budget of a prompt search
             kind = _preview_kind(store, sid, row, budget)
             if kind is None and row.get("role") == "tool":
                 more = True

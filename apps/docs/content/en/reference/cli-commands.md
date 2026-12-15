@@ -210,7 +210,7 @@ Additional output records: `ack`, `cancel_ack`, `approval_request` /
 `clarify_request` (`id`, `prompt_id`, `description`, `command`, `choices`),
 `approval_settled` / `clarify_settled`, `turn_complete` (`id`, `outcome`,
 `text`) once per prompt, and `error` with the 1-based stdin `line` it refers to
-(bad JSON, unknown type, missing `id`, unknown `prompt_id`). A bad line never
+(bad JSON, unknown or non-string type, missing `id`, unknown `prompt_id`). A bad line never
 ends the stream.
 
 ```bash
@@ -219,13 +219,19 @@ printf '%s\n' '{"type":"user","id":"m1","text":"List the files"}' \
   '{"type":"cancel","id":"m2"}' | hermes chat --input-format stream-json
 ```
 
-At most 8 prompts are unsettled at once; past that, Hermes stops reading stdin
-until one settles, so a fast writer blocks on the pipe. Closing stdin ends
-input, not the work: Hermes waits for every prompt to settle and then writes the
-terminal `result`. If a prompt is waiting on an approval or question when stdin
-closes, nothing is granted: Hermes writes an `error` naming the pending
-`prompt_id`s and exits `3`, and the session keeps waiting for an answer
-(resume the session from any Hermes surface to answer it).
+At most 8 prompts are unsettled at once. A `user` line past that is refused
+with an `error` naming its `id` (`window full`); resend it after a
+`turn_complete`. `cancel`, `approval` and `answer` lines are always read, even
+while the window is full. Closing stdin ends input, not the work: Hermes waits
+for every prompt to settle and then writes the terminal `result`. If a prompt
+is waiting on an approval or question when stdin closes, nothing is granted:
+Hermes writes an `error` naming the pending `prompt_id`s and exits `3`, and the
+session keeps waiting for an answer (resume the session from any Hermes
+surface to answer it). If the gateway connection drops, Hermes writes a failed
+`result` and exits `1` even while stdin stays open.
+
+With `--resume`, resending an `id` that already finished is answered from the
+saved result: `ack` with `status: terminal`, then its `turn_complete`.
 
 #### Exit codes for one-shot runs
 

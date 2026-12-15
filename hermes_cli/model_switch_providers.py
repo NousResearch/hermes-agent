@@ -999,7 +999,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
     from hermes_cli.config import coerce_provider_id, is_provider_enabled
     ep_groups: dict[tuple, dict] = {}
     for ep_name, ep_cfg in user_providers.items():
-        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or ep_name.lower() in b.seen_slugs:
+        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or _skip(b.seen_slugs, b.excluded, ep_name):
             continue
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
@@ -1129,6 +1129,14 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         entry_extra_headers = _extra_headers_from_config(entry)
         prefix = _display_prefix(raw_name)
         provider_key = str(entry.get("provider_key") or "").strip()
+        # ``model_catalog.excluded_providers`` hides the provider under every key it surfaces
+        # as (see the design comment in ``list_authenticated_providers``): a ``providers:``
+        # entry reaches this section as a ``custom:<key>`` twin through the compatible view,
+        # so its raw name / config key must honor the exclusion too. Checked against
+        # ``excluded`` only — a name that is also a built-in slug stays a legitimate
+        # custom endpoint row (dedup below handles the genuine twin cases by URL/pair).
+        if _skip(set(), b.excluded, raw_name, provider_key):
+            continue
         group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower())
         display_name = prefix or raw_name
         grp = groups.setdefault(group_key, {

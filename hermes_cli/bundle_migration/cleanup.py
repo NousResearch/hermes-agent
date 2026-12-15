@@ -621,12 +621,14 @@ def _migrate_from_source_locked(
 
     # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
     risk = inspection.downgrade_risk
-    if (require_compatible or confirmed_downgrade) and inspection.found and (
-        source_root is None or not inspection.can_delete_checkout
+    desktop_switch = require_compatible or confirmed_downgrade
+    if desktop_switch and (
+        (inspection.found and (source_root is None or not inspection.can_delete_checkout))
+        or "state_db_schema_unavailable" in risk.reasons
     ):
         return MigrationResult(
             ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
-            error="Leaving a custom or changed checkout on source.",
+            error="Could not verify an unmodified managed checkout and compatible data.",
         )
     if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
         return MigrationResult(

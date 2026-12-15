@@ -68,3 +68,30 @@ def test_malformed_manifest_is_skipped(tmp_path, payload):
     folder.mkdir(parents=True)
     (folder / "manifest.json").write_bytes(payload)
     assert api.list_templates(tmp_path) == []
+
+
+def test_route_lists_the_requested_profiles_templates_only(_isolate_hermes_home):
+    """Through the real app: the bundled router answers for the profile the request selects."""
+    from starlette.testclient import TestClient
+
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+    from hermes_constants import get_hermes_home
+
+    launch = get_hermes_home()
+    manifest = {"version": 1, "format": "docx", "template": "t.docx", "fields": [], "instructions": ""}
+    for name in ("alt", "empty"):
+        (launch / "profiles" / name).mkdir(parents=True)
+        (launch / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
+    _template(launch, "mine", {**manifest, "title": "Launch"}, {"t.docx": b"d"})
+    _template(launch / "profiles" / "alt", "theirs", {**manifest, "title": "Alt"}, {"t.docx": b"d"})
+    client = TestClient(app, raise_server_exceptions=False, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+
+    def titles(query: str) -> list[str]:
+        resp = client.get(f"/api/plugins/office-templates/templates{query}")
+        assert resp.status_code == 200, resp.text
+        return [card["title"] for card in resp.json()["templates"]]
+
+    assert titles("") == ["Launch"]
+    assert titles("?profile=alt") == ["Alt"]
+    assert titles("?profile=empty") == []
+    assert titles("") == ["Launch"]

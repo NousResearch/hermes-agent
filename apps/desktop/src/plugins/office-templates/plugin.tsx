@@ -37,7 +37,7 @@ import {
   type OfficeTemplatesResponse,
   templatesForFormat
 } from './gallery-model'
-import { en, OFFICE_TEMPLATE_LOCALES, PLUGIN_ID, useGalleryCopy } from './i18n'
+import { OFFICE_TEMPLATE_LOCALES, PLUGIN_ID, useGalleryCopy } from './i18n'
 
 type Rest = <T>(path: string, opts?: PluginRestOptions) => Promise<T>
 
@@ -101,7 +101,7 @@ function TemplateTile({
       <TemplateThumb card={card} />
       <span className="truncate text-sm font-medium text-foreground">{card.title}</span>
       <span className="text-muted-foreground">
-        {copy.output}: {card.output}
+        {copy.output}: {copy.outputs[card.format]}
       </span>
       <span className="text-muted-foreground">
         {copy.inputs}: {card.fields.length ? card.fields.join(', ') : copy.noInputs}
@@ -218,16 +218,13 @@ export function openTemplateGallery(insert: (text: string) => void): void {
   $request.set({ insert, key: openings })
 }
 
-export const templateGalleryRows: ComposerAttachmentProvider = {
-  icon: 'file-media',
-  label: en.menuLabel,
-  run: ({ insertText }) => openTemplateGallery(insertText)
-}
-
 const plugin: HermesPlugin = {
   id: PLUGIN_ID,
   name: 'Office templates',
   description: "Start a Word, Excel or PowerPoint request from this profile's approved templates.",
+  // Opt-in (Capabilities ▸ Plugins), like kanban: a profile with no `office-templates/` folder
+  // never gets a "+" row that can only open an empty gallery.
+  defaultEnabled: false,
   register(ctx) {
     ctx.i18n.register(OFFICE_TEMPLATE_LOCALES)
     rest = ctx.rest
@@ -235,21 +232,25 @@ const plugin: HermesPlugin = {
       rest = null
       $request.set(null)
     })
-    ctx.registerMany([
-      {
+    ctx.register({ id: 'gallery-host', area: COMPOSER_AREAS.top, render: () => <GalleryHost /> })
+
+    // The row label is static data, so it is re-registered in the new language on a locale switch.
+    const registerRow = () =>
+      ctx.register({
         id: 'gallery-row',
         area: COMPOSER_AREAS.attachments,
         data: {
-          ...templateGalleryRows,
-          label: ctx.i18n.t('menuLabel')
+          icon: 'file-media',
+          label: ctx.i18n.t('menuLabel'),
+          run: ({ insertText }) => openTemplateGallery(insertText)
         } satisfies ComposerAttachmentProvider
-      },
-      {
-        id: 'gallery-host',
-        area: COMPOSER_AREAS.top,
-        render: () => <GalleryHost />
-      }
-    ])
+      })
+
+    let disposeRow = registerRow()
+    ctx.i18n.onLocaleChange(() => {
+      disposeRow()
+      disposeRow = registerRow()
+    })
   }
 }
 

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
+import { BUNDLED_LOCALES } from '@/i18n/catalog'
+
 import { buildTemplateDraft, canInsertTemplate, type OfficeTemplateCard, templatesForFormat } from './gallery-model'
-import { en } from './i18n'
+import { en, OFFICE_TEMPLATE_MESSAGES } from './i18n'
 
 const copy = {
   intro: en.draftIntro,
   inputs: en.draftInputs,
   notes: en.draftNotes,
+  outputs: en.outputName,
   helperMissing: en.draftHelperMissing
 }
 
@@ -63,5 +66,38 @@ describe('office template draft', () => {
     expect(canInsertTemplate(deck)).toBe(true)
     expect(canInsertTemplate(card({ unavailable: ['template_missing'] }))).toBe(false)
     expect(templatesForFormat([card({}), deck], 'pptx')).toEqual([deck])
+  })
+})
+
+describe('office template locales', () => {
+  const shape = (messages: object): string[] =>
+    Object.entries(messages).flatMap(([key, value]) =>
+      value && typeof value === 'object' ? shape(value).map(sub => `${key}.${sub}`) : [`${key}:${typeof value}`]
+    )
+
+  it('cover every bundled Desktop locale with the full English key set and keep the draft data verbatim', () => {
+    expect(Object.keys(OFFICE_TEMPLATE_MESSAGES).sort()).toEqual([...BUNDLED_LOCALES].sort())
+
+    for (const [locale, messages] of Object.entries(OFFICE_TEMPLATE_MESSAGES)) {
+      expect(shape(messages), locale).toEqual(shape(en))
+
+      const draft = buildTemplateDraft(card({ unavailable: ['helper_missing'] }), {
+        intro: messages.draftIntro,
+        inputs: messages.draftInputs,
+        notes: messages.draftNotes,
+        outputs: messages.outputName,
+        helperMissing: messages.draftHelperMissing
+      })
+
+      for (const literal of [
+        'Weekly report',
+        'office-templates/weekly-report/weekly.docx',
+        messages.outputName.docx,
+        '- Week: ',
+        'docx_template.py'
+      ]) {
+        expect(draft, locale).toContain(literal)
+      }
+    }
   })
 })

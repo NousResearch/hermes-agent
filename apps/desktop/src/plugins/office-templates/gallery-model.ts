@@ -19,7 +19,8 @@ export interface OfficeTemplateCard {
   slug: string
   title: string
   format: OfficeFormat
-  /** Human name of the output, e.g. "Word document (.docx)". */
+  /** English name of the output from the API, e.g. "Word document (.docx)"; the gallery shows
+   *  its own localized name per `format` instead. */
   output: string
   /** Bare file name of the template inside its folder. */
   template: string
@@ -55,6 +56,8 @@ export interface TemplateDraftCopy {
   intro: (output: string, title: string, path: string) => string
   inputs: string
   notes: string
+  /** Localized output name per format. */
+  outputs: Record<OfficeFormat, string>
   helperMissing: (helper: string) => string
 }
 
@@ -65,7 +68,7 @@ export interface TemplateDraftCopy {
  */
 export function buildTemplateDraft(card: OfficeTemplateCard, copy: TemplateDraftCopy): string {
   const path = `office-templates/${oneLine(card.slug)}/${oneLine(card.template)}`
-  const lines = [copy.intro(oneLine(card.output), oneLine(card.title), path)]
+  const lines = [copy.intro(oneLine(copy.outputs[card.format]), oneLine(card.title), path)]
 
   if (card.fields.length) {
     lines.push('', copy.inputs, ...card.fields.map(field => `- ${oneLine(field)}: `))

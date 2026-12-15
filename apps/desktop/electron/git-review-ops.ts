@@ -1017,5 +1017,6 @@ export {
   reviewRevParse,
   reviewShipInfo,
   reviewStage,
-  reviewUnstage
+  reviewUnstage,
+  runGh
 }

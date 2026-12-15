@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 384
   },
   "rpc": {
    "authority": 125,
@@ -112,7 +112,9 @@
   {"current_path": "hermes_cli.web_routers.git:github_pr_preview_route", "decision": "undecided", "handler": "GET /api/git/github-pr", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_commit_context_route", "decision": "undecided", "handler": "GET /api/git/review/commit-context", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_review_diff_route", "decision": "undecided", "handler": "GET /api/git/review/diff", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.git:git_review_feedback_route", "decision": "undecided", "handler": "GET /api/git/review/feedback", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_review_list_route", "decision": "undecided", "handler": "GET /api/git/review/list", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.git:git_merge_policy_route", "decision": "undecided", "handler": "GET /api/git/review/merge-policy", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_rev_parse_route", "decision": "undecided", "handler": "GET /api/git/review/rev-parse", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_ship_info_route", "decision": "undecided", "handler": "GET /api/git/review/ship-info", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_status_route", "decision": "undecided", "handler": "GET /api/git/status", "kind": "http", "ref": ""},
@@ -281,6 +283,7 @@
   {"current_path": "hermes_cli.web_routers.ops:start_gateway", "decision": "undecided", "handler": "POST /api/gateway/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:stop_gateway", "decision": "undecided", "handler": "POST /api/gateway/stop", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_branch_switch_route", "decision": "undecided", "handler": "POST /api/git/branch/switch", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.git:git_auto_merge_route", "decision": "undecided", "handler": "POST /api/git/review/auto-merge", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_commit_route", "decision": "undecided", "handler": "POST /api/git/review/commit", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_create_pr_route", "decision": "undecided", "handler": "POST /api/git/review/create-pr", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_pr_list_route", "decision": "undecided", "handler": "POST /api/git/review/pr-list", "kind": "http", "ref": ""},

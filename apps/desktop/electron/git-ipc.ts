@@ -8,10 +8,12 @@ import { ipcMain } from 'electron'
 import type * as GitRepoScan from './git-repo-scan'
 import type * as GitReviewOps from './git-review-ops'
 import type * as GitWorktreeOps from './git-worktree-ops'
+import type * as PrAutomationOps from './pr-automation-ops'
 
 let gitReviewOpsPromise: Promise<typeof GitReviewOps> | undefined
 let gitWorktreeOpsPromise: Promise<typeof GitWorktreeOps> | undefined
 let gitRepoScanPromise: Promise<typeof GitRepoScan> | undefined
+let prAutomationOpsPromise: Promise<typeof PrAutomationOps> | undefined
 
 const loadReviewOps = () =>
   (gitReviewOpsPromise ??= import('./git-review-ops').catch(err => {
@@ -21,6 +23,11 @@ const loadReviewOps = () =>
 const loadWorktreeOps = () =>
   (gitWorktreeOpsPromise ??= import('./git-worktree-ops').catch(err => {
     gitWorktreeOpsPromise = undefined
+    throw err
+  }))
+const loadPrAutomationOps = () =>
+  (prAutomationOpsPromise ??= import('./pr-automation-ops').catch(err => {
+    prAutomationOpsPromise = undefined
     throw err
   }))
 const loadRepoScan = () =>
@@ -125,6 +132,20 @@ export function registerGitIpc(deps: GitIpcDeps) {
   )
   ipcMain.handle('hermes:git:review:createPr', async (_event, repoPath) =>
     (await loadReviewOps()).reviewCreatePr(repoPath, resolveGitBinary(), resolveGhBinary())
+  )
+  // PR automation: merge policy + platform auto-merge (never an immediate
+  // merge) and the per-chat review feedback read.
+  ipcMain.handle('hermes:git:review:mergePolicy', async (_event, repoPath, number) =>
+    (await loadPrAutomationOps()).prMergePolicy(repoPath, number, resolveGhBinary(), resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:review:enableAutoMerge', async (_event, repoPath, request) =>
+    (await loadPrAutomationOps()).prEnableAutoMerge(repoPath, request, resolveGhBinary(), resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:review:disableAutoMerge', async (_event, repoPath, request) =>
+    (await loadPrAutomationOps()).prDisableAutoMerge(repoPath, request, resolveGhBinary(), resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:review:feedback', async (_event, repoPath, number) =>
+    (await loadPrAutomationOps()).prReviewFeedback(repoPath, number, resolveGhBinary(), resolveGitBinary())
   )
 
   // Repo-first project discovery: scan bounded roots for git repos (pure fs walk,

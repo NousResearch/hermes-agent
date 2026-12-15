@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPrAutomation } from './zh-hant_pr_automation'
 
 export const zhHantChat = {
   composer: {
@@ -420,6 +421,7 @@ export const zhHantChat = {
       branchInFolder: (branch, folder) => `${folder} 中簽出的 ${branch}`,
       sessionBranches: count => `${count} 個分支`,
       sessionBranchesTitle: '此對話正在處理的分支',
+      prAutomation: zhHantPrAutomation,
       mainLane: '此對話',
       worktrees: '工作樹'
     }

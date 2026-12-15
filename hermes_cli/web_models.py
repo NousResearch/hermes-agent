@@ -236,6 +236,16 @@ class GitPrListBody(BaseModel):
     # PRs a session recovered from its transcript — known by number, not branch.
     numbers: list[int] = []
 
+class GitAutoMergeBody(BaseModel):
+    path: str
+    number: int
+    enable: bool
+    # Required to enable: the head the user confirmed and the method they picked.
+    headSha: str = ""
+    method: Literal["MERGE", "REBASE", "SQUASH"] = "SQUASH"
+    # The repository (owner/name) the user confirmed; a write anywhere else is refused.
+    repo: str = ""
+
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 

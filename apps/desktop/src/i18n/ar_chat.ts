@@ -1,3 +1,4 @@
+import { arPrAutomation } from './ar_pr_automation'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -402,6 +403,7 @@ export const arChat = {
       branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
       sessionBranches: count => `الفروع: ${count}`,
       sessionBranchesTitle: 'الفروع التي تعمل عليها هذه المحادثة',
+      prAutomation: arPrAutomation,
       mainLane: 'هذه المحادثة',
       worktrees: 'أشجار العمل'
     }

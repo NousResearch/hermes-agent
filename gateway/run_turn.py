@@ -1658,7 +1658,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return result
         # Acknowledge the follow-up like an idle-session message (base.py's hook site never sees an in-band
         # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
-        from gateway.run_turn_followup_ack import _followup_cancel_outcome, _run_followup_processing_hook
+        from gateway.run_turn_followup_ack import _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
         # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
@@ -1666,11 +1666,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # the coherence guard (#45966) won't mistake our own writes for another process's
             # and rebuild the cached agent, losing the prompt prefix (#46237).
             await self._refresh_agent_cache_message_count(session_key, session_id)
-            # Recheck after the last await: a /stop or /new landing in the hook or refresh must not build an agent.
-            if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                await _run_followup_processing_hook(
-                    _hook_adapter, _turn_event, "on_processing_complete", _followup_cancel_outcome(_hook_adapter))
-                return result
+            if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # recheck after the hook and refresh awaits
+                return await _close_superseded_followup(_hook_adapter, _turn_event, result)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
             with self._follow_up_turn_scope(session_key, source, _turn_event, pending, private=_private):
                 # A late /steer shares the admission. The first reply can keep streaming after

@@ -259,6 +259,24 @@ class NousRateGuardVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def attempt_guard(
+    agent: Any, *, _retry: Any, api_messages: Any, messages: Any, conversation_history: Any,
+    active_system_prompt: Any, retry_count: Any, compression_attempts: Any, api_call_count: Any,
+) -> NousRateGuardVerdict:
+    """Guards read before EVERY attempt, retries after a backoff included: the local-inference
+    lock (the setting may have been turned on while this turn waited), then the Nous rate limit."""
+    refused = local_inference_guard(agent, messages=messages, conversation_history=conversation_history,
+                                    api_call_count=api_call_count)
+    if refused.action == "return":
+        return NousRateGuardVerdict("return", active_system_prompt, retry_count, compression_attempts,
+                                    refused.result)
+    return nous_rate_limit_guard(
+        agent, _retry=_retry, api_messages=api_messages, messages=messages,
+        conversation_history=conversation_history, active_system_prompt=active_system_prompt,
+        retry_count=retry_count, compression_attempts=compression_attempts, api_call_count=api_call_count,
+    )
+
+
 def nous_rate_limit_guard(
     agent: Any, *, _retry: Any, api_messages: Any, messages: Any, conversation_history: Any,
     active_system_prompt: Any, retry_count: Any, compression_attempts: Any, api_call_count: Any,

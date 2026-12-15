@@ -118,7 +118,41 @@ def test_refused_before_codex_app_server_and_native_compaction_send_anything():
     assert result["failed"] is True and "chatgpt.com" in result["error"]
     agent._run_codex_app_server_turn.assert_not_called()
 
+    agent.api_mode, agent.codex_responses_native_compaction = "codex_responses", True
     with pytest.raises(LocalInferenceRefused):
         try_native_manual_compaction(agent, [{"role": "user", "content": "secret"}], system_message=None,
                                      force=True, focus_topic=None)
     agent.client.responses.create.assert_not_called()
+
+
+def test_a_route_native_compaction_never_uses_falls_through_to_the_local_summarizer():
+    """Locked, remote main model on a non-Responses route: /compress is not native, so it is not
+    refused here (the local summary call is checked on its own client)."""
+    from agent.native_manual_compaction import try_native_manual_compaction
+
+    _set_lock(True)
+    agent = _agent(base_url="https://api.example.com/v1", model="gpt")
+    assert agent.api_mode != "codex_responses"
+    assert try_native_manual_compaction(agent, [{"role": "user", "content": "secret"}], system_message=None,
+                                        force=True, focus_topic=None) is None
+    agent.client.responses.create.assert_not_called()
+
+
+def test_a_retry_after_backoff_reads_the_lock_again():
+    """The setting turned on while a failed cloud attempt backs off: the retry is refused, not sent."""
+    from openai import APIConnectionError
+
+    agent = _agent(base_url="https://api.example.com/v1", model="gpt")
+    agent._api_max_retries = 3
+    calls = []
+
+    def _fail_then_lock(*args, **kwargs):
+        calls.append(kwargs)
+        _set_lock(True)
+        raise APIConnectionError(request=MagicMock())
+
+    agent.client.chat.completions.create.side_effect = _fail_then_lock
+    with patch("agent.retry_utils.jittered_backoff", return_value=0.0), patch("time.sleep"):
+        result = agent.run_conversation("secret")
+    assert len(calls) == 1
+    assert result["failed"] is True and "api.example.com" in result["error"]

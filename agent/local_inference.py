@@ -63,7 +63,7 @@ def _hold(session_id: Any) -> None:
 def lock_active(agent: Any = None) -> bool:
     """True while the profile has the lock on, or the session (``agent``'s, else the one this
     context is serving) holds it."""
-    session_id = agent.session_id if agent is not None else get_session_env("HERMES_SESSION_ID")
+    session_id = getattr(agent, "session_id", None) if agent is not None else get_session_env("HERMES_SESSION_ID")
     return configured() or session_locked(session_id)
 
 

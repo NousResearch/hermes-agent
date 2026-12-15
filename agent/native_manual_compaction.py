@@ -157,11 +157,7 @@ def try_native_manual_compaction(
         _close_quietly,
         _CodexStreamGuard,
     )
-    from agent.local_inference import check_route
-
-    # The request carries the whole conversation to the main route: refused (nothing sent) under
-    # privacy.local_inference_only when that route leaves this machine.
-    check_route(agent.provider, agent.model, agent.base_url, agent=agent)
+    from agent.local_inference import LocalInferenceRefused, check_route
 
     guard: Optional[_CodexStreamGuard] = None
     done = threading.Event()
@@ -170,6 +166,10 @@ def try_native_manual_compaction(
         route = _resolve_native_manual_route(agent, force=force, focus_topic=focus_topic)
         if route is None:
             return None
+        # Only a native request carries the conversation to the main route: refused (nothing sent)
+        # under privacy.local_inference_only when that route leaves this machine. An ineligible
+        # route returned above, so the local summarizer (checked per call) still runs.
+        check_route(agent.provider, agent.model, agent.base_url, agent=agent)
 
         is_codex_backend, is_xai_responses, endpoint, context_management = route
         from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
@@ -289,7 +289,7 @@ def try_native_manual_compaction(
             len(compacted), len(compaction_items),
         )
         return compacted
-    except AuxiliaryExplicitCancellation:
+    except (AuxiliaryExplicitCancellation, LocalInferenceRefused):
         raise
     except Exception as exc:
         if guard is not None and guard.cancel_requested():

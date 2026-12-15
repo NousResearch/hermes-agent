@@ -3,7 +3,8 @@ pasted notes) into a reusable skill. The live agent gathers sources with its exi
 ``skill_manage`` per the Hermes authoring standards; large prose sources get the knowledge-base layout (lean SKILL.md
 index + per-chapter ``references/``, after virgiliojr94/book-to-skill). No distillation engine, no model-tool footprint,
 so it works identically on local, Docker, and remote backends; every surface (CLI/gateway ``/learn``, dashboard) calls
-:func:`build_learn_prompt` as a normal turn."""
+:func:`build_learn_prompt` as a normal turn. Durable facts about the user or their environment go to the ``memory`` tool
+instead; a request with no procedure in it authors no skill."""
 
 from __future__ import annotations
 
@@ -181,7 +182,22 @@ def build_learn_prompt(user_request: str) -> str:
         "1b. Apply every requirement, focus, and constraint in the request to "
         "the skill you author — these govern what the SKILL.md covers and "
         "emphasizes, not just which sources you read.\n"
-        "2. Save the skill with `skill_manage`. First check the available "
+        "1c. While gathering sources, watch for durable facts about the USER "
+        "or their environment that are worth remembering across sessions "
+        "(preferences, conventions, paths, corrections) but are NOT "
+        "procedures — procedures belong in the skill. Persist those via the "
+        "`memory` tool (action=\"add\", or \"replace\" to update an existing "
+        "entry), keeping entries compact; do not paste source content "
+        "wholesale into memory.\n"
+        "2. If there is NO procedure to teach — the request only asks you to "
+        "remember durable facts — skip steps 2 and 2b entirely: do not author "
+        "a skill; save those facts via the `memory` tool (step 1c) and report "
+        "them back instead. For example: `remember our prod deploy key lives "
+        "in ~/.config/deploy.env` is memory-only; `document our release flow "
+        "from these notes` is skill-only; `document our release flow from "
+        "these notes, and remember keys live in ~/.config/deploy.env` needs "
+        "BOTH. Otherwise, save the skill with `skill_manage`. "
+        "First check the available "
         "skills for one covering this source or topic. If one exists, load it "
         "with `skill_view`, then extend its SKILL.md with `skill_manage` patch "
         "(or edit for a necessary full rewrite) and add or update supporting "
@@ -203,7 +219,9 @@ def build_learn_prompt(user_request: str) -> str:
         f"{_SOURCE_HYGIENE}\n\n"
         f"{_AUTHORING_STANDARDS.format(desc_limit=get_skill_desc_limit())}\n\n"
         f"{_KNOWLEDGE_SKILL_STANDARDS}\n\n"
-        "When done, tell the user the skill name, its category, a one-line "
-        "summary of what it captured, and — for a knowledge-base skill — the "
-        "list of reference files it can load on demand."
+        "When done, tell the user what you saved: if you authored a skill, "
+        "its name, category, a one-line summary of what it captured, and — "
+        "for a knowledge-base skill — the list of reference files it can load "
+        "on demand; if you saved durable facts to memory, summarize the "
+        "memory entries written."
     )

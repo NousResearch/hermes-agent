@@ -53,7 +53,10 @@ def _leg_failure(exc: Exception) -> Optional[str]:
 
 
 def _route_outcome(exc: Exception) -> str:
-    """A request the gateway refused (or that never left) changed nothing; one with no answer may have."""
+    """A request the gateway refused (or that never left) changed nothing; one with no answer may have.
+    A refusal that followed an unanswered attempt keeps that attempt's uncertainty."""
+    if outcome := getattr(exc, "outcome", None):
+        return outcome
     if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
         return NOT_SENT
     status = getattr(exc, "status", None)

@@ -18,9 +18,10 @@ from tools.connectors.gateway.merge import partition_calls
 class _Gateway:
     """Applies each idempotency key once, like the real gateway, and can lose every reply."""
 
-    def __init__(self, *, lose_replies=False, refuse=None):
+    def __init__(self, *, lose_replies=False, refuse=None, refuse_retry=None):
         self.lose_replies = lose_replies
         self.refuse = refuse
+        self.refuse_retry = refuse_retry
         self.applied = {}
         self.keys = []
 
@@ -33,6 +34,9 @@ class _Gateway:
         self.keys.append(key)
         if self.refuse is not None:
             status, body = self.refuse
+            return _Response(status, body)
+        if self.refuse_retry is not None and key in self.applied:
+            status, body = self.refuse_retry
             return _Response(status, body)
         self.applied.setdefault(key, json)
         if self.lose_replies:
@@ -63,8 +67,14 @@ def _run(gateway, *, available=True):
     return run_remote(planned, "call_1", availability=lambda: available, client_factory=lambda: client)[0]
 
 
-def test_a_lost_reply_after_the_edit_is_unknown_and_never_resent_under_a_new_key():
-    gateway = _Gateway(lose_replies=True)
+@pytest.mark.parametrize("refuse_retry", [
+    None,
+    (401, {"error": {"code": "UNAUTHORIZED", "message": "Sign in again."}}),
+    (403, {"code": "TOOL_NOT_ALLOWED", "family": "product", "message": "Turned off."}),
+], ids=["retry-reply-lost-too", "retry-sign-in-rejected", "retry-tool-turned-off"])
+def test_a_lost_reply_after_the_edit_is_unknown_and_never_resent_under_a_new_key(refuse_retry):
+    # A refusal of the same-key retry says nothing about the first attempt, which already ran.
+    gateway = _Gateway(lose_replies=True, refuse_retry=refuse_retry)
 
     error = _run(gateway)["error"]
 

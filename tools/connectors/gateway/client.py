@@ -29,7 +29,7 @@ from tools.connectors.gateway.errors import (
     parse_gateway_error,
 )
 
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import UNKNOWN, PlannedCall
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
 logger = logging.getLogger(__name__)
@@ -328,10 +328,14 @@ class ConnectorClient:
         ).model_dump(by_alias=True, exclude_none=True)
         url = self._url(wire.CONNECTOR_EXECUTE_PATH)
         idempotency_key = str(uuid.uuid4())
+        # A lost reply or a gateway 5xx may follow a call the app already ran; a refusal of the retry
+        # (an expired sign-in, say) then proves nothing about the first attempt.
+        may_have_run = False
         for attempt in range(1 + _MAX_RETRIES):
             response = self._send("POST", url, body, timeout=EXECUTE_TIMEOUT_SECONDS, idempotency_key=idempotency_key,
                                   retry_transport=attempt < _MAX_RETRIES)
             if response is None:
+                may_have_run = True
                 continue
             status = int(getattr(response, "status_code", 0))
             payload = _safe_json(response)
@@ -350,12 +354,18 @@ class ConnectorClient:
             wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
             if wait is not None:
                 logger.debug("Connector execute attempt %d got %d; retrying with same key", attempt + 1, status)
+                may_have_run = may_have_run or status in _RETRY_ONCE_STATUSES
                 if wait:
                     self._sleep(wait)
                 continue
             if failure is None:
-                raise parse_gateway_error(status, payload, headers)
-            return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
+                error = parse_gateway_error(status, payload, headers)
+                error.outcome = UNKNOWN if may_have_run else None
+                raise error
+            entry = _error_dict(failure, status=status, request_id=request_id)
+            if may_have_run:
+                entry["outcome"] = UNKNOWN
+            return {"data": None, "error": entry}
         raise ToolGatewayError("connector execute retries exhausted", code="TRANSPORT_ERROR", retryable=True)
 
     def _execute_legacy(

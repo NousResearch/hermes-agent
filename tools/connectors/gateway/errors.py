@@ -37,6 +37,9 @@ class ToolGatewayError(RuntimeError):
         self.status = status
         self.request_id = request_id
         self.retryable = retryable
+        # Set when an earlier attempt of the same call may have reached the app, so this
+        # failure cannot prove nothing ran (``merge.UNKNOWN``); else the status decides.
+        self.outcome: Optional[str] = None
 
 
 class GatewayAuthError(ToolGatewayError):

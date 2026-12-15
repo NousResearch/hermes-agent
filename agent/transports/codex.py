@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
+    XAI_GROK43_EFFORTS, XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -309,6 +309,11 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         elif reasoning_config.get("effort"):
             reasoning_effort = reasoning_config["effort"]
 
+    # A model override may switch into or out of the only xAI family that accepts none.
+    if params.get("is_xai_responses") and (not reasoning_enabled or reasoning_effort == "none"):
+        model = (params.get("request_overrides") or {}).get("model", model)
+        reasoning_enabled = False
+
     # Wire vocabularies are declared in agent.reasoning_effort; the shared clamp policy (nearest weaker
     # supported level, never escalate, never invert the ladder) replaces the per-backend hand maps that
     # repeatedly leaked internal levels like "ultra" to the wire (#89503 class) or clamped one rung below a
@@ -332,6 +337,10 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         if not supported:
             return None, False
     if not reasoning_enabled:
+        if params.get("is_xai_responses"):
+            name = (model or "").strip().lower().rsplit("/", 1)[-1]
+            if name == "grok-4.3" or name.startswith("grok-4.3-"):
+                supported = XAI_GROK43_EFFORTS
         has_none = any(str(level).strip().lower() == "none" for level in supported)
         if not has_none and model not in _UNPROJECTABLE_DISABLE_WARNED:
             # #75227: report the unsupported configuration instead of silently falling back.
@@ -665,8 +674,9 @@ def _reasoning_fields(
         else:
             fields["reasoning"] = {"effort": effort, "summary": "auto", **({"context": "all_turns"} if all_turns else {})}
             fields["include"] = include
-    elif not profile_reasoning and not is_xai_responses:
-        fields["include"] = []
+    elif not profile_reasoning:
+        if not is_xai_responses:
+            fields["include"] = []
         if effort == "none":
             fields["reasoning"] = {"effort": "none"}
     return fields

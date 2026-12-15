@@ -13,7 +13,7 @@ import {
 import { cn } from '@/lib/utils'
 
 // Bounds the DOM, not the data: counts, typing and sorting use every record,
-// and Source view and the file itself stay complete.
+// including only complete records when the file reader returned a prefix.
 export const TABLE_MAX_ROWS = 500
 const MAX_COLUMNS = 100
 
@@ -63,7 +63,7 @@ export function DelimitedTablePreview({
 
   const parsed = useMemo(() => {
     try {
-      return { table: buildTypedTable(parseDelimited(text, delimiter)) }
+      return { table: buildTypedTable(parseDelimited(text, delimiter, truncated)) }
     } catch (error) {
       if (error instanceof UnterminatedQuoteError) {
         return { error: true as const }
@@ -71,7 +71,7 @@ export function DelimitedTablePreview({
 
       throw error
     }
-  }, [delimiter, text])
+  }, [delimiter, text, truncated])
 
   const table = 'table' in parsed ? parsed.table : null
   const sortedRows = useMemo(() => (table ? sortTableRows(table, sort) : []), [table, sort])
@@ -85,7 +85,7 @@ export function DelimitedTablePreview({
   }
 
   if (table.columns.length === 0) {
-    return <p className="px-4 py-3 text-sm text-muted-foreground">{copy.empty}</p>
+    return <p className="px-4 py-3 text-sm text-muted-foreground">{truncated ? copy.partialFile : copy.empty}</p>
   }
 
   const totalRows = table.rows.length

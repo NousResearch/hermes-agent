@@ -843,6 +843,67 @@ def register(ctx):
 本指南涵盖**通用插件**（工具、钩子、斜杠命令、CLI 命令）。以下各节简要介绍每种专用插件类型的编写模式；每节均链接到其完整指南以获取字段参考和示例。
 :::
 
+### 卸载时清理与受监管的后台任务
+
+在 `register()` 中打开连接、线程或文件的插件，可以在 Hermes 卸载或重新加载它时释放这些资源：
+
+```python
+def register(ctx):
+    client = AcmeClient()
+    ctx.on_unload(client.close)
+
+    async def _watch():
+        async for event in client.events():
+            ...
+
+    ctx.spawn_task(_watch(), name="acme:watch")
+```
+
+- `ctx.on_unload(callback)` 注册一个无参数的可调用对象，在插件被卸载或重新加载时运行。回调按注册的相反顺序执行，并与插件其他注册项的拆除交错进行；回调抛出的异常只会被记录，不会中断其余的拆除步骤。
+- `ctx.spawn_task(coro, *, name=None)` 将 `coro` 作为 asyncio 任务启动并返回该任务，Hermes 会在卸载或强制重新加载时取消它。它需要一个正在运行的事件循环（例如网关钩子或异步斜杠命令处理器）；没有事件循环时调用会抛出 `RuntimeError`。
+
+### 添加 `@` 上下文引用
+
+用户可以用 `@file:`、`@url:` 等引用把内容拉入消息。插件可以通过继承 `agent.context_references` 中的 `ContextReferenceProvider`（属于公开插件 API）来添加自己的前缀：
+
+```python
+from agent.context_references import ContextCompletionItem, ContextReferenceProvider
+
+
+class IssueReferences(ContextReferenceProvider):
+    prefix = "issue"                 # 用户输入 @issue:<id>
+    description = "Acme tracker issue"
+
+    async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
+        return [ContextCompletionItem(text=f"@issue:{i.id}", display=i.title)
+                for i in await search_issues(query, limit)]
+
+    async def expand(self, target: str) -> str | None:
+        issue = await fetch_issue(target)
+        return issue.body if issue else None  # 返回 None 会跳过该引用
+
+
+def register(ctx):
+    ctx.register_context_reference(IssueReferences())
+```
+
+内置前缀（`diff`、`staged`、`file`、`folder`、`git`、`url`）以及已被其他插件占用的前缀都会被拒绝，并记录一条警告。
+
+### 其他 `ctx` 方法
+
+以下方法在其所属功能的文档中说明：
+
+| 方法 | 作用 | 详见 |
+|------|------|------|
+| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | 向每个新会话的系统提示添加有长度上限的文本（或生成文本的可调用对象），在会话内固定，以保持提示缓存有效 | [事件钩子](../../user-guide/features/hooks.md) |
+| `ctx.register_approval_transport(name, present_fn)` | 添加一个可由 `security.approval.transport` 选择的人工审批通道 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.post_message(text)` / `await ctx.apost_message(text)` | 向调用方会话发送一条可编辑的实时消息 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | 在不触发模型轮次的情况下向会话发送卡片（需要 `conversation.cards` 能力） | [插件](../../user-guide/features/plugins.md) |
+| `ctx.call_mcp(server, tool, arguments=None, timeout=30)` | 调用插件 `mcp_allowlist` 中所列 MCP 服务器上的工具 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.session_cwd()` / `ctx.session_surface()` | 调用方会话的工作目录，以及其客户端或消息平台 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.register_tts_provider(provider)` | 添加 Python 文本转语音引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
+| `ctx.register_transcription_provider(provider)` | 添加 Python 语音转文本引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
+
 ## 专用插件类型
 
 Hermes 在通用接口之外还有五种专用插件类型。每种都以目录形式存放在 `plugins/<category>/<name>/`（内置）或 `~/.hermes/plugins/<category>/<name>/`（用户）下。各类别的约定不同——选择你需要的类型，然后阅读其完整指南。

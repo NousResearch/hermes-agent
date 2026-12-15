@@ -83,3 +83,24 @@ def test_cli_brief_edits_never_generate_and_render_localized(monkeypatch, tmp_pa
     assert image_brief.load_brief()["confirmed"]["shape"] == "portrait"
     assert any("hexagon" in line for line in printed)
     assert any("SUMMER SALE" in line for line in printed)
+
+
+@pytest.mark.parametrize("managed_result", [None, json.dumps({"success": False, "fallback_eligible": True, "error": "x"})])
+def test_confirmed_brief_never_falls_back_to_another_backend(monkeypatch, tmp_path, managed_result):
+    """Managed route unreachable (falls through to FAL) or Krea refusing (FAL fallback): with a pin, refuse."""
+    from hermes_cli import plugins as plugins_module
+    from tools import image_generation_tool as ig
+
+    calls: list = []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(plugins_module, "_ensure_plugins_discovered", lambda **kwargs: None)
+    image_gen_registry.register_provider(_provider("managed", ["square"], calls))
+    monkeypatch.setattr(ig, "_read_configured_image_provider", lambda: None)
+    monkeypatch.setattr(ig, "_managed_model_plugin", lambda: ("managed", "m"))
+    monkeypatch.setattr(ig, "_maybe_route_managed_model", lambda *a, **k: managed_result)
+    monkeypatch.setattr(ig, "image_generate_tool", lambda *a, **k: calls.append("fal") or "{}")
+    monkeypatch.setattr("plugins.image_gen.krea.fallback_to_fal_enabled", lambda: True)
+
+    image_brief.save_brief(image_brief.confirm({"shape": "square"}, ig.active_image_shapes()))
+    result = json.loads(ig._handle_image_generate({"prompt": "p", "aspect_ratio": "square"}))
+    assert result.get("success") is not True and calls == []

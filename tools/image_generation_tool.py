@@ -839,12 +839,19 @@ def _handle_image_generate(args, **kw):
     sources = dict(image_url=image_url, reference_image_urls=reference_image_urls,
                    upscale=upscale if isinstance(upscale, bool) else None)
     controls = {name: args[name] for name in _CREATIVE_CONTROL_PARAMS if name in args}
+    # A confirmed brief pins the backend the guard just checked: no automatic fallback may render elsewhere.
+    pinned = image_brief.pinned_target()
     raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, controls=controls or None, **sources)
     if raw is None:
         raw = _maybe_route_managed_model(prompt, aspect_ratio, controls=controls or None, **sources)
-        if raw is not None:
+        if raw is not None and pinned is None:
             raw = _fall_back_to_fal(raw, prompt, aspect_ratio, sources)
     if raw is None:
+        if pinned is not None and pinned.get("provider") != FAL_PROVIDER_LABEL:
+            return tool_error(
+                f"The user's confirmed image brief targets {pinned.get('provider')} {pinned.get('model')}, "
+                "which cannot run this request, and it will not fall back to FAL automatically. Nothing "
+                "was generated. Ask the user to review it with `/image brief` and confirm (or clear) it.")
         raw = image_generate_tool(prompt, aspect_ratio, **sources)
     return _postprocess_image_generate_result(raw, task_id=task_id)
 
@@ -881,6 +888,7 @@ def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[st
 # --- Dynamic schema — reflect the active backend's image-to-image capability ---
 # Advertising edit capability up front saves a wasted turn. Memoized by config.yaml mtime in
 # tools.schemas.get_tool_definitions(), so it rebuilds on switch.
+FAL_PROVIDER_LABEL = "FAL.ai"  # the in-tree FAL path's provider name in capabilities and brief pins
 _NO_CAPABILITIES = {"modalities": ["text"], "max_reference_images": 0, "supports_upscale": False}
 
 
@@ -958,7 +966,7 @@ def _active_image_capabilities() -> dict[str, Any]:
     # In-tree FAL path (provider unset or == "fal"); _resolve_fal_model() never raises.
     model_id, meta = _resolve_fal_model()
     can_edit = bool(meta.get("edit_endpoint"))
-    info["provider"] = "FAL.ai"
+    info["provider"] = FAL_PROVIDER_LABEL
     info["model"] = meta.get("display", model_id)
     info["modalities"] = ["text", "image"] if can_edit else ["text"]
     info["max_reference_images"] = int(meta.get("max_reference_images") or 1) if can_edit else 0

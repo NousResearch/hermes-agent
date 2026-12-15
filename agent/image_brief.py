@@ -53,15 +53,20 @@ def clear_brief() -> None:
 def set_field(brief: dict[str, Any], field: str, value: str) -> Optional[str]:
     """Set one brief field in place; returns an error message key on invalid input.
 
-    Any edit drops an earlier confirmation: the user re-confirms what they will be charged for.
+    Any edit drops an earlier confirmation: the user re-confirms what they will be charged for,
+    and until they do the generation guard stays closed (``edited``). An empty value unsets the field.
     """
     value = value.strip()
-    if field == "shape" and value not in VALID_ASPECT_RATIOS:
+    if value and field == "shape" and value not in VALID_ASPECT_RATIOS:
         return "invalid_shape"
-    if field == "starter" and value not in STARTERS:
+    if value and field == "starter" and value not in STARTERS:
         return "invalid_starter"
-    brief[FIELDS[field]] = value
-    brief.pop("confirmed", None)
+    if value:
+        brief[FIELDS[field]] = value
+    else:
+        brief.pop(FIELDS[field], None)
+    if brief.pop("confirmed", None) or brief.get("edited"):
+        brief["edited"] = True
     return None
 
 
@@ -69,7 +74,8 @@ def plan(brief: dict[str, Any], caps: dict[str, Any]) -> dict[str, Any]:
     """Resolve the brief's intent against ``caps`` (``provider``, ``model``, ``shapes``).
 
     ``status``: ``draft`` (never confirmed), ``confirmed`` (pinned target still matches) or
-    ``needs_reconfirm`` (backend, model or native size changed since confirmation).
+    ``needs_reconfirm`` (``reason``: ``backend_changed`` when backend, model or native size changed
+    since confirmation; ``edited`` when the brief was edited after a confirmation).
     """
     shapes: dict[str, str] = dict(caps.get("shapes") or {})
     intent = brief.get("shape") or ""
@@ -81,13 +87,30 @@ def plan(brief: dict[str, Any], caps: dict[str, Any]) -> dict[str, Any]:
     target = {"provider": caps.get("provider", ""), "model": caps.get("model", ""),
               "shape": shape, "size": shapes.get(shape, "")}
     confirmed = brief.get("confirmed")
-    status = "draft" if not confirmed else ("confirmed" if confirmed == target else "needs_reconfirm")
-    return {"intent": intent, "target": target, "converted": converted, "status": status}
+    if confirmed:
+        reason = None if confirmed == target else "backend_changed"
+    else:
+        reason = "edited" if brief.get("edited") else None
+    status = "needs_reconfirm" if reason else ("confirmed" if confirmed else "draft")
+    return {"intent": intent, "target": target, "converted": converted, "status": status, "reason": reason}
 
 
 def confirm(brief: dict[str, Any], caps: dict[str, Any]) -> dict[str, Any]:
     brief["confirmed"] = plan(brief, caps)["target"]
+    brief.pop("edited", None)
     return brief
+
+
+def fields(brief: dict[str, Any]) -> dict[str, str]:
+    """The user's intent as displayed: every brief field as a string (``""`` = unset)."""
+    return {key: str(brief.get(key) or "") for key in FIELDS.values()}
+
+
+def pinned_target(brief: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The confirmed target of the profile's brief, or None. With a pin, a render must run on that
+    backend: no automatic fallback may move it elsewhere."""
+    pin = (load_brief() if brief is None else brief).get("confirmed")
+    return pin if isinstance(pin, dict) else None
 
 
 def generation_block(read_caps: Callable[[], dict[str, Any]]) -> Optional[str]:
@@ -96,6 +119,10 @@ def generation_block(read_caps: Callable[[], dict[str, Any]]) -> Optional[str]:
     ``read_caps`` is only called when a confirmed brief exists, so calls without one pay nothing.
     """
     brief = load_brief()
+    if brief.get("edited") and not brief.get("confirmed"):
+        return ("The user's image brief was edited after it was confirmed and has not been confirmed "
+                "again. Nothing was generated. Ask the user to review it with `/image brief` and run "
+                "`/image brief confirm` (or `/image brief clear`) before generating.")
     if not brief.get("confirmed"):
         return None
     result = plan(brief, read_caps())
@@ -124,5 +151,7 @@ def describe(brief: dict[str, Any], caps: dict[str, Any]) -> list[str]:
     if result["converted"]:
         lines.append(t("cli.commands.image.brief.converted", intent=result["intent"], shape=target["shape"],
                        size=target["size"] or none))
-    lines.append(t(f"cli.commands.image.brief.status_{result['status']}"))
+    # An edit after confirming reads as "not confirmed yet"; the backend-changed line is about a switch.
+    status = "draft" if result["reason"] == "edited" else result["status"]
+    lines.append(t(f"cli.commands.image.brief.status_{status}"))
     return lines

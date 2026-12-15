@@ -130,12 +130,27 @@ uncommitted file in `--review-cwd` is listed). In `busy`, chat A is streaming a 
 from the backend and two right-pane terminals receive output every 50 ms. Per mode it reports
 keystroke → paint latency, frame-interval p50/p95/p99 and frames over 50 ms, each action's time,
 and whether the exact draft, the active chat and A's scroll pin survived; losing any of those
-fails the run. Against a `just desktop-rig` leg (`[replay:long-code]` streams for ~20 s):
+fails the run. Use an isolated `just desktop-rig` leg with the tool-heavy replay provider. Set
+`RIG_DIR` to the run directory printed by `up`, `LEG` to its leg name and `CDP_PORT` and `VITE_PORT`
+to that leg's ports. The second local profile must be visible in the sidebar before measuring.
+Use the profile directory name, not its display label. From `apps/desktop`:
 
 ```bash
-git init <scratch>/review-repo && ...   # commit src/pending-change.ts, then modify it
-node scripts/perf/run.mjs busy-workspace --port <leg cdp> --dev-port <leg vite> \
-  --review-cwd <scratch>/review-repo
+: "${RIG_DIR:?}" "${LEG:?}" "${CDP_PORT:?}" "${VITE_PORT:?}"
+LEG_HOME="$RIG_DIR/legs/$LEG/home/.hermes"
+test -d "$LEG_HOME" || exit 1
+mkdir -p "$LEG_HOME/profiles/second"
+test -f "$LEG_HOME/profiles/second/config.yaml" || cp "$LEG_HOME/config.yaml" "$LEG_HOME/profiles/second/config.yaml"
+# Reload the rig window so the sidebar lists the new profile.
+REVIEW=$(mktemp -d "$RIG_DIR/review.XXXXXX")
+git init -q "$REVIEW"
+mkdir "$REVIEW/src"
+printf 'export const sample = 1\n' > "$REVIEW/src/pending-change.ts"
+git -C "$REVIEW" add src/pending-change.ts
+git -C "$REVIEW" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+printf 'export const sample = 2\n' > "$REVIEW/src/pending-change.ts"
+node scripts/perf/run.mjs busy-workspace --port "$CDP_PORT" --dev-port "$VITE_PORT" \
+  --review-cwd "$REVIEW" --profile second --provider-log "$RIG_DIR/requests.jsonl"
 ```
 
 Timing tails are report-only: on a shared host one run in five showed a 3x busy tail that the next

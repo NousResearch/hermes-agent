@@ -228,7 +228,7 @@ async function switchProfile(cdp, profile) {
   const started = Date.now()
   const clicked = await cdp.eval(`(() => {
     const group = [...document.querySelectorAll('[data-slot="agent-group"]')]
-      .find(g => (g.querySelector('[data-slot="agent-heading"]')?.innerText || g.innerText).split('\\n')[0].trim() === ${JSON.stringify(profile)})
+      .find(g => g.dataset.agentProfile === ${JSON.stringify(profile)})
     const button = group?.querySelector('button')
     if (!button) return false
     button.scrollIntoView({ block: 'center' })

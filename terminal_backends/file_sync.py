@@ -12,6 +12,7 @@ import posixpath
 import shlex
 import shutil
 import signal
+import stat
 import tarfile
 import tempfile
 import threading
@@ -145,6 +146,26 @@ def _cleanup_stale_sync_back_temp(temp_dir: Path | None = None) -> int:
         except OSError:
             logger.debug("sync_back: could not remove stale temporary entry %s", candidate)
     return removed
+
+
+def _extractable_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    """The regular-file and directory members of a sync-back tar, plus hard links to a regular-file
+    member accepted earlier (how ``tar`` stores a second name of a hard-linked file). Symlinks, other
+    hard links, devices and FIFOs are never extracted: a link in staging would make the hash and copy
+    read the file it points at, so the ``data`` filter's link checks are not the only thing keeping
+    host files out of the copy. With no symlink extracted, a kept hard link can only name a staged file."""
+    members: list[tarfile.TarInfo] = []
+    regular_names: set[str] = set()
+    for member in tar.getmembers():
+        if member.isfile():
+            regular_names.add(member.name)
+        elif not (member.isdir() or (member.islnk() and member.linkname in regular_names)):
+            continue
+        members.append(member)
+    skipped = len(tar.getmembers()) - len(members)
+    if skipped:
+        logger.warning("sync_back: not extracting %d link or special tar member(s)", skipped)
+    return members
 
 
 def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
@@ -485,16 +506,24 @@ class FileSyncManager:
 
             with tempfile.TemporaryDirectory(prefix=_sync_back_temp_prefix()) as staging:
                 with tarfile.open(tar_path) as tar:
-                    tar.extractall(staging, filter="data")
+                    tar.extractall(staging, members=_extractable_members(tar), filter="data")
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
+                # Directories holding a mapped, writable host file: the only places a write may land.
+                mapped_dirs = frozenset(Path(entry.host_path).parent for entry in file_mapping
+                                        if not self._is_upload_only_host_path(entry.host_path, upload_only))
                 applied = 0
                 for dirpath, _dirnames, filenames in os.walk(staging):
                     for fname in filenames:
                         staged_file = os.path.join(dirpath, fname)
+                        # Hash and copy follow links: only a regular file's own bytes may reach the host.
+                        if not stat.S_ISREG(os.lstat(staged_file).st_mode):
+                            logger.debug("sync_back: skipping %s (not a regular file)", staged_file)
+                            continue
                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
+                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
+                                                           mapped_dirs)
 
                 if applied:
                     logger.info("sync_back: applied %d changed file(s)", applied)
@@ -508,6 +537,7 @@ class FileSyncManager:
 
     def _apply_staged_file(
         self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
+        mapped_dirs: frozenset[Path],
     ) -> int:
         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
@@ -529,6 +559,14 @@ class FileSyncManager:
 
         if self._is_upload_only_host_path(host_path, upload_only_host_paths):
             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+            return 0
+
+        if not self._stays_in_mapped_dir(host_path, mapped_dirs):
+            logger.warning("sync_back: skipping %s (host path %s leaves its mapped directory)", remote_path, host_path)
+            return 0
+        if os.path.isdir(host_path):
+            # copy2 would write a child named after the staged file inside it, a path never checked.
+            logger.warning("sync_back: skipping %s (host path %s is a directory)", remote_path, host_path)
             return 0
 
         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
@@ -566,3 +604,19 @@ class FileSyncManager:
     @staticmethod
     def _is_upload_only_host_path(host_path: str, upload_only_host_paths: set[str]) -> bool:
         return _resolve_host_path_str(host_path) in upload_only_host_paths
+
+    @staticmethod
+    def _stays_in_mapped_dir(host_path: str, mapped_dirs: frozenset[Path]) -> bool:
+        """True when *host_path*, with ``..`` and every symlink resolved (a directory on the way or
+        the file itself), still lies under the *mapped_dirs* entry it sits in.
+
+        The upload walk never descends a symlinked directory or reads a symlinked file, so a link
+        under a mapped directory was never part of the synced tree: ``makedirs``/``copy2`` would
+        follow it and write wherever it points. The deepest mapped directory lexically containing
+        *host_path* is the anchor, resolved too, so a mapped tree that itself lives behind a link
+        still receives writes. Resolving (not ``is_symlink`` per component) also covers Windows
+        junctions.
+        """
+        target = Path(host_path)
+        anchor = next((parent for parent in target.parents if parent in mapped_dirs), None)
+        return anchor is not None and target.resolve().is_relative_to(anchor.resolve())

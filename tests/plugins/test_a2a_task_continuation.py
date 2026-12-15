@@ -17,7 +17,9 @@ request = lifecycle.request
 
 @pytest.mark.integration
 @pytest.mark.parametrize("stream", [False, True])
-def test_http_same_task_continues_with_distinct_attempt_and_old_observer(adapter, stream: bool):
+def test_http_same_task_continues_with_distinct_attempt_and_old_observer(monkeypatch, stream: bool):
+    adapter = lifecycle.make_adapter(monkeypatch, named_peers=True)
+
     async def run():
         seen: list[MessageEvent] = []
         resumed, release = asyncio.Event(), asyncio.Event()
@@ -34,7 +36,7 @@ def test_http_same_task_continues_with_distinct_attempt_and_old_observer(adapter
         assert await adapter.connect()
         port = adapter._httpd.server_port
         try:
-            conn, response = await asyncio.to_thread(request, port, "SendMessage", params())
+            conn, response = await asyncio.to_thread(request, port, "SendMessage", params(), token="tok-alice")
             first = json.loads(await asyncio.to_thread(response.read))["result"]["task"]
             conn.close()
             tid = first["id"]
@@ -43,7 +45,14 @@ def test_http_same_task_continues_with_distinct_attempt_and_old_observer(adapter
             arguments = params("Blue", returnImmediately=not stream)
             arguments["message"]["taskId"] = tid
             method = "SendStreamingMessage" if stream else "SendMessage"
-            conn, response = await asyncio.to_thread(request, port, method, arguments)
+            conn, response = await asyncio.to_thread(request, port, method, arguments, token="tok-bob")
+            try:
+                assert response.headers.get_content_type() == "application/json"
+                assert json.loads(await asyncio.to_thread(response.read))["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+            finally:
+                conn.close()
+            assert len(seen) == 1
+            conn, response = await asyncio.to_thread(request, port, method, arguments, token="tok-alice")
             await asyncio.wait_for(resumed.wait(), 5)
             assert adapter.tasks.get(tid)["state"] == protocol.STATE_WORKING
             assert adapter.tasks.get(tid)["created_at"] == original["created_at"]
@@ -95,7 +104,7 @@ def test_unanchored_legacy_send_cannot_complete_resumed_attempt(adapter):
     adapter.tasks.create("t", "c", "peer")
     adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
     try:
-        rec, future, error, retry = _admit(adapter, "t", None, ("", ""), adapter._generation, "answer")
+        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
         assert error is None and not retry
         asyncio.run(adapter.send("c", "unbound stale answer", metadata={"notify": True}))
         assert not future.done()
@@ -167,7 +176,7 @@ def test_push_configuration_survives_interruption_and_notifies_resumed_outcome(a
     try:
         adapter._resolve_task("t", state, "Which?")
         assert adapter.tasks.get_push_config("t")["pushNotificationConfig"]["url"] == "http://localhost/hook"
-        rec, future, error, retry = _admit(adapter, "t", None, ("", ""), adapter._generation, "answer")
+        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
         assert error is None and not retry
         adapter._resolve_delivery(rec["attempt_id"], protocol.STATE_COMPLETED, "done")
         assert future.result(0) == (protocol.STATE_COMPLETED, "done")

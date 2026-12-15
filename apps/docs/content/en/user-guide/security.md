@@ -168,6 +168,8 @@ If you hit the blocklist, the tool call returns an explanatory error to the agen
 
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
+Where the dangerous-command checks are active (not in the isolated container backends under **Container bypass** below, where only deny rules apply), a command that may expand a variable as a prompt string (any `${name@P}`, quoted, commented or not) or that contains the text `PS4` anywhere (it is expanded as a prompt string for each `set -x` trace line, and a name glued to an option such as `printf -vPS4` still sets it) is handled like a command too complex to scan fully; both are also looked for after `$'…'` escapes are decoded (`bash -c $'${a@\x50}'`). Only a person may approve such a command, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. With Bash's `promptvars` option (on by default), prompt expansion runs command substitutions held in such a value, which the scan reads as plain data. Because quoting cannot be judged reliably here, a literal `@P}` or `PS4` in a quoted argument (a `grep` pattern, an `echo` text) gets the same prompt. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) do not perform prompt expansion and are unaffected.
+
 ### User-Defined Deny Rules (`approvals.deny`)
 
 The hardline blocklist is fixed and code-shipped. `approvals.deny` is its user-editable counterpart: a list of glob patterns that block matching terminal commands unconditionally — **before** `--yolo`, `/yolo`, and `approvals.mode: off` are consulted. Use it to run yolo-with-exceptions: "let the agent do everything, except these specific things, ever."
@@ -814,6 +816,8 @@ auth:
 
 With the switch off Hermes never reads or refreshes those files: the `claude_code` credential-pool row disappears, `hermes auth list` prints one line saying so, and the log carries one INFO line per process. Only automatic adoption is affected — `hermes auth add openai-codex` still asks before importing an existing Codex CLI login. Automatic recovery also only repairs the credential Hermes already holds: a Codex CLI/Desktop login into a different ChatGPT workspace is refused with a warning (re-authenticate with `hermes auth add openai-codex`), and a login you complete while recovery is running is never overwritten. Add your own logins with `hermes auth add anthropic` / `hermes auth add openai-codex`.
 
+A provider plugin that drives Claude Code itself (for example the Claude Code subscription provider) takes over Claude Code's login while it is enabled: the built-in `anthropic` provider then stops borrowing it, so it no longer shows as signed in through that login or bills requests to it, and `hermes auth list` says which plugin uses it. To keep the built-in `anthropic` provider as well, give it a login of its own with `hermes auth add anthropic`; disabling the plugin brings the borrowing back.
+
 ### What Each Sandbox Filters
 
 | Sandbox | Default Filter | Passthrough Override |
@@ -831,7 +835,7 @@ With the switch off Hermes never reads or refreshes those files: the `claude_cod
 - Credential files are mounted **read-only** into Docker containers
 - Skills Guard scans skill content for suspicious env access patterns before installation
 - Missing/unset vars are never registered (you can't leak what doesn't exist)
-- Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms. Such a name is refused when declared, and a declared name that a platform adapter claims later (a plugin adapter registering after the skill loaded) stops being forwarded from then on
+- Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms. Such a name is refused when declared, and a declared name that a platform adapter claims later (a plugin adapter registering after the skill loaded) stops being forwarded from then on. Hermes' own credentials (bot tokens, the Slack signing secret, dashboard sign-in credentials such as `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH`, 1Password service-account, Connect and `op signin` session settings) are not inherited by commands the model runs (terminal, `execute_code`, MCP servers) or by credentialed CLIs, and are refused here too; Hermes' own 1Password lookups and a restart of a profile's own gateway keep the ones they use
 
 ## MCP Credential Handling
 

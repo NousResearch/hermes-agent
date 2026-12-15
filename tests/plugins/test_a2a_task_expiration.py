@@ -75,7 +75,7 @@ def test_delayed_question_record_cannot_release_resumed_execution_reservation(ad
     try:
         assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
         assert entered.wait(5)
-        rec, future, error, retry = _admit(adapter, "t", None, ("", ""), adapter._generation, "answer")
+        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
         assert error is None and not retry
         release.set()
         assert wait_until(lambda: len(protocol.load_conversation("c")) == 1, timeout=5)
@@ -134,7 +134,7 @@ def test_cancel_resume_expiry_arbitrate_without_resurrection(adapter, expire):
 
     def resume():
         barrier.wait(5)
-        return _admit(adapter, "t", None, ("", ""), adapter._generation, "answer")
+        return _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
 
     def cancel():
         barrier.wait(5)
@@ -266,7 +266,7 @@ def test_stale_orphan_sweep_cannot_fail_newly_resumed_attempt(adapter, monkeypat
 
     def race(task_id, state, text, **kwargs):
         assert original(task_id, protocol.STATE_INPUT_REQUIRED, "Which?")
-        _, future, error, _ = _admit(adapter, task_id, None, ("", ""), adapter._generation, "answer")
+        _, future, error, _ = _admit(adapter, task_id, None, ("", "", ""), adapter._generation, "answer")
         assert error is None and not future.done()
         return original(task_id, state, text, **kwargs)
 

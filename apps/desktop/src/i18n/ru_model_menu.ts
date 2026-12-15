@@ -28,6 +28,11 @@ export const ruModelMenu = {
   modelResets: (time: string) => `снова в ${time}`,
   modelLimitedTip: (time: string) =>
     `Эта модель исчерпала собственный лимит и вернётся в ${time}. Остальные модели здесь работают.`,
+  allowanceUsed: (percent: string) => `${percent}% использовано`,
+  allowanceRemaining: (percent: string) => `${percent}% осталось`,
+  modelShares: 'Доля использования по моделям',
+  usageUnavailable: 'Данные об использовании временно недоступны',
+  usageLastKnown: (percent: number, ago: string) => `Осталось ${percent}%, данные ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `Осталось ${percent}% · сброс в ${time}` : `Осталось ${percent}%`,
   poolAccounts: (count: number) => `Аккаунтов: ${count}`,

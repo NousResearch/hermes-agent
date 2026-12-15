@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -25,11 +25,14 @@ import { Shield, ShieldOff } from '@/lib/icons'
 import {
   $approvalModes,
   type ApprovalMode,
-  type ApprovalModeRequester,
-  setApprovalModeForProfile,
-  syncApprovalModeForProfile
+  approvalModeIn,
+  approvalModeRead,
+  type ApprovalOwner,
+  setApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
+
+import { useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
 const declaresPerProfileApprovals = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as Partial<PluginWorkspaceOptions> | undefined)
@@ -73,17 +76,18 @@ const $showsPerProfileWorkspace = computed(
 )
 
 export function useApprovalModeStatusbarItem(
-  profile: string,
-  requestGateway: ApprovalModeRequester,
+  // The agent the chip describes and writes: the focused chat's owner, never a bare
+  // profile name, which every gateway serving a `default` shares (#166589).
+  owner: ApprovalOwner,
   gatewayState: string,
-  // Identity of the route the profile is served on (the active socket): a
-  // move between gateways that serve the same profile name re-reads the mode.
+  // Identity of the window's active route: a move between gateways re-reads the mode.
   routeIdentity?: unknown
 ): StatusbarItem {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
-  const mode = modes[profile.trim() || 'default'] ?? 'smart'
+  const mode = approvalModeIn(modes, owner)
+  const requestGateway = useApprovalOwnerRequester(owner)
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
   const labels = useMemo<Record<ApprovalMode, string>>(
@@ -100,19 +104,14 @@ export function useApprovalModeStatusbarItem(
     [copy.manualDescription, copy.offDescription, copy.smartDescription]
   )
 
-  useEffect(() => {
-    // The shell (and this chip) mount before the gateway socket opens at
-    // boot, and a sync issued that early rejects with "Hermes gateway
-    // unavailable" — the swallow below then leaves the chip on its
-    // optimistic 'smart' default until some later session event reconciles
-    // it. Gate on the open socket and re-run when it opens (or a reconnect
-    // lands), the same way useStatusSnapshot does.
-    if (gatewayState !== 'open') {
-      return
-    }
-
-    void syncApprovalModeForProfile(requestGateway, profile).catch(() => undefined)
-  }, [gatewayState, profile, requestGateway, routeIdentity])
+  // The shell (and this chip) mount before the gateway socket opens at boot, and a sync issued
+  // that early rejects with "Hermes gateway unavailable", leaving the chip on its optimistic
+  // 'smart' default until some later session event reconciles it. Gate on the open socket and
+  // re-run when it opens (or a reconnect lands), the same way useStatusSnapshot does.
+  const ownerOpen = useApprovalOwnerSync(owner, gatewayState === 'open', routeIdentity)
+  // The safety indicator never shows a mode it has not read: while the owner's gateway is down, or
+  // before its first read lands, it says so instead of a cached or assumed mode.
+  const read = ownerOpen && approvalModeRead(modes, owner)
 
   if (!hasProfileTarget) {
     return {
@@ -127,34 +126,55 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
+  const menu = (
+    <>
+      <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+      {!read && (
+        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+          {copy.unreadDescription}
+        </DropdownMenuLabel>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuRadioGroup
+        onValueChange={value => {
+          void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
+        }}
+        value={read ? mode : ''}
+      >
+        {(['manual', 'smart', 'off'] as const).map(value => (
+          <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-xs text-foreground">{labels[value]}</span>
+              <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</span>
+            </span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </>
+  )
+
+  if (!read) {
+    return {
+      icon: <Shield className="size-3.5 opacity-40" />,
+      id: 'approval-mode',
+      label: copy.unread,
+      menuAlign: 'end',
+      menuClassName: 'w-72 p-1',
+      menuContent: menu,
+      title: copy.ariaLabel(copy.unread),
+      variant: 'menu'
+    }
+  }
+
   return {
-    className: mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
+    // `approval-mode-off` is the redesign bar's hook: its chip rule restyles every chip alike (portal-status-bar.css).
+    className: mode === 'off' ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
     icon: mode === 'off' ? <ShieldOff className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
     id: 'approval-mode',
     label: labels[mode],
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
-    menuContent: (
-      <>
-        <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup
-          onValueChange={value => {
-            void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode).catch(() => undefined)
-          }}
-          value={mode}
-        >
-          {(['manual', 'smart', 'off'] as const).map(value => (
-            <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-xs text-foreground">{labels[value]}</span>
-                <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</span>
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </>
-    ),
+    menuContent: menu,
     title: copy.ariaLabel(labels[mode]),
     variant: 'menu'
   }

@@ -25,7 +25,7 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
                          agent: dict[str, object], generation: int):
     message = cast(dict[str, object], params["message"])
     task_id = cast(str, message["taskId"])
-    scope = adapter._scope_for_agent(agent)
+    scope = adapter._task_scope(agent, peer)
     adapter._expire_waits()
     rec = adapter.tasks.get(task_id, *scope)
     if rec is None:
@@ -49,13 +49,13 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
     security.audit("inbound", peer, task_id, text)
     protocol.persist_message(rec["context_id"], "user", text, task_id, input_id=input_id)
     protocol.metrics.inbound_total += 1
-    adapter._register_inline_push(task_id, params, agent=agent)
+    adapter._register_inline_push(task_id, params, agent=agent, peer=peer)
     return adapter._dispatch_prepared(rec, params, peer, agent, security.wrap_inbound(peer, text),
                                       generation, input_id, future)
 
 
 def _admit(adapter, task_id: str, context_id: str | None,
-           scope: tuple[str, str], generation: int, message_id: str, *, forwarded: bool = False
+           scope: tuple[str, str, str], generation: int, message_id: str, *, forwarded: bool = False
            ) -> tuple[dict[str, Any] | None, protocol.AttemptWatcher | None, int | None, bool]:
     with adapter._pending_lock:
         if adapter._admission_closed or adapter._generation != generation:

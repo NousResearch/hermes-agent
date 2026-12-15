@@ -22,10 +22,13 @@ def params(text: str = "hello", **configuration: object) -> dict[str, Any]:
             "configuration": configuration}
 
 
-def request(port: int, method: str, arguments: dict[str, Any]) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+def request(port: int, method: str, arguments: dict[str, Any], *, token: str = "") -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     conn.request("POST", "/", json.dumps({"jsonrpc": "2.0", "id": 1,
-                 "method": method, "params": arguments}), {"Content-Type": "application/json"})
+                 "method": method, "params": arguments}), headers)
     return conn, conn.getresponse()
 
 
@@ -40,16 +43,24 @@ def frame(response: http.client.HTTPResponse) -> str:
 
 @pytest.fixture
 def adapter(monkeypatch: pytest.MonkeyPatch) -> module.A2AAdapter:
+    return make_adapter(monkeypatch)
+
+
+def make_adapter(monkeypatch: pytest.MonkeyPatch, *, named_peers: bool = False) -> module.A2AAdapter:
     monkeypatch.setenv("A2A_PORT", "0")
     monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+    if named_peers:
+        monkeypatch.setenv("A2A_PEER_TOKENS", "alice:tok-alice,bob:tok-bob")
     monkeypatch.setattr(module, "_SSE_KEEPALIVE", .05)
     monkeypatch.setattr(module, "_reply_timeout", lambda: .1)
     return module.A2AAdapter(PlatformConfig(enabled=True))
 
 
 @pytest.mark.integration
-def test_closed_initial_socket_keeps_result_and_releases_observer(adapter, monkeypatch):
+@pytest.mark.parametrize("named_peers", [False, True], ids=["shared", "named-peers"])
+def test_closed_initial_socket_keeps_result_and_releases_observer(monkeypatch, named_peers):
+    adapter = make_adapter(monkeypatch, named_peers=named_peers)
     exited = threading.Event()
     original = adapter._rpc_message_stream
 
@@ -60,6 +71,8 @@ def test_closed_initial_socket_keeps_result_and_releases_observer(adapter, monke
             exited.set()
 
     monkeypatch.setattr(adapter, "_rpc_message_stream", observe)
+    owner_token = "tok-alice" if named_peers else ""
+
     async def run():
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -73,7 +86,7 @@ def test_closed_initial_socket_keeps_result_and_releases_observer(adapter, monke
         assert await adapter.connect()
         port = adapter._httpd.server_port
         try:
-            conn, response = await asyncio.to_thread(request, port, "SendStreamingMessage", params())
+            conn, response = await asyncio.to_thread(request, port, "SendStreamingMessage", params(), token=owner_token)
             first = await asyncio.to_thread(frame, response)
             task = json.loads(first.removeprefix("data: "))["result"]["task"]
             await entered.wait()
@@ -81,9 +94,16 @@ def test_closed_initial_socket_keeps_result_and_releases_observer(adapter, monke
             response.close()
             conn.close()
             assert await asyncio.to_thread(exited.wait, 5)
+            if named_peers:
+                conn, response = await asyncio.to_thread(request, port, "SubscribeToTask", {"id": task["id"]}, token="tok-bob")
+                try:
+                    assert response.headers.get_content_type() == "application/json"
+                    assert json.loads(await asyncio.to_thread(response.read))["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+                finally:
+                    conn.close()
             release.set()
             await async_wait_until(lambda: adapter.tasks.get(task["id"])["state"] == protocol.STATE_COMPLETED, timeout=5)
-            connection, result = await asyncio.to_thread(request, port, "GetTask", {"id": task["id"]})
+            connection, result = await asyncio.to_thread(request, port, "GetTask", {"id": task["id"]}, token=owner_token)
             stored = json.loads(await asyncio.to_thread(result.read))["result"]
             connection.close()
             assert stored["contextId"] == task["contextId"]

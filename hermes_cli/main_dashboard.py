@@ -230,19 +230,29 @@ def _restart_managed_dashboard_service(reason: str, unit: str = _DASHBOARD_SYSTE
     return True
 
 
-def _pid_unified_cgroup_entries(pid: int):
-    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+def _pid_cgroup_text(pid: int) -> str:
+    """``/proc/<pid>/cgroup``; empty when unreadable."""
     try:
         cgroup_path = Path(f"/proc/{pid}/cgroup")
-        if not cgroup_path.is_file():
-            return
-        text = cgroup_path.read_text(encoding="utf-8-sig", errors="replace")
-    except (OSError, PermissionError):
-        return
-    for line in text.splitlines():
+        return cgroup_path.read_text(encoding="utf-8-sig", errors="replace") if cgroup_path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _pid_unified_cgroup_entries(pid: int):
+    """Yield the ``0::<path>`` cgroup paths from ``/proc/<pid>/cgroup``; nothing when unreadable."""
+    for line in _pid_cgroup_text(pid).splitlines():
         parts = line.strip().split("::", 1)
         if len(parts) == 2:
             yield parts[1]
+
+
+def _pid_systemd_cgroup_entries(pid: int):
+    """The unified (``0::``) cgroup paths, then the v1 ``name=systemd`` one: systemd names units alike in both."""
+    yield from _pid_unified_cgroup_entries(pid)
+    for line in _pid_cgroup_text(pid).splitlines():
+        if ":name=systemd:" in line:
+            yield line.strip().split(":", 2)[2]
 
 
 def _get_systemd_service_for_pid(pid: int) -> str | None:
@@ -255,27 +265,24 @@ def _get_systemd_service_for_pid(pid: int) -> str | None:
     restarts an unrelated service and leaves the dashboard down. None when the PID isn't part of
     a service, ownership can't be proved, the file is unreadable, or off Linux.
     """
-    for cg_path in _pid_unified_cgroup_entries(pid):
-        if cg_path.endswith(".service"):
-            svc_name = cg_path.rsplit("/", 1)[-1]
-            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid):
-                return svc_name
-    return None
+    owner = _systemd_owner_for_pid(pid)
+    return owner[0] if owner else None
 
 
-def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int) -> bool:
-    """True when *svc_name*'s live ``MainPID`` is *pid* (read-only ``systemctl show``)."""
+def _unit_main_pid_manager(svc_name: str, cgroup_path: str, pid: int) -> str | None:
+    """``system`` / ``user``: the manager whose *svc_name* has live ``MainPID`` *pid*; both are asked when
+    the cgroup path names neither (a custom ``Slice=``). None when neither does."""
     scope = _extract_scope_from_cgroup(cgroup_path)
-    scopes = {"user": [["--user"]], "system": [[]]}.get(scope or "", [[], ["--user"]])
-    for scope_args in scopes:
+    for manager in [scope] if scope else ["system", "user"]:
+        scope_args = ["--user"] if manager == "user" else []
         try:
             result = _run_probe(
                 ["systemctl", *scope_args, "show", svc_name, "--property=MainPID", "--value"], timeout=10)
         except _SYSTEMCTL_ERRORS:
             continue
         if result.returncode == 0 and (result.stdout or "").strip() == str(pid):
-            return True
-    return False
+            return manager
+    return None
 
 
 def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
@@ -288,18 +295,20 @@ def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
 
 
 def _get_pid_cgroup_path(pid: int) -> str | None:
-    """The unified (``0::``) cgroup path from ``/proc/<pid>/cgroup``, or None."""
-    return next(_pid_unified_cgroup_entries(pid), None)
+    """The systemd cgroup path from ``/proc/<pid>/cgroup`` (unified, else v1 ``name=systemd``), or None. A root
+    ``/`` is skipped: a hybrid host's unused unified line, while ``name=systemd`` names the unit."""
+    return next((path for path in _pid_systemd_cgroup_entries(pid) if path.strip("/")), None)
 
 
 def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:
-    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*; ``None`` when no unit
-    provably owns it (see :func:`_get_systemd_service_for_pid`). Scope is ``user``/``system`` or
-    ``None`` when the cgroup path does not say."""
-    unit = _get_systemd_service_for_pid(pid)
-    if unit is None:
-        return None
-    return unit, _extract_scope_from_cgroup(_get_pid_cgroup_path(pid) or "")
+    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*, scope being the manager
+    (``user``/``system``) that said so; ``None`` when no unit provably owns it (see
+    :func:`_get_systemd_service_for_pid`)."""
+    for cg_path in _pid_systemd_cgroup_entries(pid):
+        svc_name = cg_path.rsplit("/", 1)[-1] if cg_path.endswith(".service") else ""
+        if svc_name and (manager := _unit_main_pid_manager(svc_name, cg_path, pid)):
+            return svc_name, manager
+    return None
 
 
 def _systemd_restart_commands(unit: str, scope: str | None) -> list[str]:

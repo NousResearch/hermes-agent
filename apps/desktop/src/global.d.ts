@@ -11,6 +11,7 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
@@ -89,7 +90,7 @@ declare global {
       // Credential-free routes across the union connection registry. The
       // optional profile list is used only by the single-local v1 fallback;
       // endpoint and auth material never crosses the IPC boundary.
-      getProfileRoutes: (profiles: string[]) => Promise<DesktopPluginProfileRoute[]>
+      getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
@@ -223,6 +224,11 @@ declare global {
         ackSubmit: (correlationId: string, result: QuickEntrySubmitResult) => void
         // Quick window → main: hide without sending (Escape / blur).
         dismiss: () => void
+        // Quick window only: other apps' windows by name, a capture of the one
+        // picked (owner-bound, single-use), and dropping a removed capture.
+        listWindows: () => Promise<QuickEntryWindowList>
+        captureWindow: (choiceId: string) => Promise<QuickEntryWindowCaptureResult>
+        releaseWindow: (attachmentId: string) => Promise<void>
         // Primary renderer → main → quick window: gateway connection state +
         // the recent-session options. Main caches the latest push and replays
         // it to a quick window spawned later.
@@ -375,10 +381,13 @@ declare global {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
         set: (maxMb: number) => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
       }
-      readFileText: (filePath: string) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
+      readFileText: (
+        filePath: string,
+        options?: { full?: boolean }
+      ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
-       *  at the 512 KiB preview cap). Absent on older shells — callers fall
-       *  back to readFileText and must reject a `truncated` result. */
+       *  at the default preview cap unless `{ full: true }`). Absent on older
+       *  shells — callers fall back to readFileText and must reject `truncated`. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       /** Native save dialog; returns the chosen path or null on cancel. */
@@ -455,6 +464,8 @@ declare global {
       getStagedFileForAttach?: (path: string) => HermesStagedUpload | undefined
       /** Browser-picked display name; never replaces the host path or source identity. */
       getStagedFileDisplayName?: (path: string) => string | undefined
+      /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
+      getStagedMediaMime?: (path: string) => string | undefined
       normalizePreviewTarget: (target: string, baseDir?: string) => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
@@ -598,7 +609,12 @@ declare global {
       /** The same refresh, also naming each package whose desktop half it refused and why. */
       reconcileDesktopPluginsReport?: () => Promise<{
         published: string[]
-        refused: { name: string; reason: string }[]
+        refused: { name: string; profile?: string; reason: string }[]
+      }>
+      /** Make the app's copy of package `name` the desktop half from `profile`'s installed package. */
+      adoptDesktopHalf?: (payload: { name: string; profile: string }) => Promise<{
+        published: string[]
+        refused: { name: string; profile?: string; reason: string }[]
       }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */
@@ -632,7 +648,7 @@ declare global {
         worktreeList: (repoPath: string) => Promise<HermesGitWorktree[]>
         worktreeAdd: (
           repoPath: string,
-          options?: { name?: string; branch?: string; base?: string; existingBranch?: string }
+          options?: HermesWorktreeAddOptions
         ) => Promise<{ path: string; branch: string; repoRoot: string }>
         worktreeRemove: (
           repoPath: string,
@@ -736,7 +752,7 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => void) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (
@@ -767,6 +783,9 @@ declare global {
         insecure?: boolean
         /** The commit that was inspected; an install of this source is held to it. */
         sha?: string
+        /** The agent manifest's `capabilities:` ids as written, `[]` when it declares none (Electron's probe);
+         *  which of them the host supports is the host's disclosure (`capabilities`). Absent when unknown. */
+        declaredCapabilities?: string[]
         /** The backend read the catalog entry at its pin (`inspectAgentPlugin`); never set by Electron's probe. */
         catalogPin?: boolean
         /** Inspection itself is missing here (not a failed read): Retry cannot help. */
@@ -846,7 +865,7 @@ declare global {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
-        setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        setChannel?: (name: 'stable' | 'canary' | 'main') => Promise<DesktopUpdateStatus>
         getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
         setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
         onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void
@@ -935,9 +954,10 @@ export interface HermesTerminalSession {
   cwd: string
   id: string
   shell: string
-  /** No shell was started: the tab's gateway was removed (`missing`) or has
-   *  no shell transport (`no-shell`). */
-  unavailable?: 'missing' | 'no-shell'
+  /** No shell was started: the tab's gateway was removed (`missing`), has no
+   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
+   *  terminals (`too-old`). */
+  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }
@@ -1889,6 +1909,16 @@ export interface HermesPreviewWatchOptions {
 export interface HermesPreviewWatch {
   id: string
   path: string
+}
+
+// What the "Start work" flow asks `git worktree add` for.
+export interface HermesWorktreeAddOptions {
+  name?: string
+  branch?: string
+  base?: string
+  existingBranch?: string
+  /** Skip the free-disk-space check: the user chose "Create anyway". */
+  ignoreDiskSpace?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

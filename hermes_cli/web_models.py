@@ -211,6 +211,14 @@ class FsWriteText(BaseModel):
     session_id: Optional[str] = None
 
 
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
+
+
 class FsRename(BaseModel):
     path: str
     name: str
@@ -242,6 +250,7 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -265,21 +274,36 @@ class LearningNodeEdit(BaseModel):
     profile: Optional[str] = None
 
 class DebugShareRequest(BaseModel):
-    # Set by the client only after the user confirmed the public upload; missing/false is refused
-    # so an empty POST can never publish logs (#94876).
-    consent: bool = False
-    # Accepted for compatibility: the public summary carries no log text, so it is always "redacted".
-    redact: bool = True
-    lines: int = 200  # recent log lines scanned for the summary's error counts
+    # Set by the client only after the user confirmed the Nous-private notice (full logs go to
+    # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).
+    # A legacy ``consent: true`` agreed to the old public-paste summary, not to sending full logs,
+    # so it is not accepted in its place, and an older backend refuses this body for lacking it.
+    nous_consent: bool = False
+    lines: int = 200  # log lines per file in the report section of the bundle
 
 class TTSSpeakRequest(BaseModel):
     text: str
 
 class VoiceLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior
-    text turns (``{"type":"message","role":..,"content":[..]}``) to seed the live voice model."""
-    sdp: str
-    history: Optional[list[dict[str, Any]]] = None
+    """POST /api/audio/voice-live/session: open a session on one live voice engine.
+
+    ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
+    absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
+    the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    engine: str = "gpt-live"
+    sdp: str = ""
+    history: Optional[list[Any]] = None
+    model: Optional[str] = None
+    voice: Optional[str] = None
+    resume_handle: str = ""
+    no_search: bool = False
+
+class VoiceLiveReleaseRequest(BaseModel):
+    """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the
+    backend opened for it (``release_id`` from the session answer: GPT-Live on Nous credits)."""
+    engine: str = "gpt-live"
+    release_id: str = ""
 
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
@@ -297,6 +321,11 @@ class STTLeaseRequest(BaseModel):
 class OAuthSubmitBody(BaseModel):
     session_id: str
     code: str
+
+class OAuthStartBody(BaseModel):
+    # An external CLI's sign-in only: "primary" (the profile's own login, the default), "new" (another
+    # account joining the pool) or a pool row id (sign that account in again).
+    account: Optional[str] = None
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]
@@ -618,6 +647,11 @@ class ThemeSetBody(BaseModel):
 class FontSetBody(BaseModel):
     font: str
 
+class _PluginCapabilityConsentBody(BaseModel):
+    sha: str
+    hash: str
+
+
 class _AgentPluginInstallBody(BaseModel):
     identifier: str
     force: bool = False
@@ -626,6 +660,8 @@ class _AgentPluginInstallBody(BaseModel):
     catalog_name: Optional[str] = None
     # Pin a custom source to one full 40-hex commit SHA (same contract as ``--ref``).
     ref: Optional[str] = None
+    inspected_sha: Optional[str] = None
+    capability_consent: Optional[_PluginCapabilityConsentBody] = None
 
 class _PluginProvidersPutBody(BaseModel):
     memory_provider: Optional[str] = None

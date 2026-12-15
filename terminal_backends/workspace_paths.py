@@ -89,22 +89,26 @@ def _bound_env_type(task_id: str) -> str | None:
 
 
 def _terminal_env_type_for_task(task_id: str = "default") -> str:
-    """Best-effort terminal backend type for path-resolution decisions."""
+    """Best-effort terminal backend type for path-resolution decisions. A cached env counts only
+    when the task's calls may run in it (``_cached_env_on_backend``): one another terminal policy
+    left under the key must not make an ssh task's paths resolve, or be read, on this host."""
     if bound := _bound_env_type(task_id):
         return bound  # another machine's backend (``device``), whatever this host's config says
     try:
         from tools.terminal_tool import (
-            _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
+            _cached_env_on_backend, _env_lock, _get_env_config, _planned_backends,
+            _resolve_container_task_id)
 
         from terminal_backends.hosted_scope import hosted_scope
         try:
             container_key = _resolve_container_task_id(task_id)
         except Exception:
             container_key = task_id
+        backends = _planned_backends(task_id)
         with _env_lock:
-            env = _active_environments.get(container_key)
+            env = _cached_env_on_backend(container_key, backends)
             if env is None and hosted_scope() is None:  # a raw task id may name another agent's sandbox
-                env = _active_environments.get(task_id)
+                env = _cached_env_on_backend(task_id, backends)
         if env is not None:
             name = env.__class__.__name__.lower()
             hint = next((h for h in _ENV_CLASS_NAME_HINTS if h in name), None)
@@ -255,7 +259,7 @@ def _live_or_started_env(task_id: str):
     """The task's live terminal environment, else one brought up through the file tools' own creator. A failed
     bring-up is remembered briefly, so one tool call's several path resolutions don't each wait out the
     backend's connect timeout; the tool's own backend call reports the error."""
-    from tools.file_tools import _get_file_ops
+    from tools.builtin.files.tool import _get_file_ops
     from tools.terminal_tool import _resolve_container_task_id
     from terminal_backends.lifecycle import get_active_env
 

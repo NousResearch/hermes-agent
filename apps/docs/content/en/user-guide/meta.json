@@ -1,0 +1,30 @@
+{
+  "title": "Using Hermes",
+  "pages": [
+    "cli",
+    "tui",
+    "desktop",
+    "features/webapp-auth",
+    "bot-mode",
+    "windows-native",
+    "windows-wsl-quickstart",
+    "switching-to-source",
+    "configuration",
+    "which-file-does-what",
+    "managed-scope",
+    "remote-config",
+    "configuring-models",
+    "secrets",
+    "egress",
+    "sessions",
+    "session-storage-recovery",
+    "profiles",
+    "profile-distributions",
+    "multi-profile-gateways",
+    "multi-connection-desktop",
+    "git-worktrees",
+    "docker",
+    "security",
+    "checkpoints-and-rollback"
+  ]
+}

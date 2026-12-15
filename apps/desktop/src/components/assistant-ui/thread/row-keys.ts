@@ -31,8 +31,8 @@ export const transcriptIdentitySignature = (messages: readonly KeyedMessage[]) =
  *
  * One message changes id several times without changing what it is: the live
  * turn (`user-<uuid>`, `assistant-stream-*`) is bound to its durable rows when
- * it completes, then replaced by the stored rows (`<ts>-<index>-<role>`), and
- * every newest-page re-read hands those rows new ids again. Keyed by id, each
+ * it completes, then replaced by the stored rows. Older backends without row
+ * identities can also change ids on every page read. Keyed by id, each
  * swap remounted the whole turn: the reply re-entered, reasoning that was open
  * while it streamed snapped shut, and a reader who had scrolled back lost their
  * place. Off screen, a remounted row is a new element with no remembered size,
@@ -78,8 +78,8 @@ export class TranscriptRowKeys {
     return keys
   }
 
-  // A durable row outranks an id: a stored row's renderer id is its timestamp and
-  // page position, so rows saved in one batch can hand the same id to a different
+  // A durable row outranks an id: legacy renderer ids use timestamp and page
+  // position, so rows saved in one batch can hand the same id to a different
   // row after the page slides. An id carries only while the rows it stood for
   // still agree (a live bubble that has none yet, or the same rows).
   private carriedKey(id: string, rows: readonly number[], used: ReadonlySet<string>): string {
@@ -101,6 +101,110 @@ export class TranscriptRowKeys {
   keyFor(id: string): string {
     return this.byId.get(id) ?? id
   }
+}
+
+/**
+ * One key per response (a run of assistant bubbles) that outlives the bubbles it is made of.
+ *
+ * Message keys alone do not hold a response together: a live turn is several
+ * bubbles (narration sealed before each tool, drawn from frames, with no stored
+ * row) plus a settled reply bound to its stored row, and the newest-page re-read
+ * replaces all of them with the stored turn under other ids. No single bubble
+ * survives that, so a key taken from the response's first bubble changed and
+ * state the reader set on the response (an opened "Worked for" fold) was lost.
+ * The response keeps the key it had while it shares any message key or durable
+ * row with a response seen before. Durable rows are per session, hence `scope`.
+ */
+export class ResponseKeys {
+  private byScope = new Map<string, Map<string, string>>()
+
+  key(scope: string, messageKeys: readonly string[], rows: readonly number[]): string {
+    const known = this.byScope.get(scope) ?? new Map<string, string>()
+    this.byScope.set(scope, known)
+    const identities = [...messageKeys, ...rows.map(row => `row:${row}`)]
+
+    const key =
+      identities.map(identity => known.get(identity)).find(value => value !== undefined) ??
+      (rows.length ? `row:${Math.min(...rows)}` : (messageKeys[0] ?? ''))
+
+    for (const identity of identities) {
+      known.set(identity, key)
+    }
+
+    return key
+  }
+}
+
+/** Response keys for the whole app: they hold reader state that lives in app-wide stores. */
+export const responseKeys = new ResponseKeys()
+
+interface ReceiptMessage extends KeyedMessage {
+  role: string
+}
+
+const rowList = (value: unknown): number[] =>
+  Array.isArray(value) ? value.filter((row): row is number => typeof row === 'number') : []
+
+const receiptRowsCache = new WeakMap<readonly ReceiptMessage[], Map<string, number[]>>()
+
+/**
+ * The stored rows each live bubble of a receipted turn stands for, by message id.
+ *
+ * A turn's completion receipt (`turnRowIds`, `turnUserRowIds` on its last
+ * bubble) names every stored row of the turn. Walking back from it, the bubbles
+ * after each user row of the turn stand for the turn's rows between that user
+ * row and the next, so a steered turn's first answer and its steered answer each
+ * get their own rows. `isUser` says which messages are human prompts.
+ */
+export function receiptRows<M extends ReceiptMessage>(
+  messages: readonly M[],
+  isUser: (message: M) => boolean
+): Map<string, number[]> {
+  const cached = receiptRowsCache.get(messages)
+
+  if (cached) {
+    return cached
+  }
+
+  const result = new Map<string, number[]>()
+
+  for (let end = messages.length - 1; end >= 0; end -= 1) {
+    const custom = messages[end]!.metadata?.custom
+    const rows = rowList(custom?.turnRowIds)
+
+    if (!rows.length || result.has(messages[end]!.id)) {
+      continue
+    }
+
+    const users = rowList(custom?.turnUserRowIds).sort((a, b) => a - b)
+    let user = users.length - 1
+    let upper = Number.POSITIVE_INFINITY
+
+    for (let index = end; index >= 0; index -= 1) {
+      const message = messages[index]!
+
+      if (isUser(message)) {
+        if (user <= 0) {
+          break
+        }
+
+        upper = users[user]!
+        user -= 1
+        continue
+      }
+
+      const lower = users[user] ?? Number.NEGATIVE_INFINITY
+
+      result.set(
+        message.id,
+        rows.filter(row => row > lower && row < upper)
+      )
+    }
+  }
+
+  receiptRowsCache.set(messages, result)
+
+  return result
 }
 
 /** The list's key ledger, for rows rendered inside a turn. A stable object: reading it never re-renders. */

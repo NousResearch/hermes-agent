@@ -1,14 +1,15 @@
-"""/status's next-turn route lookup never touches the runner-wide pre-agent fallback notice.
+"""/status's next-turn route lookup never touches a pending pre-agent fallback notice.
 
-``_pre_agent_fallback_notice`` is one turn's one-shot slot: the turn runner reads and clears it to
-decide whether a LOCAL session keeps its fallback model. /status resolves the route in a worker
-thread while other chats' turns run, so clearing or setting that slot, even briefly, can drop
-another turn's notice or hand it one the status lookup made.
+The pending fallback (``agent.primary_auth_fallback.set_pending_fallback``) is one turn's one-shot
+slot: the turn runner takes it to decide whether a LOCAL session keeps its fallback model. A /status
+lookup that cleared or set that slot, even briefly, could drop a turn's notice or hand it one the
+status lookup made.
 """
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from agent.primary_auth_fallback import set_pending_fallback, take_pending_fallback
 from tests.gateway.test_status_command import _make_event
 from tests.gateway.test_status_model_truth import _runner_with_old_usage
 
@@ -19,12 +20,14 @@ async def test_status_lookup_leaves_another_turns_fallback_notice_untouched(tmp_
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     runner, db = _runner_with_old_usage(tmp_path)
     runner._resolve_route_context = AsyncMock(return_value=None)
-    runner._pre_agent_fallback_notice = "other chat's turn fell back"
+    pending = ("a turn fell back", {"provider": "nous", "model": "hermes-5"})
+    set_pending_fallback(*pending)
     seen = []
     real_channel_runtime = prepare._resolve_channel_runtime
 
-    def observe(r, *a, **k):  # what a concurrent turn reading the slot mid-lookup would see
-        seen.append(r._pre_agent_fallback_notice)
+    def observe(r, *a, **k):  # the slot mid-lookup, in the lookup's own context
+        from agent.primary_auth_fallback import _PENDING_FALLBACK
+        seen.append(_PENDING_FALLBACK.get())
         return real_channel_runtime(r, *a, **k)
 
     try:
@@ -37,5 +40,5 @@ async def test_status_lookup_leaves_another_turns_fallback_notice_untouched(tmp_
     finally:
         db.close()
     assert "next-model" in out
-    assert seen == ["other chat's turn fell back"]
-    assert runner._pre_agent_fallback_notice == "other chat's turn fell back"
+    assert seen == [pending]
+    assert take_pending_fallback() == pending

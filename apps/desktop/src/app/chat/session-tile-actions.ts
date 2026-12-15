@@ -19,6 +19,8 @@ import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { isGatewayStagedKind } from '@/lib/media-attachments'
+import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
@@ -258,7 +260,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           continue
         }
 
-        if (attachment.kind === 'image' || attachment.kind === 'file') {
+        if (isGatewayStagedKind(attachment.kind)) {
           const next = await uploadComposerAttachment(attachment, {
             backendCwd: readState()?.cwd,
             remote,
@@ -419,7 +421,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   // result: no optimistic bubble, no user turn. The main composer has the same
   // primitive in use-prompt-actions.
   const injectHiddenPrompt = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -431,7 +433,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const { result } = await withSessionNotFoundResume(
           sessionId,
           storedIdRef.current,
-          liveId => requestSessionGateway<{ status?: string }>('session.steer', { session_id: liveId, text }),
+          liveId =>
+            requestSessionGateway<{ status?: string }>('session.steer', {
+              session_id: liveId,
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
+            }),
           {
             requestGateway: requestSessionGateway,
             onRecovered: bindRecoveredRuntime
@@ -447,7 +454,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const steerPrompt = useCallback(
-    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt'): Promise<boolean> => {
+    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt', voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -463,7 +470,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       // Reserve the correction's arrival position without sealing the stream.
       // Deltas arriving during a refused RPC must keep their live bubble.
       mutate(state => {
-        const message = { id: messageId, role: 'user' as const, parts: [textPart(text)] }
+        const message = {
+          id: messageId,
+          role: 'user' as const,
+          parts: [textPart(text)],
+          ...(voiceAside && { voiceAside: true as const })
+        }
 
         return { ...state, messages: [...state.messages, message] }
       })
@@ -490,7 +502,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           liveId =>
             requestSessionGateway<{ status?: string }>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
               session_id: liveId,
-              text
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
             }),
           {
             requestGateway: requestSessionGateway,
@@ -694,7 +707,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            true
+            true,
+            undefined,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -730,7 +745,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
                   retryPlan.truncateRowId,
                   retryPlan.sourceText,
                   durableRowIdsForRebind(freshMessages),
-                  true
+                  true,
+                  undefined,
+                  retryPlan.attachmentRefs
                 )
               )
 
@@ -804,7 +821,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            plan.confirmDeepTruncate
+            plan.confirmDeepTruncate,
+            undefined,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -847,9 +866,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const branchInNewChat = useCallback(
-    (messageId: string) =>
-      sessionTileDelegate()?.branchSessionAtMessage(storedIdRef.current, runtimeIdRef.current, messageId) ??
-      Promise.resolve(false),
+    (messageId: string, historyRowId?: null | number) =>
+      sessionTileDelegate()?.branchSessionAtMessage(
+        storedIdRef.current,
+        runtimeIdRef.current,
+        messageId,
+        historyRowId
+      ) ?? Promise.resolve(false),
     []
   )
 

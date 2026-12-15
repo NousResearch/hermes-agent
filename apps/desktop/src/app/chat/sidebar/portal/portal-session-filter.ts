@@ -1,4 +1,5 @@
 import type { SessionInfo } from '@/hermes'
+import { isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
@@ -12,19 +13,39 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
   return ordering === 'manual' ? 'updated' : ordering
 }
 
+const STATUS_BUCKETS: Record<SessionStatusBucket, true> = {
+  draft: true,
+  idle: true,
+  'needs-input': true,
+  unread: true,
+  working: true
+}
+
+/** Every bucket ticked narrows nothing, so it reads as no status filter at all (HADESK-792). */
+export function narrowingStatusFilter(statusFilter: readonly SessionStatusBucket[]): readonly SessionStatusBucket[] {
+  const ticked = new Set(statusFilter)
+
+  return Object.keys(STATUS_BUCKETS).every(bucket => ticked.has(bucket as SessionStatusBucket)) ? [] : statusFilter
+}
+
 export function hasPortalSessionFilter(
   statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
+  showArchived: boolean,
+  hideMessaging = false
 ): boolean {
-  return statusFilter.length > 0 || showArchived
+  return narrowingStatusFilter(statusFilter).length > 0 || showArchived || hideMessaging
 }
 
 export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
-  ordering: SidebarOrdering
+  ordering: SidebarOrdering,
+  hideMessaging = false
 ): boolean {
-  return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
+  return (
+    hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
+    effectivePortalOrdering(ordering) !== 'updated'
+  )
 }
 function effectiveDotState(
   row: SessionInfo,
@@ -33,17 +54,26 @@ function effectiveDotState(
   return dotStates[row.id] ?? (row.is_active ? 'working' : undefined)
 }
 
-/** Narrow sessions to those matching any selected status bucket (no-op when empty). */
+/** Narrow sessions by selected status buckets and optional messaging-source exclusion. */
 export function filterPortalSessions(
   rows: readonly SessionInfo[],
   statusFilter: readonly SessionStatusBucket[],
-  dotStates: Readonly<Record<string, SessionDotState>>
+  dotStates: Readonly<Record<string, SessionDotState>>,
+  hideMessaging = false
 ): SessionInfo[] {
-  if (statusFilter.length === 0) {
+  const buckets = narrowingStatusFilter(statusFilter)
+
+  if (buckets.length === 0 && !hideMessaging) {
     return [...rows]
   }
 
-  return rows.filter(row => statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates))))
+  return rows.filter(row => {
+    if (hideMessaging && isMessagingSource(row.source)) {
+      return false
+    }
+
+    return buckets.length === 0 || buckets.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
+  })
 }
 
 function sortKeyOf(
@@ -68,18 +98,24 @@ function sortKeyOf(
   }
 }
 
-/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order. */
+/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order.
+ *  Unsent drafts (provisional "Untitled chat" rows) are not chats: they lead the list in arrival
+ *  order under every sort key, so neither a drag arrangement nor a cost/status rank sinks them.
+ *  Archived chats reach a list only through a search with the Archived filter off: search still
+ *  finds them, but they trail every active match (HADESK-792). In the Archived view every row is
+ *  archived, so the order there is the sort key's alone. */
 export function sortPortalSessions(
   rows: readonly SessionInfo[],
   ordering: SidebarOrdering,
   dotStates: Readonly<Record<string, SessionDotState>>,
   manualOrder?: AgentChatOrder
 ): SessionInfo[] {
+  const drafts = rows.filter(row => row.provisional)
+  const chats = rows.filter(row => !row.provisional)
   const rank = sortKeyOf(ordering, dotStates)
+  const sorted = rank
+    ? chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+    : orderAgentChats(chats, manualOrder)
 
-  if (!rank) {
-    return orderAgentChats([...rows], manualOrder)
-  }
-
-  return [...rows].sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+  return [...drafts, ...sorted.filter(row => !row.archived), ...sorted.filter(row => row.archived)]
 }

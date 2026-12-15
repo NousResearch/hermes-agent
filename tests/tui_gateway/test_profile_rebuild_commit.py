@@ -139,3 +139,33 @@ def test_rebuild_finishing_after_close_closes_the_replacement_and_its_handle(tmp
         server._rebuild_session_agent("sid", session, session_id="k")
     assert session["agent"] is None
     assert closed == ["agent", "db"]
+
+
+def test_bot_capability_refresh_preserves_bound_turn_session_route(monkeypatch):
+    """A first-turn capability refresh must not erase its async delivery route."""
+    from gateway.session_context import get_session_env, reset_session_vars, set_session_vars
+    from tui_gateway import server
+
+    old = SimpleNamespace(_session_title_hint="Bot Chat", _session_db=None)
+    replacement = SimpleNamespace(_session_title_hint="")
+    session = {
+        "agent": old,
+        "session_key": "durable-bot-session",
+        "bot_caps_seen": "before",
+        "source": "desktop",
+    }
+    monkeypatch.setattr("bots.roster_probe.capability_fingerprint", lambda _home: "after")
+    monkeypatch.setattr(server, "_rebuild_session_agent", lambda *_a, **_kw: replacement)
+    monkeypatch.setattr(server, "_emit", lambda *_a, **_kw: None)
+
+    set_session_vars(
+        session_key="durable-bot-session", session_id="agent-session",
+        source="desktop", ui_session_id="ui-tab")
+    try:
+        server._sync_bot_capabilities("ui-tab", session)
+
+        assert get_session_env("HERMES_SESSION_KEY") == "durable-bot-session"
+        assert get_session_env("HERMES_UI_SESSION_ID") == "ui-tab"
+        assert replacement._session_title_hint == "Bot Chat"
+    finally:
+        reset_session_vars()

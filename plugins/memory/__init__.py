@@ -383,7 +383,7 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
     if host is not None:
         return _ProviderCollector(name, register_skills=register_skills, manager=manager).collect_in_host(
             host, provider_dir, _module_name(provider_dir, name))
-    mod = _load_package(provider_dir, name)
+    mod = _load_package(provider_dir, name)  # adopts dependencies published since boot (load_plugin_module)
     if mod is None:
         return None
 

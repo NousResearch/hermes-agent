@@ -21,13 +21,14 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.search import SearchHit, SearchSort
-from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
-from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
+from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -118,7 +119,18 @@ def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
 
 
 def _ok(**payload) -> str:
+    _record_returned_data_use(payload)
     return json.dumps({"success": True, **payload}, ensure_ascii=False)
+
+
+def _record_returned_data_use(value: Any) -> None:
+    """Record the stored ``data_use`` of every row this response returns, and keep it off the model-visible text:
+    a recalled connector result binds the asking turn as it bound the turn that fetched it."""
+    if isinstance(value, dict):
+        record_data_use(value.pop(DATA_USE, None) or ())
+        value = list(value.values())
+    for item in value if isinstance(value, list) else ():
+        _record_returned_data_use(item)
 
 
 def _is_compaction_summary(content: str) -> bool:
@@ -366,6 +378,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
+    stored = (m.display_metadata or {}).get(DATA_USE)
+    if isinstance(stored, list) and stored:
+        entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
         entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])
@@ -733,7 +748,7 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
         "session_search(session_id=<result session_id>, around_message_id=match_message_id)."))
 
 
-def _cross_profile_reads_confined() -> bool:
+def _cross_profile_reads_confined(*policy) -> bool:
     """True when the calling task may read only its own profile's store.
 
     One process serving several profiles (multiplexed gateway, a pooled or ``--isolated`` backend
@@ -744,13 +759,14 @@ def _cross_profile_reads_confined() -> bool:
     CLI/TUI/Desktop/ACP session (its frozen launch policy), whose All-profiles sidebar offers
     ``@session:`` chips from every profile; A2A peers, hosted rooms, cron and messaging stay confined.
     The caller is the active scope (``get_hermes_home()``), never ``os.environ``, which holds the
-    launch profile's home.
+    launch profile's home. *policy*: the session's frozen policy (``None``: none) when it is not
+    bound yet; omitted, the bound one is judged.
     """
     from agent.secret_scope import serves_routed_profile
     from hermes_cli.profiles import get_profile_dir
     from hermes_constants import get_hermes_home, hermes_home_key
     from approval.context import is_local_interactive_session
-    if not serves_routed_profile() or is_local_interactive_session():
+    if not serves_routed_profile() or is_local_interactive_session(*policy):
         return False
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))
 
@@ -811,10 +827,10 @@ def _read_scoped(persistence, sid: str, profile: Optional[str]) -> str:
 
 
 def _derived_preview(preview: Any) -> str:
-    """Strictly redacted browse preview. ``_shape_preview`` cut it at ``_PREVIEW_MAX_CHARS``, which can
+    """Strictly redacted browse preview. ``_shape_preview`` cut it at ``PREVIEW_MAX_CHARS``, which can
     leave a fixed-length key (``AKIA…``, ``AIza…``) too short for its pattern: drop the cut word first."""
     text = "" if preview is None else str(preview)
-    if len(text) == _PREVIEW_MAX_CHARS + 3 and text.endswith("..."):
+    if len(text) == PREVIEW_MAX_CHARS + 3 and text.endswith("..."):
         text = re.sub(r"\S*$", "", text[:-3]) + "..."
     return redact_derived_text(text)
 

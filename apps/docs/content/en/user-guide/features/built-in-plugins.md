@@ -57,6 +57,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
+| `kanban-guards` | hooks | Refuse malformed Kanban tool calls before they reach the board: an unknown assignee or reviewer profile, and `kanban_archive` without a reason |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
 | `image_gen/xai` | image backend | xAI `grok-2-image` backend |
@@ -135,6 +136,22 @@ The file is still written. The model reads the warning in the next turn's tool m
 **Disabling again:** `hermes plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
+
+### kanban-guards
+
+A `pre_tool_call` hook that checks the arguments of the agent-facing Kanban tools and refuses a bad call before the tool runs, so nothing is written:
+
+| Tool | Refused when |
+|---|---|
+| `kanban_create`, `kanban_reassign` | `assignee` is supplied but is not an installed profile (the dispatcher would otherwise skip the card as non-spawnable forever) |
+| `kanban_request_review` | a supplied `reviewer` is not an installed profile |
+| `kanban_archive` | `reason` is missing, not a string, or blank |
+
+The refusal text comes from the same `hermes_cli.kanban_validation` kernel the CLI and the dispatcher use, and lists the available profiles. A missing assignee is left to the tool's own "assignee is required" error.
+
+It is deliberately small. Checks the board itself enforces for every surface (a reviewer's `sdlc-review` skill, forced skills, review-policy conflicts, reassign gates, the decompose graph) stay in the board and are not repeated here, so the CLI and dashboard keep them without the plugin.
+
+**Enabling:** `hermes plugins enable kanban-guards`. **Disabling again:** `hermes plugins disable kanban-guards` — the tools keep working, minus these pre-checks.
 
 ### Langfuse (moved to the plugin catalog)
 

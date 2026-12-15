@@ -44,14 +44,42 @@ export interface AnnotatePinChrome {
   selector?: string
 }
 
+/** What an adjustable element looks like: allowlisted computed styles, plus its text when it is text-only. */
+export interface AnnotateAdjustValues {
+  styles: Record<string, string>
+  text?: string
+}
+
+export interface AnnotateAdjustRequest {
+  styles: Record<string, string>
+  text?: string
+}
+
+export type AnnotateAdjustResult =
+  | { after: AnnotateAdjustValues; before: AnnotateAdjustValues; ok: true }
+  | { ok: false; property?: string; reason: 'no-element' | 'rejected' | 'stale' }
+
+/** One element's overrides and what to put back. Guest-only; never crosses to the host. */
+interface AnnotateAdjustRecord {
+  before: AnnotateAdjustValues
+  el: Element
+  hadStyle: boolean
+  inline: Record<string, { priority: string; value: string }>
+  /** Original text, set once the text was changed. */
+  text: null | string
+}
+
 export interface AnnotateInPage {
+  adjust: (request: AnnotateAdjustRequest) => AnnotateAdjustResult
   beginCapture: () => Promise<boolean>
+  commitAdjust: (number: number) => void
   endCapture: () => void
   getMarkerNumbers: () => number[]
   getOutlineColor: () => string
   hideDraft: () => void
   install: () => void
   isInstalled: () => boolean
+  readAdjust: () => AnnotateAdjustValues | null
   relocate: () => void
   showDraft: (rect: AnnotatePageRect, number: number) => void
   showPins: (pins: AnnotatePinChrome[]) => void
@@ -386,6 +414,210 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     }
   }
 
+  /**
+   * Preview-only adjustments: a short allowlist of type, color and spacing
+   * properties, plus plain text on a text-only element, layered as inline
+   * overrides on the element the user picked. Nothing here reaches a file;
+   * the before/after values ride the comment so the agent makes the edit.
+   *
+   * Every override is bound to the picked node itself. When the page
+   * rerenders that node, the adjustment reports `stale` instead of chasing
+   * the selector, which may now match a different element. Restoring puts
+   * back the exact inline value and priority that were there before.
+   */
+  const adjustKeys = ['font-size', 'font-weight', 'line-height', 'letter-spacing', 'color', 'padding', 'margin']
+  const adjustValue = /^[#%(),.\-\w\s]{1,64}$/
+  const adjustBlocked = /(url|image|expression|attr|var|env|element)\s*\(/i
+  const textBudget = 500
+  let draftAdjust: AnnotateAdjustRecord | null = null
+  let keptAdjusts: { number: number; record: AnnotateAdjustRecord }[] = []
+
+  const plainText = (el: Element): string | undefined => {
+    const tag = el.tagName.toLowerCase()
+    const blocked = ['input', 'textarea', 'select', 'option', 'script', 'style']
+
+    if (el.children.length || blocked.indexOf(tag) >= 0 || isSecretControl(el)) {
+      return undefined
+    }
+
+    const live = el.textContent || ''
+    const clone = redactClone(el)
+
+    // A label echoing a password is redacted in the clone; never offer it for editing.
+    return clone && (clone.textContent || '') === live ? live : undefined
+  }
+
+  const readAdjustValues = (el: Element): AnnotateAdjustValues => {
+    const computed = win?.getComputedStyle(el)
+    const styles: Record<string, string> = {}
+
+    for (const key of adjustKeys) {
+      const value = computed ? computed.getPropertyValue(key).trim() : ''
+
+      if (value) {
+        styles[key] = value
+      }
+    }
+
+    const text = plainText(el)
+
+    return text === undefined ? { styles } : { styles, text }
+  }
+
+  const restoreStyles = (record: AnnotateAdjustRecord) => {
+    const target = record.el as HTMLElement
+
+    for (const key of adjustKeys) {
+      const saved = record.inline[key]
+
+      if (saved && saved.value) {
+        target.style.setProperty(key, saved.value, saved.priority)
+      } else {
+        target.style.removeProperty(key)
+      }
+    }
+
+    if (!record.hadStyle && !target.style.length) {
+      target.removeAttribute('style')
+    }
+  }
+
+  const restoreAdjust = (record: AnnotateAdjustRecord | null) => {
+    // A rerendered node is already gone with its overrides; never look for a stand-in.
+    if (!record || !record.el.isConnected) {
+      return
+    }
+
+    restoreStyles(record)
+
+    if (record.text !== null) {
+      record.el.textContent = record.text
+    }
+  }
+
+  const dropDraftAdjust = () => {
+    restoreAdjust(draftAdjust)
+    draftAdjust = null
+  }
+
+  const rejectAdjust = (property: string): AnnotateAdjustResult => ({ ok: false, property, reason: 'rejected' })
+
+  const checkAdjust = (el: Element, request: AnnotateAdjustRequest): AnnotateAdjustResult | null => {
+    const styles = request.styles || {}
+    // The page's own parser decides what is a valid value; a detached node keeps the probe off-page.
+    const probe = doc.createElement('div').style
+
+    for (const name of Object.keys(styles)) {
+      const value = String(styles[name] ?? '').trim()
+
+      if (adjustKeys.indexOf(name) < 0) {
+        return rejectAdjust(name)
+      }
+
+      if (!value) {
+        continue
+      }
+
+      probe.removeProperty(name)
+      probe.setProperty(name, value)
+
+      if (!adjustValue.test(value) || adjustBlocked.test(value) || !probe.getPropertyValue(name)) {
+        return rejectAdjust(name)
+      }
+    }
+
+    if (request.text !== undefined) {
+      const editable = (draftAdjust && draftAdjust.text !== null) || plainText(el) !== undefined
+
+      if (typeof request.text !== 'string' || request.text.length > textBudget || !editable) {
+        return rejectAdjust('text')
+      }
+    }
+
+    return null
+  }
+
+  /** Apply the whole requested state from the original, so a cleared field returns to the page's value. */
+  const adjust = (request: AnnotateAdjustRequest): AnnotateAdjustResult => {
+    const el = liveDraft ? liveDraft.el : null
+
+    if (!el) {
+      return { ok: false, reason: 'no-element' }
+    }
+
+    if (!el.isConnected) {
+      return { ok: false, reason: 'stale' }
+    }
+
+    const refused = checkAdjust(el, request)
+
+    if (refused) {
+      return refused
+    }
+
+    const target = el as HTMLElement
+
+    if (!draftAdjust) {
+      const inline: Record<string, { priority: string; value: string }> = {}
+
+      for (const key of adjustKeys) {
+        inline[key] = { priority: target.style.getPropertyPriority(key), value: target.style.getPropertyValue(key) }
+      }
+
+      draftAdjust = { before: readAdjustValues(el), el, hadStyle: el.hasAttribute('style'), inline, text: null }
+    }
+
+    const record = draftAdjust
+    restoreStyles(record)
+
+    for (const name of Object.keys(request.styles || {})) {
+      const value = String(request.styles[name] ?? '').trim()
+
+      if (value) {
+        target.style.setProperty(name, value, 'important')
+      }
+    }
+
+    if (request.text !== undefined) {
+      if (record.text === null) {
+        record.text = el.textContent || ''
+      }
+
+      el.textContent = request.text
+    } else if (record.text !== null) {
+      el.textContent = record.text
+      record.text = null
+    }
+
+    return { after: readAdjustValues(el), before: record.before, ok: true }
+  }
+
+  const readAdjust = (): AnnotateAdjustValues | null => {
+    const el = liveDraft ? liveDraft.el : null
+
+    if (!el || !el.isConnected) {
+      return null
+    }
+
+    return draftAdjust ? draftAdjust.before : readAdjustValues(el)
+  }
+
+  const commitAdjust = (number: number) => {
+    if (!draftAdjust) {
+      return
+    }
+
+    for (const kept of keptAdjusts) {
+      if (kept.number === number) {
+        restoreAdjust(kept.record)
+      }
+    }
+
+    keptAdjusts = keptAdjusts.filter(kept => kept.number !== number)
+    keptAdjusts.push({ number, record: draftAdjust })
+    draftAdjust = null
+  }
+
   const underPoint = (x: number, y: number): Element | null => {
     if (!host) {
       return doc.elementFromPoint(x, y)
@@ -624,6 +856,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       style(marquee, { display: 'none' })
     }
 
+    // A new pick abandons the unsaved one, so its try-out goes too.
+    dropDraftAdjust()
+
     if (isArea) {
       const rect = {
         height: Math.max(8, height),
@@ -734,6 +969,17 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     pinsLayer.replaceChildren()
     livePins = []
 
+    // A removed or flushed pin takes its adjustment with it.
+    const listed = pins.map(pin => pin.number)
+
+    for (const kept of keptAdjusts) {
+      if (listed.indexOf(kept.number) < 0) {
+        restoreAdjust(kept.record)
+      }
+    }
+
+    keptAdjusts = keptAdjusts.filter(kept => listed.indexOf(kept.number) >= 0)
+
     for (const pin of pins) {
       let el: Element | null = null
       const old = previous.find(item => item.number === pin.number)
@@ -790,6 +1036,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const hideDraft = () => {
+    // Cancel: an adjustment that was never saved with a comment goes back.
+    dropDraftAdjust()
     liveDraft = null
     lastDraftKey = ''
 
@@ -851,6 +1099,13 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const teardown = () => {
+    dropDraftAdjust()
+
+    for (const kept of keptAdjusts) {
+      restoreAdjust(kept.record)
+    }
+
+    keptAdjusts = []
     unbind()
     emit({ type: 'end' })
     host?.remove()
@@ -868,7 +1123,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   return {
+    adjust,
     beginCapture,
+    commitAdjust,
     endCapture,
     getMarkerNumbers: () => {
       if (!shadow) {
@@ -891,6 +1148,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       ensureLoop()
     },
     isInstalled: () => Boolean(host && host.isConnected),
+    readAdjust,
     relocate,
     showDraft,
     showPins,

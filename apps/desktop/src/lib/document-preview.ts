@@ -482,6 +482,7 @@ interface DocxContext {
   images: Map<string, string>
   encoded: Map<string, string>
   imageBudget: number
+  truncated: boolean
   zip: Record<string, Uint8Array>
   paragraphs: number
   tables: number
@@ -500,6 +501,7 @@ function renderWordDocument(zip: Record<string, Uint8Array>): RenderedBody {
     anchors: [],
     encoded: new Map(),
     imageBudget: MAX_IMAGES_BYTES,
+    truncated: false,
     images: docxImages(zip),
     paragraphs: 0,
     tables: 0,
@@ -507,7 +509,7 @@ function renderWordDocument(zip: Record<string, Uint8Array>): RenderedBody {
   }
   const blocks = renderDocxBlocks(body, context)
 
-  return { anchors: context.anchors, html: blocks, truncated: false }
+  return { anchors: context.anchors, html: blocks, truncated: context.truncated }
 }
 
 function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
@@ -523,7 +525,7 @@ function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
 
     const bytes = zip[part]
 
-    if (!bytes || bytes.byteLength > MAX_IMAGE_BYTES) {
+    if (!bytes) {
       continue
     }
 
@@ -787,7 +789,12 @@ function docxImageFor(relId: string, context: DocxContext): string {
 
   // Every drawn copy repeats the data URL in the fragment, so each one is
   // charged, and the charge lands before any base64 string is built.
-  if (!part || !bytes || bytes.byteLength > context.imageBudget) {
+  if (!part || !bytes) {
+    return ''
+  }
+
+  if (bytes.byteLength > MAX_IMAGE_BYTES || bytes.byteLength > context.imageBudget) {
+    context.truncated = true
     return ''
   }
 
@@ -945,9 +952,9 @@ function parseSerialFormat(code: string): null | SerialFormat {
     .replace(/\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '')
     .replace(/AM\/PM|A\/P/gi, '')
     .toLowerCase()
-  const fraction = /s+\.(0+)/.exec(tokens)?.[1].length ?? 0
+  const fraction = /(?:s+|\[s+\])\.(0+)/.exec(tokens)?.[1].length ?? 0
 
-  if (!/[ymdhs]/.test(tokens) || /[#0?]/.test(tokens.replace(/s+\.0+/g, '').replace(/[ymdhs]/g, ''))) {
+  if (!/[ymdhs]/.test(tokens) || /[#0?]/.test(tokens.replace(/(?:s+|\[s+\])\.0+/g, '').replace(/[ymdhs]/g, ''))) {
     return null
   }
 
@@ -1034,7 +1041,7 @@ function formatSerial(value: number, format: SerialFormat, date1904: boolean): n
     return null
   }
 
-  const day = Math.floor(seconds / 86400)
+  const day = format.date && !format.time && !format.auto ? Math.floor(value) : Math.floor(seconds / 86400)
   const clock = seconds % 86400
   const parts: string[] = []
 
@@ -1677,18 +1684,21 @@ function layOutOdfTable(
 
   // Charge one row against the cap; false means stop laying out.
   const emit = (cells: string[], number: number): boolean => {
-    const cost = Math.max(1, cells.length)
-    const chars = cells.reduce((sum, td) => sum + td.length, 0)
+    const nextWidth = Math.max(width, cells.length)
+    const padding = odfPadding(nextWidth - cells.length)
+    const cost = Math.max(1, cells.length + Number(Boolean(padding)))
+    const chars = cells.reduce((sum, td) => sum + td.length, padding.length)
+    const extra = nextWidth > width ? wideningCost(rows, width, nextWidth) : { cells: 0, chars: 0 }
 
-    if (rows.length >= maxRows || budget.cells < cost || budget.chars < chars) {
+    if (rows.length >= maxRows || budget.cells < cost + extra.cells || budget.chars < chars + extra.chars) {
       budget.truncated = true
 
       return false
     }
 
-    budget.cells -= cost
-    budget.chars -= chars
-    width = Math.max(width, cells.length)
+    budget.cells -= cost + extra.cells
+    budget.chars -= chars + extra.chars
+    width = nextWidth
     rows.push({ cells, number })
 
     return true
@@ -1724,6 +1734,29 @@ function layOutOdfTable(
   return pad(rows, width)
 }
 
+function odfPadding(missing: number): string {
+  if (!missing) {
+    return ''
+  }
+  return missing === 1 ? '<td></td>' : `<td colspan="${missing}"></td>`
+}
+
+// Width only grows, at most MAX_SHEET_COLUMNS times. Reserve the difference
+// before accepting a wider row so a rejected row never changes earlier rows.
+function wideningCost(rows: OdfTableLayout['rows'], width: number, nextWidth: number) {
+  let cells = 0
+  let chars = 0
+  for (const row of rows) {
+    const size = row.cells.length
+    // Empty rows already reserved one cell in emit.
+    if (size && size === width) {
+      cells += 1
+    }
+    chars += odfPadding(nextWidth - size).length - odfPadding(width - size).length
+  }
+  return { cells, chars }
+}
+
 /** Pads short rows with one spanning blank cell, so columns line up at O(1) cost. */
 function pad(rows: OdfTableLayout['rows'], width: number): OdfTableLayout {
   return {
@@ -1731,7 +1764,7 @@ function pad(rows: OdfTableLayout['rows'], width: number): OdfTableLayout {
       const missing = width - row.cells.length
 
       return {
-        cells: missing > 0 ? [...row.cells, missing === 1 ? '<td></td>' : `<td colspan="${missing}"></td>`] : row.cells,
+        cells: missing > 0 ? [...row.cells, odfPadding(missing)] : row.cells,
         number: row.number
       }
     })

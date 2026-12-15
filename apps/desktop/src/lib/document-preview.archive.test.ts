@@ -80,6 +80,7 @@ describe('document preview archive bounds', () => {
     const started = performance.now()
     const rendered = renderDocumentPreview(zip, '/w/aliases.docx')
 
+    expect(rendered.truncated).toBe(true)
     expect(rendered.html.match(/class="doc-image"/g)).toHaveLength(8)
     expect(rendered.html.length).toBeLessThan(12 * 1024 * 1024)
     expect(performance.now() - started).toBeLessThan(5000)

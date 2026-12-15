@@ -128,6 +128,17 @@ describe('ODF display limits', () => {
     expect(deck.truncated).toBe(true)
   })
 
+  it('charges spanning blanks even when a wider row follows the short rows', () => {
+    const narrow = row(cell('x'.repeat(8190)), ' table:number-rows-repeated="1020"')
+    const wide = row(cell('a') + cell('b') + cell('c'))
+    const result = renderDocumentPreview(
+      odf(`<office:text><table:table>${narrow}${wide}</table:table></office:text>`),
+      '/w/width.odt'
+    )
+    expect(result.truncated).toBe(true)
+    expect(result.html).toContain('xxx')
+  })
+
   it('bounds ODT table repeats and space runs', () => {
     const result = renderDocumentPreview(
       odf(

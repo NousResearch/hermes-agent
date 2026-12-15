@@ -60,7 +60,9 @@ describe('renderDocumentPreview — docx', () => {
     expect(withoutAnchors(html.html)).toContain("<h2>Plan d'action</h2>")
     expect(withoutAnchors(html.html)).toContain('Bonjour <strong>monde</strong>')
     expect(withoutAnchors(html.html)).toContain('<ul><li>un</li><li>deux</li></ul>')
-    expect(withoutAnchors(html.html)).toContain('<thead><tr><th><p>Recommandation</p></th><th><p>Échéance</p></th></tr></thead>')
+    expect(withoutAnchors(html.html)).toContain(
+      '<thead><tr><th><p>Recommandation</p></th><th><p>Échéance</p></th></tr></thead>'
+    )
     expect(withoutAnchors(html.html)).toContain('<td><p>Clôture</p></td>')
   })
 
@@ -101,7 +103,7 @@ describe('renderDocumentPreview — docx', () => {
 })
 
 describe('renderDocumentPreview — xlsx', () => {
-  const styles = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`
+  const styles = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="[s].000"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs></styleSheet>`
 
   const workbook = () =>
     zipSync({
@@ -116,7 +118,7 @@ describe('renderDocumentPreview — xlsx', () => {
         `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`
       ),
       'xl/worksheets/sheet1.xml': strToU8(
-        `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>1234.5</v></c></row><row r="3"><c r="A3" s="1"><v>46000</v></c></row></sheetData></worksheet>`
+        `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>1234.5</v></c></row><row r="3"><c r="A3" s="1"><v>46000.99999710648</v></c><c r="B3" s="2"><v>0.0007210648148148148</v></c></row></sheetData></worksheet>`
       )
     })
 
@@ -127,7 +129,8 @@ describe('renderDocumentPreview — xlsx', () => {
     expect(withoutAnchors(html.html)).toContain('<th class="doc-rownum">1</th>')
     expect(withoutAnchors(html.html)).toContain('Charges')
     expect(withoutAnchors(html.html)).toContain('<td class="doc-number">1234.5</td>')
-    // Serial 46000 is 2025-12-09 in the 1900 date system.
+    // A date-only format must not round 23:59:59.750 into tomorrow.
+    expect.soft(withoutAnchors(html.html)).toContain('<td class="doc-number">62.300</td>')
     expect(withoutAnchors(html.html)).toContain('<td class="doc-number">2025-12-09</td>')
   })
 })

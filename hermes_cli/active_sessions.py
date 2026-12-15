@@ -453,13 +453,13 @@ def _pid_proven_gone(pid: int) -> bool:
     """
     try:
         import psutil  # type: ignore
-    except Exception:
+    except Exception:  # health: allow BLE001 -- psutil is optional; an import failure must leave death unproven
         return False
     try:
         psutil.Process(pid).create_time()
     except psutil.NoSuchProcess:
         return True
-    except Exception:
+    except Exception:  # health: allow BLE001 -- only NoSuchProcess proves death; any other probe failure stays unknowable
         return False
     return False
 

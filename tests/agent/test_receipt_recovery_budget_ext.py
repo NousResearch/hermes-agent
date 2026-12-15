@@ -143,3 +143,11 @@ def test_wiring_config_timeouts_entry_outranks_env(monkeypatch):
                         lambda: {'kanban': {'receipt_recovery_s': 55}})
     monkeypatch.setenv('HERMES_RECEIPT_RECOVERY_S', '600')
     assert _fresh_copy_probe(monkeypatch) == 55.0
+
+
+@pytest.mark.parametrize('value', ['0', '-5'])
+def test_wiring_non_positive_window_falls_back_to_180(monkeypatch, value):
+    """``resolve_timeout`` returns None for <= 0; the resend arithmetic needs a number."""
+    monkeypatch.setattr(agent.deadline, '_timeouts_section', dict)
+    monkeypatch.setenv('HERMES_RECEIPT_RECOVERY_S', value)
+    assert _fresh_copy_probe(monkeypatch) == 180.0

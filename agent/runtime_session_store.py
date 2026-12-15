@@ -30,9 +30,12 @@ logger = logging.getLogger(__name__)
 # (the window is counted from the first attempt and must not shift once the loop has started):
 # config ``timeouts.kanban.receipt_recovery_s`` wins, then env ``HERMES_RECEIPT_RECOVERY_S``,
 # else 180 seconds.
-RECEIPT_RECOVERY_S = resolve_timeout(
+_receipt_window = resolve_timeout(
     "kanban.receipt_recovery_s", default=180.0, env_var="HERMES_RECEIPT_RECOVERY_S"
 )
+if _receipt_window is None:  # resolve_timeout's "unbounded" (<= 0) is no window here
+    logger.warning("receipt_recovery_s / HERMES_RECEIPT_RECOVERY_S must be positive; using 180 s")
+RECEIPT_RECOVERY_S = 180.0 if _receipt_window is None else _receipt_window
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
 _worker_process = False

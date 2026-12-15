@@ -13,6 +13,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from contextvars import Context
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -746,7 +747,11 @@ def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
         return type(value) is type(pattern) and value == pattern
     candidates = list(_nested_values(value))
     if isinstance(pattern, str):
-        return any(fnmatch.fnmatchcase(_json_text(c), pattern) for c in candidates)
+        folded = _folded(pattern)
+        return any(fnmatch.fnmatchcase(_json_text(c), pattern) or fnmatch.fnmatchcase(_folded(_json_text(c)), folded)
+                   for c in candidates)
+    if isinstance(pattern, bool):
+        return any(_as_bool(c) is pattern for c in candidates)
     pattern_text = _json_text(pattern).lower()
     return any((_is_number(pattern) and _is_number(c) and c == pattern)
                or (type(c) is type(pattern) and c == pattern)
@@ -765,6 +770,22 @@ def _nested_values(value: Any):
         for key, item in value.items():
             yield key
             yield from _nested_values(item)
+
+
+def _folded(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).strip().casefold()
+
+
+def _as_bool(value: Any) -> Optional[bool]:
+    """``value`` as a yes/no when it reads as one (true, 1, "yes", "off", ...), else ``None``."""
+    if isinstance(value, bool):
+        return value
+    if _is_number(value) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().casefold()
+        return True if text in _YES else False if text in _NO else None
+    return None
 
 
 def _as_number(text: str) -> Optional[float]:
@@ -920,14 +941,18 @@ class ElicitationHandler:
         return _invoke
 
     def _ruled(self, message: str, schema: dict, unattended: bool) -> Optional[FormOutcome]:
-        """The first matching rule's answer, or ``None`` to ask: no rule matched or it said ``ask``, or the
-        request was not raised by a tool call, so the session it belongs to is not known for sure."""
+        """The first matching rule's answer, or ``None`` to ask: no rule matched, or the request was not
+        raised by a tool call (its session is not known for sure). A matching ``ask`` means a person
+        decides: no later ``accept`` may answer, but a later ``decline``/``cancel`` still does."""
         call = _tool_call.get()
         if call is None:
             return None
-        index, rule = next(((i, r) for i, r in enumerate(self.rules) if r.matches(call, message, unattended)),
+        matching = [(i, r) for i, r in enumerate(self.rules) if r.matches(call, message, unattended)]
+        first_ask = next((i for i, r in matching if r.action == "ask"), None)
+        index, rule = next(((i, r) for i, r in matching if r.action != "ask"
+                            and (first_ask is None or i < first_ask or r.action in ("decline", "cancel"))),
                            (-1, None))
-        if rule is None or rule.action == "ask":
+        if rule is None:
             return None
         logger.info("MCP server '%s' elicitation answered by rule %d: %s", self.server_name, index, rule.action)
         if rule.action != "accept":

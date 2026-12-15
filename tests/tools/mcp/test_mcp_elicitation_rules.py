@@ -231,9 +231,17 @@ def test_a_restrictive_rule_catches_its_glob_inside_lists(value) -> None:
     ("*@evil.example", {"grantee": {"email": "x@evil.example"}}),
     (False, "false"),
     (False, " FALSE "),
+    (False, 0),
+    (False, "0"),
+    (False, "no"),
+    (False, "off"),
+    (True, 1),
+    (True, "yes"),
+    ("*@evil.example", " X@EVIL.Example "),
     (3, "3"),
     (3, [{"days": "3.0"}]),
-], ids=["nested-mapping", "text-false", "text-false-spaced", "text-number", "nested-text-number"])
+], ids=["nested-mapping", "text-false", "text-false-spaced", "zero", "text-zero", "no", "off", "one", "yes",
+        "case-and-space", "text-number", "nested-text-number"])
 def test_a_restrictive_rule_sees_nested_and_textual_values(pattern, value) -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"to": pattern}, "action": "decline"},
@@ -241,6 +249,16 @@ def test_a_restrictive_rule_sees_nested_and_textual_values(pattern, value) -> No
     ])
     res, asked = _run(handler, call=("share_file", {"to": value}))
     assert (res.action, asked) == ("decline", [])
+
+
+@pytest.mark.parametrize(("rules", "action"), [
+    ([{"tool": "share_file", "action": "ask"}, {"tool": "share_file", "action": "decline"}], "decline"),
+    ([{"tool": "share_file", "action": "ask"}, {"tool": "share_file", "action": "accept"}], "asked"),
+    ([{"tool": "share_file", "action": "accept"}, {"tool": "share_file", "action": "ask"}], "accept"),
+], ids=["ask-then-decline", "ask-then-accept", "accept-first"])
+def test_an_ask_rule_blocks_later_accepts_but_not_later_declines(rules, action) -> None:
+    res, asked = _run(_handler(rules))
+    assert ("asked" if asked else res.action) == action
 
 
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:

@@ -198,6 +198,45 @@ async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('answered', [True, False])
+async def test_a_lost_steer_ack_reconciles_by_admission_id_and_never_runs_the_correction_twice(
+        tmp_path, monkeypatch, answered):
+    """EDGE-031: the client lost the steer acknowledgement and the turn that took the correction then
+    stalled out. On resume ``prompt.receipt`` answers, by admission id, what the delivery reached (a
+    model response came back after it, or none did); an exact retry of the steer is refused and the
+    correction never runs again as its own turn."""
+    from agent.interrupt_control import note_model_response
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    agent, claimed, release, ran = BufferedAgent(), asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        ran.append(row['payload']['text'])
+        authority.adopt_agent(ref.session_id, row['generation'], agent)
+        claimed.set()
+        await asyncio.wait_for(release.wait(), 30)
+        agent._drain_pending_steer()  # the request carrying the correction is sent
+        if answered:
+            note_model_response(agent)  # its response came back
+        raise RuntimeError('turn liveness watchdog abort')
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(claimed.wait(), 30)
+        queued = await _submit(authority, 'use port 9090')
+        conn = _connection(authority)
+        assert 'error' not in await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+        release.set()
+        await _drained(authority)
+        retry = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+        receipt = await _call(conn, 'prompt.receipt', admission_id=queued.admission_id)
+    assert retry.get('error', {}).get('data', {}).get('reason') == 'admission_started', retry
+    assert (receipt['result']['status'], receipt['result']['outcome']) == ('terminal', 'interrupted'), receipt
+    assert receipt['result']['steer_evidence'] == ('consumed' if answered else 'needs_confirmation')
+    assert ran == ['running'], 'the correction never runs again as its own turn'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('later', ['alpha\nbeta', 'alpha'])
 async def test_each_transfer_settles_by_its_own_identity_whatever_text_another_carries(tmp_path, monkeypatch, later):
     """Reviewer repro (round 3): A ('alpha') is consumed by a drain of the turn; B arrives after that last

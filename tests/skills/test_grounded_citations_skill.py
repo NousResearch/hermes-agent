@@ -571,10 +571,14 @@ def test_worker_rewrite_preserves_fenced_examples(sources_mod, tmp_path: Path) -
     sources_mod.main([*report, "add", "https://one.example"])
     sources_mod.main([*report, "--worker", "w", "add", "https://two.example"])
     draft = tmp_path / "section.md"
-    code = "```py\nprint(data[1])\n```\n~~~\nx[99]\n~~~\n"
+    code = (
+        "````md\n```py\nprint(data[1])\n```\n~~~~\nx[99]\n```` not closing\ny[42]\n`````  \n"
+        "~~~md\n```\nz[1]\n~~~\n"
+    )
     draft.write_text(code + "Finding [1].\n", encoding="utf-8")
     assert sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"]) == 0
     assert draft.read_text(encoding="utf-8") == code + "Finding [2].\n"
+    assert sources_mod.cited_ids(code + "Finding [2].") == {2}
 
 
 def test_worker_annotations_use_report_ids_but_quotes_stay_verbatim(sources_mod, tmp_path: Path) -> None:

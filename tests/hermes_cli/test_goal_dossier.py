@@ -74,6 +74,31 @@ def test_dossier_links_sessions_and_a_report_and_never_shows_revoked_content(goa
     assert any(text.startswith("linked") and "soil-report.md" in text for _, text in dossier.recent_updates(goal.id))
 
 
+def test_automatic_progress_keys_keep_distinct_outcomes_and_deduplicate_replays(goals):
+    portfolio, dossier = goals
+    goal = portfolio.track("Report")
+    for summary in ("发布报告", "收到回复", "weekly " * 12 + "first", "weekly " * 12 + "second"):
+        entry, created = dossier.record_progress(goal.id, summary)
+        assert created
+        repeat, created = dossier.record_progress(goal.id, "  " + summary.upper())
+        assert not created and repeat.key == entry.key
+
+
+@pytest.mark.platforms("posix")
+def test_detaching_a_replaced_report_never_detaches_its_new_target(goals, tmp_path):
+    portfolio, dossier = goals
+    goal = portfolio.track("Report")
+    original, other = tmp_path / "report.md", tmp_path / "other.md"
+    for path in (original, other):
+        path.write_text("report", encoding="utf-8")
+        dossier.link(goal.id, f"report:{path}")
+    original.unlink()
+    original.symlink_to(other)
+    dossier.resolve(goal.id, f"report:{original}", "detach")
+    assert [ref.ref for ref in dossier.refs(goal.id)] == [str(other)]
+    assert original.is_symlink() and other.is_file()
+
+
 def test_failed_turns_leave_progress_and_a_replayed_milestone_counts_once(goals):
     portfolio, dossier = goals
     from hermes_cli.goals import GoalState, save_goal

@@ -21,6 +21,7 @@ one and marks only that one opened, only after the read succeeded.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sqlite3
@@ -308,19 +309,35 @@ def link(goal_id: str, text: str, *, owned: bool = False) -> GoalRef:
         return _ref_row(row)
 
 
-def unlink(goal_id: str, text: str) -> bool:
+def _detach(goal_id: str, text: str) -> GoalRef | None:
     kind, value = parse_ref(text)
     if kind == "session":
-        before = portfolio.links(goal_id)
+        ref = next((r for r in refs(goal_id) if r.kind == kind and r.ref == value), None)
         portfolio.unlink_session(goal_id, value)
-        return value in before
+        return ref
     with _conn(write=True) as conn:
         goal = _row(conn, goal_id)
-        gone = conn.execute("DELETE FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?",
-                            (goal.id, kind, value)).rowcount
-        if gone:
-            _event(conn, goal.id, "unlinked", f"{kind} {value}")
-        return bool(gone)
+        # Prefer the path printed by show, even if it now points at a second linked report.
+        if kind == "report":
+            path = Path(text.strip().partition(":")[2].strip()).expanduser()
+            stored = os.path.abspath(path)
+            if stored != value and conn.execute(
+                "SELECT 1 FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?",
+                (goal.id, kind, stored),
+            ).fetchone():
+                value = stored
+        row = conn.execute("SELECT * FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?",
+                           (goal.id, kind, value)).fetchone()
+        if row is None:
+            return None
+        conn.execute("DELETE FROM goal_refs WHERE goal_id = ? AND kind = ? AND ref = ?",
+                     (goal.id, kind, value))
+        _event(conn, goal.id, "unlinked", f"{kind} {value}")
+        return _ref_row(row)
+
+
+def unlink(goal_id: str, text: str) -> bool:
+    return _detach(goal_id, text) is not None
 
 
 def refs(goal_id: str) -> list[GoalRef]:
@@ -375,8 +392,16 @@ def recent_updates(goal_id: str, limit: int = 8) -> list[tuple[float, str]]:
 # --- progress vs activity ----------------------------------------------------------------
 
 
-def _progress_key(summary: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", summary.lower()).strip("-")[:60] or "outcome"
+def _progress_key(conn: sqlite3.Connection, goal_id: str, summary: str) -> str:
+    # Preserve existing short keys (including replays from earlier versions). Only a
+    # different outcome sharing that key needs a suffix. The caller holds the write lock.
+    slug = re.sub(r"[^a-z0-9]+", "-", summary.lower()).strip("-")[:60] or "outcome"
+    existing = conn.execute("SELECT summary FROM goal_progress WHERE goal_id = ? AND key = ?",
+                            (goal_id, slug)).fetchone()
+    if not existing or existing[0].lower() == summary.lower():
+        return slug
+    digest = hashlib.sha256(summary.lower().encode()).hexdigest()
+    return f"{slug[:39]}-{digest[:20]}"
 
 
 def record_progress(goal_id: str, summary: str, *, key: Optional[str] = None, at: Optional[float] = None,
@@ -385,9 +410,9 @@ def record_progress(goal_id: str, summary: str, *, key: Optional[str] = None, at
     text = " ".join(str(summary or "").split())
     if not text:
         raise PortfolioError("Describe the outcome.")
-    entry_key = (key or _progress_key(text)).strip()
     with _conn(write=True) as conn:
         goal = _row(conn, goal_id)
+        entry_key = (key or "").strip() or _progress_key(conn, goal.id, text)
         created = bool(conn.execute(
             "INSERT OR IGNORE INTO goal_progress (goal_id, key, at, summary, source) VALUES (?, ?, ?, ?, ?)",
             (goal.id, entry_key, at if at is not None else time.time(), text, source)).rowcount)
@@ -554,12 +579,12 @@ def resolve(goal_id: str, text: str, action: str) -> WorkOutcome:
 
     Pause and delete hold the goal store's write transaction from the ownership check through the
     write and its record, so a ``link`` or ``restore`` that would share the item waits for them."""
-    kind, value = parse_ref(text)
     if action == "detach":
-        with _conn(write=False) as conn:
-            ref = _linked(conn, goal_id, kind, value)
-        unlink(ref.goal_id, ref.text)
-        return WorkOutcome(ref, "detached")
+        detached = _detach(goal_id, text)
+        if detached is None:
+            raise PortfolioError(f"{text} is not linked to {goal_id}.")
+        return WorkOutcome(detached, "detached")
+    kind, value = parse_ref(text)
     if action not in _ACTIONS:
         raise PortfolioError("Action must be pause, detach or delete.")
     handler, kinds, wrong_kind = _ACTIONS[action]

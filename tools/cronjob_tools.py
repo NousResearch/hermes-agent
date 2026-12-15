@@ -759,6 +759,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            notice=a["notice"],
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -917,6 +918,8 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         updates["catch_up"] = a["catch_up"]
     if a["wrap_response"] is not None:
         updates["wrap_response"] = _wrap_response_override(a["wrap_response"])
+    if a["notice"] is not None:  # "inherit" clears the override (cron.jobs_tristate.normalize_notice)
+        updates["notice"] = a["notice"]
     if skills is not None or skill is not None:
         canonical_skills = _canonical_skills(skill, skills)
         updates["skills"] = canonical_skills
@@ -1124,6 +1127,7 @@ def cronjob(
     failure_deliver: Optional[str | list[str]] = None,
     catch_up: Optional[bool] = None,
     wrap_response: Optional[bool | str] = None,  # bool, or the tool's on / off / inherit
+    notice: Optional[str] = None,  # user-owned (CLI/dashboard), not in the model schema
     session_id: Optional[str] = None,
     paused: bool = False,
     paused_reason: Optional[str] = None,

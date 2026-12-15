@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from cron import notice as _notice
 
 
 # Log-record parity with the origin module.
@@ -1111,17 +1112,6 @@ def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: 
     return is_channel
 
 
-def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
-    """Resolve ``cron.delivery.notify`` (default True). Only an explicit ``False`` disables; a
-    missing/malformed section keeps the default so a typo cannot silently mute briefs."""
-    try:
-        cron_cfg = (cfg or {}).get("cron")
-        delivery_cfg = cron_cfg.get("delivery") if isinstance(cron_cfg, dict) else None
-        return not isinstance(delivery_cfg, dict) or delivery_cfg.get("notify", True) is not False
-    except Exception:
-        return True
-
-
 def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     """Persist ``last_delivery_unverified``: list of ``platform:chat_id[:thread_id]`` targets acked with no
     evidence, or None, alongside queued Bot Chat receipts and ``last_delivery_reached_none`` (from the
@@ -1858,7 +1848,7 @@ def _deliver_result(
         user_cfg = _sched.load_config()
     wrap_response = _should_wrap_cron_response(job, user_cfg)
     # Mark live sends FINAL so the platform pushes them (Telegram "important" mode mutes otherwise).
-    notify_delivery = _cron_delivery_notify_enabled(user_cfg)
+    notify_delivery = _notice.push_enabled(user_cfg)
     # Targets acked with NO evidence (bare SendResult(success=True) — Slack/Matrix/Mattermost);
     # persisted as ``last_delivery_unverified`` so `hermes cron list` shows it.
     unverified_targets: list = []
@@ -1922,6 +1912,11 @@ def _deliver_result(
     delivery_errors = list(skipped)
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
+    # Per-routine notice: a connected destination gets a link/preview instead (or nothing). It
+    # carries the user-authored routine name, so it passes the same outward redaction as a report.
+    notice_text = _notice.connected_text(job, mirror_text, for_failure=for_failure)
+    if notice_text:
+        notice_text = _redact_cron_payload(notice_text, "notice")
     for target in targets:
         # A failure notice for a platform that hides warning notifications is a suppressed
         # disposition, not a send; requested (non-failure) results are never gated.
@@ -1960,6 +1955,9 @@ def _deliver_result(
             reached += not local_error
             continue
 
+        if notice_text == "":  # muted: a durable suppressed disposition, like a hidden failure notice
+            suppressed_targets += 1
+            continue
         t = _prepare_target_delivery(
             job, target, adapters=adapters, loop=loop, config=config,
             notify_delivery=notify_delivery,
@@ -1969,17 +1967,14 @@ def _deliver_result(
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
+        body, files = (cleaned_delivery_content, media_files) if notice_text is None else (notice_text, [])
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files, target_errors=target_errors,
+            t, body, files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        reached += bool(delivered or _deliver_standalone(t, body, files, target_errors, delivery_errors))
 
-    # Filter-time drops apply to every target; report them once. A run whose every target was
-    # suppressed sent nothing, so there is no drop to report.
-    if suppressed_targets == len(targets):
-        job["_notification_all_targets_suppressed"] = True
-    else:
-        delivery_errors.extend(policy_drop_errors)
+    _notice.finish_delivery(job, all_suppressed=suppressed_targets == len(targets), notice_text=notice_text,
+                            delivery_errors=delivery_errors, policy_drop_errors=policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None

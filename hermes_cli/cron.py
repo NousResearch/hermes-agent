@@ -260,6 +260,8 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
+        ("Notice", f"{job['notice']} (connected destinations; the Inbox keeps the full report)"
+         if job.get("notice") else ""),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
          if job.get("last_status") else ""),
         ("Dispatch", _dispatch_display(job.get("last_dispatch"))),
@@ -809,7 +811,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("wrap_response", "wrap_response"), ("notice", "notice"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -825,6 +827,7 @@ _JOB_DETAIL_LINES = (
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
     ("workdir", "  Workdir: {}"),
+    ("notice", "  Notice: {} (connected destinations; the Inbox keeps the full report)"),
     ("interpreter", "  Python: {}"))
 
 

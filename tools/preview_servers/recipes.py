@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -25,6 +26,8 @@ _SCRIPT_NAMES = ("dev", "start", "serve", "preview")
 _LOCKFILE_RUNNERS = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("bun.lock", "bun"))
 _SKIP_DIRS = frozenset({"node_modules", "dist", "build", "vendor", "venv", ".venv"})
 _MAX_SUBDIRS = 64
+# Serializes the approval store's read-modify-write: two approvals at once must both be kept.
+_store_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,15 @@ def _package_runner(folder: Path) -> str:
     return next((runner for lock, runner in _LOCKFILE_RUNNERS if (folder / lock).is_file()), "npm")
 
 
+def _port_args(runner: str, script: str) -> str:
+    """Arguments binding a script to the lane's port when the tool it runs ignores ``$PORT``: a bare
+    ``vite`` (dev or preview) with no port of its own. They are part of the command the user approves."""
+    words = script.split()
+    if not words or words[0] != "vite" or any(w.startswith(("--port", "--host")) for w in words):
+        return ""
+    return f"{' --' if runner == 'npm' else ''} --port $PORT --strictPort --host 127.0.0.1"
+
+
 def _folder_commands(folder: Path) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     package = folder / "package.json"
@@ -62,8 +74,8 @@ def _folder_commands(folder: Path) -> list[tuple[str, str]]:
         except (OSError, ValueError, AttributeError):
             scripts = {}
         runner = _package_runner(folder)
-        found += [(f"{runner} run {name}", f"package.json scripts.{name}") for name in _SCRIPT_NAMES
-                  if isinstance(scripts, dict) and isinstance(scripts.get(name), str)]
+        found += [(f"{runner} run {name}{_port_args(runner, scripts[name])}", f"package.json scripts.{name}")
+                  for name in _SCRIPT_NAMES if isinstance(scripts, dict) and isinstance(scripts.get(name), str)]
     procfile = folder / "Procfile"
     if procfile.is_file():
         for line in procfile.read_text(encoding="utf-8-sig", errors="replace").splitlines():
@@ -109,7 +121,9 @@ def trusted_recipe_ids() -> frozenset[str]:
 
 def trust_recipe(checkout: str, recipe: Recipe) -> None:
     """Record the user's approval of *recipe* (exact command + folder) for this repository."""
-    recipes = _load_store()
-    recipes[recipe.id] = {**asdict(recipe), "repository": repository_key(checkout), "platform": sys.platform,
-                          "approved_at": time.time()}
-    atomic_json_write(_store_path(), {"version": 1, "recipes": recipes})
+    entry = {**asdict(recipe), "repository": repository_key(checkout), "platform": sys.platform,
+             "approved_at": time.time()}
+    with _store_lock:
+        recipes = _load_store()
+        recipes[recipe.id] = entry
+        atomic_json_write(_store_path(), {"version": 1, "recipes": recipes})

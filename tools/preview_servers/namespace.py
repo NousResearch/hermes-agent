@@ -83,8 +83,13 @@ def port_free(port: int) -> bool:
     return True
 
 
-def lane_namespace(checkout: str, *, key: str = "", avoid: frozenset[int] = frozenset()) -> LaneNamespace:
-    """The checkout's namespace for server *key* on the first free port at or after its preferred one."""
+def lane_namespace(checkout: str, *, key: str = "", avoid: frozenset[int] = frozenset(),
+                   keep: int | None = None) -> LaneNamespace:
+    """The checkout's namespace for server *key*: on *keep* (the port a restarted server already uses,
+    so its address does not move) while that is free, else on the first free port at or after its
+    preferred one."""
+    if keep is not None and keep not in avoid and port_free(keep):
+        return LaneNamespace(checkout=checkout, name=lane_name(checkout), port=keep)
     start = preferred_port(checkout, key)
     for step in range(PORT_ATTEMPTS):
         port = PORT_BLOCK_START + (start - PORT_BLOCK_START + step) % PORT_BLOCK_SIZE

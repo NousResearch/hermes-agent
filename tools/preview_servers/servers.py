@@ -40,9 +40,13 @@ READY_TIMEOUT_SECONDS = 60.0
 _POLL_SECONDS = 0.4
 _PORT_RETRIES = 3
 _LOG_TAIL_CHARS = 4000
-# Listener addresses that serve http://127.0.0.1:<port>: the address itself, or a wildcard (an IPv6
-# wildcard takes IPv4 too unless the socket opted out, which dev servers do not).
-_SERVES_URL = frozenset({LOOPBACK_HOST, "0.0.0.0", "::", "::ffff:127.0.0.1"})
+# IPv4 listener addresses that serve http://127.0.0.1:<port>: the address itself or the IPv4 wildcard.
+_SERVES_URL = frozenset({LOOPBACK_HOST, "0.0.0.0", "::ffff:127.0.0.1"})
+# The IPv6 wildcard serves it too, but only while dual-stack; one that opted out (IPV6_V6ONLY) does not.
+_DUAL_STACK_WILDCARD = "::"
+# What a kill reports when the process is gone; anything else (survivors, a scope that would not stop)
+# means it may still run.
+_KILLED = frozenset({"killed", "already_exited", "not_found"})
 
 
 class ApprovalRequired(Exception):
@@ -82,9 +86,10 @@ def _live_ports(scope: tuple[str, str], *, skip: str = "") -> frozenset[int]:
                      if s.id != skip and s.state in ("starting", "ready"))
 
 
-def _spawn(server: _Server, avoid: frozenset[int]) -> None:
-    """Start *server*'s recipe on a free port of its lane and arm its readiness watch."""
-    server.namespace = lane_namespace(server.checkout, key=server.recipe.id, avoid=avoid)
+def _spawn(server: _Server, avoid: frozenset[int], *, keep: int | None = None) -> None:
+    """Start *server*'s recipe on a free port of its lane (*keep*, its current one, while that is
+    free) and arm its readiness watch."""
+    server.namespace = lane_namespace(server.checkout, key=server.recipe.id, avoid=avoid, keep=keep)
     # The user started it, not a turn: its own owner key, and no agent lifecycle sweep (session end,
     # turn timeout, agent close) stops it; an explicit kill still does.
     profile_tag = hashlib.sha256(server.scope[0].encode("utf-8")).hexdigest()[:6]
@@ -128,10 +133,26 @@ def _tree_listeners(pid: int | None, port: int) -> set[str] | None:
     return found
 
 
+def _ipv4_listened(port: int) -> bool:
+    """Some IPv4 socket on this host listens where http://127.0.0.1:<port> lands."""
+    try:
+        connections = psutil.net_connections(kind="tcp4")
+    except psutil.Error:  # the OS hides other processes' sockets: keep the IPv6 wildcard's answer
+        return False
+    return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip in _SERVES_URL
+               for c in connections)
+
+
 def _tree_listens(pid: int | None, port: int) -> bool | None:
-    """Whether *pid*'s tree listens where its URL points (not merely on the same port number)."""
+    """Whether *pid*'s tree listens where its URL points (not merely on the same port number). An IPv6
+    wildcard counts only while no IPv4 socket holds the URL's address: a dual-stack one excludes any,
+    so one there means ours is IPv6-only and the URL reaches that other program."""
     listeners = _tree_listeners(pid, port)
-    return None if listeners is None else bool(listeners & _SERVES_URL)
+    if listeners is None:
+        return None
+    if listeners & _SERVES_URL:
+        return True
+    return _DUAL_STACK_WILDCARD in listeners and not _ipv4_listened(port)
 
 
 def _accepts(port: int) -> bool:
@@ -173,7 +194,7 @@ def _watch(server: _Server, generation: int) -> None:
         time.sleep(_POLL_SECONDS)
     proc = process_registry.get(server.process_id)
     listeners = _tree_listeners(proc.pid if proc is not None else None, server.namespace.port) or set()
-    elsewhere = sorted(listeners - _SERVES_URL)
+    elsewhere = sorted(listeners - _SERVES_URL)  # an IPv6-only wildcard included
     with _lock:
         if server.generation == generation and server.state == "starting":
             server.state, server.error = "failed", (
@@ -190,6 +211,24 @@ def _respawn_elsewhere(server: _Server) -> bool:
     return True
 
 
+def _kill(server: _Server, source: str) -> str:
+    """Stop *server*'s process (never under ``_lock``: a kill can wait out shutdown grace periods).
+    Returns why it may still be running, '' once it is gone."""
+    result = process_registry.kill_process(server.process_id, source=source)
+    if result.get("status") in _KILLED and not result.get("scope_stop_failed"):
+        return ""
+    return str(result.get("error") or f"systemd scope {result.get('scope_stop_failed')} did not stop")
+
+
+def _kept_running(server: _Server, why: str) -> str:
+    """Record a shutdown that left *server*'s process alive (caller holds the lock): the record stays,
+    so the process stays listed and stoppable, and a starting server whose watch was retired fails."""
+    server.error = f"could not stop it: {why}"
+    if server.state == "starting":
+        server.state = "failed"
+    return server.error
+
+
 def _port_taken(server: _Server, generation: int) -> None:
     """Another program listens on our port while our server is still starting: stop OUR process and
     relaunch it on the next port, so the URL shown is never someone else's server."""
@@ -197,8 +236,14 @@ def _port_taken(server: _Server, generation: int) -> None:
         if server.generation != generation or server.state != "starting":
             return
         server.generation += 1  # retire this watch before its process goes away
-        process_registry.kill_process(server.process_id, source="preview.servers.port_taken")
-        if not _respawn_elsewhere(server):
+        retired = server.generation
+    why = _kill(server, "preview.servers.port_taken")
+    with _lock:
+        if server.generation != retired:  # the user restarted or stopped it meanwhile
+            return
+        if why:
+            _kept_running(server, why)
+        elif not _respawn_elsewhere(server):
             server.state, server.error = "failed", f"port {server.namespace.port} is in use by another process"
 
 
@@ -234,12 +279,19 @@ def _checked_recipe(checkout: str, recipe_id: str, approve: bool) -> Recipe:
 
 
 def _relaunch(server: _Server, recipe: Recipe, source: str) -> dict:
-    """Stop *server*'s process and start *recipe* in its place, same id (caller holds the lock)."""
-    server.generation += 1  # retire the old watch before its process goes away
-    process_registry.kill_process(server.process_id, source=source)
-    server.recipe, server.port_attempts = recipe, 0
-    _spawn(server, _live_ports(server.scope, skip=server.id))
-    return _row(server)
+    """Stop *server*'s process and start *recipe* in its place: same id, and the same address while
+    that is free. A process that would not stop is never replaced by a second copy."""
+    with _lock:
+        server.generation += 1  # retire the old watch before its process goes away
+    why = _kill(server, source)
+    with _lock:
+        if why:
+            raise RuntimeError(_kept_running(server, why))
+        if _servers.get(server.scope, {}).get(server.id) is not server:
+            raise ValueError(f"no server {server.id!r} in {server.checkout}")
+        server.recipe, server.port_attempts = recipe, 0
+        _spawn(server, _live_ports(server.scope, skip=server.id), keep=server.namespace.port)
+        return _row(server)
 
 
 def start_server(cwd: str, recipe_id: str, *, approve: bool = False) -> dict:
@@ -251,8 +303,11 @@ def start_server(cwd: str, recipe_id: str, *, approve: bool = False) -> dict:
     recipe = _checked_recipe(checkout, recipe_id, approve)
     with _lock:
         existing = next((s for s in _servers.get(scope, {}).values() if s.recipe.id == recipe.id), None)
-        if existing is not None and _row(existing)["state"] == "failed":
-            return _relaunch(existing, recipe, "preview.servers.start")
+        failed = existing is not None and _row(existing)["state"] == "failed"
+    if failed:
+        return _relaunch(existing, recipe, "preview.servers.start")
+    with _lock:
+        existing = next((s for s in _servers.get(scope, {}).values() if s.recipe.id == recipe.id), None)
         if existing is None:
             existing = _Server(id=uuid.uuid4().hex[:10], scope=scope, checkout=checkout, recipe=recipe,
                                namespace=lane_namespace(checkout, key=recipe.id))
@@ -270,22 +325,28 @@ def restart_server(cwd: str, server_id: str, *, approve: bool = False) -> dict:
     if server is None:
         raise ValueError(f"no server {server_id!r} in {scope[1]}")
     recipe = _checked_recipe(scope[1], server.recipe.id, approve)
-    with _lock:
-        if _servers.get(scope, {}).get(server_id) is not server:
-            raise ValueError(f"no server {server_id!r} in {scope[1]}")
-        return _relaunch(server, recipe, "preview.servers.restart")
+    return _relaunch(server, recipe, "preview.servers.restart")
 
 
 def stop_servers(cwd: str, server_id: str | None = None) -> int:
-    """Stop this profile's servers in the checkout (one, or all): only processes it started here."""
+    """Stop this profile's servers in the checkout (one, or all): only processes it started here.
+    Returns how many stopped; raises RuntimeError naming any that kept running, which stay listed."""
     scope = _scope(cwd)
     with _lock:
         owned = _servers.get(scope, {})
         targets = [owned[server_id]] if server_id in owned else [] if server_id else list(owned.values())
         for server in targets:
-            server.generation += 1
-            process_registry.kill_process(server.process_id, source="preview.servers.stop")
-            owned.pop(server.id, None)
+            server.generation += 1  # retire its watch before the process goes away
+    survivors = []
+    for server in targets:  # outside the lock: other checkouts keep listing and starting meanwhile
+        why = _kill(server, "preview.servers.stop")
+        with _lock:
+            if why:
+                survivors.append(f"`{server.recipe.command}` {_kept_running(server, why)}")
+            else:
+                _servers.get(scope, {}).pop(server.id, None)
+    if survivors:
+        raise RuntimeError("; ".join(survivors))
     return len(targets)
 
 

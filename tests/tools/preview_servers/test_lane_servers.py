@@ -3,6 +3,7 @@ a server is Ready only once its own process tree listens, and stop/restart touch
 the calling profile started for that lane (real git, real servers, real foreign listeners)."""
 
 import json
+import socket
 import subprocess
 import sys
 import textwrap
@@ -18,10 +19,10 @@ from tools.preview_servers import servers as servers_mod
 from tools.preview_servers.servers import ApprovalRequired
 
 # Binds $BIND_HOST:$PORT (default 127.0.0.1:4173, the same for every copy) after an optional delay and
-# serves its folder name. GET /close drops the listener while the process lives on. With $THIEF_PIDS
+# serves its folder name (an IPv6 BIND_HOST is IPv6-only). GET /close drops the listener while the process lives on. With $THIEF_PIDS
 # it also starts an unrelated program (outside its process tree) answering on 127.0.0.1 at its port.
 SERVER = textwrap.dedent("""
-    import http.server, os, pathlib, subprocess, sys, threading, time
+    import http.server, os, pathlib, socket, subprocess, sys, threading, time
     print("compiling", flush=True)
     time.sleep(float(os.environ.get("BIND_DELAY", "0")))
     port = int(os.environ.get("PORT", "4173"))
@@ -32,7 +33,14 @@ SERVER = textwrap.dedent("""
             if self.path == "/close":
                 threading.Thread(target=lambda: (httpd.shutdown(), httpd.server_close()), daemon=True).start()
         def log_message(self, *a): pass
-    httpd = http.server.HTTPServer((os.environ.get("BIND_HOST", "127.0.0.1"), port), H)
+    host = os.environ.get("BIND_HOST", "127.0.0.1")
+    class S(http.server.HTTPServer):
+        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        def server_bind(self):
+            if ":" in host:  # an IPv6 wildcard that opted out of IPv4
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            super().server_bind()
+    httpd = S((host, port), H)
     print("serving", port, flush=True)
     if os.environ.get("THIEF_PIDS"):
         subprocess.Popen([sys.executable, os.environ["THIEF"], str(port), os.environ["THIEF_PIDS"]])
@@ -88,6 +96,9 @@ def stack(tmp_path):
     (main / "split" / "thief.py").parent.mkdir()
     (main / "split" / "thief.py").write_text(THIEF)
     _procfile(main / "split", f"BIND_HOST=127.0.0.2 THIEF=thief.py THIEF_PIDS={tmp_path / 'thieves'} {py} serve.py")
+    (main / "v6only").mkdir()
+    (main / "v6only" / "thief.py").write_text(THIEF)
+    _procfile(main / "v6only", f"BIND_HOST=:: THIEF=thief.py THIEF_PIDS={tmp_path / 'thieves'} {py} serve.py")
     _git(main, "init", "-q", "-b", "main")
     _git(main, "add", "-A")
     _git(main, "commit", "-qm", "init")
@@ -237,6 +248,10 @@ def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(s
         split = _settled(main, start_server(main, _recipe(main, "split").id, approve=True)["id"])
         assert split["state"] == "failed"
 
+        # An IPv6-only wildcard does not serve the IPv4 URL, where an unrelated program answers.
+        v6 = _settled(main, start_server(main, _recipe(main, "v6only").id, approve=True)["id"])
+        assert v6["state"] == "failed" and _get(v6["url"]) == "thief"
+
         # A Ready server whose listener goes away, while its process lives on, is no longer Ready.
         web = _settled(main, start_server(main, _recipe(main).id, approve=True)["id"])
         assert web["state"] == "ready"
@@ -247,7 +262,7 @@ def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(s
         assert lapsed["error"] == f"nothing it started listens on {web['url']} any more"
 
         # Stop all ends our processes and never the unrelated program on our old port.
-        assert stop_servers(main) == 2
+        assert stop_servers(main) == 3
         thieves = [int(p) for p in (tmp_path / "thieves").read_text().split()]
         assert thieves and all(psutil.pid_exists(p) for p in thieves)
     finally:
@@ -279,3 +294,32 @@ def test_approving_a_failed_server_again_relaunches_that_server(stack, tmp_path,
     again = restart_server(main, hung["id"], approve=True)
     assert again["id"] == hung["id"] and again["process_id"] != rerun["process_id"]
     assert [s["id"] for s in snapshot(main)["servers"]] == [hung["id"]]
+
+
+@pytest.mark.platforms("posix")
+def test_restart_keeps_the_current_port_and_a_failed_stop_keeps_the_server(stack, tmp_path, monkeypatch):
+    main, _ = stack
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    recipe = _recipe(main)
+    preferred = servers_mod.lane_namespace(main, key=recipe.id).port
+    with socket.socket() as occupant:  # the lane's preferred port is taken when it first starts
+        occupant.bind(("127.0.0.1", preferred))
+        occupant.listen()
+        web = _settled(main, start_server(main, recipe.id, approve=True)["id"])
+    assert web["state"] == "ready" and web["port"] != preferred
+    # The occupant left: a restart still keeps the address the Browser shows, not the preferred one.
+    again = _settled(main, restart_server(main, web["id"])["id"])
+    assert again["state"] == "ready" and again["url"] == web["url"]
+
+    # A shutdown that leaves the process alive keeps it listed, is not counted, and is never replaced.
+    real_kill = process_registry.kill_process
+    monkeypatch.setattr(process_registry, "kill_process", lambda *a, **k: {
+        "status": "error", "error": "Kill incomplete: 1 process(es) still alive (1); session running"})
+    with pytest.raises(RuntimeError, match="still alive"):
+        stop_servers(main)
+    with pytest.raises(RuntimeError, match="still alive"):
+        restart_server(main, web["id"])
+    [kept] = snapshot(main)["servers"]
+    assert kept["process_id"] == again["process_id"] and _get(kept["url"]) == "app"
+    monkeypatch.setattr(process_registry, "kill_process", real_kill)
+    assert stop_servers(main) == 1 and snapshot(main)["servers"] == []

@@ -347,6 +347,34 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
   })
 
+  it('keeps the app drawer open on its accounts when a tools page Disconnect turns into removing one', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const gmail = hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true })
+    renderDirectory({
+      cards: [gmail],
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) })
+    })
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Review all/ }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeTruthy()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More options' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+
+    const confirm = await screen.findByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove one account instead' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    const drawer = screen.getByRole('dialog', { name: 'Gmail' })
+    expect(screen.queryByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeNull()
+    expect(drawer.querySelector('.conn-card-accounts')?.textContent).toContain('Personal')
+  })
+
   it('reopens the app sheet from the app crumb and closes the tools page', () => {
     renderDirectory()
 

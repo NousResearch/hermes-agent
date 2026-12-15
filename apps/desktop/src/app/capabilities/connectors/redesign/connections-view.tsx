@@ -173,6 +173,12 @@ export function ConnectionsView({
     }
   }
 
+  // "Remove one account instead": stay in the app drawer, whatever page asked for the disconnect.
+  const settleDisconnectInSheet = () => {
+    setDisconnectKey(null)
+    setDisconnectOriginToolsKey(null)
+  }
+
   const openDisconnect = (card: ConnectorCardModel) => {
     setDisconnectOriginToolsKey(toolsCardKey)
     setToolsCardKey(null)
@@ -288,6 +294,7 @@ export function ConnectionsView({
           onClose={closeSheet}
           onConnect={alias => onConnect(activeSheet.card, alias)}
           onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
+          onDisconnectChooseOne={settleDisconnectInSheet}
           onDisconnectDismiss={dismissDisconnect}
           onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}

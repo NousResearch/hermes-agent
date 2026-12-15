@@ -59,6 +59,8 @@ export interface ConnectionSheetProps {
   onDisconnectApp: () => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
+  /** "Remove one account instead": the disconnect request is done, but the drawer stays open on its accounts. */
+  onDisconnectChooseOne?: () => void
   onExitComplete?: () => void
   onGiveUp: (opId: string) => void
   onOpenPlugins?: (plugin: string) => void
@@ -90,6 +92,7 @@ export function ConnectionSheet({
   onConnect,
   onDisconnectApp,
   onDisconnectDismiss,
+  onDisconnectChooseOne,
   onExitComplete,
   onGiveUp,
   onOpenPlugins,
@@ -390,7 +393,10 @@ export function ConnectionSheet({
             busy={busy}
             onCancel={closeDisconnect}
             onChooseOne={() => {
-              closeDisconnect()
+              // Not closeDisconnect: a Tools page request would return to Tools and close this drawer.
+              setDisconnectOpen(false)
+              onDisconnectChooseOne?.()
+              sheet.current?.focus()
               // The Accounts card lists a Remove for each one.
               requestAnimationFrame(() => {
                 document

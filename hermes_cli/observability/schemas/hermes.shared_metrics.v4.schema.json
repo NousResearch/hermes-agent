@@ -4243,6 +4243,7 @@
                 "choose_later",
                 "consent",
                 "first_message",
+                "first_message_unattributed",
                 "free_tier_ready",
                 "guide",
                 "guide_skip",

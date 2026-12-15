@@ -746,7 +746,7 @@ DESKTOP_FRICTION_DETAIL_VALUES = frozenset().union(*DESKTOP_FRICTION_DETAILS.val
 # (store/onboarding-gate.ts phases), free-tier sign-in, then the consent answer and the first message.
 DESKTOP_ONBOARDING_STEPS = frozenset({
     "choose_later", "consent", "first_message", "free_tier_ready", "guide", "guide_skip", "model_pick",
-    "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in",
+    "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in", "first_message_unattributed",
 })
 DESKTOP_ONBOARDING_EVENTS = frozenset({"abandoned", "completed", "reached"})
 # Bot Mode (a bot's canonical chat or a bot side-chat in front) vs regular Sessions mode, per day.

@@ -392,9 +392,13 @@ class SharedMetricsDesktopOnboardingParams(ProfileParams):
     event: str
 
 
+class SharedMetricsDesktopOnboardingResult(OkResult):
+    recorded: bool
+
+
 method("shared_metrics.desktop_onboarding", params=SharedMetricsDesktopOnboardingParams,
-       result=OkResult,
-       doc="Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).")
+       result=SharedMetricsDesktopOnboardingResult,
+       doc="Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.")
 
 
 class SharedMetricsDesktopDislikeParams(ProfileParams):

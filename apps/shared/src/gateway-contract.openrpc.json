@@ -4004,7 +4004,7 @@
     },
     {
       "name": "shared_metrics.desktop_onboarding",
-      "summary": "Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).",
+      "summary": "Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.",
       "params": [
         {
           "name": "params",
@@ -4016,7 +4016,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/OkResult"
+          "$ref": "#/components/schemas/SharedMetricsDesktopOnboardingResult"
         }
       }
     },
@@ -46388,6 +46388,25 @@
           "event"
         ],
         "title": "SharedMetricsDesktopOnboardingParams",
+        "type": "object"
+      },
+      "SharedMetricsDesktopOnboardingResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "SharedMetricsDesktopOnboardingResult",
         "type": "object"
       },
       "SharedMetricsSetParams": {

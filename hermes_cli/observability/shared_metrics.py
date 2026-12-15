@@ -408,6 +408,18 @@ class SharedMetricsStore:
             ).fetchall()
         return frozenset(row["key"][len(prefix):] for row in rows)
 
+    def record_once_ever(
+        self, state_key: str, metric_name: str, dimensions: dict[str, str], resource: dict[str, str],
+    ) -> bool:
+        """Claim ``state_key`` and record the row in ONE transaction (never deferred: a busy store
+        raises, so the caller can retry). True when this call recorded it, False if already claimed."""
+        return self._record_once_ever(state_key, metric_name, dimensions, resource)
+
+    def forget_latches(self, prefix: str) -> None:
+        """Drop every once-ever claim under ``prefix`` (collection turned off for this profile)."""
+        with self._write() as connection:
+            connection.execute("DELETE FROM telemetry_state WHERE key LIKE ?", (f"{prefix}%",))
+
     def _record_once_ever(
         self, state_key: str, metric_name: str, dimensions: dict[str, str], resource: dict[str, str],
     ) -> bool:

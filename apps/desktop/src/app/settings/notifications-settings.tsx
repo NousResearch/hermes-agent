@@ -11,6 +11,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { Bell, Play } from '@/lib/icons'
 import { coarseElapsed } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $boardNoticesInApp, setBoardNoticesInApp } from '@/store/board-notices'
 import {
   $browserNotificationPermission,
   askBrowserNotificationPermission,
@@ -144,6 +145,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const { t } = useI18n()
   const redesign = usePortalShell()
   const prefs = useStore($nativeNotifyPrefs)
+  const boardNoticesInApp = useStore($boardNoticesInApp)
   const muted = useStore($hapticsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
   const copy = t.settings.notifications
@@ -204,6 +206,13 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
 
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {(redesign ? primaryKinds : NATIVE_NOTIFICATION_KINDS).map(renderKind)}
+      <ToggleRow
+        checked={boardNoticesInApp}
+        description={copy.boardNoticesDesc}
+        id={settingElementId(SETTING_IDS.notifications.boardNotices)}
+        label={copy.boardNoticesTitle}
+        onChange={setBoardNoticesInApp}
+      />
     </SettingsCard>
   )
 

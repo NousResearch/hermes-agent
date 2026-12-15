@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onPersistenceEvent } from '@/lib/storage'
 import { host } from '@/sdk'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
+import { $boardNoticesInApp, setBoardNoticesInApp } from '@/store/board-notices'
 import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
@@ -15,6 +16,7 @@ const resetSettings = () => {
   setSessionListDensity('compact')
   setTabStripDefault('auto')
   setBackdrop(false)
+  setBoardNoticesInApp(true)
   setIntroSplash(true)
   setReasoningCollapsedByDefault(false)
   setComposerPopoutGesturesEnabled(true)
@@ -52,6 +54,21 @@ describe('host.settings', () => {
     expect($reasoningCollapsedByDefault.get()).toBe(true)
     expect($composerPopoutGesturesEnabled.get()).toBe(false)
     expect($chatTextScale.get()).toBe(125)
+  })
+
+  it('board notices inside the app: on by default, switched through the same store as Settings', () => {
+    expect(host.settings.get('boardNotices.inApp')).toBe(true)
+
+    host.settings.set('boardNotices.inApp', false)
+    expect($boardNoticesInApp.get()).toBe(false)
+    expect(host.settings.get('boardNotices.inApp')).toBe(false)
+
+    setBoardNoticesInApp(true)
+    expect(host.settings.get('boardNotices.inApp')).toBe(true)
+
+    const setUnchecked = host.settings.set as (key: string, value: unknown) => void
+    expect(() => setUnchecked('boardNotices.inApp', 'off')).toThrow('Invalid value for desktop setting: boardNotices.inApp')
+    expect($boardNoticesInApp.get()).toBe(true)
   })
 
   it('preserves the stores existing persistence schema', () => {

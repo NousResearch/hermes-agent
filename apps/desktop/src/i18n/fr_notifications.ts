@@ -72,5 +72,8 @@ export const frNotifications = {
     'Coupe les signaux automatiques de fin, d’activation et de réflexion, le retour haptique et les sons des notifications système. Les aperçus sonores et les réponses vocales restent audibles.',
   completionSoundTitle: 'Son de fin',
   completionSoundDesc: "Se joue à la fin d'un tour d'agent. Choisissez un préréglage et prévisualisez-le ici.",
-  completionSoundPreview: 'Aperçu'
+  completionSoundPreview: 'Aperçu',
+  boardNoticesTitle: "Toasts Kanban dans l'application",
+  boardNoticesDesc:
+    "Affiche un toast dans la fenêtre Hermes quand une carte Kanban se termine, se bloque ou échoue. Désactivé laisse le tableau et les notifications du système inchangés."
 }

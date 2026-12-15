@@ -96,3 +96,35 @@ def test_a_preflight_refusal_is_not_sent_and_never_suggests_a_read_back(gateway,
     assert not gateway.applied
     assert error["outcome"] == "not_sent"
     assert "next_step" not in error
+
+
+@pytest.mark.parametrize("refusal", ["connectors-off-in-session", "hook-blocks-a-batch-entry"])
+def test_a_call_hermes_refuses_itself_is_not_sent_through_the_real_dispatch(monkeypatch, refusal):
+    """Refusals before the gateway (session scope, a pre_tool_call hook) say so, alone or inside a batch."""
+    from hermes_cli import plugins
+    from tools import calls
+    from tools.connectors.gateway import bridge, config
+    from tools.registry import invalidate_check_fn_cache
+
+    gateway = _Gateway()
+    monkeypatch.setattr(config, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    invalidate_check_fn_cache()
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: ConnectorClient(
+        transport=gateway, endpoint_resolver=lambda: "https://tool-gateway.test",
+        header_provider=lambda url: {"Authorization": "Bearer t"}, sleep=lambda s: None))
+    name = "connectors__notion__UPDATE_PAGE"
+    if refusal == "connectors-off-in-session":
+        result = json.loads(calls.handle_function_call(name, {"page": "p1"}, enabled_toolsets=["terminal"]))
+        error = result["error"]
+    else:
+        monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks",
+                            lambda tool, args, **kw: ("Edits need review first.", None))
+        result = json.loads(calls.handle_function_call(
+            "tool_call", {"calls": [{"name": name, "arguments": {"page": "p1"}}]},
+            enabled_toolsets=["connections"], tool_call_id="batch-1"))
+        error = result["results"][0]["error"]
+
+    assert not gateway.applied
+    assert error["outcome"] == "not_sent"
+    assert "next_step" not in error

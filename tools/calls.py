@@ -218,7 +218,9 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return tool_error(err or "tool_call could not be resolved"), None
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
-            return tool_error("Connectors are not available in this session."), None
+            from tools.connectors import CONNECTOR_BATCH_SENTINEL, refuse_connector_call
+            return refuse_connector_call(CONNECTOR_BATCH_SENTINEL, tool_error(
+                "Connectors are not available in this session.")), None
         return None, (underlying_name, underlying_args, False)
     # Defense in depth: resolve_underlying_call only checks the global
     # registry; also require membership in the session-scoped catalog.
@@ -328,7 +330,11 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         # refuse calls the live agent makes; live-turn handlers see no new kwarg.
         dispatch_kwargs["turn_origin"] = turn_origin
 
+    dispatched = False
+
     def _dispatch(next_args: dict[str, Any]) -> Any:
+        nonlocal dispatched
+        dispatched = True
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
@@ -357,8 +363,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         from hermes_cli.middleware import run_tool_execution_middleware
-        return run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
-                                             **ids.hook_kwargs())
+        result = run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
+                                               **ids.hook_kwargs())
+    # A policy that answered in the call's place never let it out.
+    return result if dispatched else _refused(function_name, result)
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
@@ -379,6 +387,12 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
     except Exception as _hook_err:
         logger.debug("transform_tool_result hook error: %s", _hook_err)
     return result
+
+
+def _refused(function_name: str, result: Any) -> Any:
+    """A connector call stopped before dispatch says it was not sent; any other tool keeps its error."""
+    from tools.connectors import refuse_connector_call
+    return refuse_connector_call(function_name, result)
 
 
 def _elapsed_ms(start: float) -> int:
@@ -412,7 +426,7 @@ def handle_function_call(
     if refusal := tool_context.hosted_tool_refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
         # connector batches) meet the same allowlist before bridges, connectors or the registry.
-        return tool_error(refusal)
+        return _refused(function_name, tool_error(refusal))
 
     def _emit(result: Any, **extra: Any) -> Any:
         """Emit post_tool_call with this call's identity fields; returns *result*."""
@@ -458,9 +472,10 @@ def handle_function_call(
     from tools.connectors.gateway.names import parse_connector_name
     if function_name == "manage_connections" or is_connector_name(function_name):
         if "manage_connections" not in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True):
-            return _emit(tool_error("Connectors are not available in this session."))
+            return _emit(_refused(function_name, tool_error("Connectors are not available in this session.")))
         if is_connector_name(function_name) and parse_connector_name(function_name) is None:
-            return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
+            return _emit(_refused(function_name, tool_error(
+                "Malformed connector tool name; expected connectors__<connector>__{tool}.")))
 
     original_args = dict(function_args)
     if not skip_tool_request_middleware:
@@ -473,7 +488,8 @@ def handle_function_call(
         function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
         if blocked is not None:
             result, error_type, error_message = blocked
-            return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+            return _emit(_refused(function_name, result), status="blocked", error_type=error_type,
+                         error_message=error_message)
         # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
         # outer executors skip their own emit for calls routed through handle_function_call.
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,

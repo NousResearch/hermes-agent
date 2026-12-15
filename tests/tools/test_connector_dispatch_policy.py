@@ -62,7 +62,7 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
     assert "denied" in json.dumps(result["results"][0]["error"])
     if blocked_by == "execution":
         assert result["results"][0]["error"] == {
-            "code": "POLICY_DENIED", "message": "execution denied", "policy": "no-mail"}
+            "code": "POLICY_DENIED", "message": "execution denied", "policy": "no-mail", "outcome": "not_sent"}
     assert result["results"][1]["response"] == "remote-ok"
     assert [(p.name, p.arguments) for p in wire] == [(rewritten, {})]
     expected_denied = [("request", denied), ("hook", denied)]

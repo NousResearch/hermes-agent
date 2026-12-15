@@ -14,12 +14,15 @@ import secrets
 import threading
 import time
 import contextlib
+import logging
 import weakref
 from contextlib import contextmanager
 from concurrent.futures import Future, TimeoutError
 from typing import Any, Callable, Mapping, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+
+logger = logging.getLogger(__name__)
 
 PUBLIC_CONTRACT_VERSION = 1
 _MAX_GOAL_CHARS = 16_000
@@ -439,7 +442,8 @@ class SubagentLifecycleService:
                 result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
                                       error_classification="RESUME_REFUSED", usage_metadata={},
                                       error_message=_clip(reason or "the child could not be continued"))
-        except Exception as exc:
+        except Exception as exc:  # the turn's terminal result must land or wait() never returns
+            logger.warning("resumed subagent turn %s failed", record.handle.subagent_id, exc_info=True)
             result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
                                   error_classification=type(exc).__name__, error_message=_clip(exc),
                                   usage_metadata={}, tool_execution_summary={})

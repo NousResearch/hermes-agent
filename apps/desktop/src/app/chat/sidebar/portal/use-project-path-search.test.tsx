@@ -122,4 +122,24 @@ describe('project path answers belong to the scope that asked', () => {
     await answerLast([], new Error('404 Not Found'))
     expect(latest).toMatchObject({ failed: false, hits: [], pending: false })
   })
+
+  it('drops the removed folder even when another machine announces a change right after', async () => {
+    render(<Probe query="Project A/Notes" />)
+    await flush()
+    await answerLast([file('Project A/Notes.md', '/a/Notes.md')])
+    const asked = rig.calls.length
+
+    // Both notices land before React renders: only the second is the latest one.
+    act(() => {
+      notifyProjectsChanged({ profiles: ['default'] }, { connectionId: 'conn-a' })
+      notifyProjectsChanged({ profiles: ['default'] }, { connectionId: 'conn-b' })
+    })
+    expect(latest.hits).toEqual([])
+    await flush()
+    expect(rig.calls).toHaveLength(asked + 1)
+    expect(rig.calls.at(-1)?.connectionId).toBe('conn-a')
+    await answerLast([])
+    await flush()
+    expect(latest).toMatchObject({ failed: false, hits: [], pending: false })
+  })
 })

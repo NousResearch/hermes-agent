@@ -55,16 +55,21 @@ export function projectsNoticeTouches(notice: ProjectsChangeNotice, owner: null 
 }
 
 /** Counts project-tree changes of these agents, so a folder taken off a project (or a project
- *  archived) drops its answers while the search text stays the same. */
+ *  archived) drops its answers while the search text stays the same. Each notice is judged as it
+ *  is published, not at render: back-to-back notices are batched into one render, which would
+ *  show only the last one and miss a matching notice followed by another connection's. */
 function useProjectTreeRevision(owner: null | string, profileKey: string): number {
-  const tick = useStore($projectsChangeTick)
   const [revision, setRevision] = useState(0)
 
-  useEffect(() => {
-    if (tick && projectsNoticeTouches(projectsChangeNoticeForTick(tick), owner, JSON.parse(profileKey))) {
-      setRevision(current => current + 1)
-    }
-  }, [owner, profileKey, tick])
+  useEffect(
+    () =>
+      $projectsChangeTick.listen(tick => {
+        if (tick > 0 && projectsNoticeTouches(projectsChangeNoticeForTick(tick), owner, JSON.parse(profileKey))) {
+          setRevision(current => current + 1)
+        }
+      }),
+    [owner, profileKey]
+  )
 
   return revision
 }

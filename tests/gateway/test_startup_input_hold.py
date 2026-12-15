@@ -3,7 +3,8 @@
 The gate parks it in memory. The saved receive cursor must stay behind it until it is durably
 admitted, or the next boot never fetches it again. Real GatewayRunner.start()/stop(), SessionAuthority
 and Buzz connect()/poll/cursor file; stand-ins are the relay (buzz CLI), a slow second platform that
-keeps the gate closed, and the model turn.
+keeps the gate closed, and the model turn. Runs in both busy text modes: ``queue`` may merge quick
+messages from one sender into one turn, so turns are compared by text, line by line.
 """
 import asyncio
 import json
@@ -21,14 +22,23 @@ from tests.gateway.test_startup_restart_race import StartupRaceAdapter
 from tests.waiting import async_wait_until
 
 
+STRANGER_PUBKEY = "e" * 64
+
+
+@pytest.fixture(autouse=True, params=["interrupt", "queue"])
+def busy_text_mode(request, monkeypatch):
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_TEXT_MODE", request.param)
+
+
 class Relay:
     """Durable relay: every event stays fetchable; honours --since like the real one."""
 
     def __init__(self):
         self.events, self.reads = [], 0
 
-    def post(self, event_id, created_at, text="@Chip hello"):
-        self.events.append({"id": event_id, "pubkey": OTHER_PUBKEY, "content": text, "created_at": created_at,
+    def post(self, event_id, created_at, text=None, author=OTHER_PUBKEY):
+        self.events.append({"id": event_id, "pubkey": author, "content": text or f"@Chip {event_id}",
+                            "created_at": created_at,
                             "kind": 9, "tags": [["h", CHANNEL], ["p", SELF_PUBKEY]]})
 
     async def cli(self, args, *, input_text=None):
@@ -63,7 +73,7 @@ async def boot(monkeypatch, relay, executed, gate: asyncio.Event):
     monkeypatch.setattr(runner, "_create_adapter", lambda p, c: buzz if p == Platform("buzz") else slow)
 
     async def turn(event, source, quick_key, run_generation):
-        executed.append(event.message_id)
+        executed.extend(line.removeprefix("@Chip ") for line in event.text.splitlines())
         execution_result.get()["result"] = {"final_response": "ok", "messages": []}
         return "ok"
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
@@ -95,7 +105,7 @@ async def reads_go_on(relay):
     await async_wait_until(lambda: relay.reads >= target, timeout=30, what="two more relay reads")
 
 
-async def gated_boot(monkeypatch, text="@Chip hello"):
+async def gated_boot(monkeypatch, text=None):
     """Boot once, then receive ``hop`` while the gate is still closed."""
     relay, executed, gate = Relay(), [], asyncio.Event()
     relay.post("old", 1000)  # history: the first-ever boot seeds it as seen
@@ -161,8 +171,7 @@ async def test_restart_during_the_restore_starts_no_watchers_and_reports_no_read
     monkeypatch.setattr(GatewayRunner, "_start_spawn_background_watchers", spy_spawn)
     monkeypatch.setattr(metrics, "record_process_ready", lambda surface, **_k: ready.append(surface))
     relay, executed, _gate, runner, start = await gated_boot(monkeypatch)
-    await graceful_restart(runner, start)
-    await asyncio.sleep(0.1)  # a watcher spawned on the way out would be running by now
+    await graceful_restart(runner, start)  # start() has returned: anything it spawned is live now
     assert runner._shutdown_event.is_set()
     assert (spawned, ready, live_watchers(runner)) == ([], [], [])
 
@@ -183,8 +192,8 @@ async def test_second_message_for_the_same_chat_in_one_batch_survives_too(monkey
     relay.post("old", 1000)
     runner, start = await boot(monkeypatch, relay, executed, gate)
     await async_wait_until(lambda: "old" in saved_seen(), timeout=30, what="first seed")
-    relay.post("hop", 1010, "@Chip first")
-    relay.post("hop2", 1011, "@Chip second")
+    relay.post("hop", 1010)
+    relay.post("hop2", 1011)
     await async_wait_until(lambda: runner._startup_restore_queue, timeout=30, what="hop parked by the gate")
     await reads_go_on(relay)
     assert not {"hop", "hop2"} & set(saved_seen())
@@ -192,7 +201,8 @@ async def test_second_message_for_the_same_chat_in_one_batch_survives_too(monkey
     assert not {"hop", "hop2"} & set(saved_seen())
     gate = asyncio.Event()
     runner, start = await boot(monkeypatch, relay, executed, gate)
-    assert await finish(relay, executed, gate, runner, start) == ["hop", "hop2", "later"]
+    # Once each. Queue mode may merge the replayed first message behind the second, restart or not.
+    assert sorted(await finish(relay, executed, gate, runner, start)) == ["hop", "hop2", "later"]
     assert "hop2" in saved_seen()
 
 
@@ -202,8 +212,8 @@ async def test_input_that_needs_no_admission_does_not_hold_the_cursor(monkeypatc
     relay, executed, gate, runner, start = await gated_boot(monkeypatch, "@Chip /whoami")
     allowed = runner._is_user_authorized_for_source
     monkeypatch.setattr(runner, "_is_user_authorized_for_source",
-                        lambda source, **kw: source.message_id != "refused" and allowed(source, **kw))
-    relay.post("refused", 1011)
+                        lambda source, **kw: source.user_id != STRANGER_PUBKEY and allowed(source, **kw))
+    relay.post("refused", 1011, author=STRANGER_PUBKEY)
     await async_wait_until(lambda: len(runner._startup_restore_queue) == 2, timeout=30, what="second message parked")
     assert await finish(relay, executed, gate, runner, start) == ["later"]
     assert "refused" in saved_seen()

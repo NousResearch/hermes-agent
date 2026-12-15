@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from hermes_cli.bundle_migration import migrate_from_source
+from hermes_cli.bundle_migration import inspect_source_install, migrate_from_source
 import hermes_cli.bundle_migration.service_handoff as handoff_mod
 import hermes_cli.bundle_migration.services as services_mod
 from hermes_cli.bundle_migration.models import SourceServiceRef
@@ -19,7 +19,39 @@ from hermes_cli.bundle_migration.pending_state import (
 )
 from hermes_cli.gateway_windows import _build_scheduled_task_xml, _build_startup_launcher
 
-from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _seed_hermes_home
+from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _init_source_repo, _seed_hermes_home
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("installed", [True, False], ids=["live", "dangling"])
+def test_desktop_switch_defers_before_stopping_dashboard_launchagent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: bool,
+) -> None:
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    if installed:
+        _init_source_repo(root)
+    plist = fake_home / "Library" / "LaunchAgents" / "local.hermes.personal.plist"
+    plist.parent.mkdir(parents=True)
+    original = plistlib.dumps({
+        "Label": plist.stem,
+        "ProgramArguments": [str(root / "venv/bin/hermes"), "serve"],
+        "EnvironmentVariables": {"HERMES_HOME": str(home)},
+    })
+    plist.write_bytes(original)
+    inspection = inspect_source_install(home, platform="darwin")
+    assert [service.kind for service in inspection.services] == ["launchd_dashboard"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"Unexpected service or PID handoff: {args}, {kwargs}")
+
+    result = migrate_from_source(
+        hermes_home=home, source_root=root if installed else None, platform="darwin",
+        delete_checkout=False, require_compatible=True,
+        force_stop=True, stop_pids_fn=unexpected, remove_service_fn=unexpected, reregister_service_fn=unexpected,
+    )
+    assert result.status == "deferred"
+    assert plist.read_bytes() == original
 
 
 def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force_unit_path(

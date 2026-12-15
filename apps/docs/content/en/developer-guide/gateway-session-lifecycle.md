@@ -28,7 +28,7 @@ The session system lives primarily in two modules:
 
 ## 1. SessionSource — Message Origin Descriptor
 
-`SessionSource` is a frozen record of *where a message came from*. It is attached to every
+`SessionSource` (`gateway/session.py`) is a record of *where a message came from*. It is attached to every
 incoming `MessageEvent` and used for routing, isolation, and context injection.
 
 ### Fields
@@ -36,7 +36,7 @@ incoming `MessageEvent` and used for routing, isolation, and context injection.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `platform` | `Platform` | *(required)* | Enum identifying the messaging platform (telegram, discord, slack, signal, whatsapp, matrix, local, etc.). |
-| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier. Routed through the adapter's `chat_id_key` transform. |
+| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier, as the adapter reports it. |
 | `chat_name` | `Optional[str]` | `None` | Human-readable name of the chat or group. |
 | `chat_type` | `str` | `"dm"` | One of `"dm"`, `"group"`, `"channel"`, `"thread"`. Controls session key generation and isolation. |
 | `user_id` | `Optional[str]` | `None` | Platform-specific user identifier. Used for authorization and per-user session isolation. |

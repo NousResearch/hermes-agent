@@ -19,9 +19,9 @@ import { ConnectorsDirectory } from './connectors-directory'
 import { $abandonedConnects } from './data/account-operations'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
-import { accountsFor, joinLocalServers } from './data/join'
+import { joinLocalServers } from './data/join'
 import { invalidateConnectors } from './data/keys'
-import { useRenameAccount, type WriteOutcome } from './data/mutations'
+import { disconnectConfirmed, readFreshAccounts, useRenameAccount, type WriteOutcome } from './data/mutations'
 import { seedLocalServers, startConnectorPersistence, storeLocalServers } from './data/persist'
 import { prefetchConnectorTools, usePrefetchConnectedTools } from './data/prefetch'
 import { startProviderAppSignIn, useProviderApps } from './data/provider-apps'
@@ -196,27 +196,12 @@ export function ConnectorsTab({
       }
     : undefined
 
-  // The app-level disconnect speaks for every active account the summary names, one after another.
-  const disconnectApp = async (card: ConnectorCardModel): Promise<WriteOutcome> => {
-    const accounts = accountsFor(hosted.accounts, card.slug)
-
-    if (accounts.length === 0) {
-      return {
-        error: asConnectorError(new Error(copy.page.disconnectNoAccount)),
-        ok: false
-      }
-    }
-
-    for (const account of accounts) {
-      const outcome = await remover.disconnect(account.connection_id)
-
-      if (!outcome.ok) {
-        return outcome
-      }
-    }
-
-    return { ok: true }
-  }
+  // Every removal, one account or the whole app, signs out exactly the accounts the user confirmed, checked
+  // against a fresh read on each try: a retry neither resends one already gone nor reaches one added since.
+  const removeConfirmed = (card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> =>
+    connectionIds.length === 0
+      ? Promise.resolve({ error: asConnectorError(new Error(copy.page.disconnectNoAccount)), ok: false })
+      : disconnectConfirmed(card.slug, connectionIds, () => readFreshAccounts(profile), remover.disconnect)
 
   const { pathname, search } = useLocation()
 
@@ -292,13 +277,13 @@ export function ConnectorsTab({
           onConnect={(card, alias) =>
             connectAccount(card, false, alias === undefined ? undefined : { alias })
           }
-          onDisconnectApp={disconnectApp}
+          onDisconnectApp={removeConfirmed}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onOpenCard={card => setOpenKey(cardKey(card))}
           onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}
-          onRemoveAccount={(_, account) => remover.disconnect(account.connection_id)}
+          onRemoveAccount={(card, account) => removeConfirmed(card, [account.connection_id])}
           onRemoveLocalServer={setRemoveServer}
           onRenameAccount={renamer.rename}
           onRenameOpened={renameOpened}

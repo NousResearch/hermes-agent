@@ -1,0 +1,106 @@
+name: Deploy Docs (Vercel)
+
+# Builds apps/docs on the runner and uploads it as the production deployment of the
+# hermes-docs Vercel project, which hermesagent.com serves at /docs. The project has no
+# Git link: Vercel's clone keeps 10 commits, and page "last updated" dates need full history.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/docs/**'
+      - '.github/workflows/deploy-docs-vercel.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write  # GitHub OIDC token, exchanged for a short-lived Vercel CLI token
+
+env:
+  VERCEL_ORG_ID: team_L5RQhrF2fcbhUbWPhgD9riRW
+  VERCEL_PROJECT_ID: prj_HclNvWsogAW7k0OZ9gMMpFGyBnow  # hermes-docs
+  VERCEL_CLI: vercel@69.1.0
+
+jobs:
+  deploy:
+    # The Vercel policy accepts only main's OIDC token. Gating here keeps a branch dispatch
+    # out of the concurrency group, where it would replace the pending main run.
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: docs-vercel-production
+      # A pending run replaced by a newer one is fine: every run deploys the tip of main.
+      cancel-in-progress: false
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: main  # Rerunning an old push must not put an old build back in production.
+          fetch-depth: 0  # source.config.ts reads each page's last-updated date from git log
+
+      - uses: ./.github/actions/setup-pm
+        with:
+          toolchain: node
+          node-package-manager: npm
+          node-cache-dependency-path: apps/docs/package-lock.json
+
+      # Vercel policy hermes-agent-docs-main: this repo's main branch, hermes-docs only.
+      - name: Authenticate Vercel CLI
+        uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a  # v1.0.0
+        with:
+          team: ${{ env.VERCEL_ORG_ID }}
+
+      - name: Pull production settings and routing
+        run: |
+          npx --yes "$VERCEL_CLI" pull --yes --environment=production
+          # The /docs routing lives in hermes-portal; withMicrofrontends fails the build without it.
+          # `vercel microfrontends pull` cannot load the project with an OIDC token ("Could not
+          # retrieve Project Settings"), so read the endpoint it calls and drop the project IDs as it does.
+          status=$(curl -sS -o "$RUNNER_TEMP/mfe.json" -w '%{http_code}' -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v1/microfrontends/projects/$VERCEL_PROJECT_ID/production-mfe-config?teamId=$VERCEL_ORG_ID")
+          if [ "$status" != 200 ]; then
+            echo "::error::Vercel answered HTTP $status for the microfrontends config: $(head -c 300 "$RUNNER_TEMP/mfe.json")"
+            exit 1
+          fi
+          jq -e '.config | .applications |= map_values(del(.projectId))' "$RUNNER_TEMP/mfe.json" > .vercel/microfrontends.json
+
+      # Next.js stops a build once to print an upgrade notice for known advisories; a retry continues.
+      - name: Build
+        uses: ./.github/actions/retry
+        env:
+          # The pull writes the routing to the repo root; the build runs in apps/docs and needs the path.
+          VC_MICROFRONTENDS_CONFIG: ${{ github.workspace }}/.vercel/microfrontends.json
+        with:
+          command: npx --yes "$VERCEL_CLI" build --prod
+          attempts: "2"
+
+      - name: Deploy to production
+        id: deploy
+        run: |
+          npx --yes "$VERCEL_CLI" deploy --prebuilt --prod --yes --json > deployment.json
+          # The CLI nests the fields under .deployment in non-interactive mode and not otherwise.
+          id=$(jq -er '(.deployment // .) | select(.readyState == "READY") | .id | strings | select(length > 0)' deployment.json)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Check production serves the deployment
+        env:
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.id }}
+          PAGE_URL: https://hermesagent.com/docs/getting-started/installation
+          PAGE_MARKER: '<title>Install Hermes Agent'
+        run: |
+          current=$(curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" \
+            | jq -er '.targets.production.id | strings | select(length > 0)')
+          if [ "$current" != "$DEPLOYMENT_ID" ]; then
+            # An Instant Rollback is the usual cause: Vercel then stops promoting new deployments.
+            echo "::error::Production serves $current, not $DEPLOYMENT_ID."
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5 6; do
+            status=$(curl -sS -o page.html -w '%{http_code}' "$PAGE_URL")
+            if [ "$status" = 200 ] && grep -qF "$PAGE_MARKER" page.html; then exit 0; fi
+            echo "Attempt $attempt: HTTP $status from $PAGE_URL"
+            sleep 10
+          done
+          echo "::error::$PAGE_URL did not return 200 with the installation page."
+          exit 1

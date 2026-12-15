@@ -7,7 +7,8 @@ backend latches again so a second window, a reconnect replay, a backend restart 
 localStorage cannot inflate a row. Feature use (once per profile, UTC day, area) and the daily report
 (once per profile and usage day, counted in the usage day's period) latch durably in the profile's
 shared-metrics store, in the same transaction as the row; onboarding latches once per (profile, step,
-event) ever in a file; friction and dislike are capped per (profile, UTC day) in this process. Every
+event) ever, also in the row's transaction, and answers whether it settled so the client retries
+until it does; friction and dislike are capped per (profile, UTC day) in this process. Every
 value collapses onto the closed sets in ``shared_metrics_contract``; raw client words are never
 recorded. Every latch is claimed only after the ``enabled()`` gate, so a disabled profile writes nothing.
 """
@@ -15,7 +16,6 @@ recorded. Every latch is claimed only after the ``enabled()`` gate, so a disable
 from __future__ import annotations
 
 import logging
-import os
 import platform
 import re
 import shutil
@@ -36,7 +36,8 @@ logger = logging.getLogger(__name__)
 # Per-day ceiling for one (kind, detail) friction pair: a toast loop or a janky session still shows
 # up as "a lot", but cannot flood the store.
 FRICTION_DAILY_CAP = 50
-ONBOARDING_LATCH_DIRNAME = "desktop_onboarding"
+ONBOARDING_LATCH_DIRNAME = "desktop_onboarding"  # an older build's per-(step, event) latch files
+ONBOARDING_STATE_PREFIX = "desktop_onboarding:"
 # Room for every distinct (action, via) the renderer can send once it collapses unknown ids to `other`.
 DAILY_ACTION_ROWS_MAX = len(contract.DESKTOP_ACTION_IDS) * len(contract.DESKTOP_ACTION_VIAS)
 DAILY_REPORT_STATE_KEY = "desktop_daily_reported"
@@ -117,31 +118,50 @@ def _friction_fields(*, kind: Any, detail: Any) -> dict[str, str] | None:
     return {"detail": pair[1], "kind": pair[0]}
 
 
-def _claim_onboarding(step: str, event: str) -> bool:
-    """Once per (step, event) per profile, across processes: an O_EXCL latch file (≤ ~51 of them)."""
+def _legacy_onboarding_latched(step: str, event: str) -> bool:
+    """An older build's O_EXCL latch file for this (step, event): read only, its row already counted."""
     from hermes_constants import get_hermes_home
 
-    directory = get_hermes_home() / "telemetry" / "shared_metrics" / ONBOARDING_LATCH_DIRNAME
-    directory.mkdir(parents=True, exist_ok=True)
-    try:
-        os.close(os.open(directory / f"{step}.{event}", os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    except FileExistsError:
-        return False
-    return True
+    return (get_hermes_home() / "telemetry" / "shared_metrics" / ONBOARDING_LATCH_DIRNAME / f"{step}.{event}").exists()
 
 
 def purge_onboarding_latches() -> None:
-    """Collection turned off: drop the per-profile onboarding latches like the renderer drops its copy."""
+    """Collection turned off: drop the per-profile onboarding latches (the store's claims and an older
+    build's latch files) like the renderer drops its copy. Never creates a store that is not there."""
     from hermes_constants import get_hermes_home
 
-    shutil.rmtree(get_hermes_home() / "telemetry" / "shared_metrics" / ONBOARDING_LATCH_DIRNAME, ignore_errors=True)
+    root = get_hermes_home() / "telemetry" / "shared_metrics"
+    shutil.rmtree(root / ONBOARDING_LATCH_DIRNAME, ignore_errors=True)
+    if (root / "metrics.sqlite3").exists():
+        from .shared_metrics import SharedMetricsStore
+
+        SharedMetricsStore().forget_latches(ONBOARDING_STATE_PREFIX)
 
 
-def _onboarding_fields(*, step: Any, event: Any) -> dict[str, str] | None:
-    step_word, event_word = _word(step), _word(event)
-    if step_word not in contract.DESKTOP_ONBOARDING_STEPS or event_word not in contract.DESKTOP_ONBOARDING_EVENTS:
-        return None
-    return {"event": event_word, "step": step_word} if _claim_onboarding(step_word, event_word) else None
+def record_desktop_onboarding(*, step: Any, event: Any) -> bool:
+    """One first-run transition, once per (step, event) per profile ever: the claim and the row commit
+    in ONE store transaction, so a failed write leaves neither. True once settled (committed now,
+    already claimed, or not a known step/event) so the client drops its copy; False keeps it for a
+    retry: collection off here, or the store did not commit (busy, error)."""
+    try:
+        from .relay_shared_metrics import enabled
+
+        if not enabled():
+            return False
+        step_word, event_word = _word(step), _word(event)
+        if step_word not in contract.DESKTOP_ONBOARDING_STEPS or event_word not in contract.DESKTOP_ONBOARDING_EVENTS:
+            return True
+        if _legacy_onboarding_latched(step_word, event_word):
+            return True
+        store, resource = _store_and_resource()
+        store.record_once_ever(
+            f"{ONBOARDING_STATE_PREFIX}{step_word}.{event_word}", contract.DESKTOP_ONBOARDING_METRIC,
+            {"event": event_word, "step": step_word}, resource,
+        )
+        return True
+    except Exception:
+        logger.debug("Desktop onboarding step not recorded", exc_info=True)
+        return False
 
 
 def _count(value: Any) -> int:
@@ -348,10 +368,6 @@ def record_desktop_feature_use(*, area: Any) -> None:
 
 def record_desktop_friction(*, kind: Any, detail: Any) -> None:
     _emit(contract.DESKTOP_FRICTION_MARK, _friction_fields, kind=kind, detail=detail)
-
-
-def record_desktop_onboarding(*, step: Any, event: Any) -> None:
-    _emit(contract.DESKTOP_ONBOARDING_MARK, _onboarding_fields, step=step, event=event)
 
 
 def record_desktop_dislike(*, signal: Any, target: Any, setting: Any = None) -> None:

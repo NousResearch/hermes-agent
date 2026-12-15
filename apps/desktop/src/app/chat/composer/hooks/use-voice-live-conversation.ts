@@ -457,7 +457,7 @@ export function useVoiceLiveConversation({
       if (action === 'steer' && busyRef.current && steer) {
         redirectRunningTurn(steer, prompt, generation, submit)
       } else if (action === 'aside' && busyRef.current && delegationRef.current && note) {
-        noteRunningTurn(note, prompt, generation, submit)
+        return noteRunningTurn(note, prompt, generation, submit)
       } else {
         submit()
       }
@@ -471,7 +471,8 @@ export function useVoiceLiveConversation({
       submit: () => void
     ) => {
       idleHoldMsRef.current = STEER_SETTLE_MS
-      void Promise.resolve(note(prompt))
+      // Keep GPT-Live's queued reading on hold until a refused note has replaced the request.
+      return Promise.resolve(note(prompt))
         .catch(() => false)
         .then(accepted => {
           if (accepted && delegationGenRef.current === generation) {
@@ -766,7 +767,7 @@ export function useVoiceLiveConversation({
           })
         }
 
-        joinRunningTurn(options?.action, prompt, generation, submit, request)
+        return joinRunningTurn(options?.action, prompt, generation, submit, request)
       },
       onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })

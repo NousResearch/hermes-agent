@@ -85,3 +85,20 @@ def test_alias_and_owner_named_model_ids_collapse():
                   "accounts/acme/models/legal-tune", "openai/gpt-4o:ft-acme-2024"):
         assert model_metric_name(model, "openai-api", max_length=256) == "custom"
     assert model_metric_name("gpt-4o", "openai-api", max_length=256) == "gpt-4o"
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_private_attempt_never_exports_request_or_response_names(tmp_path):
+    lifecycle.invoke_hook("pre_llm_call", session_id="s1", task_id="t1", platform="cli")
+    base = dict(session_id="s1", task_id="t1", provider="openai-api", model="private-canary",
+                base_url="http://127.0.0.1:9000/v1")
+    _call(**base, request_id="r1", error="rate_limit")
+    _call("s1", "t1", "r1", provider="anthropic", model="claude-sonnet-4", base_url="https://api.anthropic.com")
+    lifecycle.invoke_hook("pre_api_request", **base, api_request_id="r2")
+    lifecycle.invoke_hook("post_api_request", **base, api_request_id="r2", response_model="private-response",
+                          usage={"prompt_tokens": 10, "output_tokens": 2})
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+    _flush()
+    home = tmp_path / "hermes-home"
+    assert "private-" not in str(list(_all_rows(home)))
+    assert {d["model"] for d in _rows(home, "hermes.model_attempt.count")} == {"custom", "claude-sonnet-4"}

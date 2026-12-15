@@ -78,6 +78,17 @@ def test_oauth_mcp_add_is_counted_once_at_its_terminal_outcome(monkeypatch):
         {"outcome": "success", "failure_class": None, "origin": "agent"},
         {"outcome": "failed", "failure_class": "auth_required", "origin": "agent"},
     ]
+    import asyncio
+    from tools.mcp.auth.flows import DashboardOAuthFlow
+
+    def cancelled(server_name, cfg, home, flow, *args, **kwargs):
+        mcp_oauth.cancel_attempt(flow)
+        asyncio.run(flow.wait_for_callback(timeout=0.1))
+
+    monkeypatch.setattr(mcp_oauth, "probe_with_rollback", cancelled)
+    pending = DashboardOAuthFlow("id", "srv", "/nonexistent-home", "http://localhost")
+    mcp_oauth.run_worker("/nonexistent-home", "srv", cfg, False, flow=pending, origin="agent")
+    assert pending.cancelled and len(rows) == 2
     # Signing in again to a server already configured is not an install.
     configured["srv"] = cfg
     monkeypatch.setattr(mcp_oauth, "probe_with_rollback", committed)

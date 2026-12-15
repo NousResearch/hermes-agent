@@ -1014,3 +1014,20 @@ class TestCompression:
         captured = self._captured_request(payload)
         assert captured["data"] == payload
         assert "content-encoding" not in captured["headers"]
+
+
+@pytest.mark.parametrize("status", [202, 503])
+def test_withdrawal_settles_claim_without_new_delivery_metric(store, monkeypatch, status):
+    _add_package(store, "withdrawn", "2026-08-26")
+    posts, events = [], []
+    monkeypatch.setattr(store, "record_delivery", lambda conn, event, resource: events.append(event))
+
+    def post(endpoint, payload, *, timeout):
+        posts.append(payload)
+        return FakeResponse(status)
+
+    outcome = SharedMetricsSender(store, ENDPOINT, post=post, sleep=lambda _: None, now=lambda: NOW,
+                                  consent_check=lambda: not posts, resource={}).send_pending()
+    assert len(posts) == 1
+    assert outcome.sent + outcome.deferred == 1
+    assert events == []

@@ -243,7 +243,11 @@ def run_worker(
                 raise
             except Exception as exc:
                 if adds:  # a failure after the commit (a live reconnect) still left the server added
-                    _record_install(cfg, None if getattr(flow, "committed", False) else exc, origin)
+                    with _COMMIT_GUARD:
+                        committed = getattr(flow, "committed", False)
+                        cancelled = getattr(flow, "cancelled", False)
+                    if committed or not cancelled:
+                        _record_install(cfg, None if committed else exc, origin)
                 raise
             if adds and getattr(flow, "committed", flow is None):
                 _record_install(cfg, None, origin)

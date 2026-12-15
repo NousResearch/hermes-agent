@@ -205,7 +205,7 @@ class _MetricsSession:
     tool_call_total: int = 0
     replies: int = 0
     # Finished tasks whose scope sat under a sibling's: popped (with their terminal fields) once on top.
-    deferred_pops: list[tuple[_TaskRun, dict[str, str]]] = field(default_factory=list)
+    deferred_pops: dict[Any, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1035,7 +1035,7 @@ class _Runtime:
                 # The session-close drain would pop it with an empty output no counter reads: keep the
                 # terminal fields and pop it as soon as the sibling above it leaves.
                 logger.debug("Deferred shared-metrics task scope %s under a concurrent turn's scope", task_id)
-                session.deferred_pops.append((task, fields))
+                session.deferred_pops[getattr(task.handle, "uuid", id(task.handle))] = fields
             else:
                 self._pop_deferred(session)
         finally:
@@ -1057,10 +1057,15 @@ class _Runtime:
     def _pop_deferred(self, session: _MetricsSession) -> None:
         """Pop each deferred task scope now on top, newest first (LIFO), each exactly once."""
         while session.deferred_pops:
-            task, fields = session.deferred_pops[-1]
-            if self._pop_task_scope(task, fields) is False:
+            top = self.host.run_in_session(session.relay_session, relay_runtime._current_top, self.relay)
+            key = getattr(top, "uuid", id(top))
+            fields = session.deferred_pops.get(key)
+            if fields is None or not self.host.run_in_session(
+                session.relay_session, relay_runtime.pop_relay_scope_if_top, self.relay, top,
+                output=fields, metadata=self._event_metadata(),
+            ):
                 return
-            session.deferred_pops.pop()
+            del session.deferred_pops[key]
 
     @staticmethod
     def _count_session_turn(session: _MetricsSession, task: _TaskRun, outcome: str) -> None:
@@ -1350,7 +1355,7 @@ class _Runtime:
         )
         tokens = fields_.model_token_fields(
             event.get("usage"), call_role="auxiliary", aux_task=event.get("aux_task"),
-            model=event.get("response_model") or event.get("model"), provider=event.get("provider"),
+            model=route["model"], provider=route["provider"],
             route_class=route["route_class"],
         )
         if tokens is not None:

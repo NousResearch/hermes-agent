@@ -115,3 +115,19 @@ def test_review_fork_and_delegate_children_report_work_kind_and_the_users_surfac
     sessions = [(d["entrypoint"], d["execution_surface"], d["turn_count_bucket"])
                 for d, _ in _rows(real_relay, "hermes.session.count")]
     assert sessions == [("interactive", "desktop", "1")]
+
+
+def test_repeated_three_way_overlaps_in_every_finish_order(real_relay):
+    from itertools import permutations
+
+    lifecycle.invoke_hook("on_session_start", session_id="overlap", platform="api_server")
+    for cycle, order in enumerate(permutations("ABC")):
+        for key in "ABC":
+            relay_shared_metrics.start_task_run(session_id="overlap", task_id=f"{cycle}-{key}", platform="api_server")
+        for key in order:
+            relay_shared_metrics.finish_task_run(session_id="overlap", task_id=f"{cycle}-{key}", platform="api_server",
+                                                 result={"completed": True})
+    lifecycle.finalize_session(session_id="overlap")
+    relay_shared_metrics.shutdown_runtimes()
+    for metric in ("started", "finished", "duration"):
+        assert _total(real_relay, "hermes.task_run." + metric) == 18

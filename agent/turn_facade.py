@@ -157,7 +157,7 @@ class TurnFacadeMixin:
                     # A review fork shares the user's session and platform: name its work kind.
                     entrypoint=(
                         "background_review"
-                        if self._turn_origin == "background_review" else ""
+                        if isinstance(self, TurnFacadeMixin) and self._turn_origin == "background_review" else ""
                     ),
                 )
                 task_started = True

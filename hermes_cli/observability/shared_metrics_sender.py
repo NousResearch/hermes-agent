@@ -444,14 +444,14 @@ class SharedMetricsSender:
             return False
 
     def _defer(
-        self, package_id: str, delay_seconds: int, reason: str, *, token: str | None = None
+        self, package_id: str, delay_seconds: int, reason: str, *, token: str | None = None, count: bool = True
     ) -> None:
         # Clamp to >= 1s so a past deadline can never make the row instantly re-eligible.
         retry_at = self._now().timestamp() + max(1, int(delay_seconds))
         self._mark(
             package_id,
             token=token,
-            event="deferred",
+            event="deferred" if count else None,
             refund_claim=True,
             send_state="pending",
             next_attempt_at=_isoformat(datetime.fromtimestamp(retry_at, tz=UTC)),
@@ -470,10 +470,10 @@ class SharedMetricsSender:
 
         failures = package.get("transient_failures", 0)
 
-        def defer(delay: int, reason: str) -> str:
+        def defer(delay: int, reason: str, *, count: bool = True) -> str:
             # The first failure keeps the contract's delay (a 429's Retry-After included).
             floor = min(_FAILURE_BACKOFF_SECONDS * 2 ** min(failures, 16), _MAX_FAILURE_BACKOFF_SECONDS) if failures else 0
-            self._defer(package_id, max(delay, floor), reason, token=token)
+            self._defer(package_id, max(delay, floor), reason, token=token, count=count)
             return "deferred"
 
         # An already-failing package gets one request per pass; in-pass retries are for blips.
@@ -520,13 +520,13 @@ class SharedMetricsSender:
             self._sleep(self._backoff(attempt))
             if not self._still_consented():
                 # Consent is re-read before every POST, not only before each package.
-                return defer(_FAILURE_BACKOFF_SECONDS, "send consent withdrawn")
+                return defer(_FAILURE_BACKOFF_SECONDS, "send consent withdrawn", count=False)
             self._count_retry()
 
         return defer(_FAILURE_BACKOFF_SECONDS, "attempts exhausted")
 
     def _record(self, connection: sqlite3.Connection, event: str) -> None:
-        if self._resource is not None:
+        if self._resource is not None and self._still_consented():
             self._store.record_delivery(connection, event, self._resource)
 
     def _count_retry(self) -> None:

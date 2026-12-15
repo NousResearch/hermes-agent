@@ -183,6 +183,14 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
   window.dispatchEvent(new StorageEvent('storage', { key, newValue, oldValue }))
 }
 
+export interface UiPreferencesSyncOptions {
+  /** Called once after the first successful store contact and snapshot apply. A write made here
+   *  has a store-confirmed base, unlike one made while the app's modules evaluate: boot uses it to
+   *  publish choices created after `captureOwnPreferences` (a plugin migration) without the
+   *  first-contact import dropping them (#167887 review). */
+  onSynced?: () => void
+}
+
 /**
  * Keep this window's shared preferences and the machine store in step:
  * - first contact with a store generation (or with no store) imports this
@@ -193,7 +201,10 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
  * - a change another window, tab or device made lands here live;
  * - a provisional value (a write marked `provisional`) never leaves this origin.
  */
-export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | undefined): () => void {
+export function startUiPreferencesSync(
+  bridge: null | UiPreferencesBridge | undefined,
+  options: UiPreferencesSyncOptions = {}
+): () => void {
   if (!bridge) {
     return () => undefined
   }
@@ -583,6 +594,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
         storeSynced = true
         stale = snapshot === initial
         apply(snapshot, { live: true })
+        options.onSynced?.()
         schedule(FLUSH_DELAY_MS)
       })
       .catch(error => {

@@ -73,10 +73,12 @@ installSelectionCopyColorGuard()
 // Browser host only: the tab carries session status while the user is away.
 installBrowserTabTitle()
 // One preferences store per machine, shared by native Desktop and its Webapp (#145213).
-startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
-// Discovery creates/adopts the bundled switch map while the app's modules load, before the
-// sync above listens; re-emit it so an upgrade's switches reach the machine store.
-recordBundledDecisions()
+startUiPreferencesSync(window.hermesDesktop?.uiPreferences, {
+  // Discovery created/adopted the bundled switch map while the app's modules loaded, before
+  // `captureOwnPreferences` could claim it. Publishing it only once the store has answered keeps
+  // the migration a normal write instead of one the first-contact import drops.
+  onSynced: recordBundledDecisions
+})
 // <html data-shell> gates every redesign rule, including body-portalled surfaces;
 // set it before the first render and keep it in step with runtime toggles.
 installShellAttribute()

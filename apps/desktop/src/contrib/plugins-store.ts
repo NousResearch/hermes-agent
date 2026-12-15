@@ -12,7 +12,7 @@ import { atom, computed } from 'nanostores'
 
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
-import { readKey, writeKey } from '@/lib/storage'
+import { markProvisionalPreference, readKey, writeKey } from '@/lib/storage'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
@@ -156,8 +156,13 @@ export function seedBundledDecisions(ids: readonly string[]): void {
 /** Re-emit the bundled switch map as a local change. Discovery creates (and may adopt into) this
  *  key while the app's modules evaluate, which is before `startUiPreferencesSync` listens and
  *  after boot.ts captured this origin's own keys: without this the first-contact import skips the
- *  key and an upgrade's local switches never reach the machine store (#167887 review). main.tsx
- *  calls it right after the sync starts. */
+ *  key and an upgrade's local switches never reach the machine store (#167887 review).
+ *
+ *  The seed write lands while the key is absent, which the persistence choke point marks
+ *  PROVISIONAL (a load-time default, never shared) and the sync ignores. Adopted ids are the
+ *  user's pre-existing per-origin choices, not defaults, so clear that mark before re-emitting or
+ *  the migration would never leave this origin (and every later toggle would stay provisional
+ *  too). Boot passes this as the sync's `onSynced` callback, once the store has answered. */
 export function recordBundledDecisions(): void {
   const current = $bundledPluginDecisions.get()
 
@@ -165,6 +170,7 @@ export function recordBundledDecisions(): void {
     return
   }
 
+  markProvisionalPreference(BUNDLED_DECISIONS_KEY, false)
   $bundledPluginDecisions.set({ ...current })
 }
 

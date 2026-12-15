@@ -99,6 +99,24 @@ describe('flattenSessionsWithBranches', () => {
     ])
   })
 
+  it('nests a fork of a stale tip only when the page can resolve that tip', () => {
+    const old = session('old', { _lineage_root_id: 'root', last_active: 20 })
+    const tip = session('tip', { _lineage_root_id: 'root', last_active: 50, parent_session_id: old.id })
+    const branch = fork('fork', old.id, { last_active: 30 })
+    const rooted = fork('root-fork', 'root', { last_active: 40 })
+
+    expect(flattenSessionsWithBranches([old, tip, branch, rooted])).toEqual([
+      { session: tip },
+      { branchStem: '├─ ', session: rooted },
+      { branchStem: '└─ ', session: branch }
+    ])
+    expect(flattenSessionsWithBranches([tip, branch, rooted])).toEqual([
+      { session: tip },
+      { branchStem: '└─ ', session: rooted },
+      { session: branch }
+    ])
+  })
+
   it('keeps same-lineage ids from different profiles apart', () => {
     const work = session('tip', { _lineage_root_id: 'root', last_active: 20, profile: 'work' })
     const home = session('tip-home', { _lineage_root_id: 'root', last_active: 10, profile: 'home' })

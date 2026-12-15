@@ -28,6 +28,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -1770,7 +1771,29 @@ export const esOverrides = {
       shortcutDesc: 'Necesita al menos un modificador, p. ej. CommandOrControl+Shift+Espacio.',
       active: 'El atajo está activo.',
       takenBy: 'Otra app ya usa este atajo — elige uno diferente.',
-      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.'
+      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.',
+      ask: 'Pregunta a Hermes…',
+      disconnected: 'Sin conexión. Abre Hermes para volver a conectarte.',
+      sendTo: 'Enviar a',
+      targetSession: 'Sesión de destino',
+      currentChat: 'Chat actual',
+      newSession: 'Nueva sesión',
+      captureExpired: 'La captura de la ventana ha caducado.',
+      unconfirmed: 'Envío sin confirmar. Revisa el chat antes de reenviar. Pulsa Esc para cerrar.',
+      sendFailed: 'No se pudo enviar el mensaje.',
+      wrongChat: 'Es posible que el mensaje haya llegado a otro chat. Compruébalo antes de reenviar.',
+      attachWindow: 'Ventana…',
+      windowSearch: 'Buscar una ventana por nombre',
+      windowNone: 'Ninguna ventana abierta coincide.',
+      windowRemove: 'Quitar ventana',
+      windowCaptureFailed: 'Esa ventana está cerrada o no se pudo capturar. No se adjuntó nada.',
+      windowExpired: 'Esa lista de ventanas está desactualizada. Busca de nuevo.',
+      windowPermission: 'Permite la grabación de pantalla a Hermes para capturar la ventana de otra app.',
+      windowOwnerUnavailable: 'No se puede verificar a qué aplicación pertenecen estas ventanas. Prueba con una ventana de otra aplicación.',
+      windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
+      windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
+      windowListFailed: 'No se pudieron listar las ventanas abiertas.',
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
     },
     credentials: {
       pasteKey: 'Pegar clave',
@@ -2869,7 +2892,7 @@ export const esOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agente' : 'agentes'}`,
     activeCount: count => `${count} activos`,
     failedCount: count => `${count} fallidos`,
-    toolsCount: count => `${count} herramientas`,
+    toolsCount: count => `${count} herramienta${count === 1 ? '' : 's'}`,
     filesCount: count => `${count} archivos`,
     updatedAgo: age => `actualizado ${age}`,
     ageNow: 'ahora',
@@ -5178,7 +5201,8 @@ export const esOverrides = {
       sentMessage: count =>
         `${count} ${count === 1 ? 'entrada de registro añadida' : 'entradas de registro añadidas'} al compositor`
     },
-    web: esPreviewWeb
+    web: esPreviewWeb,
+    reportExport: esReportExport
   },
   interfaceMode: {
     title: 'Modo de interfaz',

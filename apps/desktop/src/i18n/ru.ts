@@ -27,6 +27,7 @@ import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
+import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -1157,7 +1158,29 @@ export const ruOverrides = {
       shortcutDesc: 'Нужен хотя бы один модификатор, например CommandOrControl+Shift+Space.',
       active: 'Горячий ключ активен.',
       takenBy: 'Это сочетание уже занято другим приложением — выберите другое.',
-      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.'
+      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.',
+      ask: 'Спросите Hermes…',
+      disconnected: 'Нет подключения. Откройте Hermes, чтобы подключиться снова.',
+      sendTo: 'Куда отправить',
+      targetSession: 'Целевой сеанс',
+      currentChat: 'Текущий чат',
+      newSession: 'Новый сеанс',
+      captureExpired: 'Срок действия снимка окна истёк.',
+      unconfirmed: 'Отправка не подтверждена. Проверьте чат перед повторной отправкой. Esc — закрыть.',
+      sendFailed: 'Не удалось отправить запрос.',
+      wrongChat: 'Запрос мог попасть в другой чат. Проверьте перед повторной отправкой.',
+      attachWindow: 'Окно…',
+      windowSearch: 'Найти окно по названию',
+      windowNone: 'Нет подходящих открытых окон.',
+      windowRemove: 'Убрать окно',
+      windowCaptureFailed: 'Это окно закрыто или его не удалось снять. Ничего не прикреплено.',
+      windowExpired: 'Список окон устарел. Повторите поиск.',
+      windowPermission: 'Разрешите Hermes запись экрана, чтобы снимать окно другого приложения.',
+      windowOwnerUnavailable: 'Не удалось определить, какому приложению принадлежат окна. Попробуйте окно другого приложения.',
+      windowX11FrameUnavailable: 'Не удалось проверить рамки окон X11. Используйте оконный менеджер с отдельной рамкой для каждого окна или отправьте только текст.',
+      windowX11Unavailable: 'Не удалось получить список окон. Проверьте, что запущен X11 или XWayland и установлены xprop и xwininfo.',
+      windowListFailed: 'Не удалось получить список открытых окон.',
+      windowReattach: 'Изображение окна не отправлено. Прикрепите окно снова, чтобы включить его.'
     },
     credentials: {
       pasteKey: 'Вставить ключ',
@@ -3859,7 +3882,8 @@ export const ruOverrides = {
       sentMessage: count =>
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
-    web: ruPreviewWeb
+    web: ruPreviewWeb,
+    reportExport: ruReportExport
   },
   interfaceMode: {
     title: 'Режим интерфейса',

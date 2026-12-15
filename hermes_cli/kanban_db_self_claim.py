@@ -25,6 +25,11 @@ class SelfClaimOutcome:
     reason: str  # "claimed" | "not_in_pool" | "profile_not_dispatchable" | "no_eligible_card"
 
 
+def _canonical(profile: str) -> str:
+    """The assignee spelling every Kanban path stores (``kanban_db::_canonical_assignee``)."""
+    return _kb._canonical_assignee(profile) or ""
+
+
 def read_pool(board: Optional[str] = None) -> dict[str, dict[str, list[str]]]:
     """``{profile: {"models": [...], "skills": [...]}}`` for ``board``; ``{}`` = opt-out."""
     raw = _kbb.read_board_metadata(board).get(POOL_KEY)
@@ -33,7 +38,7 @@ def read_pool(board: Optional[str] = None) -> dict[str, dict[str, list[str]]]:
     pool: dict[str, dict[str, list[str]]] = {}
     for name, caps in raw.items():
         try:
-            canon = _kb._canonical_assignee(str(name))
+            canon = _canonical(str(name))
         except ValueError:
             continue
         caps = caps if isinstance(caps, dict) else {}
@@ -49,13 +54,13 @@ def set_pool_member(
 ) -> dict:
     """Add or replace one pool member with the models and skills it may take on."""
     pool = read_pool(board)
-    pool[_kb._canonical_assignee(profile)] = {"models": sorted(set(models)), "skills": sorted(set(skills))}
+    pool[_canonical(profile)] = {"models": sorted(set(models)), "skills": sorted(set(skills))}
     return _kbb.write_board_metadata(board, self_claim_pool=pool)
 
 
 def remove_pool_member(board: Optional[str], profile: str) -> dict:
     pool = read_pool(board)
-    pool.pop(_kb._canonical_assignee(profile), None)
+    pool.pop(_canonical(profile), None)
     return _kbb.write_board_metadata(board, self_claim_pool=pool)
 
 
@@ -113,7 +118,7 @@ def claim_next(
     ``profile`` is canonicalized like every other Kanban assignee path, so
     ``Alice`` and ``alice`` are one pool member and one stored assignee."""
     try:
-        profile = _kb._canonical_assignee(profile)
+        profile = _canonical(profile)
     except ValueError:
         return SelfClaimOutcome(None, "not_in_pool")
     caps = read_pool(board).get(profile)

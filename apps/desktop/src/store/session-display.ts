@@ -80,6 +80,30 @@ function reopenVersionedReceipt(storedId: string): boolean {
   return reopen !== undefined
 }
 
+/** Is anyone looking at this window? Minimised reads `hidden`; behind another app (macOS keeps it
+ *  `visible`) it has no focus. A transcript in such a window is loaded, not seen. No DOM = viewed. */
+function windowViewed(): boolean {
+  if (typeof document === 'undefined') {
+    return true
+  }
+
+  return document.visibilityState === 'visible' && document.hasFocus()
+}
+
+function listenWindowViewed(onChange: () => void): () => void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return () => {}
+  }
+
+  document.addEventListener('visibilitychange', onChange)
+  window.addEventListener('focus', onChange)
+
+  return () => {
+    document.removeEventListener('visibilitychange', onChange)
+    window.removeEventListener('focus', onChange)
+  }
+}
+
 function ownerProfile(owner: SessionOwnerScope): null | string {
   if (!owner) {
     return null
@@ -141,7 +165,9 @@ function shownAsOwner(boundOwner: SessionOwnerScope, tile: null | SessionTile | 
 }
 
 /** Run `then` once `storedId` is on screen (`isSessionDisplayed`); a warm cache or an already-open
- *  chat counts at once. An open that fails, is abandoned for another chat, or times out never runs it,
+ *  chat counts at once, but only in a window someone is viewing (a minimised or background window
+ *  holds it, untimed, until viewed). An open that fails, is abandoned for another chat, or times out
+ *  before its transcript loads never runs it,
  *  so a read receipt waits for the transcript instead of the click. One waiter per (purpose, id): the
  *  sidebar's own clear and the Inbox receipt wait side by side; returns its cancel. */
 export function whenSessionDisplayed(
@@ -174,8 +200,14 @@ export function whenSessionDisplayed(
       const aliases = lineageAliases(storedId, $sessions.get())
 
       if (isSessionDisplayed(storedId, owner)) {
-        cancel(true)
-        then()
+        if (windowViewed()) {
+          cancel(true)
+          then()
+        } else {
+          // Loaded in a minimised or background window: wait for the user, not the load timeout.
+          clearTimeout(timer)
+          armed = true
+        }
       } else if (focused && aliases.includes(focused)) {
         armed = true
       } else if (armed && focused) {
@@ -189,7 +221,8 @@ export function whenSessionDisplayed(
     $activeSessionId.listen(check),
     $sessionStates.listen(check),
     $sessionTiles.listen(check),
-    $chatViewCover.listen(check)
+    $chatViewCover.listen(check),
+    listenWindowViewed(check)
   ]
 
   const timer = setTimeout(() => cancel(), DISPLAY_WAIT_MS)

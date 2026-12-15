@@ -239,3 +239,77 @@ describe('whenSessionDisplayed: owner, cover and the versioned receipt (PR #1703
     setSelectedStoredSessionId(null)
   })
 })
+
+describe('whenSessionDisplayed: a window nobody is looking at has not shown the transcript', () => {
+  let visibility: DocumentVisibilityState = 'visible'
+  let hasFocus = true
+
+  // The window as the OS reports it: minimised = hidden; behind another app = visible, unfocused.
+  class FakeDocument extends EventTarget {
+    get visibilityState() {
+      return visibility
+    }
+
+    hasFocus() {
+      return hasFocus
+    }
+  }
+
+  beforeEach(() => {
+    visibility = 'visible'
+    hasFocus = true
+    vi.stubGlobal('document', new FakeDocument())
+    vi.stubGlobal('window', new EventTarget())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('holds the receipt while minimised, past the load timeout, and sends it once the window is viewed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const then = vi.fn()
+    whenSessionDisplayed('a', then, { purpose: 'inbox', versioned: true })
+    focused().set('a')
+    visibility = 'hidden' // minimised while the transcript loads
+    hasFocus = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    showInMain('a', 'rt-a')
+    await flush()
+    vi.advanceTimersByTime(5 * 60_000) // the transcript is there; only the user is not
+    await flush()
+    expect(then).not.toHaveBeenCalled()
+
+    visibility = 'visible' // restored, but another app is still in front
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(then).not.toHaveBeenCalled()
+
+    hasFocus = true
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it("never clears the sidebar's unread flag from a background window", async () => {
+    remote.setUnread.mockClear()
+    $sessions.set([{ id: 'a', unread: true } as never])
+    hasFocus = false // behind another app (still "visible" on macOS)
+    const stop = watchOpenedSessionReads()
+    setSelectedStoredSessionId('a')
+    focused().set('a')
+    showInMain('a', 'rt-a')
+    await flush()
+    await flush()
+    expect(remote.setUnread).not.toHaveBeenCalled()
+
+    hasFocus = true
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    await flush()
+    expect(remote.setUnread).toHaveBeenCalledTimes(1)
+    stop()
+    setSelectedStoredSessionId(null)
+  })
+})

@@ -1529,6 +1529,8 @@ describe('unread finished sessions', () => {
 
   it('clears a persisted unread row once the opened session is on screen', async () => {
     const { watchOpenedSessionReads } = await import('./session-display')
+    // A window the user is looking at (jsdom has no focused window by default).
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const stop = watchOpenedSessionReads()
     $activeSessionId.set(null)
     $sessions.set([session({ id: 's1', unread: true })])
@@ -1546,6 +1548,7 @@ describe('unread finished sessions', () => {
     expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(false)
     expect(setUnreadRemote).toHaveBeenCalledWith('s1', false, undefined)
     stop()
+    focus.mockRestore()
   })
 
   it('does not PATCH a read row when it is opened', async () => {

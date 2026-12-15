@@ -152,6 +152,15 @@ export function togglePreviewNetworkWatch(
 /** The strip's short form. Not `compactUrl`: re-parsing would percent-encode the `?…` mark. */
 export const withoutScheme = (url: string): string => url.replace(/^https?:\/\//i, '')
 
+/** The pane's toggle handler, or undefined where the host cannot watch a guest (no `<webview>`). */
+export function networkWatchToggle(
+  usesWebview: boolean,
+  webviewRef: { current: null | { getWebContentsId?: () => number } },
+  state: PreviewConsoleState
+): (() => void) | undefined {
+  return usesWebview && previewNetworkAvailable() ? () => togglePreviewNetworkWatch(webviewRef.current, state) : undefined
+}
+
 /** One line for the strip's copy and the chat draft: no query, headers or body ever reach it. */
 export function formatFailedRequest(request: FailedRequest) {
   const outcome = request.status ? String(request.status) : request.error || 'failed'

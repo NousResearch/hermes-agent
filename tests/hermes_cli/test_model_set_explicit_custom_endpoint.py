@@ -171,3 +171,26 @@ def test_picking_a_providers_local_model_accepts_every_endpoint_spelling(isolate
     assert result["base_url"] == COLLIDING_URL
     model = _read(isolated_home)["model"]
     assert (model["provider"], model["default"], model["base_url"]) == ("local", "model-b", COLLIDING_URL)
+
+
+@pytest.mark.parametrize("url_key", ["api", "url", "base_url"])
+def test_activating_a_custom_endpoint_accepts_every_endpoint_spelling(_isolate_hermes_home, url_key):
+    """The dashboard's custom-endpoint list reads ``api`` / ``url`` / ``base_url``; its Use button
+    activates the same entry instead of 400ing "custom endpoint is incomplete" on ``url``."""
+    from starlette.testclient import TestClient
+
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    cfg = load_config()
+    cfg["providers"] = {"box": {"name": "Box", url_key: "https://llm.box.com/v1", "model": "m",
+                                "models": {"m": {}}}}
+    save_config(cfg)
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    activated = client.post("/api/providers/custom-endpoints/box/activate", json={})
+
+    assert activated.status_code == 200, activated.text
+    model = load_config()["model"]
+    assert (model["provider"], model["base_url"]) == ("box", "https://llm.box.com/v1")

@@ -244,24 +244,27 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     process_home = _home()
 
     def _read():
+        # The managed guard must read the SELECTED profile's `.managed` marker, so it runs
+        # inside the same scope as the config read: leaving the scope first would check the
+        # launch home instead, refusing a writable profile or allowing a locked one.
         with _profile_secret_scope(profile):
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             servers, plugins = server_configs_with_sources(config_servers)
-            return servers, plugins, _home()
+            if name not in servers:
+                raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
+            plugin = plugins.get(name)
+            if plugin is None:
+                from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
 
-    servers, plugins, flow_home = await asyncio.to_thread(_read)
-    if name not in servers:
-        raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
-    plugin = plugins.get(name)
-    if plugin is None:
-        from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+                if user_config_ignored():
+                    raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
+                # The flow persists `auth: oauth` (and its client registration) through save_config.
+                config_write_allowed_or_409(f"authorize MCP server {name}")
+            return servers, plugin, _home()
 
-        if user_config_ignored():
-            raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
-        # The flow persists `auth: oauth` (and its client registration) through save_config.
-        config_write_allowed_or_409(f"authorize MCP server {name}")
+    servers, plugin, flow_home = await asyncio.to_thread(_read)
     cfg = dict(servers[name])
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")

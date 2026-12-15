@@ -209,6 +209,34 @@ def test_memory_provider_secret_refuses_administrator_pinned_key(
     assert not get_env_value(key)
 
 
+def test_memory_provider_batch_refuses_before_writing_writable_field(
+    monkeypatch, tmp_path, _isolate_hermes_home
+):
+    """A writable native value submitted with a later locked secret must not be saved."""
+    client = _client()
+    key = "TEST_MEMORY_PROVIDER_PINNED_KEY"
+    _pin_managed_env(tmp_path, monkeypatch, key)
+    monkeypatch.setattr(
+        "hermes_cli.web_routers.memory_providers.get_provider_config_schema",
+        lambda name: _declared_schema(secret_env=key))
+
+    response = client.put(
+        "/api/memory/providers/fake_mem/config",
+        params={"surface": "declared"},
+        json={"values": {"endpoint": "http://localhost:8080", "api_key": "sk-test"}})
+
+    assert response.status_code == 409, response.text
+    assert key in response.json()["detail"]
+    from hermes_cli.config import get_env_value
+
+    assert not get_env_value(key)
+    # Whole-batch refusal: the writable field listed before the locked key never landed.
+    payload = client.get(
+        "/api/memory/providers/fake_mem/config", params={"surface": "declared"}).json()
+    endpoint = next(field for field in payload["fields"] if field["key"] == "endpoint")
+    assert endpoint["value"] == ""
+
+
 # ── Reference guards the shared helper now backs ─────────────────────────────
 
 def test_put_config_refuses_managed_install(managed, _isolate_hermes_home):
@@ -274,6 +302,13 @@ def test_local_runtime_stop_refuses_managed_install(managed, _isolate_hermes_hom
 def test_moa_save_refuses_managed_install(managed, _isolate_hermes_home):
     client = _client()
     _assert_managed_refusal(client.put("/api/model/moa", json={}))
+
+
+def test_model_assignment_reset_refuses_managed_install(managed, _isolate_hermes_home):
+    """The auxiliary reset path answered ok while save_config() dropped the write."""
+    client = _client()
+    _assert_managed_refusal(client.post("/api/model/set", json={
+        "scope": "auxiliary", "task": "__reset__", "provider": "", "model": ""}))
 
 
 def test_delegation_backends_refuse_managed_install(managed, _isolate_hermes_home):

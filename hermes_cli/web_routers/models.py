@@ -457,6 +457,10 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             # catalog fetches / endpoint probes are network I/O, so they run BEFORE the lock;
             # only load→apply→save holds it.
             with _profile_scope(body.profile or profile):
+                # A managed install would silently skip save_config() below — including the
+                # auxiliary `__reset__` path — and still answer ok. Refuse inside the target
+                # profile's scope before preparing or writing anything.
+                config_write_allowed_or_409("save model assignment")
                 prepared = (_prepare_main_assignment(load_config(), provider, model, base_url, api_key)
                             if scope == "main" else None)
                 with CONFIG_MUTATION_LOCK:

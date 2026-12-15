@@ -26,16 +26,18 @@
  * draft, pass it through, or cancel the send by returning null.
  */
 
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import type { TodoItem } from '@/lib/todos'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import type { ComposerAttachment } from '@/store/composer'
 import type { ComposerAction } from '@/store/composer-actions'
 
 export const COMPOSER_AREAS = {
   top: 'composer.top',
+  followUp: 'composer.followUp',
   bottom: 'composer.bottom',
   underside: 'composer.underside',
   leading: 'composer.leading',
@@ -82,6 +84,28 @@ export interface ComposerContextMenuItem {
  *  at most six rows each) between its own spell-check rows and the edit verbs. */
 export interface ComposerContextMenuProvider {
   items: (context: ComposerContextMenuContext) => ComposerContextMenuItem[]
+}
+
+export type ComposerFollowUpAction = BusyInputMode | 'aside'
+
+/** Mounted only during a live text turn. Actions consume this composer's draft, never a global one. */
+export interface ComposerFollowUpProps {
+  available: Readonly<Record<ComposerFollowUpAction, boolean>>
+  /** Effective default, including while empty. Only shortcuts indicate usable keys. */
+  enter: BusyInputMode | null
+  shortcuts: Readonly<Record<ComposerFollowUpAction, string | null>>
+  send: (action: ComposerFollowUpAction) => void
+}
+
+/** `composer.followUp` data. Opting in makes local queued steers checkpoint-only and prevents
+ *  a busy empty Enter from falling back to an interrupt. Explicit Send now is unchanged. */
+export interface ComposerFollowUpContribution {
+  render: (props: ComposerFollowUpProps) => ReactNode
+  safeQueue?: boolean
+}
+
+export function safeQueueEnabled(): boolean {
+  return registry.getArea(COMPOSER_AREAS.followUp).some(c => (c.data as ComposerFollowUpContribution)?.safeQueue === true)
 }
 
 export interface ComposerDraft {

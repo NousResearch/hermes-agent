@@ -28,7 +28,7 @@ import { handleOnboardingEvent } from './onboarding'
 import { handlePluginCardEvent } from './plugin-card'
 import { handleControlEvent } from './session-control'
 import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './session-info'
-import { handleStatusEvent } from './status'
+import { handleCorrectionApplied, handleStatusEvent } from './status'
 import { handleToolEvent, handleToolProgressEvent, retireTurnToolProgress } from './tools'
 import type { GatewayEventContext, GatewayEventDeps, GatewayEventHandler } from './types'
 
@@ -99,6 +99,7 @@ const HANDLERS: GatewayEventHandler[] = [
   handleInputRequestEvent,
   handleDesktopBridgeEvent,
   handlePluginCardEvent,
+  handleCorrectionApplied,
   handleStatusEvent
 ]
 

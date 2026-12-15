@@ -359,6 +359,31 @@ const ROW_PAD_READERS: { file: string; prop: string; rule: string[]; exclude?: s
 ]
 
 describe('Compact spacing reaches every list', () => {
+  it('tightens contributed detail rows without placing their actions outside the row', () => {
+    const file = 'app/chat/sidebar/portal/portal-sidebar.css'
+    const selector = ".portal-session-item:has([data-slot='session-subline'])"
+    const item = tokenBlock(read(file), selector)
+    const line = declaration(file, [".portal-session-row > [data-slot='session-subline']"], 'line-height')
+    const pad = declaration(file, [".portal-session-row:has(> [data-slot='session-subline'])"], 'padding-block')
+    const top = declaration(file, [`${selector} > .portal-row-action`], 'top')
+    const height = declaration(file, ['.portal-sidebar .portal-row-action'], 'height')
+    const sidebar = tokenBlock(read('app/redesign/tokens/sidebar.css'), ROOT_SELECTOR)
+
+    for (const [density, expectedInset, expectedLine] of [
+      [defaultTokens, 6, 20],
+      [compactTokens, 4, 16]
+    ] as const) {
+      const tokens = new Map([...density, ...sidebar, ...item])
+      const inset = resolvePx(pad, tokens)
+      const center = resolvePx(top, tokens)
+
+      expect(inset).toBe(expectedInset)
+      expect(resolvePx(line, tokens)).toBe(expectedLine)
+      expect(center).toBe(inset + resolvePx('var(--portal-sidebar-row-line)', tokens) / 2)
+      expect(center).toBeGreaterThanOrEqual(resolvePx(height, tokens) / 2)
+    }
+  })
+
   it('keeps the default row tokens exactly as they were', () => {
     expect(defaultTokens.get('--portal-row-panel')).toBe('2.5rem')
     expect(defaultTokens.get('--portal-row-chrome')).toBe('1.875rem')

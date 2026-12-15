@@ -614,7 +614,7 @@ describe('/steer', () => {
   })
 
   it('seals the live reply at the steer notice, keeping its running tool live', async () => {
-    const requestGateway = gateway(method => (method === 'session.steer' ? { status: 'queued' } : undefined))
+    const requestGateway = gateway(method => (method === 'session.steer' ? { status: 'queued', correction_id: 's1' } : undefined))
     const tool = { type: 'tool-call', toolCallId: 't1', toolName: 'terminal', args: {}, argsText: '{}', timestamp: 2 }
     const live = { id: 'stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'before', timestamp: 1 }, tool] }
     let handle: HarnessHandle | null = null
@@ -636,6 +636,7 @@ describe('/steer', () => {
     expect(streamId).toBeNull()
     expect(messages.map(message => message.id).indexOf('stream-1')).toBe(0)
     expect(renderedText(handle!)).toContain(copy.steerQueued('use the other file'))
+    expect(messages[1]).toMatchObject({ role: 'system', followUp: 'steer', correctionId: 's1' })
     expect(messages[0]).toMatchObject({ pending: true, parts: [expect.anything(), tool] })
   })
 

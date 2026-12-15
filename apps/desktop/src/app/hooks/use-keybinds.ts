@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { archiveShortcut } from '@/app/chat/sidebar/sidebar-actions'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -191,6 +192,14 @@ export interface KeybindRuntimeDeps {
 /** A handler returns `false` to decline the chord (see `passthrough`); any other
  *  return value (void, a navigate() promise, …) means it ran. */
 type HandlerMap = Record<string, () => unknown>
+
+function shortcutHandler(handlers: HandlerMap, id: string, repeat: boolean): HandlerMap[string] | undefined {
+  if (id === 'session.archive') {
+    return archiveShortcut(handlers[id], repeat)
+  }
+
+  return handlers[id] ?? contributedKeybindHandler(id)
+}
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
 // A dialog that is open, not one animating closed (Radix flips data-state before its exit).
@@ -767,7 +776,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
         // Built-in handlers first (they carry React context); contributed
         // actions bring their own `run` through the registry.
-        const handler = handlersRef.current[actionId] ?? contributedKeybindHandler(actionId)
+        const handler = shortcutHandler(handlersRef.current, actionId, event.repeat)
 
         if (!handler) {
           return

@@ -16,12 +16,11 @@ import {
   type KeybindReadonly
 } from '@/lib/keybinds/actions'
 import { formatCombo } from '@/lib/keybinds/combo'
-import { arraysEqual } from '@/lib/storage'
 import {
   $bindings,
   $capture,
+  $resolvedBindings,
   beginCapture,
-  bindingsFor,
   clearBinding,
   conflictsFor,
   endCapture,
@@ -420,16 +419,12 @@ function CategoryHeader({ label, onToggle, open }: { label: string; onToggle?: (
 function KeybindRow({ action }: { action: KeybindActionMeta }) {
   const { t } = useI18n()
   const k = t.keybinds
-  const bindings = useStore($bindings)
+  const binding = useStore($resolvedBindings).get(action.id)
   const capture = useStore($capture)
 
-  // bindingsFor resolves stored overrides for late-registered (contributed)
-  // actions too — $bindings only carries built-ins, so a raw lookup would show
-  // the default instead of the user's rebinding for a plugin/contrib action.
-  const combos = bindingsFor(action.id, bindings)
+  const combos = binding?.combos ?? []
   const capturing = capture === action.id
   const label = k.actions[action.id] ?? action.label ?? action.id
-  const isDefault = arraysEqual(combos, [...action.defaults])
 
   const conflict = combos
     .flatMap(combo => conflictsFor(action.id, combo).map(other => k.actions[other] ?? other))
@@ -468,9 +463,8 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
         </button>
       </Tip>
 
-      {/* Reset shows once a binding diverges from its default. A shipped chord
-          (sidebar mod+b) has no reset, so that same slot clears it instead. */}
-      {isDefault ? (
+      {/* Clear a shipped or suggested shortcut. Reset only a user override. */}
+      {!binding?.overridden ? (
         combos.length > 0 ? (
           <Tip label={k.clear}>
             <Button

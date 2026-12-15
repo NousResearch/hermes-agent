@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { clearComposerTerminalSelections, setComposerTerminalSelection } from '@/store/composer'
 import {
@@ -22,6 +23,7 @@ import { $connection, $sessions, setSessionsLoading } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { QueueEditState } from '../composer-utils'
+import { COMPOSER_AREAS } from '../contrib'
 import type { ChatBarProps } from '../types'
 
 import { useComposerQueue } from './use-composer-queue'
@@ -636,6 +638,28 @@ describe('useComposerQueue park integration', () => {
 
       expect(onSteer).not.toHaveBeenCalled()
       expect(onCancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('safe delivery leaves attachments and owner admissions alone and explicitly steers local text', async ({ onTestFinished }) => {
+      onTestFinished(registry.register({
+        id: 'test-safe', area: COMPOSER_AREAS.followUp, data: { safeQueue: true, render: () => null }
+      }))
+      reconcilePendingSubmissions(SESSION_KEY, [{ admission_id: 'adm-1', status: 'queued', user: 'owned' }])
+      const [owned] = getQueuedPrompts(SESSION_KEY)
+      const image = enqueueQueuedPrompt(SESSION_KEY, {
+        attachments: [{ id: 'shot', kind: 'image', label: 'shot.png' }], text: 'look'
+      })!
+      const text = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'correct' })!
+      const onSteer = vi.fn(async () => true)
+      const { hook, onCancel } = renderQueueHook({ busy: true, onSteer })
+      await act(async () => {
+        expect(await hook.result.current.deliverQueuedNow(owned.id)).toBe(false)
+        expect(await hook.result.current.deliverQueuedNow(image.id)).toBe(false)
+        expect(await hook.result.current.steerQueuedNow(text.id)).toBe(true)
+      })
+      expect(onSteer).toHaveBeenCalledExactlyOnceWith('correct', 'steer')
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY)).toEqual([owned, image])
     })
 
     it('a repeat Enter while the steer is in flight never escalates to an interrupt', async () => {

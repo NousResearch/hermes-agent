@@ -104,6 +104,7 @@ moves is the place it lands:
 | `sidebar.nav` | A nav row in the sidebar. | A button on the 60px global rail: your `codicon`, your `label` as its tooltip, lit on your route and its sub-routes; right-click opens your Settings ▸ Plugins page. |
 | `sidebarNav.prefs` | Hide/order the nav rows. | The same ids on the rail (`capabilities`, `artifacts`, `cron`, plugin pages). Chats and Agents lead and Settings stays at the foot; `new-session` and `messaging` have no rail button. |
 | `sessionRow.leading` / `.trailing` | After the row's status dot / before its actions. | Inside the row's one button: before the title / before the age. [Keep them decorations](#session-rows--decorations--the-session-list-api). |
+| `sidebar.sessions` | Not mounted. | [Group native chat rows](#session-sections-in-the-redesigned-sidebar) and add filters and row actions. |
 | `sidebar.profileGroup.header` | Top of an expanded profile group (Sessions grouped by profile). | Under each expanded agent's heading in the Agents section; `route.connectionId` is that agent's machine. |
 | `titleBar.left` / `.center` / `.right`, `titleBar.tools.*` | The titlebar's clusters; unmounted while an overlay page (Settings, Agents, …) is open. | The band's clusters; kept mounted (hidden) while Agents, Routines or Settings is open, since those are everyday destinations. |
 | `workspace.pageHeader` | The workspace page header. | The same. |
@@ -815,6 +816,110 @@ whenever its `status` is not `idle` so the open mic stays visible.
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
 other targets, and `isImeComposing` flags a key that belongs to an IME composition.
+
+### Session sections in the redesigned sidebar
+
+`SIDEBAR_SESSIONS_AREA` (`sidebar.sessions`) moves **native** rows into shared
+sections above Agents. For example, to keep all running chats together:
+
+```tsx
+import { atom, SIDEBAR_SESSIONS_AREA, type SidebarSessionView } from '@hermes/plugin-sdk'
+
+const view = atom<SidebarSessionView>({
+  group: row => row.running ? 'live' : undefined,
+  render: ({ pinned, sections }) => (
+    <>
+      {pinned}
+      {sections.has('live') && <section aria-label="Live">{sections.get('live')?.rows}</section>}
+    </>
+  )
+})
+ctx.register({ id: 'by-state', area: SIDEBAR_SESSIONS_AREA, data: view })
+```
+
+The first contribution by registry order owns the layout. Publish a new value
+on the atom to change it. A render or grouping error falls back to the native
+sidebar. `group` runs on eligible unpinned, stored chats after filtering and
+route deduplication. Return a nonempty section key, or leave the chat under its
+agent. Rows carry `connectionId`, `profile`, durable `sessionId`, `source`,
+`lastActiveMs`, `state` and `running` (the actual spinner, false for needs-input).
+Search and Archived bypass grouping. Always render `pinned` (also the empty drop
+target) and make every section reachable. Each map value has `items` (metadata)
+and `rows` (the native list, including selection, menus and branch grouping).
+`pinnedOpen`, `pinnedCount` and `settled` support sizing and empty states.
+While grouping is active the layout owns sizing: Desktop sets aside its Pinned
+divider and saved height. The Pinned eye still toggles contributed details.
+
+- `renderDetail({ sessionId, section, agent, project })` replaces the inline agent
+  label with a second line for pins (`section: null`) and grouped rows. The
+  project is the resolved project or `null`. Desktop adjusts the row padding,
+  detail line height and action placement live with **Appearance → Window & layout → Spacing**.
+  Inherit the line height. For custom chips or list padding, `var(--portal-row-trim, 0px)`
+  is zero in Comfortable and `0.25rem` in Compact. This is independent of Classic's
+  `sessionListDensity`. `renderAction({ className, section, title, archive })`
+  adds a sibling action on unambiguous grouped rows. Apply `className` to the
+  button for hover and touch layout. Use the supplied callback,
+  not the focused chat. `SidebarSectionHeader` renders the native disclosure.
+- `renderFilter({ agents })` contributes menu items to Filters. Use `includeOwner`
+  to scope the list (including pins and search), and `resetFilter` to respond to
+  Reset. `filterLabel` accepts text or `({ agents, locale }) => string`. Like
+  the menu, it gets the full sidebar roster before owner filtering. Use the
+  live `label` and `gateway` for display, `connectionId` and `profile` for identity.
+  `agentsOpen` and `toggleAgents` make
+  Agents collapsible. Searches reveal matches without writing this preference.
+- For saved owner selections, use `ctx.onDispose(onSidebarOwnerChange((from, to) => { /* ... */ }))`.
+  The roster, `includeOwner`, grouped rows, detail agents and change events all use
+  `null` for the local connection and the backend profile name (not its label).
+  Match both `connectionId` and `profile` against `from` in this window. Move
+  the exact `AgentSidebarOwner` to `to` on rename, or remove it when `to` is
+  `null` (deletion). Missing roster entries alone do not imply deletion.
+
+Two independent, additive data contributions opt into host-owned actions. They
+apply while at least one registered provider requests each option:
+
+- `SIDEBAR_NEW_CHAT_AREA` (`sidebar.newChat`, `SidebarNewChatContribution`):
+  `{ projects: true }` lists destinations by agent and project. Desktop checks
+  reachability and binds the project to the new chat on the selected machine.
+- `SIDEBAR_ARCHIVE_AREA` (`sidebar.archive`, `SidebarArchiveContribution`):
+  `{ hover: true, undo: true }` targets the hovered row with the existing archive
+  shortcut (ignores key repeats) and offers Undo on successful archive. Restore
+  goes back to the original owner and pin position even after focus changes.
+  Optional `shortcut` suggests an unused `mod+shift+<letter>` for an unbound
+  archive action. It never overrides a user binding or an explicitly cleared
+  shortcut and disappears with the contribution.
+
+### Busy composer and message delivery
+
+A `COMPOSER_AREAS.followUp` (`composer.followUp`) data contribution renders
+inside each busy text composer. The host owns draft access and all sends:
+
+```tsx
+const actions: ComposerFollowUpContribution = {
+  safeQueue: true,
+  render: ({ available, send, shortcuts }) => (
+    <button disabled={!available.queue} onClick={() => send('queue')}>
+      Next turn {shortcuts.queue}
+    </button>
+  )
+}
+ctx.register({ id: 'next-turn', area: COMPOSER_AREAS.followUp, data: actions })
+```
+
+`ComposerFollowUpProps` provides `available` and `shortcuts` keyed by `steer`
+(checkpoint), `interrupt` (redirect), `queue` (next turn), and `aside` (`/btw`).
+`enter` is the effective default or `null`; use `shortcuts` for usable key hints.
+Call `send` from the current render only. Disabled or obsolete callbacks are
+inert. If any provider opts into `safeQueue`, steering a local queued draft uses
+a checkpoint and empty Enter never falls back to interrupting a busy reply.
+Explicit Send now still works. Removing the last opt-in restores stock routing.
+
+`TRANSCRIPT_DELIVERY_AREA` (`transcript.delivery`) accepts a
+`TranscriptDeliveryContribution` with `render({ role, followUp, applied, pending })`.
+This is an inline decoration for known follow-ups (`steer`, `redirect`, `queue`,
+`mixed` or `btw`) on user and system rows. `applied` means the gateway confirmed
+inclusion in context, not that a provider read it. `pending` means a receipt is
+outstanding during a live turn. Both can be false: older gateways may never
+supply receipts. Do not infer delivery from an acknowledgement or elapsed time.
 
 ### Session rows — decorations + the session list API
 

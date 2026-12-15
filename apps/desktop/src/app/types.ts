@@ -93,6 +93,7 @@ export interface SessionSteerResponse {
 }
 
 export interface SessionRedirectResponse {
+  correction_id?: string
   status?: 'redirected' | 'queued' | 'rejected'
   text?: string
   /** TUI-26: the text was a bare stop phrase that ended the LOCAL voice chat; no turn saw it. */
@@ -151,6 +152,8 @@ export interface PersistedDisplayTranscriptProvenance {
 }
 
 export interface ClientSessionState {
+  /** An execution event can beat its corresponding RPC response. */
+  recentCorrections?: string[]
   storedSessionId: string | null
   owner?: SessionOwnerScope
   transcriptAuthorityEpoch?: number

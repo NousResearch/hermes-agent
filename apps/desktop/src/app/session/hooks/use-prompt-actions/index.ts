@@ -67,6 +67,7 @@ import {
   applyBranchVisibility,
   applyReloadOptimistic,
   applyRewindOptimistic,
+  correctionReceipt,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
   type EditPlan,
@@ -405,7 +406,7 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean; voiceAside?: boolean } = {}
+      options: { appendAfterActiveReply?: boolean; steer?: SessionRedirectResponse; voiceAside?: boolean } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
@@ -426,6 +427,7 @@ export function usePromptActions({
             id: messageId,
             role,
             parts: [textPart(body)],
+            ...(options.steer && { followUp: 'steer', ...correctionReceipt(state, options.steer.correction_id) }),
             // Said aloud to a voice chat: the row the backend stores carries the same flag.
             ...(options.voiceAside && { voiceAside: true as const })
           }
@@ -1001,15 +1003,6 @@ export function usePromptActions({
             messages: state.messages.filter(message => message.id !== messageId)
           }))
 
-        const moveOptimisticMessageToEnd = () =>
-          updateSessionState(id, state => {
-            const message = state.messages.find(candidate => candidate.id === messageId)
-
-            return message
-              ? { ...state, messages: [...state.messages.filter(candidate => candidate.id !== messageId), message] }
-              : state
-          })
-
         try {
           const result = await target.requestGateway<SessionRedirectResponse>(
             mode === 'steer' ? 'session.steer' : 'session.redirect',
@@ -1024,31 +1017,10 @@ export function usePromptActions({
             return true
           }
 
-          if (result?.status === 'redirected') {
+          if (result?.status === 'redirected' || result?.status === 'queued') {
             noteDesktopChatSession(id)
-
-            if (mode === 'interrupt') {
-              flushStreamDeltas(id)
-              updateSessionState(id, state => sealAcceptedCorrection(state, messageId))
-            }
-
-            triggerHaptic('submit')
-
-            return true
-          }
-
-          if (result?.status === 'queued') {
-            noteDesktopChatSession(id)
-
-            // A redirect queued in the build window is the next turn; an
-            // accepted steer joins this one after its running tool.
-            if (mode === 'steer') {
-              flushStreamDeltas(id)
-              updateSessionState(id, state => sealAcceptedCorrection(state, messageId, { keepRunningTools: true }))
-            } else {
-              moveOptimisticMessageToEnd()
-            }
-
+            flushStreamDeltas(id)
+            updateSessionState(id, state => sealAcceptedCorrection(state, messageId, mode, result))
             triggerHaptic('submit')
 
             return true

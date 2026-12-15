@@ -157,7 +157,7 @@ function noticeRowId(messages: ChatMessage[], id: string, text: string): null | 
 function appendNoticeOnce(
   deps: GatewayEventDeps,
   sessionId: string,
-  row: { at: number; entrance?: boolean; id: string; text: string }
+  row: { at: number; entrance?: boolean; followUp?: 'btw'; id: string; text: string }
 ): void {
   const { at, text } = row
   const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
@@ -171,8 +171,31 @@ function appendNoticeOnce(
   deps.updateSessionState(sessionId, state =>
     noticeRowId(state.messages, row.id, text) === null
       ? state
-      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+      : { ...state, messages: [...state.messages, { id, followUp: row.followUp, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
   )
+}
+
+// Newer gateways can confirm a correction before its RPC acknowledgement arrives.
+export function handleCorrectionApplied({ deps, event, explicitSid, payload }: GatewayEventContext): boolean {
+  const type: string = event.type
+
+  if (type !== 'correction.applied') {
+    return false
+  }
+
+  const ids = payload?.correction_ids
+
+  if (explicitSid && Array.isArray(ids) && ids.length && ids.every(id => typeof id === 'string' && id.trim())) {
+    deps.updateSessionState(explicitSid, state => ({
+      ...state,
+      recentCorrections: [...(state.recentCorrections ?? []), ...ids].slice(-32),
+      messages: state.messages.map(message =>
+        message.correctionId && !message.applied && ids.includes(message.correctionId) ? { ...message, applied: true } : message
+      )
+    }))
+  }
+
+  return true
 }
 
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
@@ -280,9 +303,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'btw.complete') {
-    // prompt.btw answers a side question and emits this on the originating
-    // session. Persistent transcript line, matching the TUI's `[btw "q"]`
-    // — without it Desktop only ever showed the acknowledgement (#99065).
+    // Keep the side answer on the originating transcript, not just the ack (#99065).
+    // Match the TUI's `[btw "q"]` without adding anything to model context.
     const text = coerceGatewayText(payload?.text).trim()
 
     if (text && sessionId) {
@@ -291,7 +313,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       const header = `[btw${question ? ` "${question}"` : ''}${taskId ? ` (${taskId})` : ''}]`
 
       const id = noticeId('btw-complete', event, taskId)
-      appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: `${header}\n${text}` })
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, followUp: 'btw', id, text: `${header}\n${text}` })
     }
 
     return true

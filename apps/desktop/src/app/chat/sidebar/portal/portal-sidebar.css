@@ -482,7 +482,7 @@
     min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row));
   }
 
-  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+  .portal-sidebar [data-slot='pinned-section'][data-open='true']:has(> .portal-pinned-resize) {
     min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row) + var(--portal-touch-target));
     padding-block-end: var(--portal-touch-target);
   }
@@ -525,7 +525,7 @@
   min-height: 0;
 }
 
-.portal-sidebar [data-slot='agent-section'] {
+.portal-sidebar [data-slot='agent-section'][data-open='true'] {
   flex: 1 1 0%;
   min-height: 6rem;
 }
@@ -1050,6 +1050,31 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
 }
 
+/* Trim half a step on either edge so the 28px actions still fit around the 20px title. */
+.portal-session-item:has([data-slot='session-subline']) {
+  --portal-detail-pad: calc(0.375rem - var(--portal-row-trim, 0px) / 2);
+}
+
+.portal-session-row:has(> [data-slot='session-subline']) {
+  flex-wrap: wrap;
+  row-gap: 0.125rem;
+  padding-block: var(--portal-detail-pad);
+}
+
+.portal-session-item:has([data-slot='session-subline']) > .portal-row-action {
+  top: calc(var(--portal-detail-pad) + var(--portal-sidebar-row-line) / 2);
+}
+
+.portal-session-row > [data-slot='session-subline'] {
+  display: flex;
+  line-height: calc(var(--portal-sidebar-row-line) - var(--portal-row-trim, 0px));
+  flex-basis: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  padding-inline-start: calc(var(--portal-sidebar-dot) + var(--portal-sidebar-dot-gap));
+}
+
 .portal-session-meta-agent {
   min-width: 0;
   overflow: hidden;
@@ -1193,6 +1218,17 @@ button.portal-section-title:hover {
   transform: translateY(-50%);
 }
 
+.portal-sidebar .portal-row-action.portal-row-extra {
+  inset-inline-end: 2.125rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .portal-session-item:has(> .portal-row-extra):is(:hover, :focus-within, [data-state='open']) .portal-session-meta {
+    min-width: 3.5rem;
+    justify-content: flex-end;
+  }
+}
+
 .portal-row-action svg {
   width: 0.875rem;
   height: 0.875rem;
@@ -1240,6 +1276,10 @@ button.portal-section-title:hover {
     /* 2.5rem clears the always-shown 1.75rem `.portal-row-action` plus its 0.375rem end inset
        (2.125rem) so it never overlaps `.portal-session-meta` or canonical group timestamps. */
     padding-inline-end: 2.5rem;
+  }
+
+  .portal-session-item[data-actions]:has(> .portal-row-extra) .portal-session-row {
+    padding-inline-end: 4.25rem;
   }
 
   .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta'], [data-slot='group-chat-meta']) {
@@ -2461,6 +2501,15 @@ button.portal-section-title:hover {
     inset-inline-end: 0;
     width: var(--portal-touch-target);
     height: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-row-extra {
+    inset-inline-end: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    .portal-sidebar .portal-session-item[data-actions]:has(> .portal-row-extra) .portal-session-row {
+    padding-inline-end: calc(2 * var(--portal-touch-target));
   }
 
   html[data-hermes-desktop-host='browser'][data-shell='portal']

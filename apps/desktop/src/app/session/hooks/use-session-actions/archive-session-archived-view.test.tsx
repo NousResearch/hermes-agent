@@ -5,9 +5,12 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { mutateSessionHttp } from '@/api/sessions'
+import { registry } from '@/contrib/registry'
 import { type SessionInfo, setSessionArchived } from '@/hermes'
-import { $sidebarShowArchived } from '@/store/layout'
-import { setSessions } from '@/store/session'
+import { $pinnedSessionIds, $sidebarShowArchived } from '@/store/layout'
+import { $notifications } from '@/store/notifications'
+import { $connection, $sessions, setConnection, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../../types'
 
@@ -29,7 +32,8 @@ const listArchived = vi.hoisted(() => vi.fn())
 
 vi.mock('@/api/sessions', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  listAllProfileSessions: listArchived
+  listAllProfileSessions: listArchived,
+  mutateSessionHttp: vi.fn()
 }))
 
 vi.mock('@/store/profile', async importOriginal => ({
@@ -102,11 +106,14 @@ describe('archiveSession with the Archived view open', () => {
   beforeEach(() => {
     setSessions([liveSession()])
     vi.mocked(setSessionArchived).mockReset().mockResolvedValue({ ok: true })
+    vi.mocked(mutateSessionHttp).mockReset().mockResolvedValue({ ok: true })
     listArchived.mockReset().mockResolvedValue({ sessions: [], total: 0 })
   })
 
   afterEach(() => {
     cleanup()
+    $notifications.set([])
+    $pinnedSessionIds.set([])
     setSessions([])
     $sidebarShowArchived.set(false)
   })
@@ -121,11 +128,104 @@ describe('archiveSession with the Archived view open', () => {
     expect(listArchived).toHaveBeenCalledWith(500, 0, 'only', 'recent', 'all', {}, 0)
   })
 
+  it('undoes the archive on the same device and profile without requiring an archived view', async ({
+    onTestFinished
+  }) => {
+    onTestFinished(registry.register({ id: 'undo', area: 'sidebar.archive', data: { undo: true } }))
+    const row = liveSession({ connection_id: 'remote', profile: 'sage', pinned: true })
+    setSessions([row])
+    $pinnedSessionIds.set(['a', row.id, 'b'])
+    const handle = await mountHarness()
+    await act(() => handle.archiveSession(row.id, row))
+    expect($sessions.get()).toHaveLength(0)
+    expect($pinnedSessionIds.get()).toEqual(['a', 'b'])
+    const undo = $notifications.get()[0]?.action
+    expect(undo?.label).toBe('Undo')
+    await act(async () => {
+      undo!.onClick()
+    })
+    const owner = { connectionId: 'remote', profile: 'sage' }
+    expect(setSessionArchived).toHaveBeenCalledWith(row.id, true, owner)
+    expect(mutateSessionHttp).toHaveBeenCalledWith(row.id, 'PATCH', { archived: false, pinned: true }, owner)
+    expect($pinnedSessionIds.get()).toEqual(['a', row.id, 'b'])
+    expect($sessions.get()).toContainEqual(expect.objectContaining({ id: row.id, archived: false }))
+  })
+
+  it.for(['before', 'during'])(
+    'restores only the original pin order when switching %s Undo',
+    async (when, { onTestFinished }) => {
+      onTestFinished(registry.register({ id: 'undo', area: 'sidebar.archive', data: { undo: true } }))
+      const original = $connection.get()
+      const row = liveSession({ connection_id: 'remote', profile: 'sage', pinned: true, _lineage_root_id: 'root' })
+      const remote = { mode: 'remote', connectionId: 'remote', baseUrl: 'https://example.test' } as NonNullable<
+        typeof original
+      >
+      setConnection(remote)
+      setSessions([row])
+      $pinnedSessionIds.set(['a', 'root', 'b'])
+      const handle = await mountHarness()
+      await act(() => handle.archiveSession(row.id, row))
+      const undo = $notifications.get()[0]!.action!
+      const pending = Promise.withResolvers<{ ok: boolean }>()
+      vi.mocked(mutateSessionHttp).mockReturnValueOnce(pending.promise)
+      const switchAway = () => {
+        setConnection({ mode: 'local' } as NonNullable<typeof original>)
+        $pinnedSessionIds.set(['other'])
+      }
+      try {
+        if (when === 'before') {
+          switchAway()
+        }
+        await act(async () => {
+          undo.onClick()
+        })
+        if (when === 'during') {
+          switchAway()
+        }
+        expect($sessions.get()).toEqual([])
+        await act(async () => {
+          pending.resolve({ ok: true })
+        })
+        expect(mutateSessionHttp).toHaveBeenCalledWith(
+          row.id,
+          'PATCH',
+          { archived: false, pinned: true },
+          { connectionId: 'remote', profile: 'sage' }
+        )
+        expect($pinnedSessionIds.get()).toEqual(['other'])
+        expect($sessions.get()).toEqual([])
+        setConnection(remote)
+        expect($pinnedSessionIds.get()).toEqual(['a', 'root', 'b'])
+      } finally {
+        setConnection(remote)
+        $pinnedSessionIds.set([])
+        setConnection({ mode: 'local' } as NonNullable<typeof original>)
+        setConnection(original)
+      }
+    }
+  )
+
+  it('does not publish the row or its pin when Undo fails', async ({ onTestFinished }) => {
+    onTestFinished(registry.register({ id: 'undo', area: 'sidebar.archive', data: { undo: true } }))
+    const row = liveSession({ pinned: true })
+    $pinnedSessionIds.set([row.id])
+    const handle = await mountHarness()
+    await act(() => handle.archiveSession(row.id, row))
+    vi.mocked(mutateSessionHttp).mockRejectedValueOnce(new Error('conflict'))
+    await act(async () => {
+      $notifications.get()[0]!.action!.onClick()
+    })
+    expect($notifications.get()[0]?.kind).toBe('error')
+    expect($sessions.get()).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
   it('reads nothing when the Archived view is closed', async () => {
     const handle = await mountHarness()
 
     await act(() => handle.archiveSession('live-1'))
 
+    expect($notifications.get()[0]?.action).toBeUndefined()
     expect(listArchived).not.toHaveBeenCalledWith(500, 0, 'only', 'recent', 'all', {}, 0)
   })
 })

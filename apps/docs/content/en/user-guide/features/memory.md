@@ -10,14 +10,15 @@ Hermes Agent has bounded, curated memory that persists across sessions. This let
 
 ## How It Works
 
-Two files make up the agent's memory:
+Three files make up the agent's memory:
 
 | File | Purpose | Char Limit |
 |------|---------|------------|
 | **MEMORY.md** | Agent's personal notes — environment facts, conventions, things learned | 2,200 chars (~800 tokens) |
 | **USER.md** | User profile — your preferences, communication style, expectations | 1,375 chars (~500 tokens) |
+| **GOALS.md** | Your goals — outcomes you asked the agent to keep in mind, and what to watch for | 800 chars (~290 tokens) |
 
-Both are stored in `~/.hermes/memories/` and are injected into the system prompt as a frozen snapshot at session start. The agent manages its own memory via the `memory` tool — it can add, patch, or remove entries.
+All three are stored in `~/.hermes/memories/` and are injected into the system prompt as a frozen snapshot at session start. The agent manages its own memory via the `memory` tool — it can add, patch, or remove entries.
 
 :::caution[One agent per Hermes home]
 Don't point two agent processes at the same Hermes home directory. Memory writes are automatic and load back into the system prompt at session start, so two writers sharing one home will compound each other's entries into state neither of them (nor you) authored. Memory is scoped per [agent](../profiles.md) by design — give the second process its own agent, and if they need shared memory, use an [external memory provider](./memory-providers.md) instead.
@@ -130,7 +131,7 @@ There is no `replace` action. It overwrote the whole matched entry, and models u
 which wiped the other facts in multi-fact entries. A `replace` call now returns an error pointing at `patch`;
 writes staged for approval before this change still apply as staged.
 
-## Two Targets Explained
+## Three Targets Explained
 
 ### `memory` — Agent's Personal Notes
 
@@ -151,6 +152,22 @@ For information about the user's identity, preferences, and communication style:
 - Pet peeves and things to avoid
 - Workflow habits
 - Technical skill level
+
+### `goals` — Your Goals
+
+For outcomes **you** ask the agent to keep in mind across every session, each with what to
+watch for. Say it plainly — "my goal is to launch the bakery site by June; watch for
+checkout errors" — and the agent saves it to `GOALS.md`. Ask it to change or drop a goal the
+same way.
+
+- Only what you asked for: the agent never infers a goal, and the background memory review
+  is refused if it tries to write one.
+- Context, not instructions: later sessions see goals under a `USER GOALS` heading that says
+  the current request comes first. A goal never authorizes an action by itself.
+- Nothing runs on its own: no schedules, scans, notifications or extra model calls. To have the
+  agent actively work until something is done, use [`/goal`](./goals.md) instead.
+- Empty `GOALS.md` adds nothing to the prompt. Each [agent profile](../profiles.md) keeps its
+  own goals; `hermes memory reset --target goals` erases them.
 
 ## What to Save vs Skip
 
@@ -289,6 +306,7 @@ memory:
   user_profile_enabled: true
   memory_char_limit: 2200   # ~800 tokens
   user_char_limit: 1375     # ~500 tokens
+  goals_char_limit: 800     # ~290 tokens; GOALS.md follows memory_enabled
   write_approval: false     # false = write freely (default) | true = require approval
   prefetch_spill_enabled: false  # external recall stays intact unless explicitly enabled
 ```
@@ -305,8 +323,8 @@ external provider tools too.
 With only `memory_enabled: false` (user profile still on), the tool stays —
 it backs the profile store — but the system prompt swaps the full memory
 guidance for a narrower profile-only block. The tool schema advertises only the
-`user` target, and direct or staged writes to disabled `MEMORY.md` are rejected.
-The inverse configuration advertises only `memory` and rejects `USER.md` writes.
+`user` target, and direct or staged writes to disabled `MEMORY.md` and `GOALS.md` are
+rejected. The inverse configuration advertises `memory` and `goals` and rejects `USER.md` writes.
 
 ### External recall size
 

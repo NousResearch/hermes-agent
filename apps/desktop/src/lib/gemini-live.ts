@@ -139,6 +139,10 @@ interface CloseClassification {
   message: string
 }
 
+const STALE_RESULT_NOTE =
+  "Stop reading that result: it was produced before the user's latest change and does not include it. " +
+  'Never say it was updated. The updated result follows when Hermes finishes.'
+
 function classifyClose(code?: number, rawReason?: string): CloseClassification {
   const reason = (rawReason ?? '').trim()
   const quota = /quota|rate limit|resource.?exhausted|billing/i.test(reason)
@@ -246,6 +250,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private transcript: LiveTranscriptFragment[] = []
   /** The model turn in progress answers a relayed notice: it reads out Hermes' text. */
   private relaying = false
+  /** The relayed reply's turn is complete but its scheduled audio is still playing. */
+  private relayPlaying = false
   /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
    *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
   private relayedAt = 0
@@ -661,6 +667,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
+    this.handlers.onMicStream?.(stream)
     const io = {
       muted: () => this.muted,
       onTalkOver: () => this.talkOver.heard(),
@@ -866,6 +873,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.playing.delete(node)
 
       if (this.playing.size === 0) {
+        this.relayPlaying = false
+
         if (this.modelSpeaking) {
           this.modelSpeaking = false
           this.handlers.onSpeakingChange?.(false)
@@ -896,6 +905,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     this.playing.clear()
+    this.relayPlaying = false
     this.spans = []
     this.playHead = 0
     this.talkOver.release()
@@ -1103,6 +1113,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.turnComplete) {
+      this.relayPlaying = this.relaying && this.playing.size > 0
       this.completeModelTurn()
       this.relaying = false
     }
@@ -1384,6 +1395,29 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   progress(_delegationId: null | string, note: null | string): void {
     this.instruct(progressInstruction(note))
+  }
+
+  /** The request was replaced (a steer, a newer request, a cancel). Its result still waiting for a
+   *  quiet moment is dropped: read after the user's change, Gemini claimed it reflected the change
+   *  ("I've updated it to Rome") while reading the old numbers. One already being read is cut: its
+   *  scheduled audio stops, and a context note (it interrupts the generation) says it predates the
+   *  change. */
+  dropQueuedSpeech(): void {
+    const kept = this.pendingNotices.filter(entry => !entry.relayed)
+    this.pendingNotices.splice(0, this.pendingNotices.length, ...kept)
+    const reading = this.relaying && (this.turnOpen || this.noticeReplyPending)
+
+    if (reading || this.relayPlaying) {
+      this.relaying = false
+      this.noticeReplyPending = false
+      this.flushPlayback()
+      this.send({
+        clientContent: {
+          turnComplete: false,
+          turns: [{ parts: [{ text: `[Task status] ${STALE_RESULT_NOTE}` }], role: 'user' }]
+        }
+      })
+    }
   }
 
   /** The close of a long answer, in Gemini's words but restating Hermes' answer. */

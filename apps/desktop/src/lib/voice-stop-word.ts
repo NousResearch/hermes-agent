@@ -181,6 +181,17 @@ export function isVoiceStatusQuestion(transcript: string): boolean {
   return STATUS_QUESTION.test(normalize(transcript))
 }
 
+/** "Okay." / "Thanks!" is a reaction: fewer words than this never make a request. */
+const REQUEST_MIN_WORDS = 3
+
+/** The user said something that can be a request of its own: not a reaction, a stop phrase or a
+ *  status question. */
+export function isVoiceRequestWords(transcript: string): boolean {
+  const words = transcript.split(/\s+/).filter(Boolean).length
+
+  return words >= REQUEST_MIN_WORDS && !isVoiceStopCommand(transcript) && !isVoiceStatusQuestion(transcript)
+}
+
 /** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
  *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
  *  voice. */

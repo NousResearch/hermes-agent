@@ -16,8 +16,9 @@ import functools
 import json
 import os
 import time
-from agent.i18n import DEFAULT_LANGUAGE, t
+from agent.i18n import t
 from agent.session_activity import format_iteration_progress
+from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -30,22 +31,6 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
-
-
-def approval_input_words(input_key: str) -> tuple[str, ...]:
-    """Typed-reply synonyms for ``approval.inputs.<input_key>`` (comma-lists): the English words
-    ALWAYS match, plus the active language's list, so a Polish pack can add "tak" without losing
-    "yes". Lower-cased, de-duplicated, order preserved (English first)."""
-    seen: dict[str, None] = {}
-    key = f"approval.inputs.{input_key}"
-    for raw in (t(key, lang=DEFAULT_LANGUAGE), t(key)):
-        if raw == key:  # catalog miss: t() echoes the key
-            continue
-        for word in raw.split(","):
-            word = word.strip().lower()
-            if word:
-                seen.setdefault(word, None)
-    return tuple(seen)
 
 
 # Log-record parity with the origin module.
@@ -654,7 +639,7 @@ class GatewayBusySessionMixin:
             try:
                 accepted += bool(steer(text))
             except Exception as exc:
-                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_delegate_id", child), exc)
+                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_subagent_id", child), exc)
         return accepted
 
     def _steer_running_agent(self, running_agent: Any, text: str) -> bool:
@@ -1654,14 +1639,18 @@ class GatewayBusySessionMixin:
             return await self._handle_loop_command(event)
         return t("gateway.busy.reject_loop")
 
-    def _check_slash_access(self, source: SessionSource, canonical_cmd: str) -> Optional[str]:
+    def _check_slash_access(
+        self, source: SessionSource, canonical_cmd: str, *alternatives: str
+    ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
         use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
-        if not policy.enabled or policy.can_run(source.user_id, canonical_cmd):
+        if not policy.enabled or any(
+            policy.can_run(source.user_id, key) for key in (canonical_cmd, *alternatives)
+        ):
             return None
         logger.info(
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
@@ -1681,8 +1670,7 @@ class GatewayBusySessionMixin:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
         decision only: an admitted command then runs through the hooks and its handler as usual."""
         from gateway.slash_access import invocation_keys
-        denials = [self._check_slash_access(source, key) for key in invocation_keys(canonical, args)]
-        return None if None in denials else denials[0]
+        return self._check_slash_access(source, *invocation_keys(canonical, args))
 
     def _same_chat_runs(self, source: SessionSource, own_key: str) -> list[tuple[str, str, str]]:
         """``(key, chat_type, tail)`` for every OTHER running turn in the caller's chat (``tail`` is
@@ -1850,14 +1838,8 @@ class GatewayBusySessionMixin:
         ``approvals.destructive_slash_confirm`` is off; otherwise via ``_request_slash_confirm``:
         ``once`` runs it, ``always`` persists the opt-out then runs it, ``cancel`` skips it.
         """
-        confirm_required = True
-        try:
-            approvals = self._read_user_config().get("approvals")
-            if isinstance(approvals, dict):
-                confirm_required = bool(approvals.get("destructive_slash_confirm", True))
-        except Exception:
-            pass
-        if not confirm_required:
+        from approval.slash_confirm import gate_on
+        if not gate_on(self._read_user_config(), "destructive_slash_confirm"):
             return await execute()
 
         session_key = self._session_key_for_source(event.source)
@@ -1886,22 +1868,10 @@ class GatewayBusySessionMixin:
         """Confirm-callback body: ``cancel`` → message; ``always`` persists the opt-out, then runs."""
         if choice == "cancel":
             return t("gateway.confirm.cancelled", command=command)
-        persisted = False
-        if choice == "always":
-            try:
-                from cli import save_config_value
-                # save_config_value swallows its own errors and reports the outcome in the return
-                # value, so the try block alone says nothing about whether the write landed.
-                persisted = bool(save_config_value("approvals.destructive_slash_confirm", False))
-                if persisted:
-                    logger.info("User opted out of destructive slash confirm (session=%s)", session_key)
-                else:
-                    logger.warning(
-                        "Could not persist destructive_slash_confirm=false "
-                        "(session=%s); config.yaml is not writable", session_key,
-                    )
-            except Exception as exc:
-                logger.warning("Failed to persist destructive_slash_confirm=false: %s", exc)
+        from approval.slash_confirm import persist_opt_out
+        persisted = choice == "always" and persist_opt_out("destructive_slash_confirm")
+        if persisted:
+            logger.info("User opted out of destructive slash confirm (session=%s)", session_key)
         result = await execute()
         # Only plain-string results get the note: it would mangle an EphemeralReply.
         if choice == "always" and isinstance(result, str):

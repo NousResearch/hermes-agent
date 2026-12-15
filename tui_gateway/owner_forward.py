@@ -103,6 +103,7 @@ def forwardable(refusal: Any, session: dict, text: Any, params: dict) -> bool:
     if getattr(refusal, "ledger_status", None) not in FORWARDABLE_LEDGER_STATES:
         return False
     return (isinstance(text, str) and bool(text.strip()) and not session.get("attached_images")
+            and not session.get("attached_media")  # the owner's prompt.submit cannot carry a staged clip
             and not any(params.get(key) is not None for key in (
                 "truncate_before_user_ordinal", "truncate_before_row_id", "truncate_before_message_id")))
 

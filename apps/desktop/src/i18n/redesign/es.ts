@@ -650,6 +650,8 @@ export const esRedesign: RedesignOverlay = {
       grouping: 'Máquina y agente',
       aliasHint: 'Solo el nombre visible; los nombres de la máquina y del agente no cambian.'
     },
+    hidePinnedDetails: 'Ocultar agente y máquina',
+    showPinnedDetails: 'Mostrar agente y máquina',
     profileRail: 'Barra de agentes',
     nav: {
       cron: 'Rutinas',

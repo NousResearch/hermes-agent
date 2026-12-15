@@ -15,6 +15,7 @@ import sqlite3
 from storage_errors import is_sqlite_lock_error
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Mapping
@@ -167,6 +168,17 @@ def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params
         rows = conn.execute(sql_template.format(ph=_placeholders(chunk)), (*chunk, *extra_params)).fetchall()
         matched.extend(row[0] for row in rows)
     return matched
+
+
+@contextmanager
+def _prune_progress(removed_ids: list[str]):
+    """Record progress on the translated exception, not its SQLite cause."""
+    try:
+        yield
+    except BaseException as exc:
+        if removed_ids:
+            exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
+        raise
 
 
 _GHOST_PREDICATE = (
@@ -359,7 +371,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
         where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
         removed_ids: list[str] = []
-        try:
+        incomplete = False
+        with _prune_progress(removed_ids):
             with translated():
                 holder = self._store.holder()
                 # Phase 1: scan candidates and lineage map on a pooled read connection (no writer mutex).
@@ -401,28 +414,27 @@ class SQLiteSessionMaintenance(SessionPortability):
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
                     prune_retired_tombstones(conn)
-                    if removed_ids:
-                        _delete_unreferenced_system_prompts(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
                     holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
-        except BaseException as exc:
-            if removed_ids:
-                exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
-            raise
-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
+                           incomplete=incomplete)
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
@@ -469,7 +481,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
                 f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 import { createBackendJsonFetcher } from './backend-json-fetch'
+import { resolveProfileApiRequest } from './connection-config'
 import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
@@ -647,6 +648,30 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
     null,
     expect.objectContaining({ bearer: 'bearer-xyz', headers })
   )
+})
+
+test('a paused save rechecks the actual routed profile and machine before sending the POST body', async () => {
+  const fetchJson = vi.fn(async (_url: string, _token: unknown, opts: { method?: string }) =>
+    opts.method === 'POST' ? { id: 'one' } : { install_id: 'machine', profile: 'ops' }
+  )
+  const send = createBackendJsonFetcher({
+    ensureNativeAccessToken: async () => null,
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn()
+  })
+  const path = '/api/cron/jobs/paused/9aa637eb-a515-472d-a6e1-48bc2047d077?profile=gris&expected_profile=ops&expected_install=machine'
+  const route = (backendProfile: string) => resolveProfileApiRequest('gris', path, {
+    backendProfile, profileRemoteOverride: true, requestMethod: 'POST'
+  }).requestPath
+  const descriptor = { baseUrl: 'https://example.invalid' }
+  const opts = { method: 'POST', body: { paused: true } }
+  await expect(send(descriptor, route('default'), opts)).rejects.toThrow()
+  expect(fetchJson).not.toHaveBeenCalled()
+  fetchJson.mockResolvedValueOnce({ install_id: 'another', profile: 'ops' })
+  await expect(send(descriptor, route('ops'), opts)).rejects.toThrow()
+  expect(fetchJson.mock.calls.every(([, , request]) => request.method !== 'POST')).toBe(true)
+  await expect(send(descriptor, route('ops'), opts)).resolves.toEqual({ id: 'one' })
+  expect(fetchJson.mock.calls.filter(([, , request]) => request.method === 'POST')).toHaveLength(1)
 })
 
 // A token-auth remote (the #112072 primary shape) keeps its access-proxy headers and session token,

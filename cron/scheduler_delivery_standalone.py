@@ -15,6 +15,8 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from gateway.session_context import mask_session_context
+
 if TYPE_CHECKING:
     from cron.scheduler_delivery import _TargetDelivery
 
@@ -27,6 +29,7 @@ logger = logging.getLogger("cron.scheduler")
 _PRE_SEND_LIVE_REJECTIONS = frozenset({"Not connected"})
 
 
+@mask_session_context()
 def _standalone_send(
     t: _TargetDelivery, content: str, media_files: list) -> tuple[Any, Optional[str]]:
     """Run the standalone sender for one target: ``(result, None)`` or ``(None, error)`` (already

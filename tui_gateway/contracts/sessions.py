@@ -309,6 +309,9 @@ method("session.delete", params=SessionDeleteParams, result=SessionDeleteResult,
 
 class SessionTitleParams(SessionParams):
     title: str | None = None  # absent: read; present: set (non-empty)
+    # The chat of a Desktop voice call the voice answered itself: the canonical wire carries it as
+    # ``session.mutate rename`` + ``voice_chat`` (``persistence.authority.runtime.Rename``); this wire sets the title.
+    voice_chat: bool | None = None
 
 
 class SessionTitleResult(Result):

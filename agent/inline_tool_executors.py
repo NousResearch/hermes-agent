@@ -337,6 +337,18 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     }, ctx)
 
 
+def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
+    """Serve only this agent's own client video_read route, resolving the id against this
+    conversation's messages (a foreign or forged id is unknown)."""
+    from agent.transports.codex import _is_openai_api_origin
+    from agent.transports.video_read import model_reads_video, serve
+    if not (getattr(agent, "api_mode", None) == "codex_responses"
+            and _is_openai_api_origin(getattr(agent, "base_url", None))
+            and model_reads_video(getattr(agent, "model", None))):
+        return "Unknown video_id."
+    return serve(args, ctx.messages)
+
+
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
 _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "todo_list": _tool(
@@ -390,6 +402,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
     "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
+    "video_read": _serve_video_read,
 }
 
 

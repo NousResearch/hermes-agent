@@ -26,6 +26,25 @@ from gateway.config import (
 )
 
 
+@pytest.mark.parametrize("legacy_extra", [None, "bad", [1], {}])
+def test_a_malformed_legacy_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, legacy_extra):
+    """A non-mapping ``extra`` in legacy gateway.json is coerced, as ``PlatformConfig.from_dict``
+    does, so config.yaml's off switches survive. A malformed ``extra`` in config.yaml itself still
+    drops the YAML layer (``test_malformed_platform_extra_drops_the_yaml_layer_for_both_readers``)."""
+    import json
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token")
+    telegram = {"enabled": True, "token": "legacy", "extra": legacy_extra}
+    (tmp_path / "gateway.json").write_text(json.dumps({"platforms": {"telegram": telegram}}))
+    (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {
+        "telegram": {"enabled": False, "extra": {}}, "discord": {"enabled": False},
+    }}))
+    bots = load_gateway_config().platforms
+    assert not bots[Platform.TELEGRAM].enabled
+    assert not bots[Platform.DISCORD].enabled
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch, encoding):
     import json

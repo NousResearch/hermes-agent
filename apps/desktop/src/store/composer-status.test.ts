@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $backgroundStatusBySession,
+  $statusItemsBySession,
   dismissBackgroundProcess,
   isSessionGoneForBackgroundPolling,
   reconcileBackgroundProcesses,
@@ -604,5 +605,36 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
 
     // Nothing polls a gone session, so a painted row would never clear.
     expect(items()).toEqual([])
+  })
+})
+
+describe('F6: $statusItemsBySession ignores background output_tail churn', () => {
+  afterEach(() => {
+    $backgroundStatusBySession.set({})
+    resetSessionBackground(SID)
+  })
+
+  it('does not notify $statusItemsBySession when only output_tail changes across polls', () => {
+    reconcileBackgroundProcesses(SID, [
+      { command: 'pnpm dev', output_tail: 'line 1\n', session_id: 'bg-dev', status: 'running' }
+    ])
+    const before = $statusItemsBySession.get()[SID]
+    const notifications = vi.fn()
+    const off = $statusItemsBySession.listen(notifications)
+
+    try {
+      for (let i = 2; i <= 6; i += 1) {
+        reconcileBackgroundProcesses(SID, [
+          { command: 'pnpm dev', output_tail: `line ${i}\n`, session_id: 'bg-dev', status: 'running' }
+        ])
+      }
+
+      expect(notifications).toHaveBeenCalledTimes(0)
+      expect($statusItemsBySession.get()[SID]).toBe(before)
+      // Background store still keeps the latest output for terminal/exit consumers.
+      expect($backgroundStatusBySession.get()[SID]?.[0]?.output).toBe('line 6\n')
+    } finally {
+      off()
+    }
   })
 })

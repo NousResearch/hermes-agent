@@ -1292,6 +1292,7 @@ export function DisconnectModal({
   appName,
   body,
   busy,
+  details,
   onCancel,
   onConfirm
 }: {
@@ -1299,6 +1300,8 @@ export function DisconnectModal({
   /** What disconnecting takes away, when it is not the app's tools. */
   body?: string
   busy: boolean
+  /** Drawn under the body: what the agent keeps once the app is gone. */
+  details?: ReactNode
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -1324,6 +1327,7 @@ export function DisconnectModal({
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
           {body ?? copy.disconnect.body(appName)}
         </p>
+        {details}
         <div className="conn-sheet-actions mt-auto pt-6">
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"

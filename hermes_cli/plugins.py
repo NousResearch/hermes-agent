@@ -763,6 +763,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             } for _key, p in sorted(self._plugins.items())
         ]
 
+    def enabled_manifests_with_hooks(self, hooks: frozenset[str]) -> list[PluginManifest]:
+        """Manifests of the enabled plugins that registered any of *hooks*, sorted by name."""
+        return sorted((p.manifest for p in list(self._plugins.values())
+                       if p.enabled and hooks.intersection(p.hooks_registered)), key=lambda m: m.name)
+
     def find_plugin_skill(self, qualified_name: str) -> Optional[Path]:
         """Return the ``Path`` to a plugin skill's SKILL.md, or ``None``."""
         entry = self._plugin_skills.get(qualified_name)

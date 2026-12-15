@@ -312,6 +312,15 @@ class SQLiteUsageAnalytics:
     def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
         return self._insight_rows("_GET_SKILL_CALLS", started_since, source)
 
+    def tool_call_payloads_containing(self, *, fragment: str) -> list[dict[str, JsonValue]]:
+        holder = self._store.holder()
+        with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
+            # The WHERE matches the partial assistant-calls index, so only rows that carry calls are read.
+            return [{"session_id": row[0], "tool_calls": row[1]} for row in conn.execute(
+                "SELECT session_id, tool_calls FROM messages"
+                " WHERE role = 'assistant' AND tool_calls IS NOT NULL AND instr(tool_calls, ?) > 0",
+                (fragment,))]
+
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:
         return self._insight_rows("_GET_MESSAGE_STATS", started_since, source)[0]
 

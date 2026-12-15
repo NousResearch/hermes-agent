@@ -164,6 +164,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 await self._sync_hooks_on_consent_change()
                 # Every gateway: the launch profile's own platforms follow its config/.env too.
                 await self._reconcile_primary_platforms_if_changed()
+                await self._reconcile_cron_scheduler()
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
@@ -172,6 +173,15 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 raise
             except (Exception, ConfigBackendUnavailable):  # a config outage is a SystemExit by design
                 logger.warning("Served-profile reconcile failed; retrying next cycle", exc_info=True)
+
+    async def _reconcile_cron_scheduler(self) -> None:
+        """A second profile on the host moves an external cron provider to the built-in ticker even
+        when this gateway does not multiplex; see ``fall_back_to_builtin_cron``. Best-effort: a
+        failed listing is retried on the next rescan and never blocks the profile reconcile."""
+        from gateway.run_bootstrap import fall_back_to_builtin_cron
+        with _log_suppressed(logging.WARNING, "cron scheduler fallback check failed; retrying next rescan",
+                             exc_info=True):
+            await fall_back_to_builtin_cron(self)
 
     async def _sync_hooks_on_consent_change(self) -> None:
         """Re-sync the shell hooks of each home (launch + served) whose consent allowlist or config
@@ -219,6 +229,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         Returns ``{"added", "removed", "rescanned", "parked", "served_profiles"}``."""
         from gateway.run import MultiplexConfigError
         result: dict[str, Any] = {"added": [], "removed": [], "rescanned": [], "parked": [], "reason": reason}
+        await self._reconcile_cron_scheduler()
         if not self._multiplex_on() and not await self._multiplex_for_added_profile():
             return {**result, "multiplex": False, "served_profiles": self.served_profile_names()}
         if not self._running or self._served_profile_homes is None:

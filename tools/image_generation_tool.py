@@ -308,15 +308,6 @@ def _active_terminal_env(task_id: str | None):
 
 def _agent_cache_base_for_env(env: Any) -> str | None:
     if env is not None:
-        # Optional extension hook: an environment may expose its own agent-visible cache root.
-        explicit = getattr(env, "agent_visible_cache_base", None)
-        if callable(explicit):
-            try:
-                value = explicit()
-                if value:
-                    return str(value).rstrip("/")
-            except Exception as exc:
-                logger.debug("active env agent_visible_cache_base failed: %s", exc)
         remote_home = getattr(env, "_remote_home", None)
         if remote_home:
             return f"{str(remote_home).rstrip('/')}/.hermes"

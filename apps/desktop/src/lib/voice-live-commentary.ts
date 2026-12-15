@@ -28,7 +28,10 @@ export class LiveCommentaryQueue {
   private lastVoiceAt = 0
   private timer: null | ReturnType<typeof setInterval> = null
 
-  constructor(private readonly send: (delegationId: null | string, content: string) => void) {}
+  constructor(
+    private readonly send: (delegationId: null | string, content: string) => void,
+    private readonly utterancePending: () => boolean
+  ) {}
 
   /** Hand `content` to the voice now, or once it has finished the reading it is voicing. */
   say(delegationId: null | string, content: string): void {
@@ -58,7 +61,7 @@ export class LiveCommentaryQueue {
     this.queue.splice(0, this.queue.length, ...this.queue.filter(item => item.delegationId === delegationId))
   }
 
-  /** The user spoke over the reading: the voice answers them, and nothing queued behind it is said. */
+  /** The request changed: discard the rest of the old reading. */
   clear(): void {
     this.queue.length = 0
   }
@@ -82,6 +85,10 @@ export class LiveCommentaryQueue {
     const reading = this.reading
 
     if (reading && (reading.heard ? now - this.lastVoiceAt < COMMENTARY_QUIET_MS : now - reading.since < COMMENTARY_START_MS)) {
+      return
+    }
+
+    if (reading?.heard && this.utterancePending()) {
       return
     }
 

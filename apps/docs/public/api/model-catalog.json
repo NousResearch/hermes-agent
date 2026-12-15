@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11T19:38:20Z",
+  "updated_at": "2026-12-14T14:43:11Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -107,6 +107,10 @@
         {
           "id": "deepseek/deepseek-v4.1-flash",
           "description": ""
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "description": "dated snapshot of v4.1-flash"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017",
@@ -276,6 +280,9 @@
         },
         {
           "id": "deepseek/deepseek-v4.1-flash"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017"

@@ -46,6 +46,12 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                        durations=(6, 20), duration_enum=tuple(range(6, 21, 2)), duration_cap_by_resolution={"1440p": 10, "2160p": 10}, audio=True),
     "pixverse-v6": _family("Pixverse v6", "~30-90s", "cheap", "Affordable. Negative prompts. 1-15s durations.", "fal-ai/pixverse/v6/text-to-video",
                            "fal-ai/pixverse/v6/image-to-video", resolutions=("360p", "540p", "720p", "1080p"), durations=(1, 15), audio=True, negative=True, seed=True),
+    # PixVerse V7 (Dec 2026): integer duration 3-60, audio toggle is `generate_audio_switch` (default off, no surcharge), `seed` on
+    # both endpoints, no `negative_prompt`; aspect_ratio is t2v-only (i2v follows the image). "2k" needs an identity alias.
+    "pixverse-v7": _family("PixVerse V7", "~30-120s", "cheap", "Long single-pass clips (3-60s), optional audio at no extra cost, 480p-2K.",
+                           "pixverse/v7/text-to-video", "pixverse/v7/image-to-video", duration_int=True, audio_param_key="generate_audio_switch",
+                           image_drop_keys=("aspect_ratio",), aspect_ratios=("21:9", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16"),
+                           resolutions=("480p", "720p", "1080p", "2k"), resolution_aliases={"2k": "2k", "1440p": "2k"}, durations=(3, 60), audio=True, seed=True),
     "seedance-2.0-mini": _family("Seedance 2.0 Mini", "~30-90s", "cheap", "ByteDance. Faster/cheaper Seedance tier, audio + lip-sync, 4-15s.",
                                  "bytedance/seedance-2.0/mini/text-to-video", "bytedance/seedance-2.0/mini/image-to-video", aspect_ratios=_SIX_ASPECTS,
                                  resolutions=("480p", "720p"), durations=(4, 15), audio=True),

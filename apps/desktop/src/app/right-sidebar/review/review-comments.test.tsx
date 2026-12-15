@@ -3,8 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
-import type { HermesReviewFile } from '@/global'
+import { adoptNewSessionDraft } from '@/app/session/hooks/use-session-actions/draft-adoption'
+import type { HermesRepoStatus, HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
+import { $repoStatusByCwd } from '@/store/coding-status'
 import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, openReview } from '@/store/review'
 import {
   $reviewCommentDraft,
@@ -22,7 +24,16 @@ vi.mock('@/app/chat/composer/focus', () => ({
   requestComposerSubmit: vi.fn(() => true)
 }))
 
-vi.mock('@/store/coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+vi.mock('@/store/coding-status', async () => {
+  const { atom } = await import('nanostores')
+  const $repoStatusByCwd = atom<Record<string, null | { branch: string }>>({})
+
+  return {
+    $repoStatusByCwd,
+    refreshRepoStatus: vi.fn(),
+    repoStatusForCwd: (cwd: string) => ({ get: () => $repoStatusByCwd.get()[cwd] ?? null })
+  }
+})
 
 const ANCHOR = { contextHash: 'x', endLine: 2, line: 2, revision: '1..2', side: 'new' as const }
 
@@ -52,6 +63,8 @@ function renderComments() {
     </I18nProvider>
   )
 }
+
+const onBranch = (branch: string) => ({ branch }) as HermesRepoStatus
 
 const note = (id: string, path: string, line: number, body: string): ReviewComment => ({
   body,
@@ -269,5 +282,95 @@ describe('sending a chosen subset of review notes', () => {
 
     await waitFor(() => expect(requestComposerSubmit).toHaveBeenCalledTimes(1))
     expect($reviewComments.get()).toHaveLength(3)
+  })
+
+  // Chat A has half-typed text on its line, chat B on another: each chat
+  // gets back its own words under its own line.
+  it('keeps each chat’s half-typed comment text with that chat', async () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $selectedStoredSessionId.set('A')
+    $reviewComments.set([])
+    renderComments()
+
+    const type = async (line: number, text: string) => {
+      $reviewCommentDraft.set({ kind: 'add', line, path: 'src/format.ts', side: 'new', snippet: `line ${line}` })
+      const box = await screen.findByRole('textbox')
+
+      fireEvent.change(box, { target: { value: text } })
+    }
+
+    await type(4, 'A half-typed')
+    $selectedStoredSessionId.set('B')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    await type(9, 'B half-typed')
+
+    $selectedStoredSessionId.set('A')
+    await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('A half-typed'))
+    expect($reviewCommentDraft.get()?.line).toBe(4)
+
+    $selectedStoredSessionId.set('B')
+    await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('B half-typed'))
+    expect($reviewCommentDraft.get()?.line).toBe(9)
+    $selectedStoredSessionId.set(null)
+  })
+
+  // A new chat's first message saves it: the same conversation gets its
+  // stored id and keeps the held note and the open comment. A different
+  // chat opened from the unsaved draft does not take them.
+  it('keeps held notes and the open comment when a new chat is first saved', async () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $selectedStoredSessionId.set(null)
+    $reviewComments.set([{ ...note('h', 'src/math.ts', 2, 'held for later'), held: true }])
+    renderComments()
+    $reviewCommentDraft.set({ kind: 'add', line: 4, path: 'src/format.ts', side: 'new', snippet: 'line 4' })
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'still typing' } })
+
+    adoptNewSessionDraft('S1')
+    $selectedStoredSessionId.set('S1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['held for later'])
+    expect($reviewCommentDraft.get()?.line).toBe(4)
+    await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('still typing'))
+
+    // Another unsaved draft, then an unrelated chat: nothing carries over.
+    $selectedStoredSessionId.set(null)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    $reviewComments.set([note('d', 'src/util.ts', 1, 'second draft note')])
+    $selectedStoredSessionId.set('OTHER')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get()).toEqual([])
+    $selectedStoredSessionId.set(null)
+  })
+
+  // A checkout move from main to feat while chat A stays open: notes written
+  // on feat belong to A on feat, and come back after a trip to chat B.
+  it('switches the queue when only the branch changes', async () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $repoStatusByCwd.set({ '/repo': onBranch('main') })
+    $selectedStoredSessionId.set('A')
+    $reviewComments.set([note('m', 'src/math.ts', 2, 'on main')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    $repoStatusByCwd.set({ '/repo': onBranch('feat') })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get()).toEqual([])
+    $reviewComments.set([note('f', 'src/math.ts', 3, 'on feat')])
+
+    $selectedStoredSessionId.set('B')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    $selectedStoredSessionId.set('A')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['on feat'])
+
+    $repoStatusByCwd.set({ '/repo': onBranch('main') })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['on main'])
+    $repoStatusByCwd.set({})
+    $selectedStoredSessionId.set(null)
   })
 })

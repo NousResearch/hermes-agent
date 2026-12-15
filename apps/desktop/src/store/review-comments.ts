@@ -70,20 +70,28 @@ export function removeSentReviewComments(ids: readonly string[]): void {
   $reviewComments.set($reviewComments.get().filter(comment => !sent.has(comment.id)))
 }
 
-// Notes and the open draft belong to one review owner (chat, agent, repo,
-// checkout, scope). When the pane's owner changes, the queue on screen is
-// put aside under its owner and the new owner's own queue (if any) comes
-// back, so a Send or Edit never hands one chat's notes to another.
-const parkedReviewComments = new Map<string, { comments: ReviewComment[]; draft: null | ReviewCommentDraft }>()
+// Notes and the open draft (its line AND its half-typed text) belong to one
+// review owner (chat, agent, repo, checkout, scope). When the pane's owner
+// changes, the queue on screen is put aside under its owner and the new
+// owner's own queue (if any) comes back, so a Send or Edit never hands one
+// chat's notes or words to another. `carry` keeps the queue on screen for
+// the same conversation under its new key (an unsaved chat's first save).
+interface ParkedReviewComments {
+  comments: ReviewComment[]
+  draft: null | ReviewCommentDraft
+  text: string
+}
+
+const parkedReviewComments = new Map<string, ParkedReviewComments>()
 let reviewCommentsOwner: null | string = null
 
-export function bindReviewCommentsOwner(owner: string): void {
+export function bindReviewCommentsOwner(owner: string, carry = false): void {
   if (reviewCommentsOwner === owner) {
     return
   }
 
   // First owner seen: the notes on screen are its own.
-  if (reviewCommentsOwner === null) {
+  if (reviewCommentsOwner === null || carry) {
     reviewCommentsOwner = owner
 
     return
@@ -91,9 +99,10 @@ export function bindReviewCommentsOwner(owner: string): void {
 
   const comments = $reviewComments.get()
   const draft = $reviewCommentDraft.get()
+  const text = $reviewCommentDraftText.get()
 
   if (comments.length > 0 || draft) {
-    parkedReviewComments.set(reviewCommentsOwner, { comments, draft })
+    parkedReviewComments.set(reviewCommentsOwner, { comments, draft, text })
   }
 
   reviewCommentsOwner = owner
@@ -102,6 +111,7 @@ export function bindReviewCommentsOwner(owner: string): void {
   parkedReviewComments.delete(owner)
   $reviewComments.set(parked?.comments ?? [])
   $reviewCommentDraft.set(parked?.draft ?? null)
+  $reviewCommentDraftText.set(parked?.draft ? parked.text : '')
 }
 
 /** Drop every pending comment AND the open draft: both are anchored to the
@@ -151,6 +161,18 @@ export function formatReviewCommentsPrompt(comments: ReviewComment[]): string {
 export type ReviewCommentDraft = Omit<ReviewComment, 'body' | 'id'>
 
 export const $reviewCommentDraft = atom<null | ReviewCommentDraft>(null)
+
+/** The open draft's half-typed text. Kept beside the draft (not in the
+ *  editor) so it is parked and restored with the draft's owner. */
+export const $reviewCommentDraftText = atom('')
+
+// A cleared draft (sent, discarded, or the pane moved to another checkout)
+// takes its half-typed text with it.
+$reviewCommentDraft.listen(draft => {
+  if (!draft && $reviewCommentDraftText.get()) {
+    $reviewCommentDraftText.set('')
+  }
+})
 
 /** Open the draft on a diff row (or, with `endLine`, a run of rows on one
  *  side). The anchor is taken from `diff`, the loaded diff of `draft.path`

@@ -32,7 +32,8 @@ import { $currentCwd, $selectedStoredSessionId, $sessions, setSessionOwnerHint }
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
 const checkout = vi.hoisted(() => ({ branch: 'feat/a', pr: null as null | number }))
 
-vi.mock('./coding-status', () => ({
+vi.mock('./coding-status', async () => ({
+  $repoStatusByCwd: (await import('nanostores')).atom({}),
   refreshRepoStatus: vi.fn(),
   repoStatusForCwd: () => ({ get: () => ({ branch: checkout.branch }) })
 }))

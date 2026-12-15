@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { requestComposerFocus, requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/composer/focus'
 import type { InteractiveDiffLines } from '@/components/chat/diff-lines'
@@ -17,6 +17,7 @@ import { notifyError } from '@/store/notifications'
 import { $reviewDiff, reviewCommentReader } from '@/store/review'
 import {
   $reviewCommentDraft,
+  $reviewCommentDraftText,
   $reviewComments,
   addReviewComment,
   cancelReviewCommentDraft,
@@ -107,15 +108,8 @@ export function ReviewComments() {
   const c = t.statusStack.coding
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
-  const [body, setBody] = useState('')
-
-  // A cleared draft (sent, discarded, or the pane moved to another checkout)
-  // takes its half-typed text with it.
-  useEffect(() => {
-    if (!draft) {
-      setBody('')
-    }
-  }, [draft])
+  const body = useStore($reviewCommentDraftText)
+  const setBody = (text: string) => $reviewCommentDraftText.set(text)
 
   if (!draft && comments.length === 0) {
     return null

@@ -13,7 +13,11 @@ import type { GatewayEventContext } from './types'
 vi.mock('@/app/right-sidebar/terminal/agent-terminal-stream', () => ({ writeAgentTerminalChunk: vi.fn() }))
 vi.mock('@/app/right-sidebar/terminal/terminals', () => ({ closeAgentTerminalByProc: vi.fn() }))
 vi.mock('@/store/composer-status', () => ({ ensureBackgroundProcessListed: vi.fn() }))
-vi.mock('@/store/coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+vi.mock('@/store/coding-status', async () => ({
+  $repoStatusByCwd: (await import('nanostores')).atom({}),
+  refreshRepoStatus: vi.fn(),
+  repoStatusForCwd: () => ({ get: () => null })
+}))
 
 // The agent's focus_pane tool arrives as a pane.reveal event routed to the calling chat's session.
 const reveal = (sessionId: string, isActiveEvent: boolean) =>

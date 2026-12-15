@@ -10,7 +10,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { diffRevision } from '@/lib/review-comment-anchors'
 import { modeBound } from '@/store/interface-mode'
 
-import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
+import { $repoStatusByCwd, refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { $draftAgentProfile } from './focused-agent'
 import { $activeGatewayProfile } from './profile'
@@ -958,12 +958,56 @@ $reviewDiff.subscribe(diff => {
 })
 
 // Notes and the open draft follow the review they were written in: a new
-// owner (another chat in the main slot, another agent, repo or scope) puts
-// them aside and brings back that owner's own.
+// owner (another chat in the main slot, another agent, repo, branch or
+// scope) puts them aside and brings back that owner's own.
+// An unsaved main chat that is being saved (adoptDraftReviewComments) is the
+// same conversation under its stored id: its queue stays on screen.
+let adoptingChatId: null | string = null
+let lastCommentsOwner: null | string[] = null
+
+/** The new chat `stored` is the unsaved main draft, now saved. */
+export function adoptDraftReviewComments(stored: string): void {
+  adoptingChatId = stored
+}
+
+// Owner key fields: target, chat, agent, cwd, branch, scope (reviewCommentOwner).
+function isFirstSave(prev: null | string[], next: string[]): boolean {
+  return (
+    !!adoptingChatId &&
+    !!prev &&
+    prev[0] === 'main' &&
+    next[0] === 'main' &&
+    prev[1] === '' &&
+    next[1] === adoptingChatId &&
+    [3, 4, 5].every(field => prev[field] === next[field])
+  )
+}
+
 computed(
-  [$reviewScopeTarget, $selectedStoredSessionId, $reviewOwnerProfile, $reviewScope, $reviewScopeCwd, $currentCwd],
+  [
+    $reviewScopeTarget,
+    $selectedStoredSessionId,
+    $reviewOwnerProfile,
+    $reviewScope,
+    $reviewScopeCwd,
+    $currentCwd,
+    // The owner names the checked-out branch: a branch switch is a new review.
+    $repoStatusByCwd
+  ],
   () => reviewCommentOwner()
-).subscribe(bindReviewCommentsOwner)
+).subscribe(owner => {
+  const next = owner.split('\0')
+  const prev = lastCommentsOwner
+  const carry = isFirstSave(prev, next)
+
+  // The announcement is spent once the unsaved chat is left, saved or not.
+  if (prev?.[1] === '' && next[1] !== '') {
+    adoptingChatId = null
+  }
+
+  lastCommentsOwner = next
+  bindReviewCommentsOwner(owner, carry)
+})
 
 // The pane's chat changed agent (a draft switched profile, or was saved under
 // it): its marks move to that agent's key. A read still in flight for the old

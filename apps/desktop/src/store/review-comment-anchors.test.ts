@@ -26,7 +26,11 @@ import {
 import { $currentCwd } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
-vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+vi.mock('./coding-status', async () => ({
+  $repoStatusByCwd: (await import('nanostores')).atom({}),
+  refreshRepoStatus: vi.fn(),
+  repoStatusForCwd: () => ({ get: () => null })
+}))
 
 // Real `git diff` output shapes (index line carries the blob pair).
 const MATH_V1 = [

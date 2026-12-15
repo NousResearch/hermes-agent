@@ -11,6 +11,7 @@ from . import (
     events,
     groups_bot_relay,
     i18n,
+    kept_apps,
     liveness,
     machine,
     profiles_vault_complete_foreign_subagents,

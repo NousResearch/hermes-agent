@@ -349,6 +349,71 @@ class TestValidateSignature:
 
 
 # ===================================================================
+# Bearer token authentication
+# ===================================================================
+
+
+class TestBearerAuth:
+    """Tests for the "bearer" auth family in WebhookAdapter._validate_signature."""
+
+    def test_bearer_token_valid_accepts(self):
+        """A Bearer token matching the route secret authenticates as the "bearer" family."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={"Authorization": "Bearer my-secret"})
+        assert adapter._validate_signature(req, b"{}", "my-secret") == "bearer"
+
+    def test_bearer_token_wrong_token_rejects(self):
+        """A Bearer token computed against the wrong secret fails closed."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={"Authorization": "Bearer wrong-token"})
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
+
+    def test_bearer_token_missing_header_rejects(self):
+        """No Authorization header at all rejects once a secret is configured."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={})
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
+
+    def test_bearer_token_non_bearer_scheme_rejects(self):
+        """A non-Bearer scheme (Basic) yields no token and rejects."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={"Authorization": "Basic xyz"})
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
+
+    def test_bearer_token_empty_token_rejects(self):
+        """"Bearer "" with no token rejects rather than committing to the family."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={"Authorization": "Bearer "})
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
+
+    def test_bearer_token_non_ascii_rejects_without_raising(self):
+        """The Authorization header is attacker-controlled; a non-ASCII token must reject,
+        never raise (hmac.compare_digest raises TypeError on non-ASCII str)."""
+        adapter = _make_adapter()
+        req = _mock_request(headers={"Authorization": "Bearer ské-✓-𝄞"})
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
+
+    def test_bearer_pin_accepts_bearer_and_rejects_other_pins(self):
+        """A route pinned to signature: bearer accepts a Bearer-only request; a github pin rejects it."""
+        adapter = _make_adapter()
+        body = b"{}"
+        bearer_req = _mock_request(headers={"Authorization": "Bearer my-secret"}, match_info={"route_name": "r"})
+        assert adapter._validate_signature(bearer_req, body, "my-secret", scheme="bearer") == "bearer"
+        github_pinned = _mock_request(headers={"Authorization": "Bearer my-secret"}, match_info={"route_name": "r"})
+        assert adapter._validate_signature(github_pinned, body, "my-secret", scheme="github") is None
+
+    def test_bearer_signature_header_keeps_precedence(self):
+        """A request carrying a valid signature header AND a Bearer token keeps the signature family."""
+        adapter = _make_adapter()
+        body = b"{}"
+        req = _mock_request(headers={
+            "X-Hub-Signature-256": _github_signature(body, "my-secret"),
+            "Authorization": "Bearer my-secret",
+        })
+        assert adapter._validate_signature(req, body, "my-secret") == "github"
+
+
+# ===================================================================
 # Prompt rendering
 # ===================================================================
 

@@ -160,13 +160,56 @@ describe('terminal store persistence', () => {
   })
 
   it('clears remembered tabs when all terminals close', async () => {
-    const { closeAllTerminals, createTerminal } = await loadTerminalStore()
+    vi.useFakeTimers()
 
-    createTerminal('/repo')
-    expect(window.localStorage.getItem(STORAGE_KEY)).not.toBeNull()
+    try {
+      const { closeAllTerminals, createTerminal, TERMINAL_CLOSE_UNDO_MS } = await loadTerminalStore()
 
-    closeAllTerminals()
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+      createTerminal('/repo')
+      expect(window.localStorage.getItem(STORAGE_KEY)).not.toBeNull()
+
+      closeAllTerminals()
+      vi.advanceTimersByTime(TERMINAL_CLOSE_UNDO_MS)
+      expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a closed tab leaves the rail at once, Undo brings the same tab back, and the shell ends only after the window', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const store = await loadTerminalStore()
+      const { $notifications } = await import('@/store/notifications')
+      const [one, two] = [store.createTerminal('/r'), store.createTerminal('/r')]
+      const listed = () => store.$listedTerminals.get().map(term => term.id)
+      const kept = () => store.$terminals.get().map(term => term.id)
+
+      store.closeTerminalsWithUndo([two])
+      // Hidden but still mounted: the shell is alive for Undo.
+      expect(listed()).toEqual([one])
+      expect(kept()).toEqual([one, two])
+      expect(store.$activeTerminalId.get()).toBe(one)
+
+      const undo = $notifications.get().find(item => item.action)?.action
+      undo?.onClick()
+      expect(listed()).toEqual([one, two])
+      expect(store.$activeTerminalId.get()).toBe(two)
+
+      // An undone close never ends the shell later.
+      vi.advanceTimersByTime(store.TERMINAL_CLOSE_UNDO_MS)
+      expect(kept()).toEqual([one, two])
+
+      store.closeTerminalsWithUndo([two])
+      vi.advanceTimersByTime(store.TERMINAL_CLOSE_UNDO_MS - 1)
+      expect(kept()).toEqual([one, two])
+      vi.advanceTimersByTime(1)
+      expect(kept()).toEqual([one])
+      expect(listed()).toEqual([one])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('restores and persists the last observed cwd so a reopened tab lands where the user cd-d', async () => {

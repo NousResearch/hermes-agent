@@ -443,8 +443,8 @@ def record_call_outcome(agent: Any, tool_call_id: Any, name: str, arguments: Any
         try:
             recorder(_normalize_tool_call_id(tool_call_id), name, arguments, result,
                      failed=failed, effect_disposition=effect_disposition)
-        except Exception as exc:
-            logger.debug("call outcome recorder failed for %s: %s", name, exc)
+        except Exception:  # health: allow BLE001 -- best-effort receipt bookkeeping must never fail the tool turn
+            logger.debug("call outcome recorder failed for %s", name, exc_info=True)
 
 
 def make_tool_result_message(

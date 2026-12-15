@@ -14,6 +14,7 @@ never a credential), so it is per profile like every other account setting.
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -108,7 +109,8 @@ def _accept_hint(key: str, config: Optional[dict[str, Any]]) -> str:
         config = load_config_readonly()
     try:
         rows = build_route_preview(config)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a hint must never replace the refusal it explains
+        logging.getLogger(__name__).debug("route preview for the accept hint failed", exc_info=True)
         rows = []
     if any(row.available and row_payer_key(row) == key for row in rows):
         return (f"Review it with `hermes usage --routes`; if those accounts are right, accept them with "

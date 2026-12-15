@@ -16,22 +16,34 @@ from terminal_backends.process_registry import process_registry
 from tools.cronjob_tools import cronjob
 
 
-@pytest.mark.parametrize(("script", "reason"), [
-    ("", "empty_prerun_output"),
-    ('print(\'{"wakeAgent": false}\')\n', "prerun_wake_gate"),
-])
-def test_manual_run_reports_prerun_skip_without_starting_agent(cron_owner, script, reason):
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        ("", "empty_prerun_output"),
+        ("print('{\"wakeAgent\": false}')\n", "prerun_wake_gate"),
+    ],
+)
+def test_manual_run_reports_prerun_skip_without_starting_agent(
+    cron_owner, script, reason
+):
     scripts = get_hermes_home() / "scripts"
     scripts.mkdir(exist_ok=True)
     (scripts / "check.py").write_text(script, encoding="utf-8")
     job = create_job(
-        "Write a report", "every 5m", name="gate check", deliver="local", script="check.py"
+        "Write a report",
+        "every 5m",
+        name="gate check",
+        deliver="local",
+        script="check.py",
     )
 
-    with patch("run_agent.AIAgent") as agent, patch(
-        "gateway.session_context.async_delivery_supported", return_value=False
+    with (
+        patch("run_agent.AIAgent") as agent,
+        patch("gateway.session_context.async_delivery_supported", return_value=False),
     ):
-        result = json.loads(cronjob(action="run", job_id=job["id"], prompt="Include yesterday"))
+        result = json.loads(
+            cronjob(action="run", job_id=job["id"], prompt="Include yesterday")
+        )
     agent.assert_not_called()
     assert result["success"]
     assert result["job"]["executed"]
@@ -43,15 +55,26 @@ def test_manual_run_reports_prerun_skip_without_starting_agent(cron_owner, scrip
     assert execution["delivery_outcome"] == "suppressed"
 
 
-@pytest.mark.parametrize(("script", "reason", "deliver"), [
-    ("", "empty_prerun_output", "local"),
-    ('print(\'{"wakeAgent": false}\')\n', "prerun_wake_gate", "telegram:123"),
-])
-def test_background_skip_reaches_parent_without_stale_output(cron_owner, monkeypatch, script, reason, deliver):
+@pytest.mark.parametrize(
+    ("script", "reason", "deliver"),
+    [
+        ("", "empty_prerun_output", "local"),
+        ("print('{\"wakeAgent\": false}')\n", "prerun_wake_gate", "telegram:123"),
+    ],
+)
+def test_background_skip_reaches_parent_without_stale_output(
+    cron_owner, monkeypatch, script, reason, deliver
+):
     scripts = get_hermes_home() / "scripts"
     scripts.mkdir(exist_ok=True)
     (scripts / "check.py").write_text(script, encoding="utf-8")
-    job = create_job("Write a report", "every 5m", name="gate check", deliver=deliver, script="check.py")
+    job = create_job(
+        "Write a report",
+        "every 5m",
+        name="gate check",
+        deliver=deliver,
+        script="check.py",
+    )
     output = get_cron_output_dir() / job["id"]
     output.mkdir(parents=True, exist_ok=True)
     (output / "previous.md").write_text("OLD REPORT", encoding="utf-8")
@@ -68,9 +91,18 @@ def test_background_skip_reaches_parent_without_stale_output(cron_owner, monkeyp
 
     queue = Queue()
     monkeypatch.setattr(process_registry, "completion_queue", queue)
-    monkeypatch.setattr("gateway.session_context.async_delivery_supported", lambda: True)
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported", lambda: True
+    )
     with patch("run_agent.AIAgent") as agent:
-        handle = json.loads(cronjob(action="run", job_id=job["id"], prompt="Include yesterday", session_id="parent"))
+        handle = json.loads(
+            cronjob(
+                action="run",
+                job_id=job["id"],
+                prompt="Include yesterday",
+                session_id="parent",
+            )
+        )
         event = queue.get(timeout=10)
         agent.assert_not_called()
 

@@ -25,7 +25,6 @@ def is_recurring(job: dict) -> bool:
     return (job.get("schedule") or {}).get("kind") in {"cron", "interval"}
 
 
-
 def describe_agent_skip(reason: str) -> str:
     """Operator-facing explanation of a deliberate pre-run decision, not a delivery failure."""
     detail = {

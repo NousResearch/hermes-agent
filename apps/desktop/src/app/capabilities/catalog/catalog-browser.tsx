@@ -116,6 +116,9 @@ interface CatalogBrowserProps {
   renderInstalledDetail?: (entry: CatalogEntry, inDialog?: boolean) => ReactNode
   /** Returning `false` suppresses both the action slot and the uninstalled Install fallback. */
   renderInstalledAction?: (entry: CatalogEntry, surface?: 'detail' | 'item') => ReactNode | false
+  /** Status pill for an installed entry (e.g. "Unused for 30 days"). Cards draw it under the title so it
+   *  never competes with the name for the header row; agent rows put it before their controls. */
+  renderInstalledStatus?: (entry: CatalogEntry) => ReactNode
   selectedEntryId?: string | null
   /** List what is installed and nothing else: no library section, and no library fetch. Installing
    *  happens on the page the banner links to. */
@@ -778,6 +781,18 @@ function CatalogLoadState({ error, kind, onRetry }: { error: Error | null; kind:
   )
 }
 
+/** Agent rows are wide: an installed-status pill sits before the switch, as one controls group. */
+function statusBeforeAction(status: ReactNode, action: ReactNode): ReactNode {
+  return status ? (
+    <span className="inline-flex shrink-0 items-center gap-2">
+      {status}
+      {action}
+    </span>
+  ) : (
+    action
+  )
+}
+
 function CatalogNoResults({ onClear }: { onClear: () => void }) {
   const { t } = useI18n()
   const c = t.catalog
@@ -1262,6 +1277,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   onDetailExit,
   renderInstalledDetail,
   renderInstalledAction,
+  renderInstalledStatus,
   installedOnly,
   selectedEntryId,
   query,
@@ -1506,11 +1522,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         onOpen={openEntry}
         onSearch={searchFor}
         onTag={toggleTag}
+        status={renderInstalledStatus?.(entry)}
         style={placement}
         variant={variant}
       />
     ),
-    [drill, entryAction, openEntry, searchFor, toggleTag]
+    [drill, entryAction, openEntry, renderInstalledStatus, searchFor, toggleTag]
   )
   const details = selected ? (
     <CatalogDetail
@@ -1559,7 +1576,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         onSelect={setSelectedId}
         pending={isPending}
         query={query}
-        renderAction={entryAction}
+        renderAction={entry => statusBeforeAction(renderInstalledStatus?.(entry), entryAction(entry))}
         searchHints={searchHints}
         selected={selected}
       />

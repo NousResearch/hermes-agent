@@ -50,7 +50,7 @@ export function PluginUnusedControl({ agent, disabled, onDisable }: PluginUnused
     <>
       <button
         aria-label={p.activityIdleHint(days)}
-        className="shrink-0 rounded-full border border-(--ui-border) px-2 py-0.5 text-[0.65rem] text-(--ui-text-tertiary) hover:text-(--ui-text-secondary) disabled:opacity-50"
+        className="max-w-full shrink-0 truncate rounded-full border border-(--ui-border) px-2 py-0.5 text-[0.65rem] text-(--ui-text-tertiary) hover:text-(--ui-text-secondary) disabled:opacity-50"
         data-testid="plugin-unused-marker"
         disabled={disabled}
         onClick={() => setOpen(true)}

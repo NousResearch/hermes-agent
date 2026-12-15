@@ -10,9 +10,11 @@ tier: community
 category: automation
 description: >-
   Run native Hermes subagents and external ACP v1 agents in the same delegate_task call.
+  Use ACP Delegation's own `acp` backend or the `model_map` backend from Nous Research's
+  official Advanced Delegation plugin.
   Choose a configured agent per task, follow its progress, stop it or send a follow-up.
   Live steering and session resume depend on the agent. Each external agent uses its own
-  tools, credentials and MCP servers. Works standalone or with Advanced Delegation.
+  tools, credentials and MCP servers.
 docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/66608af396aaab187acac07e21d27d18d624e965/README.md
 known_issues:
   - Requires a local terminal, in-process plugins and trusted, separately configured ACP agents.

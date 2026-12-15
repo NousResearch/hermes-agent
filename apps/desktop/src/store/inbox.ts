@@ -475,6 +475,19 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
   return true
 }
 
+function acceptReadReceipt(sessionId: string, read: boolean, response: InboxReadResponse, chats: ReturnType<typeof unreadChatRows>) {
+  const pending = state.pendingWrites.get(sessionId)
+  if (!pending || pending.unread !== !read) {
+    return
+  }
+  if (typeof response?.read_revision === 'number') {
+    state.pendingWrites.set(sessionId, { ...pending, revision: response.read_revision })
+  }
+  if (response?.applied === true && !response.unread && chats.length) {
+    paintSessionsReadAccepted(chats)
+  }
+}
+
 /** Mark one run read (or unread): paint now, write `inbox.read`, roll back if
  *  the backend refuses. No-op when the row is unknown or already in that state, except a receipt
  *  naming the revision it saw: a read result's chat can still show unread in the sidebar (a
@@ -508,14 +521,7 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
     }
 
     if (response?.applied !== false) {
-      if (response?.applied === true && !response.unread && chats.length) {
-        paintSessionsReadAccepted(chats)
-      }
-      const pending = state.pendingWrites.get(sessionId)
-
-      if (pending && pending.unread === !read && typeof response?.read_revision === 'number') {
-        state.pendingWrites.set(sessionId, { ...pending, revision: response.read_revision })
-      }
+      acceptReadReceipt(sessionId, read, response, chats)
 
       return
     }

@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
     status-egress: "Taispeáin stádas seachfhreastalaí asraoin Docker"
     help-pages: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
+    reload-mcp: "Athlódáil freastalaithe MCP ón gcumraíocht"
+    reload-skills: "Athscan {home}/skills/ le haghaidh scileanna nua nó bainte"
   rewind:
     description: "Athchas go leid níos luaithe chun í a chur in eagar & a athsheoladh, nó gabhlaigh as sin (Esc Esc)"
   approve:

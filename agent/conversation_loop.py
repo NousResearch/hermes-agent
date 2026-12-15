@@ -39,7 +39,7 @@ from agent.surface_switch import (
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
-from agent.turn_retry_state import TurnRetryState
+from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1508,6 +1508,8 @@ class _LoopState:
     _pending_verification_response_previewed: bool = False
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
+    # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
+    route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
@@ -1819,6 +1821,7 @@ def run_conversation(
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
+    from agent.turn_observer_lifecycle import observe_turn_completion
     from tools.vision_tools_history_budget import native_turn_images
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
@@ -1827,7 +1830,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message):
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation:
         try:
             result = _run_conversation_turn(
                 agent,
@@ -1850,6 +1853,7 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+        observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth

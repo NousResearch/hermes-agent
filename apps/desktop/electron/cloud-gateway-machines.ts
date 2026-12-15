@@ -32,6 +32,7 @@ import {
   cloudSignInRequiredError,
   isCloudSignInRequired
 } from './cloud-auth-errors'
+import { NativeAuthChangedError } from './native-access-token'
 import type { NativeTokenSet } from './native-oauth'
 import { parseAgentTokenResponse } from './portal-oauth'
 
@@ -381,7 +382,16 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     refusedLogins.delete(binding)
 
-    return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
+    const current = deps.rowIdsFor(baseUrl)
+
+    if (current?.accountId !== ids.accountId || current.machineId !== machineId) {
+      throw new NativeAuthChangedError()
+    }
+
+    return {
+      ...parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000)),
+      machinePassSource: { accountId: ids.accountId, machineId }
+    }
   }
 
   /** Whether the roster must not call `/api/profiles` on this cloud row right now. */

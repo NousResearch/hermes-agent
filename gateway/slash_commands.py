@@ -1304,7 +1304,7 @@ class GatewaySlashCommandsMixin(
                 logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
             return f"{result}\n\n{line}" if line else result
         return await self._request_slash_confirm(
-            event=event, command="reload", title="/reload mcp",
+            event=event, command="reload mcp", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:

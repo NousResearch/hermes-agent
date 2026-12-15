@@ -939,9 +939,10 @@ button.portal-section-title:hover {
 
 .portal-session-row[aria-current='page']::after {
   opacity: 1;
-  /* HADESK-834: the open chat's brand fill carries a crisp 1px inset rule, drawn inside the
-     pill's own radius. A dragged row keeps its wider hover rule from the rule below. */
-  box-shadow: inset 0 0 0 1px var(--portal-sidebar-row-selected-rule);
+  /* HADESK-861 "After B": the open chat's Solid Slate pill carries its own top highlight, inner rim
+     and short drop (the token holds the whole list). Light and a custom skin keep the crisp single
+     inset rule (HADESK-834). A dragged row keeps its wider hover rule from the rule below. */
+  box-shadow: var(--portal-sidebar-row-selected-shadow);
 }
 
 /* A row lifted to be reordered rides over its neighbours wearing the hover rule. */
@@ -1620,12 +1621,15 @@ button.portal-section-title:hover {
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule);
   --portal-agent-card-hover: transparent;
   /* The card's own layers, named so the CRT texture (below) can dodge into an identical ground
-     inside its own paint rather than into a compositor backdrop it does not own. The fill is
-     see-through, so the sidebar's opaque colour stays the dodge's floor: a dodge over a see-through
-     backdrop leaves the raw texture showing (grey metal in light). */
+     inside its own paint rather than into a compositor backdrop it does not own. The fill is now an
+     IMAGE layer (a gradient in Portal dark, HADESK-861), so it joins the ground unwrapped: wrapping
+     it in `linear-gradient(var(--portal-agent-card-fill), …)` would nest a gradient inside a
+     gradient and invalidate the whole declaration. The hover wash stays wrapped because it is a
+     plain colour, and the sidebar's opaque colour stays the dodge's floor: a dodge over a
+     see-through backdrop leaves the raw texture showing (grey metal in light). */
   --portal-agent-card-ground:
-    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)),
-    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)), var(--portal-sidebar-background);
+    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)), var(--portal-agent-card-fill),
+    var(--portal-sidebar-background);
 
   position: relative;
   display: flex;
@@ -1667,6 +1671,14 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='agent-heading'][data-active-agent] {
   --portal-agent-card-fill: var(--portal-sidebar-agent-fill-open);
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule-open);
+}
+
+/* HADESK-861 "After B": an agent whose own Bot Chat is the focused tab wears the deeper solid Bot
+   Mode cobalt, so the card reads differently from the open-chat Brand Tint above. Driven directly
+   from SimplifiedBotChatRow's aria-current="page" rather than duplicating store subscriptions. */
+.portal-sidebar [data-slot='agent-heading'][data-active-agent]:has(> .portal-agent-chat[aria-current='page']) {
+  --portal-agent-card-fill: var(--portal-sidebar-agent-fill-bot);
+  --portal-agent-card-rule: var(--portal-sidebar-agent-rule-bot);
 }
 
 .portal-sidebar [data-slot='agent-heading']:hover {

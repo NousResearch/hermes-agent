@@ -25,6 +25,7 @@ from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_messag
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
@@ -977,6 +978,12 @@ def _collect_pre_llm_call_context(
         return ""
     try:
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
+        from agent.turn_observer_lifecycle import mark_turn_started
+        platform = getattr(agent, "platform", None) or ""
+        mark_turn_started(
+            agent, session_id=agent.session_id, task_id=effective_task_id, turn_id=turn_id,
+            model=agent.model, platform=platform,
+        )
         _pre_results = _invoke_hook(
             "pre_llm_call",
             session_id=agent.session_id,
@@ -986,7 +993,7 @@ def _collect_pre_llm_call_context(
             conversation_history=list(messages),
             is_first_turn=(not bool(conversation_history)),
             model=agent.model,
-            platform=getattr(agent, "platform", None) or "",
+            platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=getattr(agent, "_user_id", None) or "",
         )
@@ -1276,6 +1283,7 @@ def build_turn_context(
     compression."""
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
+    turn_trace_mark("prompt_start")
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     install_safe_stdio()
 
@@ -1471,6 +1479,7 @@ def build_turn_context(
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
+    turn_trace_mark("prompt_built")
     return TurnContext(
         user_message=user_message, original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, active_system_prompt=active_system_prompt,

@@ -1503,6 +1503,8 @@ slash:
     model-runtime: "为 OpenAI/Codex 模型开关 codex app-server 运行时"
     status-egress: "显示 Docker 出站代理状态"
     help-pages: "浏览全部命令与技能（分页）"
+    reload-mcp: "从配置重新加载 MCP 服务器"
+    reload-skills: "重新扫描 {home}/skills/ 以发现新增或移除的技能"
   rewind:
     description: "回溯到之前的提示以编辑并重新发送,或从该处分叉 (Esc Esc)"
   approve:

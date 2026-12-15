@@ -253,3 +253,19 @@ class TestAttributedReasoningTags:
 
         assert strip_think_blocks(None, self._REPLY) == "\nThe sky looks blue."
         assert _strip_reasoning_tags(self._REPLY) == "The sky looks blue."
+
+    @pytest.mark.parametrize("placeholder", ["<reasoning effort>", "<thinking budget>"])
+    def test_prose_placeholder_with_a_space_is_not_a_tag(self, placeholder: str) -> None:
+        from agent.agent_runtime_helpers import strip_think_blocks
+        from cli import _strip_reasoning_tags
+
+        text = f"Set {placeholder} to high."
+        assert strip_think_blocks(None, text) == text
+        assert _strip_reasoning_tags(text) == text
+        assert _drive(StreamingThinkScrubber(), list(text)) == text
+
+    def test_attributed_block_counts_as_inline_thinking(self) -> None:
+        from agent.turn_empty_response import _INLINE_THINK_RE
+
+        assert _INLINE_THINK_RE.search(self._REPLY)
+        assert not _INLINE_THINK_RE.search("Set <reasoning effort> to high.")

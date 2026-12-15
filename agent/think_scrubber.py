@@ -31,10 +31,12 @@ THINK_TAG_NAMES: tuple[str, ...] = (
 THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_TAG_NAMES)
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
 # Regex fragment for the optional attributes an opening tag may carry (``<reasoning lang="en">``).
-# Whitespace must follow the name, so ``<thinking>`` is never read as ``<think>`` plus attributes;
-# bounded so a ``<think`` mentioned in prose cannot hold a stream back indefinitely.
+# Whitespace must follow the name, so ``<thinking>`` is never read as ``<think>`` plus attributes.
+# Only ``name=value`` attributes count: a prose placeholder such as ``<reasoning effort>`` is not a tag.
+THINK_OPEN_TAG_ATTRS = r"""(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s"'<>=`]+))*\s*"""
+# Bounds the unfinished tag held back mid-stream, so a ``<think`` mentioned in prose cannot
+# hold a stream back indefinitely.
 _MAX_OPEN_TAG_ATTRS_LEN = 256
-THINK_OPEN_TAG_ATTRS = rf"(?:\s[^<>]{{0,{_MAX_OPEN_TAG_ATTRS_LEN}}})?"
 _THINK_NAME_ALT = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
 
 

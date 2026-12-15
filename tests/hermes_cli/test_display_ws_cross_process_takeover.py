@@ -77,7 +77,8 @@ def test_cross_process_takeover_sends_the_other_viewer_nothing_drawn_after_it(wh
                     while not filler_seen.is_set():
                         writer.write(_FILLER)
                         await writer.drain()
-                        await asyncio.sleep(0.02)
+                        with contextlib.suppress(TimeoutError):  # repaint until the viewer has a frame
+                            await asyncio.wait_for(filler_seen.wait(), 0.02)
                     await take_over()
                     taken.set()
                 writer.write(_SECRET)  # drawn after the takeover: must reach only the holder

@@ -23,7 +23,7 @@ def may_answer_live_turn(runner, event) -> bool:
     ``ask_choice`` registers one before any turn slot is claimed) or an idle-time prompt
     (slash-confirm, ``/update``). A read only: nothing is routed before the delivery is prepared,
     and a miss only means it queues like any follow-up."""
-    from tools import clarify_gateway, slash_confirm
+    from approval import clarify_gateway, slash_confirm
     key = runner._session_key_for_source(event.source)
     if runner._is_session_running(key) or clarify_gateway.has_pending(key) or slash_confirm.get_pending(key):
         return True
@@ -68,7 +68,9 @@ async def _route(runner, event) -> bool:
     if reply is not None:
         event._consumer_reply = reply or None
         return True
-    if not runner._is_session_running(key):
-        return False
-    return bool(await runner._route_plaintext_approval_while_busy(event, key)
-                or await runner._hm_busy_preempt(event, source, key))
+    running = runner._is_session_running(key)
+    if running and await runner._route_plaintext_approval_while_busy(event, key):
+        return True
+    if runner._mute_drops(event):  # /mute: dropped like a direct adapter's, after prompt answers
+        return True
+    return running and bool(await runner._hm_busy_preempt(event, source, key))

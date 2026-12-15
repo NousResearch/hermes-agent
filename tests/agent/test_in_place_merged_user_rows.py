@@ -58,7 +58,7 @@ def test_compaction_over_an_unanswered_prompt_keeps_one_copy_of_every_row(sessio
     reload = conversation(db, "sid", ConversationRequest(repair_alternation=True))
     request, _ = build_api_messages(
         agent, reload, current_turn_user_idx=len(reload) - 1,
-        ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="")
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
     assert not any({MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS} & set(m) for m in request)
     _turn(db, agent, cli, surface, 13, 5_000)
     _turn(db, agent, cli, surface, 14, 200_000)  # real usage over the threshold: the next turn compacts first

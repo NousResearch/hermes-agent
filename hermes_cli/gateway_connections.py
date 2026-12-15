@@ -20,6 +20,10 @@ lock contract: ``{"version": 1, "revision": N, "tokens": {<connection id>: Nativ
 Each set carries the ``baseUrl`` it was issued by: a set read for an entry that names another URL now
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
+
+The fields only the Cloud machine sync writes (:data:`SERVER_FIELDS`) never come from a client: a
+save drops them from the payload and an edit keeps the stored row's. :func:`mutate_registry` is the
+sync's own writer.
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ from hermes_cli.gateway_connections_normalize import (
 from utils import atomic_json_write
 
 __all__ = [
+    "SERVER_FIELDS",
     "STORE_NAME",
     "TOKENS_NAME",
     "ConnectionStoreBusy",
@@ -61,6 +66,8 @@ __all__ = [
     "connection_secret",
     "dial_snapshot",
     "drop_tokens",
+    "find_connection",
+    "mutate_registry",
     "public_registry",
     "read_registry",
     "read_tokens",
@@ -76,10 +83,20 @@ __all__ = [
 
 STORE_NAME = "gateway-connections.json"
 TOKENS_NAME = "gateway-connection-tokens.json"
-_REGISTRY_KEYS = ("version", "primary", "launchMode", "lastUsed", "connections", "quarantined")
+_REGISTRY_KEYS = (
+    "version",
+    "primary",
+    "launchMode",
+    "lastUsed",
+    "connections",
+    "quarantined",
+    "disconnectedCloudMachines",
+)
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
+#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
+SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -140,6 +157,17 @@ def read_registry(path: Optional[Path] = None) -> dict:
     return {**normalize_registry(doc), "revision": _revision(doc)}
 
 
+def find_connection(connection_id: object) -> Optional[dict]:
+    """The row *connection_id* names, else None."""
+    return next((c for c in read_registry()["connections"] if c["id"] == connection_id), None)
+
+
+def _machine_source(entry: dict) -> Optional[dict]:
+    if entry.get("cloudAccountId") and entry.get("cloudMachineId"):
+        return {"accountId": entry["cloudAccountId"], "machineId": entry["cloudMachineId"]}
+    return None
+
+
 def _signed_in_ids_gone(before: dict, after: dict) -> list[str]:
     """Ids whose sign-in no longer belongs to them: removed, or re-pointed (``url``/``authMode``)."""
     now = {c["id"]: c for c in after["connections"]}
@@ -158,14 +186,18 @@ def _mutate(change: Callable[[dict], Any], path: Optional[Path] = None) -> tuple
         updated = normalize_registry(updated)
         revision = _revision(doc)
         gone: list[str] = []
+        detached = {}
         if updated != current or doc is None:
             revision += 1
             carried = {k: doc[k] for k in _CARRIED_KEYS if doc and k in doc}
             _replace(path, {"version": 2, "revision": revision, **carried,
                             **{k: updated[k] for k in _REGISTRY_KEYS if k in updated}}, corrupt, still_ours)
             gone = _signed_in_ids_gone(current, updated)
+            links = {c["id"]: _machine_source(c) for c in updated["connections"]}
+            detached = {c["id"]: old for c in current["connections"]
+                        if (old := _machine_source(c)) and old != links.get(c["id"])}
     # After the store lock (one process cannot hold both); read_tokens' URL binding covers the gap.
-    drop_tokens(gone, path.parent)
+    drop_tokens(gone, path.parent, detached=detached)
     return {**updated, "revision": revision}, extra
 
 
@@ -198,7 +230,7 @@ def _token_preview(value: str) -> Optional[str]:
 
 
 def _public_connection(entry: dict) -> dict:
-    rest = {k: v for k, v in entry.items() if k not in ("token", "headers")}
+    rest = {k: v for k, v in entry.items() if k not in ("token", "headers", "ownerTokens")}
     token = _plain(entry.get("token"))
     headers = entry.get("headers")
     return {**rest, "tokenSet": bool(token), "tokenPreview": _token_preview(token),
@@ -243,12 +275,22 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
     return out
 
 
+def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
+    """*entry* with the machine-sync fields of the row it edits: none for a new row, and none when
+    the edit moves the row to another address (it is no longer that machine's: the next listing
+    must not move it back)."""
+    moved = existing is not None and entry.get("url") != existing.get("url")
+    kept = {} if moved else {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
+
+
 def save_connection(payload: dict) -> tuple[dict, dict]:
     """Create or edit one connection: Electron ``saveRegistryConnection``. Returns
     ``(public connection, registry)``. Raises :class:`DuplicateConnection` on a label, URL or SSH
     target collision and :class:`ConnectionStoreError` on any other invalid payload."""
     if not isinstance(payload, dict):
         raise ConnectionStoreError("A connection save needs a JSON object.")
+    payload = {k: v for k, v in payload.items() if k not in SERVER_FIELDS}
 
     def change(registry: dict):
         existing = next((c for c in registry["connections"] if payload.get("id") and c["id"] == payload["id"]), None)
@@ -264,15 +306,21 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
         if (entry["kind"] == "remote" and entry.get("authMode") != "oauth" and not _plain(entry.get("token"))
                 and not _kept_envelope(entry.get("token"), existing)):
             raise ConnectionStoreError("Remote gateway session token is required.")
-        changed = bool(existing) and connection_dial_fields_changed(existing, entry)
-        return upsert_connection(registry, entry), (entry, changed)
+        entry = _server_fields(entry, existing)
+        return upsert_connection(registry, entry), entry
 
-    registry, (entry, _changed) = _mutate(change)
+    registry, entry = _mutate(change)
     return _public_connection(entry), registry
 
 
+def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
+    """Apply *change* (registry -> ``(registry, extra)``) to EVERY row under the store lock: the
+    Cloud machine sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
+    return _mutate(change)[0]
+
+
 def remove_connection(connection_id: str) -> dict:
-    if not any(c["id"] == connection_id for c in read_registry()["connections"]):
+    if find_connection(connection_id) is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
     return _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
 
@@ -290,7 +338,7 @@ def set_last_used(connection_id: str) -> dict:
 
 
 def _entry(connection_id: str) -> dict:
-    entry = next((c for c in read_registry()["connections"] if c["id"] == connection_id), None)
+    entry = find_connection(connection_id)
     if entry is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
     return entry
@@ -352,6 +400,8 @@ def _tokens_of(entry: dict) -> Optional[dict]:
         found = {**found, "baseUrl": url} if isinstance(found, dict) else None
     if not (isinstance(found, dict) and found.get("accessToken")) or url is None or _bound_url(found) != url:
         return None
+    if found.get("machinePassSource") not in (None, "portal", _machine_source(entry)):
+        return None
     return found
 
 
@@ -394,17 +444,26 @@ def write_tokens(connection_id: str, token_set: Optional[dict], *, issued_by: Op
         _replace(path, doc, corrupt, still_ours)
 
 
-def drop_tokens(connection_ids: list[str], root: Optional[Path] = None) -> None:
+def drop_tokens(connection_ids: list[str], root: Optional[Path] = None, *,
+                detached: Optional[dict[str, dict]] = None) -> None:
     """Forget the sign-ins kept under *connection_ids* (entries removed or re-pointed); no entry
     lookup, so it works after the entry is gone."""
     path = tokens_path(root)
-    if not connection_ids or not path.exists():
+    if not (connection_ids or detached) or not path.exists():
         return
     with _locked(path) as still_ours:
         doc, corrupt, _exists = _token_doc(path)
-        if not any(i in doc["tokens"] for i in connection_ids):
+        # Desktop may be offline. Discard older unmarked machine passes on a link change too,
+        # but keep a separate Portal sign-in or a pass already minted for the new link.
+        removed = set(connection_ids)
+        for key, old in (detached or {}).items():
+            saved = doc["tokens"].get(key)
+            if (isinstance(saved, dict) and saved.get("provider") == "hermes-cloud-agent"
+                    and saved.get("machinePassSource") in (None, old)):
+                removed.add(key)
+        if not removed.intersection(doc["tokens"]):
             return
-        for connection_id in connection_ids:
+        for connection_id in removed:
             doc["tokens"].pop(connection_id, None)
         doc["revision"] += 1
         _replace(path, doc, corrupt, still_ours)

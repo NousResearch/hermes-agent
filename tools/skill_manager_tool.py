@@ -12,6 +12,7 @@ import hashlib
 import json
 from contextlib import ExitStack, suppress
 import logging
+import os
 import re
 import shutil
 from collections import Counter
@@ -21,10 +22,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
+from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
+    get_skill_desc_limit,
+    is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
+    iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
@@ -37,6 +42,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -87,17 +93,34 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
+def _skill_target_lock_path(name: str) -> Optional[Path]:
+    """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
+    whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
+    try:
+        found = _find_skill(name)
+        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
+    except (OSError, ValueError):
+        return None
+    if real is None:
+        return None
+    digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()
+    return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
+
+
 def _skill_mutation_lock(name: str):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    from tools.skill_usage import skill_file_lock
-    return skill_file_lock(_skill_lock_path(name))
+    return _skill_mutation_locks([name])
 
 
 def _skill_mutation_locks(names):
-    """Every lock of an atomic batch, acquired in one stable path order (deadlock-free across batches)."""
-    from tools.skill_usage import skill_file_lock
+    """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
+    path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
+    batch) already holds this skill's target lock, so it is not looked up again."""
+    held = getattr(_held_locks, "paths", set())
+    name_locks = {n: _skill_lock_path(n) for n in names}
+    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
     stack = ExitStack()
-    for lock_path in sorted({_skill_lock_path(n) for n in names}):
+    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
         stack.enter_context(skill_file_lock(lock_path))
     return stack
 
@@ -169,14 +192,15 @@ def _validate_frontmatter(content: str) -> Optional[str]:
 
 def _description_budget_error(content: str, before: Optional[str] = None) -> Optional[str]:
     """A description written by this call (a create, or an edit/patch that changes it from the one in
-    ``before``) must fit SKILL_PROMPT_DESC_LIMIT, the width the skill index shows. An unchanged legacy
+    ``before``) must fit get_skill_desc_limit(), the width the skill index shows. An unchanged legacy
     over-limit description stays editable: a body patch must not be blocked by an old frontmatter."""
     desc = _description_of(content) or ""
-    if len(desc) <= SKILL_PROMPT_DESC_LIMIT or (before is not None and desc == _description_of(before)):
+    limit = get_skill_desc_limit()
+    if len(desc) <= limit or (before is not None and desc == _description_of(before)):
         return None
     return (
         f"Description is {len(desc)} chars; a skill description must fit the "
-        f"{SKILL_PROMPT_DESC_LIMIT}-char skill index (one sentence, trigger first, ends with a "
+        f"{limit}-char skill index (one sentence, trigger first, ends with a "
         f"period, without repeating the category name). The index clips anything longer. "
         f"Move detail into the skill body.")
 
@@ -218,8 +242,8 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
 
 
 def _iter_skill_dirs(root: Path):
-    from agent.skill_utils import is_excluded_skill_path
-    for skill_md in root.rglob("SKILL.md"):
+    """Skill dirs under *root* using the index's own walk so symlinked skills stay editable."""
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
         if not is_excluded_skill_path(skill_md):
             yield skill_md.parent
 
@@ -277,14 +301,21 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     for skills_dir in get_all_skills_dirs():
         if not skills_dir.exists():
             continue
+        is_local = False
+        if local_root is not None:
+            try:
+                is_local = skills_dir.resolve() == local_root
+            except OSError:
+                is_local = skills_dir == local_root
         for skill_dir in _iter_skill_dirs(skills_dir):
             if skill_dir.name == name:
                 return {"path": skill_dir}
-            if local_root is not None:
-                resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
-                    return {"path": skill_dir}
+            if local_root is not None and (
+                (is_local and skill_dir.relative_to(skills_dir).as_posix() == name)
+                or ((resolved := skill_dir.resolve()).is_relative_to(local_root)
+                    and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
+            ):
+                return {"path": skill_dir}
             if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):
@@ -363,7 +394,7 @@ def _skill_not_found_error(name: str, suffix: str = "") -> str:
 
 def _validate_file_path(file_path: str) -> Optional[str]:
     """Validate a write_file/remove_file path: under an allowed subdir, no escape."""
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
     if not file_path:
         return "file_path is required."
     parts = Path(file_path).parts
@@ -384,7 +415,7 @@ def _validate_file_path(file_path: str) -> Optional[str]:
 def _resolve_supporting_file(skill_dir: Path, file_path: str):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
-    from tools.path_security import validate_within_dir
+    from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
     err = _validate_file_path(file_path) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
@@ -431,10 +462,11 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
 
 def _add_description_prompt_preview(result: dict[str, Any], content: str) -> dict[str, Any]:
     fm, _ = _parse_frontmatter(content)
-    if is_skill_description_truncated_for_prompt(fm):
+    limit = get_skill_desc_limit()
+    if is_skill_description_truncated_for_prompt(fm, limit=limit):
         result["system_prompt_preview"] = (
-            f"System prompt will show: \"{extract_skill_description(fm)}\" — shorten the "
-            f"description to {SKILL_PROMPT_DESC_LIMIT} chars so the index shows all of it.")
+            f"System prompt will show: \"{extract_skill_description(fm, limit=limit)}\" — shorten the "
+            f"description to {limit} chars so the index shows all of it.")
     return result
 
 
@@ -546,13 +578,13 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     content = target.read_text(encoding="utf-8-sig")
 
     # Use the same fuzzy matching engine as the file patch tool.
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
     new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
     if match_error:
         with suppress(Exception):
-            from tools.fuzzy_match import format_no_match_hint
+            from tools.builtin.files.fuzzy import format_no_match_hint
             match_error += format_no_match_hint(match_error, match_count, old_string, content)
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
     if err := _validate_content_size(new_content, label=target_label):
@@ -674,7 +706,7 @@ def _run_write_gate(build_staging):
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
     try:
-        from tools import write_approval as wa
+        from approval import write_approval as wa
     except Exception:
         return None  # fail open
     decision = wa.evaluate_gate(wa.SKILLS)
@@ -839,7 +871,7 @@ def skill_manage(
 
 # --- OpenAI Function-Calling Schema -------------------------------------------
 
-def _skill_manage_description() -> str:
+def _skill_manage_description(desc_limit: int = SKILL_PROMPT_DESC_LIMIT) -> str:
     return (
         "Create, update or delete skills: your procedural memory for recurring "
         "tasks. The operations apply atomically — any failure rolls "
@@ -848,12 +880,19 @@ def _skill_manage_description() -> str:
         "ops), patch (targeted old_string/new_string fix — preferred), "
         "write_file/remove_file (supporting files), delete (sole "
         "op only). Existing skills are modified wherever they live. "
-        f"Description: max {SKILL_PROMPT_DESC_LIMIT} chars, 'Use when <trigger>. <behavior>.', never "
+        f"Description: max {desc_limit} chars, 'Use when <trigger>. <behavior>.', never "
         "the category name (the index shows it). Write lessons, not logs: "
         "imperative rule + why, no PR numbers/dates/incident narration, one "
         "rule per lesson, references/ named by topic (extend before adding). "
         "skill_view() shows format conventions."
     )
+
+
+def _skill_manage_schema_overrides() -> dict | None:
+    """The description's char budget follows the active profile's skills.index_desc_limit. The default
+    width keeps the static schema bytes, so an unconfigured install's tools[] never changes."""
+    limit = get_skill_desc_limit()
+    return None if limit == SKILL_PROMPT_DESC_LIMIT else {"description": _skill_manage_description(limit)}
 
 
 _NAME = {"type": "string"}
@@ -905,7 +944,7 @@ SKILL_MANAGE_SCHEMA = {
                     _op_schema("patch", {
                         "old_string": _OLD_STRING, "new_string": _NEW_STRING,
                         "replace_all": {"type": "boolean",
-                                        "description": "Replace all occurrences (default false)."},
+                                        "description": "Replace all occurrences.", "default": False},
                         "file_path": {"type": "string",
                                       "description": "Optional supporting file (write_file's shape); default SKILL.md."},
                     }, ("old_string", "new_string")),
@@ -942,6 +981,7 @@ from tools.registry import registry, tool_error
 
 registry.register(
     name="skill_manage", toolset="skills", schema=SKILL_MANAGE_SCHEMA, emoji="📝",
+    dynamic_schema_overrides=_skill_manage_schema_overrides,
     handler=lambda args, **kw: _skill_manage_from(
         args, task_id=kw.get("task_id"), session_id=kw.get("session_id")),
     # The flat single-op shape old transcripts replay, and the batch's top-level default name.

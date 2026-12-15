@@ -21,7 +21,8 @@ from typing import Any
 
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
-from tools.environments.local import hermes_subprocess_env
+from hermes_platform.resolver.git import inspect_git
+from terminal_backends.local import hermes_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ def _check_output(argv: list[str], **kwargs: Any) -> str:
 
 def _build_sha() -> str:
     """HEAD sha or ``"unknown"``; shared with ``compute_host`` so the hello handshake agrees."""
+    if not inspect_git(cwd=_repo_root()).usable:
+        return "unknown"
     return _check_output(["git", "rev-parse", "HEAD"], cwd=str(_repo_root())) or "unknown"
 
 
@@ -356,11 +359,13 @@ class HostSupervisor:
     def _deliver_control_frame(self, request_id: str, frame: dict[str, Any]) -> None:
         with self._lock:
             q = self._pending_controls.get(request_id)
-            late = None if q is not None else self._late_control_handlers.pop(request_id, None)
-        if q is not None:
-            with contextlib.suppress(queue.Full):
-                q.put_nowait(frame)
-        elif late is not None:
+            if q is not None:
+                # _await_reply must not retire the queue between lookup and delivery.
+                with contextlib.suppress(queue.Full):
+                    q.put_nowait(frame)
+                return
+            late = self._late_control_handlers.pop(request_id, None)
+        if late is not None:
             _call_logged(late[1], frame, f"compute host late control ack handler failed (request_id={request_id})")
 
     def _spawn_locked(self, *, reason: str) -> None:

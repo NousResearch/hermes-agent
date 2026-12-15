@@ -7,10 +7,13 @@ imported late here, never at module level).
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _pc():
@@ -133,12 +136,29 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     entry = next((e for e in _pc()._discover_all_plugins() if Path(str(e[4])) == target), None)
     key = entry[5] if entry else target.name
     aliases = _pc()._plugin_aliases(key) | {target.name}
+    from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_cli.plugin_oauth import forget_plugin_grants, plugin_key
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from hermes_cli.plugins_manifest import portable_mcp_server_name
     grant_key = plugin_key(target)  # grants are stored by directory key, which the manifest name may not match
+    owned_mcp_servers: set[str] = set()
+    try:
+        discover_plugins()
+        owners_fn = getattr(get_plugin_manager(), "get_portable_mcp_server_plugins", None)
+        active_owners: dict[str, str] = owners_fn() if callable(owners_fn) else {}
+        owned_mcp_servers = {srv for srv, owner in active_owners.items() if owner in aliases}
+        # A disabled plugin is skipped by discover_plugins(); clear its declared servers only when no other active plugin owns them.
+        pkg = load_agent_plugin(target, target)
+        for srv in pkg.mcp_servers:
+            srv_name = portable_mcp_server_name(key, srv)
+            if srv_name not in active_owners:
+                owned_mcp_servers.add(srv_name)
+    except (OSError, ValueError):
+        logger.debug("Failed to inspect portable MCP server owners for removed plugin %s", key, exc_info=True)
     _pc()._toggle_plugin_toolset(key, enable=False)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases)}
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
 def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:

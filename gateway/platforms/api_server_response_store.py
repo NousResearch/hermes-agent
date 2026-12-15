@@ -1,6 +1,5 @@
 """SQLite-backed store for Responses API state (``previous_response_id`` chaining, named conversations)."""
 
-import asyncio
 import functools
 import json
 import logging
@@ -10,6 +9,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
+
+from sqlite_support import add_column_if_missing, apply_wal_with_fallback, secure_db_files
 
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -50,10 +51,11 @@ class ResponseStore:
     """
 
     def __init__(self, max_size: int = MAX_STORED_RESPONSES, db_path: Optional[str] = None,
-                 max_identities: Optional[int] = None):
+                 max_identities: Optional[int] = None, drain_gate: Optional[Any] = None):
         self._lock = threading.RLock()
         self._max_size = max_size
         self._max_identities = max_identities
+        self._drain_gate = drain_gate
         if db_path is None:
             db_path = ":memory:"
             with suppress(Exception):
@@ -66,7 +68,6 @@ class ResponseStore:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._db_path = None
         # Shared WAL-fallback so response_store.db degrades gracefully on NFS/SMB/FUSE homes.
-        from sqlite_support import apply_wal_with_fallback
         apply_wal_with_fallback(self._conn, db_label="response_store.db")
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS responses ("
@@ -83,7 +84,6 @@ class ResponseStore:
         self._conn.execute('CREATE TABLE IF NOT EXISTS response_output_order '
             '(request_key TEXT NOT NULL, item_id TEXT NOT NULL, output_index INTEGER NOT NULL, '
             'PRIMARY KEY(request_key,item_id), UNIQUE(request_key,output_index))')
-        from sqlite_support import add_column_if_missing
         add_column_if_missing(self._conn, 'response_keys', 'model_json', 'model_json TEXT')
         add_column_if_missing(self._conn, 'response_keys', 'settled_at', 'settled_at REAL')
         add_column_if_missing(self._conn, 'response_keys', 'response_id', 'response_id TEXT')
@@ -108,18 +108,16 @@ class ResponseStore:
         through here: ``put`` serialises the whole chained conversation_history and commits, which on
         the loop stalled every other request for as long as it took (#142641). Awaited, so a handler
         still sees its own write before it answers: a response id it returns is readable at once."""
-        return await asyncio.to_thread(self.atomically, fn, *args, **kwargs)
+        if self._drain_gate is not None:
+            return await self._drain_gate.to_thread(self.atomically, fn, *args, **kwargs)
+        from gateway.platforms.api_server_drain import to_thread  # counted: disconnect closes after it (#165801)
+        return await to_thread(self.atomically, fn, *args, **kwargs)
 
     def _tighten_file_permissions(self) -> None:
         """Force owner-only permissions on the DB and SQLite sidecars."""
         if not self._db_path:
             return
-        for candidate in (Path(self._db_path), Path(f"{self._db_path}-wal"), Path(f"{self._db_path}-shm")):
-            try:
-                if candidate.exists():
-                    candidate.chmod(0o600)
-            except OSError:
-                logger.debug("Failed to restrict response store permissions for %s", candidate, exc_info=True)
+        secure_db_files(Path(self._db_path), best_effort_log=logger)
 
     @_locked
     def get(self, response_id: str) -> Optional[dict[str, Any]]:

@@ -14,6 +14,20 @@ had just cancelled.
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
+from agent.context_references import inert_references
+
+
+def venue_lines(venue) -> list[str]:
+    """A venue pin's title and address lines (none without a venue). A places provider, or whoever first
+    sent the pin, wrote them: shown, never expanded as ``@`` references."""
+    lines: list[str] = []
+    if not venue:
+        return lines
+    if title := getattr(venue, "title", None):
+        lines.append(inert_references(f"Venue: {title}"))
+    if address := getattr(venue, "address", None):
+        lines.append(inert_references(f"Address: {address}"))
+    return lines
 
 
 def contact_text(contact) -> str:
@@ -27,7 +41,8 @@ def contact_text(contact) -> str:
     vcard = getattr(contact, "vcard", None)
     if vcard:
         parts += ["vCard:", vcard]
-    return "\n".join(parts)
+    # The contact's name and vCard are not the sender's words: shown, never read as ``@`` references.
+    return inert_references("\n".join(parts))
 
 
 class TelegramContactMixin:

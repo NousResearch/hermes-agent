@@ -37,6 +37,8 @@ _READS = frozenset({
     "get_session_model_config_value",
 })
 # Writes the gateway already performs itself (persistence, accounting, maintenance).
+# The CLI's GatewayAgent has only a compressor view; /compress runs on the gateway.
+# Summary-model probe deadlines are written by the gateway worker's store, never here.
 _GATEWAY_OWNED = frozenset({
     "create_session", "reopen_session", "append_messages_batch", "flush_token_counts",
     "update_session_model", "patch_session_model_config", "maybe_auto_archive",
@@ -347,6 +349,13 @@ class GatewaySessionStore:
             state.subscription_id = None
         return subscription
 
+    def snapshot_cache_warm_until(self, session_id):
+        """The session's prompt-cache end as this viewer last heard it (``SessionState.cache_warm_until``: the
+        attach snapshot's saved clock, then every usage frame), or None: the status bar's live/cold state for a
+        resumed session before its first turn builds an agent."""
+        state = self.connection.states.get(session_id)
+        return state.cache_warm_until if state is not None else None
+
     def delete_session(self, session_id, sessions_dir=None):
         self.snapshots.pop(session_id, None)
         snapshot = self.call("session.resume", session_id=session_id)
@@ -476,9 +485,9 @@ class SurfaceLabelReader:
         still matches ``--source desktop``.
         """
         from gateway.session_policy import SURFACE_GROUPS
-        wanted = {requested} if isinstance(requested, str) else set(requested or ())
-        created = set()
-        live = set(wanted)
+        wanted: set[str] = {requested} if isinstance(requested, str) else set(requested or ())
+        created: set[str] = set()
+        live: set[str] = set(wanted)
         for name, group in SURFACE_GROUPS.items():
             if name in wanted:
                 live |= group

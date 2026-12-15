@@ -29,6 +29,7 @@ from hermes_scope import (
     current_state,
     push_state,
 )
+from hermes_cli.profile_env import is_process_home
 
 __all__ = [
     "bind_profile_scope", "bind_state", "bind_terminal_policy", "bind_turn", "claim_fence", "legacy_switch",
@@ -95,7 +96,7 @@ def bind_state(
     unless ``hydrate_secrets=False``, stamped with the home unless ``stamp_home=False`` (unstamped marks the process's own profile); the terminal policy
     is built from the profile's config over *env_overlay* (the refusal scope if it cannot be
     read), or *terminal_policy* when the caller already built it off the event loop
-    (``tools.terminal_scope.prepare_profile_terminal_scope``), or built on its first read with
+    (``terminal_backends.terminal_scope.prepare_profile_terminal_scope``), or built on its first read with
     ``defer_terminal=True`` (a legacy setter's switch: see ``DeferredTerminalPolicy``). ``home_override=False`` /
     ``terminal=False`` keep that piece as currently bound, for the
     one host that deliberately binds less (a single-profile launch turn keeps a routed request's
@@ -114,9 +115,17 @@ def bind_state(
     home = scope.home()
     if home is None:
         return push_state(scope=scope, home=None, secrets=None, terminal=None)
-    from tools.terminal_scope import prepare_profile_terminal_scope
+    from terminal_backends.terminal_scope import prepare_profile_terminal_scope
     from tui_gateway.launch_profile_policy import owner_secret_scope
 
+    # On the event loop, inside a body that prepared this home off it (``agent.prepared_scopes``),
+    # the pieces left unbuilt here are bound from that record instead of re-reading files (#153063).
+    fill_terminal = terminal_policy is None and terminal and not defer_terminal and env_overlay is None
+    if secrets is None or fill_terminal:
+        from agent.prepared_scopes import prepared_for
+        prepared = prepared_for(home) or (secrets, terminal_policy)
+        secrets = prepared[0] if secrets is None else secrets
+        terminal_policy = prepared[1] if fill_terminal else terminal_policy
     if secrets is None:
         # Built under the target's home, as main's per-turn loader did: hydration reads the
         # profile's ``secrets:`` config through ``get_hermes_home()``, which would otherwise still
@@ -131,7 +140,7 @@ def bind_state(
     if terminal_policy is not None:
         policy = terminal_policy
     elif terminal and defer_terminal:
-        from tools.terminal_scope import DeferredTerminalPolicy
+        from terminal_backends.terminal_scope import DeferredTerminalPolicy
         overlay = dict(env_overlay) if env_overlay is not None else None  # the bind's value, not the caller's dict
         policy = DeferredTerminalPolicy(lambda: prepare_profile_terminal_scope(Path(home), env_overlay=overlay))
     elif terminal:
@@ -153,8 +162,7 @@ def _bind_whole_profile(
     its launch semantics (environment over ``.env``, the frozen launch ``TERMINAL_*`` overlay,
     unstamped), so systemd / ``op run`` injection still resolves; any other home gets its own
     ``.env`` and sources only, stamped as routed. A caller's *env_overlay* replaces the default."""
-    from agent.secret_scope import _is_process_home
-    if _is_process_home(Path(scope.agent)):  # the pinned launch identity, not a mirrored HERMES_HOME
+    if is_process_home(Path(scope.agent)):  # the pinned launch identity, not a mirrored HERMES_HOME
         from tui_gateway.launch_profile_policy import launch_secret_scope, launch_terminal_env
         return bind_state(scope, secrets=launch_secret_scope(Path(scope.agent)) if secrets is None else secrets,
                           stamp_home=False, env_overlay=launch_terminal_env() if env_overlay is None else env_overlay,
@@ -232,5 +240,5 @@ def bind_terminal_policy(policy: Mapping[str, str], *, profile_home: str | Path 
     policy. Inside a bound scope the policy must belong to the bound agent: anything else raises
     :class:`~hermes_scope.ScopeSwitchRefused`, since the scope's home and secrets would stay behind
     with another profile's backend. To run under another profile's policy, bind that profile."""
-    from tools.terminal_scope import set_terminal_scope
+    from terminal_backends.terminal_scope import set_terminal_scope
     return set_terminal_scope(dict(policy), profile_home=profile_home)

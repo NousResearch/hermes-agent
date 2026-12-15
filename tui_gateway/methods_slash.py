@@ -7,6 +7,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import contextlib
+import uuid
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -145,13 +146,13 @@ def _usage_route(session: dict) -> dict:
 
 
 def _usage_on_nous_route(route: dict) -> bool:
-    """The /topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
+    """The /billing topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
     from agent.billing_links import is_nous_inference_route
     return is_nous_inference_route(route.get("provider") or "", route.get("base_url") or "")
 
 
 def _usage_nous_fields(session: dict) -> dict:
-    """``session.usage``'s Nous fields: ``nous_route`` (the /topup CTA applies), plus the balance lines
+    """``session.usage``'s Nous fields: ``nous_route`` (the /billing topup CTA applies), plus the balance lines
     whenever Nous is signed in (``nous_credits_usage_fields``, which never raises), in the session's scope."""
     from agent.account_usage_nous import nous_credits_usage_fields
     with _session_profile_runtime_scope(session):
@@ -349,6 +350,28 @@ def _format_live_model_output(session: dict) -> str:
     return f"Current model: {model}" + (f" ({provider})" if provider else "")
 
 
+def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str | None:
+    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` with the typed answer (consent gate,
+    reconcile its MCP servers with config, refresh every live session's tools); other ``/reload`` forms stay
+    with the slash worker, whose MCP reload reached only the worker's own connections, never the live agent."""
+    words = arg.split()
+    if [w.lower() for w in words[:1]] != ["mcp"]:
+        return None
+    # The whole rest is the answer: a locale's confirm word may be several words ("ná bac").
+    params = {"session_id": sid, **({"answer": " ".join(words[1:])} if len(words) > 1 else {})}
+    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
+    from agent.i18n import t
+    # The reply is worded in the session profile's language.
+    with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        if error := response.get("error"):
+            return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+        result = response.get("result") or {}
+        if result.get("status") in ("confirm_required", "cancelled"):
+            return str(result.get("message") or "")
+        lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
+        return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+
+
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     response = _methods["session.status"]("status", {"session_id": sid})
     if response.get("error"):
@@ -366,6 +389,7 @@ _LIVE_SLASH_OUTPUT = {
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),
+    "reload": (None, _format_live_reload_output),
     "context": ("Conversation is empty (no messages yet).", _format_live_context_output),
     "tools": ("No tools available.", _format_live_tools_output),
     "help": (None, _format_live_help_output),
@@ -483,13 +507,8 @@ def _mirror_fast(sid, session, agent, arg) -> None:
         _emit("session.info", sid, _session_info(agent, session))
 
 
-def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if agent and hasattr(agent, "reload_mcp_tools"):
-        agent.reload_mcp_tools()
-
-
 def _mirror_stop(sid, session, agent, arg) -> None:
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     # Deliberate user stop: an explicit source keeps it reaching
     # persist_on_release jobs (#41225).
     process_registry.kill_all(source="slash.stop")
@@ -514,7 +533,7 @@ _SLASH_MIRRORS = {
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,
-    "reload-mcp": _mirror_reload_mcp, "stop": _mirror_stop,
+    "stop": _mirror_stop,
     "autoprune": _mirror_autoprune}
 
 
@@ -553,6 +572,9 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
     name, arg, agent = parts[0], (parts[1].strip() if len(parts) > 1 else ""), session.get("agent")
     if name == "compact":  # /compact aliases /compress; the compute-host control forwards the raw alias
         name = "compress"
+    from hermes_cli.codex_runtime_switch import runtime_flag_args
+    if name == "model" and runtime_flag_args(arg) is not None:
+        return ""  # `/model --runtime`: a config write the worker made, nothing live to mirror
     if name in _MUTATES_WHILE_RUNNING:
         if _session_uses_compute_host(session):
             return _compute_host_slash(sid, session, name, command)[1]

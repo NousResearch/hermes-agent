@@ -11,7 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import Any, Literal, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
@@ -55,6 +55,9 @@ __all__ = [
     "KeyedSessionRow",
     "LiveListingFacts",
     "LiveListingRow",
+    "MarkerFilter",
+    "MarkerListingPage",
+    "MarkerListingQuery",
     "NewSession",
     "OnboardingAdvance",
     "OnboardingEvent",
@@ -624,21 +627,52 @@ class SessionRecencyEntry:
     last_active: Optional[float]
 
 
+MarkerFilter: TypeAlias = Literal["all", "unread", "needs_review"]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerListingQuery:
+    """A page of the LIVE sessions whose ``model_config`` carries the object ``marker`` (a result filed
+    into a listing), newest first by the marker's own ``order_field`` (``started_at`` when it has none),
+    ties by id descending: a total order ``before = (order_at, id)`` walks without repeats or gaps.
+
+    Read state is the session's watermark; a session flagged ``continued_key`` is the user's own chat,
+    so only an explicit mark-unread (watermark ``0``) makes it unread. ``review_key`` holds
+    ``{reviewed: bool}``; a finished, unreviewed result needs review. ``session_id`` narrows the page to
+    that one row."""
+
+    marker: str
+    order_field: str
+    continued_key: str
+    review_key: str
+    limit: int
+    before: Optional[tuple[float, str]] = None
+    filter: MarkerFilter = "all"
+    session_id: Optional[str] = None
+
+
 @dataclass(frozen=True, slots=True)
 class KeyedSessionRow:
-    """A live session carrying a ``model_config`` key, with what a marker-backed listing reads of it:
-    ``last_active`` is the session list's recency (activity or newest message, else ``started_at``) and
-    ``last_read_at`` the read watermark (``None`` = never tracked = read, ``0`` = unread)."""
+    """One listed marked session: its order key, the derived read and review state, and its config."""
 
     session_id: SessionId
-    started_at: float
-    # The listing's order: the keyed object's ``order_field`` (``started_at`` when it has none).
+    # The listing's order: the marker's ``order_field`` (``started_at`` when it has none).
     order_at: float
-    ended_at: Optional[float]
-    last_active: float
-    last_read_at: Optional[float]
+    unread: bool
+    running: bool
+    needs_review: bool
     archived: bool
     model_config: Mapping[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerListingPage:
+    """A ``MarkerListingQuery`` page and the counts over EVERY live marked session (not the page)."""
+
+    rows: tuple[KeyedSessionRow, ...]
+    total: int
+    unread: int
+    needs_review: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1198,14 +1232,13 @@ class SessionRepository(Protocol):
         """Ids whose ``model_config`` carries ``key``, newest ``started_at`` first."""
         ...
 
-    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
-        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first by the
-        keyed object's own *order_field* (``started_at`` when it has none), ties by id descending (a
-        total order a cursor can walk).
+    def marker_listing(self, query: MarkerListingQuery) -> MarkerListingPage:
+        """One page of the LIVE sessions carrying ``query.marker`` (see ``MarkerListingQuery``) and the
+        counts over all of them, in one read.
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
-        key forward), so a listing built on this cannot return the same item twice. Each row carries what
-        the listing needs, so it costs one read however many rows it shows.
+        marker forward), so the listing cannot return the same item twice. The page, its filter and the
+        counts are answered by the store, so the cost is one page however many results are kept.
         """
         ...
 

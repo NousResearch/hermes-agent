@@ -41,32 +41,72 @@ def session_ids_with_model_config_key(db, key: str) -> list[str]:
     return [row["id"] for row in rows]
 
 
-def recent_model_config_key_rows(db, key: str, limit: int, order_field: str) -> list[dict[str, Any]]:
-    """The newest *limit* LIVE sessions whose model_config carries ``key``, with what a marker-backed
-    listing reads of each (start, end, activity, read watermark, archived, model_config, order_at).
+def marker_order_sql(marker: str, order_field: str) -> str:
+    """The listing order of a marked row; ``idx_sessions_inbox_delivery`` indexes exactly this expression
+    (for the Inbox marker), so it must stay the same expression for SQLite to walk that index."""
+    return f"COALESCE({_sql_json_extract('model_config', f'$.{marker}.{order_field}')}, started_at, 0)"
+
+
+def _marker_state_sql(query) -> dict[str, str]:
+    """Each derived column of a marked row, as SQL over ``sessions`` (the one definition of the state)."""
+    from persistence.sqlite.conversation._store.sql_common import _sql_session_last_active
+    continued = f"COALESCE({_sql_json_extract('model_config', '$.' + query.continued_key)}, 0) != 0"
+    reviewed = f"COALESCE({_sql_json_extract('model_config', f'$.{query.review_key}.reviewed')}, 0) != 0"
+    last_active = f"COALESCE({_sql_session_last_active('sessions')}, started_at, 0)"
+    running = f"(ended_at IS NULL AND NOT ({continued}))"
+    return {
+        # A continued result is the user's chat: its own turns never re-badge it, only a 0 watermark.
+        "unread": f"(CASE WHEN {continued} THEN COALESCE(last_read_at = 0, 0) "
+                  f"ELSE COALESCE(last_read_at IS NOT NULL AND {last_active} > last_read_at, 0) END)",
+        "running": running,
+        "needs_review": f"(NOT {running} AND NOT ({reviewed}))",
+    }
+
+
+def _marker_live_sql(query) -> str:
+    safe = "(CASE WHEN json_valid(model_config) THEN model_config ELSE json_object() END)"
+    return (f"{_sql_json_extract('model_config', '$.' + query.marker)} IS NOT NULL "
+            "AND COALESCE(end_reason, '') != 'compression' "
+            f"AND json_type({safe}, '$.{query.marker}') = 'object'")
+
+
+def marker_page_sql(query) -> tuple[str, tuple[Any, ...]]:
+    """The page statement of a ``MarkerListingQuery`` and its parameters: a walk of
+    ``idx_sessions_inbox_delivery`` from the cursor, filtered on the way, stopping at ``LIMIT``."""
+    state = _marker_state_sql(query)
+    order_at = marker_order_sql(query.marker, query.order_field)
+    where, params = [_marker_live_sql(query)], []
+    if query.before is not None:
+        where.append(f"({order_at}, id) < (?, ?)")
+        params += [float(query.before[0]), str(query.before[1])]
+    if query.filter != "all":
+        where.append(state[query.filter])
+    if query.session_id is not None:
+        where.append("id = ?")
+        params.append(query.session_id)
+    return (f"SELECT id, archived, model_config, {order_at} AS order_at, {state['unread']} AS unread, "
+            f"{state['running']} AS running, {state['needs_review']} AS needs_review FROM sessions "
+            f"WHERE {' AND '.join(where)} ORDER BY {order_at} DESC, id DESC LIMIT ?",
+            (*params, max(0, int(query.limit))))
+
+
+def marker_listing(db, query) -> dict[str, Any]:
+    """A ``MarkerListingQuery`` page plus counts over every live marked row, in one read transaction.
 
     "Live" excludes a compressed root: its continuation child holds the conversation and the rotation
-    copies the key forward, so the root would otherwise be listed as a second, stale copy of the same
-    item. The partial index ``idx_sessions_model_config_key_live`` makes this a walk over the keyed
-    rows only, and the row fields make it the listing's ONE read (no per-row follow-ups). Newest is
-    the keyed object's own *order_field* (``started_at`` when it has none), ties by id descending, so
-    a cursor over the result is total.
+    copies the marker forward, so the root would otherwise be listed as a second, stale copy of the same
+    item. The page is ``marker_page_sql`` and the counts one aggregate over the same partial index, so
+    no caller materialises the kept rows.
     """
     from persistence.sqlite.conversation._store.sessions import _parse_model_config
-    from persistence.sqlite.conversation._store.sql_common import _sql_session_last_active
-    if limit <= 0:
-        return []
-    order_at = f"COALESCE({_sql_json_extract('model_config', f'$.{key}.{order_field}')}, started_at, 0)"
+    state = _marker_state_sql(query)
     with db._read_ctx() as conn:
-        rows = conn.execute(
-            f"SELECT id, started_at, ended_at, last_read_at, archived, model_config, "
-            f"{_sql_session_last_active('sessions')} AS last_active, {order_at} AS order_at FROM sessions "
-            f"WHERE {_sql_json_extract('model_config', '$.' + key)} IS NOT NULL "
-            "AND COALESCE(end_reason, '') != 'compression' "
-            "ORDER BY order_at DESC, id DESC LIMIT ?", (int(limit),)).fetchall()
-    return [{'session_id': row['id'], 'started_at': float(row['started_at'] or 0),
-             'order_at': float(row['order_at'] or 0),
-             'ended_at': row['ended_at'], 'last_read_at': row['last_read_at'],
-             'last_active': float(row['last_active'] or row['started_at'] or 0),
-             'archived': bool(row['archived']), 'model_config': _parse_model_config(row['model_config'])}
-            for row in rows]
+        rows = conn.execute(*marker_page_sql(query)).fetchall()
+        counts = conn.execute(
+            f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
+            f"WHERE {_marker_live_sql(query)}").fetchone()
+    return {"rows": [{"session_id": row["id"], "order_at": float(row["order_at"] or 0),
+                      "unread": bool(row["unread"]), "running": bool(row["running"]),
+                      "needs_review": bool(row["needs_review"]), "archived": bool(row["archived"]),
+                      "model_config": _parse_model_config(row["model_config"])} for row in rows],
+            "total": int(counts[0]), "unread": int(counts[1]), "needs_review": int(counts[2])}

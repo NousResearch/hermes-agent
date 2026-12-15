@@ -743,15 +743,17 @@ CREATE INDEX IF NOT EXISTS idx_sessions_local_created_started
 CREATE INDEX IF NOT EXISTS idx_sessions_project_id
     ON sessions(project_id)
     WHERE project_id IS NOT NULL;
--- The Inbox listing key (cron/inbox.py): the newest LIVE sessions carrying the marker. A JSON marker
--- has no column to index, so the index sorts on started_at and makes the marker the partial
--- predicate: the planner walks only the keyed rows instead of scanning sessions, and a compressed root
--- (end_reason='compression') drops out here as well as in the query. The predicate expression must
--- stay byte-identical to _sql_json_extract('model_config', '$.cron_inbox') in
--- recent_model_config_key_rows, or SQLite cannot use the index. model_config and end_reason are
--- reconciled onto legacy DBs, so this index lives here rather than in SCHEMA_SQL.
-CREATE INDEX IF NOT EXISTS idx_sessions_model_config_key_live
-    ON sessions(started_at DESC)
+-- The Inbox listing (cron/inbox.py, marker_listing): the LIVE sessions carrying the marker, newest
+-- delivery first, ties by id. A JSON marker has no column, so the marker is the partial predicate (the
+-- planner walks only the filed rows; a compressed root, end_reason='compression', drops out) and the
+-- key is the delivery-time expression marker_order_sql builds, then id: a page is an index seek from
+-- its cursor that stops at LIMIT, with no sort. Both expressions must stay the same as the query's
+-- (_sql_json_extract('model_config', ...)), or SQLite cannot use the index. It replaces the
+-- started_at-keyed idx_sessions_model_config_key_live, which no query reads any more. model_config and
+-- end_reason are reconciled onto legacy DBs, so this index lives here rather than in SCHEMA_SQL.
+DROP INDEX IF EXISTS idx_sessions_model_config_key_live;
+CREATE INDEX IF NOT EXISTS idx_sessions_inbox_delivery
+    ON sessions(COALESCE(json_extract((CASE WHEN json_valid(model_config) THEN model_config ELSE json_object() END), '$.cron_inbox.delivered_at'), started_at, 0) DESC, id DESC)
     WHERE json_extract((CASE WHEN json_valid(model_config) THEN model_config ELSE json_object() END), '$.cron_inbox') IS NOT NULL
       AND COALESCE(end_reason, '') != 'compression';
 """

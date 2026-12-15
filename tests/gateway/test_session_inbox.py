@@ -102,19 +102,42 @@ async def test_a_running_item_stays_on_its_cron_policy(owner, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_inbox_list_reads_every_kept_result_in_one_query(owner, tmp_path, monkeypatch):
-    """The listing cost is one bounded read however many results are kept: no per-item follow-up reads."""
+async def test_a_listing_page_is_one_store_read_however_many_results_are_kept(owner, tmp_path, monkeypatch):
+    """The listing cost is one bounded page read whatever the kept count: the store pages, filters and
+    counts; no per-item follow-up reads and no materialised window."""
     from gateway import session_inbox
     for n in range(3):
         _filed_run(owner, tmp_path, fire=f'fire-{n}')
     sessions, reads = owner.persistence.sessions, []
-    real_rows = sessions.recent_model_config_key_rows
-    monkeypatch.setattr(sessions, 'recent_model_config_key_rows', lambda key, limit, field: reads.append(limit) or real_rows(key, limit, field))
+    real_listing = sessions.marker_listing
+    monkeypatch.setattr(sessions, 'marker_listing', lambda query: reads.append(query.limit) or real_listing(query))
     for per_item in ('get', 'summary'):
         monkeypatch.setattr(sessions, per_item, lambda *a, **k: pytest.fail('per-item read'))
     listed = await session_inbox.list_items(_connection(owner), None, {'limit': 1})
-    assert reads == [session_inbox.RETAINED_MAX]
+    assert reads == [2]  # the page plus one row to know whether an older page exists
     assert (len(listed['items']), listed['retained_count']) == (1, 3)
+
+
+@pytest.mark.parametrize('narrow', [{}, {'filter': 'unread', 'before': (9e9, 'z')}])
+def test_the_inbox_page_walks_the_delivery_index_without_sorting(owner, tmp_path, narrow):
+    """The page (cursor and unread filter included) is a walk of the delivery index that stops at LIMIT,
+    not a scan and sort of every filed row."""
+    import sqlite3
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_inbox import CONTINUED, REVIEW
+    from persistence.conversation.sessions import MarkerListingQuery
+    from persistence.sqlite.conversation._store.model_config import marker_page_sql
+    _filed_run(owner, tmp_path)
+    sql, params = marker_page_sql(MarkerListingQuery(
+        marker=INBOX_MARKER, order_field='delivered_at', continued_key=CONTINUED, review_key=REVIEW, limit=51,
+        **narrow))
+    conn = sqlite3.connect(f'file:{tmp_path / "state.db"}?mode=ro', uri=True)
+    try:
+        plan = [row[-1] for row in conn.execute('EXPLAIN QUERY PLAN ' + sql, params)]
+    finally:
+        conn.close()
+    assert any('idx_sessions_inbox_delivery' in step for step in plan), plan
+    assert not any('TEMP B-TREE' in step for step in plan), plan
 
 
 @pytest.mark.asyncio

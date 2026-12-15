@@ -18,6 +18,8 @@ from persistence.conversation.sessions import (
     ArchiveChange,
     CanonicalTitleLocked,
     KeyedSessionRow,
+    MarkerListingPage,
+    MarkerListingQuery,
     ONBOARDING_RUN_KEY,
     OnboardingAdvance,
     ReplaceSessionConfig,
@@ -315,25 +317,37 @@ class SessionTitlesConfigMixin:
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows)
 
-    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
+    def marker_listing(self, query: MarkerListingQuery) -> MarkerListingPage:
         scope = self._backend.scope
-        if limit <= 0:
-            return ()
 
         def order_at(row) -> float:
-            keyed = row["model_config"].get(key)
-            value = keyed.get(order_field) if isinstance(keyed, dict) else None
+            value = row["model_config"][query.marker].get(query.order_field)
             return float(row["started_at"] or 0 if value is None else value)
 
-        rows = [row for row in self._table(scope).values()
-                if row["model_config"].get(key) is not None
-                and (row.get("end_reason") or "") != "compression"]
-        rows.sort(key=lambda row: (order_at(row), row["session_id"]), reverse=True)
-        return tuple(KeyedSessionRow(
-            session_id=SessionId(row["session_id"]), started_at=float(row["started_at"] or 0),
-            order_at=order_at(row), ended_at=row.get("ended_at"), last_active=float(self._last_active(scope, row) or row["started_at"] or 0),
-            last_read_at=row.get("last_read_at"), archived=bool(row.get("archived")),
-            model_config=copy.deepcopy(row["model_config"])) for row in rows[:limit])
+        def listed(row) -> KeyedSessionRow:
+            config = row["model_config"]
+            continued = bool(config.get(query.continued_key))
+            read_at, last_active = row.get("last_read_at"), self._last_active(scope, row) or row["started_at"] or 0
+            unread = read_at == 0 if continued else read_at is not None and last_active > read_at
+            review = config.get(query.review_key)
+            running = row.get("ended_at") is None and not continued
+            return KeyedSessionRow(
+                session_id=SessionId(row["session_id"]), order_at=order_at(row), unread=unread, running=running,
+                needs_review=not running and not (isinstance(review, dict) and review.get("reviewed")),
+                archived=bool(row.get("archived")), model_config=copy.deepcopy(config))
+
+        live = sorted((listed(row) for row in self._table(scope).values()
+                       if isinstance(row["model_config"].get(query.marker), dict)
+                       and (row.get("end_reason") or "") != "compression"),
+                      key=lambda row: (row.order_at, row.session_id), reverse=True)
+        wanted = {"all": lambda row: True, "unread": lambda row: row.unread,
+                  "needs_review": lambda row: row.needs_review}[query.filter]
+        page = [row for row in live if wanted(row)
+                and (query.before is None or (row.order_at, str(row.session_id)) < query.before)
+                and (query.session_id is None or row.session_id == query.session_id)]
+        return MarkerListingPage(rows=tuple(page[:max(0, query.limit)]), total=len(live),
+                                 unread=sum(row.unread for row in live),
+                                 needs_review=sum(row.needs_review for row in live))
 
     def update_model(
         self,

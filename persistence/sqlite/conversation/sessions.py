@@ -16,7 +16,7 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
-    KeyedSessionRow, ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
+    KeyedSessionRow, MarkerListingPage, MarkerListingQuery, ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
@@ -37,7 +37,7 @@ from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
 from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from ._store.local_migration import LEGACY_PREFIX
-from ._store.model_config import recent_model_config_key_rows, session_ids_with_model_config_key, update_conversation_model_config_value
+from ._store.model_config import marker_listing, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
     cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
 )
@@ -795,14 +795,14 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return _ids(session_ids_with_model_config_key(holder, key))
 
-    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
+    def marker_listing(self, query: MarkerListingQuery) -> MarkerListingPage:
         holder = self._store.holder()
         with refusals(holder):
-            return tuple(KeyedSessionRow(
-                session_id=SessionId(row['session_id']), started_at=row['started_at'], order_at=row['order_at'],
-                ended_at=row['ended_at'], last_active=row['last_active'], last_read_at=row['last_read_at'],
-                archived=row['archived'], model_config=row['model_config'])
-                for row in recent_model_config_key_rows(holder, key, limit, order_field))
+            page = marker_listing(holder, query)
+        return MarkerListingPage(
+            rows=tuple(KeyedSessionRow(session_id=SessionId(row['session_id']), **{
+                key: value for key, value in row.items() if key != 'session_id'}) for row in page['rows']),
+            total=page['total'], unread=page['unread'], needs_review=page['needs_review'])
 
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         holder = self._store.holder()

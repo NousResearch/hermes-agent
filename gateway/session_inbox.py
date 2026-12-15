@@ -10,10 +10,12 @@ it was decided on, so a duplicate tap or a stale client's reopen is reported (``
 of undoing a newer decision, and a result filed again keeps its decision (the marker is rewritten, the
 review key is not).
 
-The listing reads every kept result (``RETAINED_MAX``) in ONE indexed query, so the unread and
-needs-review counts cover all of them, not a newest window, and an old unread result is reached by the
-``unread`` filter or by walking ``before`` cursors (delivery time + run id, a total order: a result
-filed mid-walk lands above the cursor and never repeats a row, and a removed one leaves no gap).
+Every filed result stays listed until its session is deleted: a page is one store read (``marker_listing``
+walks a delivery-time index from the cursor and stops at the page), its filter runs in that read, and
+the unread and needs-review counts are one aggregate over every live result, so none ages out behind a
+newest window. An old unread result is reached by the ``unread`` filter or by walking ``before``
+cursors (delivery time + run id, a total order: a result filed mid-walk lands above the cursor and never
+repeats a row, and a removed one leaves no gap).
 
 Continuing: a message typed into a FINISHED inbox run is no longer refused ``cron_session_read_only``.
 On that first continuation the run's frozen cron policy is re-resolved ONCE as a fresh interactive
@@ -35,6 +37,7 @@ import time
 from dataclasses import asdict, replace
 from functools import partial
 
+from persistence.conversation.sessions import MarkerListingQuery
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
@@ -44,14 +47,11 @@ from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 # Creation labels whose clients may continue an inbox item (``SURFACES`` key -> continues).
 CONTINUE_SOURCES = frozenset({'gui'})
 LIST_LIMIT, LIST_MAX = 50, 200
-# The kept results a listing reads and counts: one indexed walk over the marked rows, newest first.
-RETAINED_MAX = 2000
 # Stamped once an item was continued: its open row is then a chat, not a run still executing.
 CONTINUED = 'cron_inbox_continued'
 # The review decision beside the marker: ``{reviewed, revision, at}``.
 REVIEW = 'cron_inbox_review'
-FILTERS = {'all': lambda item: True, 'unread': lambda item: item['unread'],
-           'needs_review': lambda item: item['needs_review']}
+FILTERS = ('all', 'unread', 'needs_review')
 # One gateway owns a home (multiplex-only), so a process lock makes a review's read-check-write atomic.
 _REVIEW_LOCK = threading.Lock()
 
@@ -80,27 +80,15 @@ def continuing_surface(actor, transport):
 
 
 def _row_item(row):
-    """The Inbox item of a kept marked row (``KeyedSessionRow``), or None when the marker is malformed."""
-    config = dict(row.model_config or {})
-    if not isinstance(marker := config.get(INBOX_MARKER), dict):
-        return None
-    # Unread means a result not yet seen. A continued item is the user's own chat now: its turns move
-    # the watermark's activity past the read time, which must not re-badge the Inbox; only an explicit
-    # mark-unread (``set_read(False)`` writes the 0 watermark) does.
-    continued = bool(config.get(CONTINUED))
-    if continued:
-        unread = row.last_read_at == 0
-    else:
-        unread = row.last_read_at is not None and row.last_active > row.last_read_at
-    stored_review = config.get(REVIEW)
+    """The Inbox item of a listed marked row (``KeyedSessionRow``: the store derived read and review)."""
+    marker, stored_review = row.model_config[INBOX_MARKER], row.model_config.get(REVIEW)
     decision = stored_review if isinstance(stored_review, dict) else {}
-    running = row.ended_at is None and not continued
-    reviewed = bool(decision.get('reviewed'))
     return {'session_id': str(row.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
-            'unread': unread, 'running': running, 'archived': row.archived, 'reviewed': reviewed,
-            'review_revision': int(decision.get('revision') or 0), 'needs_review': not running and not reviewed}
+            'unread': row.unread, 'running': row.running, 'archived': row.archived,
+            'reviewed': bool(decision.get('reviewed')), 'review_revision': int(decision.get('revision') or 0),
+            'needs_review': row.needs_review}
 
 
 def _cursor(row):
@@ -117,27 +105,25 @@ def _parse_cursor(cursor):
         raise AuthorityRefusal('invalid_params', field='before', detail='not a cursor from inbox.list') from None
 
 
-def _kept(store):
-    rows = store.sessions.recent_model_config_key_rows(INBOX_MARKER, RETAINED_MAX, 'delivered_at')
-    return [(row, item) for row in rows if (item := _row_item(row)) is not None]
+def _page(store, limit, **narrow):
+    return store.sessions.marker_listing(MarkerListingQuery(
+        marker=INBOX_MARKER, order_field='delivered_at', continued_key=CONTINUED, review_key=REVIEW,
+        limit=limit, **narrow))
 
 
 def _item(store, session_id):
-    return next((item for _row, item in _kept(store) if item['session_id'] == str(session_id)), None)
+    rows = _page(store, 1, session_id=str(session_id)).rows
+    return _row_item(rows[0]) if rows else None
 
 
 def _list(store, limit, before=None, wanted='all'):
-    """A page of kept results newest first, after *before*, matching *wanted*, and counts over them all."""
-    kept = _kept(store)
+    """A page of results newest first, after *before*, matching *wanted*, and counts over them all."""
     after = _parse_cursor(before) if before is not None else None
-    matching = [(row, item) for row, item in kept if FILTERS[wanted](item)
-                and (after is None or (row.order_at, str(row.session_id)) < after)]
-    page = matching[:limit]
-    return {'items': [item for _row, item in page],
-            'unread_count': sum(item['unread'] for _row, item in kept),
-            'needs_review_count': sum(item['needs_review'] for _row, item in kept),
-            'retained_count': len(kept),
-            'next_cursor': _cursor(page[-1][0]) if len(matching) > limit else None}
+    page = _page(store, limit + 1, before=after, filter=wanted)
+    shown = page.rows[:limit]
+    return {'items': [_row_item(row) for row in shown], 'unread_count': page.unread,
+            'needs_review_count': page.needs_review, 'retained_count': page.total,
+            'next_cursor': _cursor(shown[-1]) if len(page.rows) > limit else None}
 
 
 async def list_items(connection, ref, params):

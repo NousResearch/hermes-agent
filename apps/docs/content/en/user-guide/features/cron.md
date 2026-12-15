@@ -777,30 +777,33 @@ so every client sees the same unread items.
 
 **A run that compressed is filed at its live tip.** Rotation gives the conversation a continuation
 child and carries the inbox marker to it, so the item you open is the transcript that produced the
-preview, not the truncated segment the fire started in. The listing reads the kept results (the
-newest 2,000 live marked sessions) in one query through an index on the marker.
+preview, not the truncated segment the fire started in. A result stays in the Inbox until its
+session is deleted: each page is one query that walks an index on delivery time from where the
+previous page stopped, and the counts are one query over every filed result, so neither grows with
+how much history you keep.
 
 **Older results and counts.** The Inbox shows the newest 200 results and a **Show older results**
 button pages back through the rest, newest first. The line above the list counts unread,
-needs-review and kept results over every kept result, not only the loaded page, so an unread
-result older than the first page is still counted and reachable. Results are ordered by when they
+needs-review and kept results over every filed result, not only the loaded page, so an unread
+result older than the first page is still counted and reachable. Loading an older page never raises
+a new-result notification for the results on it. Results are ordered by when they
 were delivered (a long run that started first but finished last is the newest), and paging uses a
 cursor on that time and the run id, so a result that lands while you page shows up at the top and
 never repeats a row below. A refresh re-reads every page you have loaded, so a result deleted or
 reviewed on another device updates in place instead of lingering. Archiving a run keeps it in the
 Inbox with an **Archived** chip; restoring it does not count it twice; deleting it removes it from
-the list and the counts. Results past the newest 2,000 age out of the Inbox (their sessions stay
-in history). Clients calling `inbox.list` directly can also ask for `filter: "unread"` or
+the list and the counts, so every counted result is one you can open. Clients calling `inbox.list` directly can also ask for `filter: "unread"` or
 `"needs_review"`.
 
 **Read vs. reviewed.** Opening a result marks it read, but only once its own transcript is on
-screen as that agent's session (the chat pane, or a focused tab): an open that fails (a dropped
-connection, a profile switch) leaves it unread. Reviewing is a
+screen as that agent's session (the chat pane, or a focused tab bound to that run): an open that
+fails (a dropped connection, a profile switch) leaves it unread. Reviewing is a
 separate decision: every finished result shows **Needs review** until you choose **Mark
 reviewed**, and **Reopen** puts it back. The decision lives on the backend, so opening a result on
 one device leaves it awaiting review on another until someone reviews it there. Each review names
 the version it was decided on, so a repeated tap or another device's out-of-date Reopen is ignored
-and the Inbox shows the newer decision. A result filed again keeps its review. Results filed before
+and the Inbox shows the newer decision; a slow answer to an earlier tap never paints over a newer
+decision another device made meanwhile. A result filed again keeps its review. Results filed before
 review existed start as **Needs review** after an update.
 
 **Default.** A job created from a Desktop or Web chat that is not the canonical Bot Chat, with

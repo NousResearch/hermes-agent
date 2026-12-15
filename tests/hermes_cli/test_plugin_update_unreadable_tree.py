@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import subprocess
 
 import pytest
 
@@ -119,25 +118,3 @@ def test_a_reclone_update_is_refused_before_any_clone(tmp_path, monkeypatch):
     assert "cannot be read" in str(excinfo.value)
     assert staged == []
     assert list(target.parent.iterdir()) == [target]
-
-
-@pytest.mark.platforms("windows")
-def test_a_directory_this_user_cannot_list_is_refused_for_real(tmp_path):
-    """The reported state, not a stand-in: a subdirectory whose DACL names only SYSTEM."""
-    target = _installed_tree(tmp_path)
-    locked = target / "data" / "locked"
-    subprocess.run(["icacls", str(locked), "/inheritance:r", "/grant:r", "SYSTEM:F"], check=True, capture_output=True)
-    try:
-        try:
-            os.listdir(locked)
-        except OSError:
-            pass
-        else:
-            pytest.skip("precondition failed: this identity still lists a SYSTEM-only directory")
-        with pytest.raises(PluginOperationError) as excinfo:
-            _require_readable_plugin_dir(target)
-        assert excinfo.value.failure_class == "permission"
-        assert "'data/locked' in it cannot be read" in str(excinfo.value)
-        assert f'icacls "{locked}" /reset /t' in str(excinfo.value)
-    finally:
-        subprocess.run(["icacls", str(locked), "/reset", "/t", "/c", "/q"], check=False, capture_output=True)

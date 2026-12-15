@@ -198,7 +198,7 @@ def _base_subprocess_env() -> dict:
     # for cdp_use.hpkg), replacing whatever the agent process inherited, so both the CLI and
     # its daemon import the same packages.
     env.pop("PYTHONHOME", None)
-    site_dir = _harness_site_dir()
+    site_dir = _harness_site_dir() or _committed_venv_harness_site_dir()
     if site_dir:
         env["PYTHONPATH"] = _harness_pythonpath(site_dir)
     else:
@@ -277,10 +277,38 @@ def _harness_pythonpath(site_dir: str) -> str:
     return os.pathsep.join(dict.fromkeys(paths))
 
 
+def _committed_venv_harness_site_dir() -> Optional[str]:
+    """The installed dependency environment's site dir, when it carries ``browser_harness``.
+
+    The process that calls the tool can run from a store interpreter rather than from the
+    install's own dependency environment (the ``hermes`` launcher wrapper, a cron/served profile,
+    a Desktop bundle's store Python). browser-harness is a dependency of the *install*, not of
+    that interpreter, so an unimportable module here is not proof it is missing.
+    """
+    try:
+        from pm.environments import project_python
+        from pm.paths import repo_root
+
+        if os.environ.get("HERMES_INSTALL_STATE_DIR"):
+            return None  # a launcher named its own state folder; it owns the interpreter choice
+        venv = project_python(repo_root())
+    except Exception:
+        return None
+    lib = venv.parent.parent / "lib"
+    if not lib.is_dir():
+        return None
+    for candidate in sorted(lib.glob("python*/site-packages")):
+        if (candidate / "browser_harness" / "__init__.py").is_file():
+            return str(candidate)
+    return None
+
+
 def _find_cli() -> Optional[list[str]]:
     """The Browser Use CLI's engine (browser-harness) is a core dependency of Hermes's own venv,
-    so every install, the Desktop bundle included, runs it on the current interpreter."""
-    if _harness_site_dir() is None:
+    so every install, the Desktop bundle included, runs it on the current interpreter. An
+    interpreter that cannot import it (a launcher, a store Python) still finds the install's
+    committed environment through ``_base_subprocess_env``'s PYTHONPATH."""
+    if _harness_site_dir() is None and _committed_venv_harness_site_dir() is None:
         return None
     return [sys.executable, "-m", "browser_harness.run"]
 

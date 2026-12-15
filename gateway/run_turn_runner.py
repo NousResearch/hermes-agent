@@ -28,6 +28,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
+from gateway.run_resume_evidence import resume_evidence_history
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -317,6 +318,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # adapters without a canonical session) publishes no execution events and takes no
     # controls snapshot. Class-level so every publish/snapshot seam can read it unconditionally.
     _approval_owner = None
+    _live_resume_history: list[dict] | None = None
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         self._runner = runner
@@ -1021,6 +1023,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
+        self._live_resume_history = None
         if api is not None and api['history'] is not None:
             history = api['history']
             tail = history[-1] if history else None
@@ -1030,6 +1033,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from agent.session_persistence import adopt_unanswered_turn
                 history = list(history)
                 adopt_unanswered_turn(history, api['content'], agent)
+            self._live_resume_history = history
             return history, None, _collect_history_media_paths(history)
         # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
         # (tool_calls/tool_call_id/reasoning) pass through intact so the API sees valid assistant→tool
@@ -1063,6 +1067,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 )
                 # The live history bypassed _build_gateway_agent_history's cleanup — re-apply
                 # the full canonicalization so no replay transform can slip through.
+                self._live_resume_history = selected
                 agent_history = canonicalize_replay_history(selected)
             else:
                 streaks.pop(ctx.session_key, None)
@@ -1077,6 +1082,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         note = notes.pop(ctx.session_key, None) if notes and ctx.session_key and ctx.session_key in notes else None
         if note:
             ctx.message = note + "\n\n" + ctx.message
+
+    def _resume_history(self, entry, agent_history):
+        if self._live_resume_history is not None:
+            return self._live_resume_history
+        return resume_evidence_history(self._runner.session_store, entry, self._ctx, agent_history)
 
     def _resume_note_interactive(self) -> bool:
         """Interactive platforms report the restore and ask what next; event platforms (webhook,
@@ -1126,7 +1136,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(
-                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(),
+                history=self._resume_history(entry, agent_history),
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
@@ -1147,7 +1158,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # user turn. Restricted to resume_pending sessions so caption-less image turns are untouched.
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(
-                resume_reason, "", interactive=self._resume_note_interactive(), history=agent_history)
+                resume_reason, "", interactive=self._resume_note_interactive(),
+                history=self._resume_history(entry, agent_history))
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):

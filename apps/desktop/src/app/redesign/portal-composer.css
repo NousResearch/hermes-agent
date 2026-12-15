@@ -930,6 +930,9 @@
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-meta-size);
   padding-inline: 6px;

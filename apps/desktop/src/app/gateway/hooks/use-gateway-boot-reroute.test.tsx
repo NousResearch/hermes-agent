@@ -288,7 +288,7 @@ it.each(['failpick', 'failExact', 'quickPick', 'quickExact', 'shared', 'reconnec
   expect(entries()).toEqual(['new'])
 })
 
-it.each(['pooled', 'pooledError', 'early', 'late'])('handles unresolved history reads (%s)', async mode => {
+it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])('handles unresolved history reads (%s)', async mode => {
   resetPromptHistoryCache()
   const host = { ...primaryConn, mode: 'remote', registryScoped: true }
   const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
@@ -324,6 +324,23 @@ it.each(['pooled', 'pooledError', 'early', 'late'])('handles unresolved history 
       send.call(this, raw)
     }
   })
+
+  if (mode === 'pooledPick') {
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(1)
+    const opening = ensureGatewayProfile('work')
+    await flushAsync()
+    await opening
+    expect(isActivePrimary()).toBe(false)
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(1)
+    replies[0]!()
+    await flushAsync()
+    expect(entries()).toEqual(['old'])
+    return
+  }
 
   if (pooled) {
     const { HistoryGhost } = await import('@/app/chat/composer/history-ghost')
@@ -374,6 +391,7 @@ it.each(['pooled', 'pooledError', 'early', 'late'])('handles unresolved history 
   rememberPrompt(gateway, owner, 'work', 'sent')
   await flushAsync()
   expect(add).toHaveBeenCalledOnce()
+  load() // The shared route is now known, but its first reply is still pending.
   replies[0]!()
   await flushAsync()
   expect(entries()).toEqual(['sent', 'old'])
@@ -382,7 +400,7 @@ it.each(['pooled', 'pooledError', 'early', 'late'])('handles unresolved history 
   expect(replies).toHaveLength(1)
 })
 
-it.each(['bare', 'exact', 'interrupted'])('loads %s history on the first shared pick', async door => {
+it.each(['bare', 'exact'])('loads %s history on the first shared pick', async door => {
   resetPromptHistoryCache()
   const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
   const work = { ...host, profile: 'work', sharedPrimary: true }
@@ -406,14 +424,8 @@ it.each(['bare', 'exact', 'interrupted'])('loads %s history on the first shared 
   loadPromptHistory(gateway, owner, 'work')
   loadPromptHistory(gateway, owner, 'work')
 
-  if (door === 'interrupted') {
-    noteGatewaySocketState()
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
-    expect(promptHistoryEntries(owner, 'work', gateway)).toEqual([])
-    request.mockResolvedValueOnce({ entries: ['from work'] })
-    request.mockClear()
-    loadPromptHistory(gateway, owner, 'work')
-  }
+  // Unrelated socket activity must not invalidate a reply from this live dial.
+  noteGatewaySocketState()
   await vi.waitFor(() => expect(promptHistoryEntries(owner, 'work', gateway)).toEqual(['from work']))
   expect(request).toHaveBeenCalledExactlyOnceWith('prompt.history.list', { profile: 'work' })
 })
@@ -1400,6 +1412,56 @@ describe('a plugin re-routes one profile', () => {
 
     return { desktop, getConnectionFor, hostDefault, launcherWork, sharedWork }
   }
+
+  it.each([null, 'local'])('loads history on the new backend despite a late %s lookup', async connectionId => {
+    resetPromptHistoryCache()
+    const world = { sandboxed: false }
+    const { desktop, getConnectionFor, sharedWork, launcherWork } = await bootLocal(world)
+    const owner = connectionId ? { connectionId, profile: 'work' } : 'work'
+    const entries = () => promptHistoryEntries(owner, 'work', activeGateway())
+    const primary = activeGateway()!
+    const dial = primary.socketIdentity
+    await (connectionId ? ensureGatewayAgent(connectionId, 'work') : ensureGatewayProfile('work'))
+    vi.spyOn(primary, 'request').mockResolvedValue({ entries: ['private on A'] })
+    loadPromptHistory(primary, owner, 'work')
+    await vi.waitFor(() => expect(entries()).toEqual(['private on A']))
+
+    let release!: () => void
+    const pending = new Promise<typeof sharedWork>(resolve => (release = () => resolve(sharedWork)))
+    const lookup = connectionId ? getConnectionFor : desktop.getConnection
+    lookup.mockClear().mockReturnValueOnce(pending)
+    const request = requestGatewayForAgent(connectionId, 'work', 'ping')
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    world.sandboxed = true
+    act(() => connectionApplied?.({ profile: 'work' }))
+    await vi.waitFor(() => expect($connection.get()?.baseUrl).toBe(launcherWork.baseUrl))
+    expect(entries()).toEqual([])
+    release()
+    await request
+    expect(primary.socketIdentity).toBe(dial)
+    expect(suggestFromHistory('priv', entries())).toBeNull()
+    // The move selects the bare socket. An exact owner can use a separate,
+    // request-only socket to the launcher until that scope is selected.
+    const send = FakeWebSocket.prototype.send
+    const reads: string[] = []
+    vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+      const { method, id } = JSON.parse(raw)
+      if (method !== 'prompt.history.list') {
+        return send.call(this, raw)
+      }
+      reads.push(this.url)
+      const result = { entries: ['private on B'] }
+      queueMicrotask(() => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }))
+    })
+    loadPromptHistory(activeGateway()!, owner, 'work')
+    await vi.waitFor(() => expect(reads).toEqual([launcherWork.wsUrl]))
+    if (connectionId) {
+      expect(entries()).toEqual([])
+      await ensureGatewayAgent(connectionId, 'work')
+      loadPromptHistory(activeGateway()!, owner, 'work')
+    }
+    await vi.waitFor(() => expect(entries()).toEqual(['private on B']))
+  })
 
   it('forgets both shared routes on a move while the primary stays open', async () => {
     const world = { sandboxed: false }

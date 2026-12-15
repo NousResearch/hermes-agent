@@ -1,7 +1,6 @@
 import type { HermesGateway } from '@/hermes'
 import { gatewayActivationEpoch, gatewayRouteState } from '@/store/gateway'
-import { $primaryGatewayGeneration, $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { gatewayState } from '@/store/gateway-registry-state'
+import { primaryIdentity } from '@/store/gateway-shared-route'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
@@ -22,6 +21,8 @@ const REFRESH_MS = 60_000
 const MAX_ENTRIES = 1000
 
 interface CacheEntry {
+  epoch?: number
+  routeGeneration?: number
   entries: string[]
   loadedAt: number
   pending?: Promise<void>
@@ -31,18 +32,16 @@ interface CacheEntry {
 
 let socketCaches = new WeakMap<object, Map<string, CacheEntry>>()
 
-const resolving = new Map<string, CacheEntry>()
-const retries = new WeakMap<object, Map<string, { epoch: number; loadedAt: number }>>()
-const socketVersion = () => `${$primaryGatewayGeneration.get()}:${$gatewaySocketStates.get()}`
+const resolving = new Map<string, { entry: CacheEntry; opened?: Map<string, CacheEntry> }>()
+
+function ownerRoute(owner: NonNullable<SessionOwnerScope>) {
+  return typeof owner === 'string' ? gatewayRouteState(null, owner) : gatewayRouteState(owner.connectionId, owner.profile)
+}
 
 // A tile's owner can ride a different socket from the foreground composer.
 // Never fall back to ambient history while a known owner is disconnected.
 function cacheFor(gateway: HermesGateway | null | undefined, owner: SessionOwnerScope) {
-  const client = owner
-    ? typeof owner === 'string'
-      ? gatewayRouteState(null, owner).gateway
-      : gatewayRouteState(owner.connectionId, owner.profile).gateway
-    : gateway
+  const client = owner ? ownerRoute(owner).gateway : gateway
   const socket = client?.socketIdentity
 
   if (!socket) {
@@ -74,85 +73,82 @@ export function loadPromptHistory(
 ): void {
   const key = cacheKey(owner, profile)
   const cache = cacheFor(gateway, owner)
+  const cold = resolving.get(key)
+  const attempts = cache ?? cacheFor(gateway, null)
+  const unresolvedKey = `unresolved:${key}`
+  const attemptKey = cache ? key : unresolvedKey
+  const epoch = cache ? undefined : gatewayActivationEpoch()
+  const scope = !cache && owner ? ownerRoute(owner).key : null
+  const routeGeneration = scope ? primaryIdentity(scope).generation : undefined
+  const hit = attempts?.get(attemptKey)
+  const fresh = hit && hit.epoch === epoch && Date.now() - hit.loadedAt < REFRESH_MS
+  const pendingHere = cold?.opened ? cold.opened === cache : cache?.get(unresolvedKey)?.pending
 
-  if (resolving.has(key)) {
+  if (!attempts || pendingHere || (hit && hit.routeGeneration === routeGeneration && (hit.pending || fresh))) {
     return
   }
 
-  // Without a rider hint or pooled entry, only the primary can already be open.
-  // Opening any secondary or swapping primaries changes socketVersion, so we
-  // can prove which dial answered even though the router returns only data.
-  const expected = cache ?? (owner && cacheFor(gatewayState().primaryGateway, null))
+  const entry = cache && hit ? hit : emptyEntry()
+  const read = { entry, opened: cache }
+  const generation = socketCaches
+  let served: Map<string, CacheEntry> | undefined
 
-  if (!expected) {
-    return
+  let off: (() => void) | undefined
+  if (scope) {
+    // A pick can advance the epoch before this dial opens. Coalesce on its first
+    // open unless the profile moved; only onServed identifies the reply's source.
+    entry.routeGeneration = routeGeneration
+    resolving.set(key, read)
+    off = $gatewaySocketStates.listen(() => {
+      if (cacheFor(gateway, null) === attempts && primaryIdentity(scope).generation === routeGeneration) {
+        read.opened ??= cacheFor(gateway, owner)
+      }
+    })
   }
 
-  const epoch = cache ? 0 : gatewayActivationEpoch()
-
-  if (!cache && owner) {
-    const retry = retries.get(expected)?.get(key)
-
-    if (retry?.epoch === epoch && Date.now() - retry.loadedAt < REFRESH_MS) {
-      return
-    }
-
-    const { connectionId, profile: name } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
-    const foreign = connectionId && connectionId !== $primaryGatewayRoute.get().connectionId
-
-    if (foreign || gatewayState().secondaries.has(gatewayRouteState(connectionId, name).key)) {
-      return
-    }
-  }
-  const version = cache ? null : socketVersion()
-  const hit = cache?.get(key)
-
-  if (hit && (hit.pending || Date.now() - hit.loadedAt < REFRESH_MS)) {
-    return
-  }
-
-  const entry: CacheEntry = hit ?? emptyEntry()
-
-  let discarded = false
-
+  entry.epoch = epoch
   entry.sentDuringRead = []
-  entry.pending = requestCompletion<{ entries?: unknown }>(gateway, owner, 'prompt.history.list', params(profile))
+  entry.pending = requestCompletion<{ entries?: unknown }>(gateway, owner, 'prompt.history.list', params(profile), {
+    onServed: client => {
+      served = cacheFor(client, null)
+    }
+  })
     .then(result => {
-      if (cacheFor(gateway, owner) !== expected || (!cache && version !== socketVersion())) {
-        discarded = true
-
+      if (!served || generation !== socketCaches || (!owner && cache !== served)) {
+        return
+      }
+      if (cacheFor(gateway, owner) !== served) {
         return
       }
 
       const fetched = Array.isArray(result?.entries) ? result.entries.filter(e => typeof e === 'string') : []
-      const local = cache ? [] : expected.get(key)?.entries ?? []
-      entry.entries = dedupe([...local, ...entry.sentDuringRead, ...fetched])
-      expected.set(key, entry)
-
-      if (!cache) {
-        resolving.delete(key)
-      }
+      // Keep any concurrent read's pending send buffer attached to this dial.
+      const target = served.get(key) ?? emptyEntry()
+      const local = served === cache ? [] : target.entries
+      const sent = cache && cache !== served ? [] : entry.sentDuringRead
+      target.entries = dedupe([...local, ...sent, ...fetched])
+      target.loadedAt = Date.now()
+      served.set(key, target)
     })
     .catch(() => undefined)
     .finally(() => {
+      off?.()
       entry.loadedAt = Date.now()
       entry.pending = undefined
 
-      if (resolving.get(key) === entry) {
+      if (resolving.get(key) === read) {
         resolving.delete(key)
       }
-
-      // Request-only socket disposal wakes the ghost. Throttle a read that saw
-      // socket activity (discarded or rejected) on the dispatch-time primary
-      // dial and selection; a lookup the router refused without dialing is
-      // left to the router's own cooldown.
-      if (!cache && (discarded || version !== socketVersion())) {
-        const markers = retries.get(expected) ?? new Map()
-        markers.set(key, { epoch, loadedAt: entry.loadedAt })
-        retries.set(expected, markers)
+      // Disposal wakes the ghost. Keep only a timestamp for this selection,
+      // never the retired socket's prompts. Lookup failures use router backoff.
+      if (!cache && attempts.get(attemptKey) === entry) {
+        attempts.delete(attemptKey)
+        if (!cacheFor(gateway, owner) && (read.opened || served)) {
+          attempts.set(attemptKey, { ...emptyEntry(), epoch, routeGeneration, loadedAt: entry.loadedAt })
+        }
       }
     })
-  ;(cache ?? resolving).set(key, entry)
+  attempts.set(attemptKey, entry)
 }
 
 export function promptHistoryEntries(
@@ -178,7 +174,7 @@ export function rememberPrompt(
 
   const cache = cacheFor(gateway, owner)
   const key = cacheKey(owner, profile)
-  const entry = (cache ?? resolving).get(key) ?? emptyEntry()
+  const entry = (cache ? cache.get(key) : resolving.get(key)?.entry) ?? emptyEntry()
 
   entry.entries = dedupe([trimmed, ...entry.entries])
 

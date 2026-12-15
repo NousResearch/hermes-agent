@@ -289,8 +289,8 @@ def _with_role(instructions: Optional[str], toolsets: Optional[list[str]], role_
     merged = "\n\n".join(filter(None, (instructions, role.instructions)))
     both = narrow_caps(toolsets, list(role.toolsets) if role.toolsets else None)
     if both is not None and not both:
-        raise DelegationRouteError(f"role '{role.name}' allows {', '.join(role.toolsets)}, none of which this "
-                                   f"route's toolsets ({', '.join(toolsets)}) allow.")
+        raise DelegationRouteError(f"role '{role.name}' allows {', '.join(role.toolsets or ())}, none of which this "
+                                   f"route's toolsets ({', '.join(toolsets or ())}) allow.")
     return merged, both
 
 

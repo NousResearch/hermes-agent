@@ -300,7 +300,10 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        async_session_store: Any
+
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+        async def _warm_goals_session_db(self, label: str) -> None: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the

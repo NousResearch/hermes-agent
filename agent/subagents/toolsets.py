@@ -146,7 +146,7 @@ def narrow_caps(first: Optional[list[str]], second: Optional[list[str]]) -> Opti
     way parent narrowing expands them (``coding`` with ``file`` keeps ``file``). ``None`` is no cap; an empty list
     means the caps share no tool."""
     if first is None or second is None:
-        return list(first or second) if (first or second) else None
+        return list(first or second or ()) or None
     first_reach, second_reach = _expand_parent_toolsets(set(first)), _expand_parent_toolsets(set(second))
     return list(dict.fromkeys([t for t in first if t in second_reach] + [t for t in second if t in first_reach]))
 

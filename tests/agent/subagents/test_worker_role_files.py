@@ -2,7 +2,6 @@
 writes never lose a concurrent change."""
 
 import threading
-import time
 
 import pytest
 
@@ -42,13 +41,14 @@ def test_concurrent_approve_and_revoke_never_restore_a_revoked_role(project, mon
     workspace = str(project.parent.parent)
     roles.approve("alpha", workspace)
     real_load = roles._load_approvals
-    reading = threading.Event()
+    reading, revoked = threading.Event(), threading.Event()
 
     def slow_load():
         data = real_load()
         if threading.current_thread().name == "approver":
             reading.set()
-            time.sleep(2)  # a revoke elsewhere lands while this approval holds a stale copy
+            # Hold the stale copy until the revoke finished; with the lock it cannot finish first, so this times out.
+            revoked.wait(2)
         return data
 
     monkeypatch.setattr(roles, "_load_approvals", slow_load)
@@ -56,6 +56,7 @@ def test_concurrent_approve_and_revoke_never_restore_a_revoked_role(project, mon
     approver.start()
     assert reading.wait(5)
     roles.revoke("alpha", workspace)
+    revoked.set()
     approver.join(10)
     monkeypatch.setattr(roles, "_load_approvals", real_load)
     recorded = real_load()[roles._project_key(workspace)]

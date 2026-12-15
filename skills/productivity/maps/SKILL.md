@@ -1,7 +1,7 @@
 ---
 name: maps
 description: "Geocode, POIs, routes, timezones via OpenStreetMap/OSRM."
-version: 1.2.0
+version: 1.3.0
 author: Mibayy
 license: MIT
 platforms: [linux, macos, windows]
@@ -34,6 +34,7 @@ functionality is covered by the `nearby` command below, with the same
 - User wants turn-by-turn directions between two places → `directions`
 - User wants timezone information for a location → `timezone`
 - User wants to search for POIs within a geographic area → `area` + `bbox`
+- User has event search results and asks which showings fit an evening → `outing_plan.py`
 
 ## Prerequisites
 
@@ -173,6 +174,17 @@ current.
 **"What restaurants are in downtown Seattle?":**
 1. `area "Downtown Seattle"` → get bounding box
 2. `bbox S W N E restaurant --limit 30`
+
+**"Which of these shows fits my evening?" (outing card):**
+1. Find events with `web_search` / venue pages; keep each result's URL.
+2. `timezone LAT LON` for the venue zone; `distance A --to B` for travel minutes.
+3. Write a plan JSON (shape: `templates/outing-example.json`, a synthetic sample)
+   and run `python ~/.hermes/skills/maps/scripts/outing_plan.py plan.json`
+   (`--pick jazz,film` to try a combination, `--format json` for data).
+4. Relay the card as-is: unknown runtimes, "availability not stated by source"
+   (never "sold out"), DST/after-midnight dates and conflicts stay visible.
+   The schedule is a draft: never send it, buy tickets or call an opened
+   ticket link a reservation. Restaurant table availability is out of scope.
 
 ## Pitfalls
 

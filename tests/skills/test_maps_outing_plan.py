@@ -1,0 +1,71 @@
+"""maps outing_plan.py: real CLI runs over SYNTHETIC event plans (invented venues, example.org links)."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[2] / "skills" / "productivity" / "maps"
+SCRIPT = SKILL / "scripts" / "outing_plan.py"
+
+
+def _run(tmp_path, plan, *args):
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), str(path), *args],
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+    )
+
+
+def test_late_screening_and_unknown_runtime_are_flagged_not_guessed(tmp_path):
+    # SYNTHETIC: the bundled example plan, run through the real CLI.
+    plan = json.loads((SKILL / "templates" / "outing-example.json").read_text(encoding="utf-8"))
+    proc = _run(tmp_path, plan, "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    card = json.loads(proc.stdout)
+    assert card["draft"] is True and card["booked"] is False
+    events = {e["id"]: e for e in card["events"]}
+    # Past midnight keeps the local next-day date, in the venue's zone.
+    assert events["film"]["end"] == "2026-11-01T01:15:00-04:00"
+    # Unknown runtime stays unknown; omitted availability is not "sold out".
+    assert events["comedy"]["end"] is None
+    assert events["comedy"]["availability"] == "availability not stated by source"
+    assert events["concert"]["availability"] == "listed as SOLD OUT by source"
+    schedule = {s["id"]: s["notes"] for s in card["schedule"]}
+    assert "concert" not in schedule and "afterparty" not in schedule
+    assert card["unsourced_skipped"] == ["afterparty"]
+    assert any(n.startswith("CONFLICT UNKNOWN: comedy") for n in schedule["film"])
+    assert any("ends after the window closes" in n for n in schedule["film"])
+
+    md = _run(tmp_path, plan, "--pick", "jazz,film").stdout
+    assert "DRAFT schedule: not sent, nothing booked" in md
+    assert "reserv" not in md.replace("is not a reservation", "")
+    assert "Sun 2026-11-01 01:15 EDT (+1 day)" in md
+
+
+def test_dst_gap_repeat_and_travel_conflict(tmp_path):
+    # SYNTHETIC: spring-forward gap (02:30 does not exist) and a too-tight hop.
+    plan = {
+        "timezone": "America/New_York",
+        "window": {"start": "2026-03-07T20:00", "end": "2026-03-08T04:00"},
+        "default_buffer_min": 10,
+        "events": [
+            {"id": "a", "title": "A", "start": "2026-03-07T22:00", "end": "2026-03-07T23:30",
+             "source_url": "https://example.org/a", "availability": "reserved"},
+            {"id": "b", "title": "B", "start": "2026-03-07T23:40", "duration_min": 60, "travel_min": 15,
+             "source_url": "https://example.org/b"},
+            {"id": "c", "title": "C", "start": "2026-03-08T02:30", "duration_min": 30,
+             "source_url": "https://example.org/c"},
+        ],
+    }
+    card = json.loads(_run(tmp_path, plan, "--format", "json").stdout)
+    events = {e["id"]: e for e in card["events"]}
+    # "reserved" is not a status this planner records.
+    assert events["a"]["availability"] == "availability not stated by source"
+    assert any("does not exist on 2026-03-08" in f for f in events["c"]["flags"])
+    notes = {s["id"]: s["notes"] for s in card["schedule"]}
+    assert any(n.startswith("CONFLICT: starts 15 min before") for n in notes["b"])
+
+    bad = _run(tmp_path, {**plan, "timezone": "Mars/Base"})
+    assert bad.returncode == 2 and "IANA zone" in bad.stderr

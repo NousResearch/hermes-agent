@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import type { HermesHandoffOutcome, HermesHandoffPreview, HermesHandoffTargets } from '@/global'
 import { translateNow } from '@/i18n'
 import { desktopGit } from '@/lib/desktop-git'
+import { pathLeaf } from '@/lib/display-path'
 import { cleanPath, isUnderPath } from '@/lib/path-compare'
 import { notify } from '@/store/notifications'
 import { refreshWorktrees } from '@/store/projects'
@@ -130,7 +131,7 @@ export async function runHandoff(request: HandoffRequest): Promise<HermesHandoff
 
   notify({
     kind: 'success',
-    message: translateNow('sidebar.projects.handoff.movedBody', branchLabel(outcome.branch), request.to),
+    message: translateNow('sidebar.projects.handoff.movedBody', branchLabel(outcome.branch), pathLeaf(request.to)),
     title: translateNow('sidebar.projects.handoff.movedTitle')
   })
 

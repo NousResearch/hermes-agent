@@ -37,10 +37,12 @@ export type {
   AutomationBlueprintField,
   AutomationBlueprintPrefill,
   CronDeliveryTarget,
+  CronFreshnessRule,
   CronJob,
   CronJobCreatePayload,
   CronJobSchedule,
-  CronJobUpdates
+  CronJobUpdates,
+  CronRunFreshness
 } from '@/types/cron'
 
 export type {

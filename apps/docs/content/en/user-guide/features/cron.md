@@ -1579,6 +1579,28 @@ Hermes's own `~/.hermes/state.db` is an internal schema that changes between rel
 
 Credit: this recipe set was prompted by @iankar8's exploration in [#2654](https://github.com/NousResearch/hermes-agent/pull/2654), which proposed adding sql/file/command triggers as a parallel mechanism. The `script` + `wakeAgent` gate already covers all three cases at $0, so the work landed as documentation instead.
 
+### Flagging a stale briefing: `freshness`
+
+A digest can run on time and still report yesterday's news. When a job's script knows how old its source is, it can say so on the same last stdout line the wake gate reads:
+
+```text
+{"sourceTime": "2026-12-13T07:00:00-08:00"}
+{"coverage": {"from": "2026-12-13T00:00:00-08:00", "to": "2026-12-13T23:59:00-08:00"}}
+```
+
+`sourceTime` is when the source content dates from; `coverage` is the period it covers (its `to` is used when `sourceTime` is absent). A time without an offset is read in the job's timezone. The job opts in with a `freshness` rule:
+
+```json
+{"freshness": {"cutoff": "same_day", "action": "warn"}}
+```
+
+- `cutoff`: `same_day` (the source must be from the run's calendar day in the job's timezone) or `<N>h` (at most N hours old, 1-336).
+- `action`: `warn` delivers the briefing behind a one-line "Stale source" or "Source date unknown" notice; `hold` skips the agent and delivers nothing, leaving a held run in the history.
+
+The verdict is judged from the declared time, never from when the run executed. A script that declares no time is `unknown`, which a `hold` rule also withholds. Each run records its verdict once (`fresh`, `stale` or `unknown`, with the declared times), so a later re-run over the same source is judged from that source's date again. A script that fails is not judged: the failure is reported as usual.
+
+In the desktop app, set it under a routine's **Advanced → Source freshness**; flagged and held runs carry a label in the routine's run history, with the source's date in its tooltip. Over the API, pass `freshness` on `POST /api/cron/jobs` or in `PUT /api/cron/jobs/{id}` updates (`null` turns it off).
+
 ### Chaining jobs: `context_from`
 
 A cron job can consume the most recent successful output of one or more other jobs by listing their names (or IDs) in `context_from`:

@@ -7,6 +7,7 @@ to match the claim-time fingerprint is not proof of death. Terminal states are i
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -106,6 +107,8 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    # JSON verdict of an opted-in job's source freshness (cron/freshness.py); written once.
+    add_column_if_missing(conn, "executions", "freshness", "freshness TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -148,9 +151,19 @@ def _transaction() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+def _record(row: sqlite3.Row) -> dict[str, Any]:
+    record = dict(row)
+    if record.get("freshness"):
+        try:
+            record["freshness"] = json.loads(record["freshness"])
+        except (TypeError, ValueError):
+            record["freshness"] = None
+    return record
+
+
 def _fetch(conn: sqlite3.Connection, execution_id: str) -> Optional[dict[str, Any]]:
     row = conn.execute("SELECT * FROM executions WHERE id=?", (execution_id,)).fetchone()
-    return dict(row) if row is not None else None
+    return _record(row) if row is not None else None
 
 
 def _emit_execution_state(
@@ -463,6 +476,17 @@ def execution_owner_live(execution_id: str, job_id: str) -> bool:
     return row is not None and _row_owner_live(row)
 
 
+def record_execution_freshness(execution_id: str, record: dict[str, Any]) -> bool:
+    """Stamp an attempt's source-freshness verdict once: the judgement made when the run read
+    its source is never restamped by a later replay or delivery retry of that attempt."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            "UPDATE executions SET freshness=? WHERE id=? AND freshness IS NULL",
+            (json.dumps(record, sort_keys=True), execution_id),
+        )
+    return cur.rowcount == 1
+
+
 def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     """Replace a terminal attempt's ``queued`` delivery outcome with the drain's real one.
 
@@ -674,7 +698,7 @@ def list_executions(
             + " ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT ?",
             params,
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_record(row) for row in rows]
 
 
 def get_execution(execution_id: str) -> Optional[dict[str, Any]]:
@@ -684,7 +708,7 @@ def get_execution(execution_id: str) -> Optional[dict[str, Any]]:
             "SELECT * FROM executions WHERE id=?",
             (str(execution_id),),
         ).fetchone()
-    return dict(row) if row is not None else None
+    return _record(row) if row is not None else None
 
 
 def latest_execution(job_id: str) -> Optional[dict[str, Any]]:
@@ -707,7 +731,7 @@ def live_inflight_execution(job_id: str) -> Optional[dict[str, Any]]:
                ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1""",
             (job_id,),
         ).fetchone()
-    record = dict(row) if row is not None else None
+    record = _record(row) if row is not None else None
     if not record or record.get("status") not in ("claimed", "running"):
         return None
     if not _owner_is_live(int(record["pid"]), record.get("process_started_at")):
@@ -742,7 +766,7 @@ def live_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
     live: dict[str, dict[str, Any]] = {}
     for row in rows:
         if row["job_id"] not in live and _row_owner_live(row):
-            live[row["job_id"]] = dict(row)
+            live[row["job_id"]] = _record(row)
     return live
 
 
@@ -766,4 +790,4 @@ def latest_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
                   WHERE rn=1)""",
             clean,
         ).fetchall()
-    return {row["job_id"]: dict(row) for row in rows}
+    return {row["job_id"]: _record(row) for row in rows}

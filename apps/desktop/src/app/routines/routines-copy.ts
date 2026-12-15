@@ -65,6 +65,17 @@ export interface RoutinesCopy {
   runsUnit: string
   rememberLastRun: string
   rememberHint: string
+  /** A digest's source-freshness check: the sheet field, and how a run's source stood in run history. */
+  freshness: {
+    label: string
+    hint: string
+    choices: Record<'off' | 'same_day:warn' | 'same_day:hold' | '24h:warn' | '24h:hold', string>
+    /** A rule set elsewhere with another cutoff (`48h`). */
+    custom: (cutoff: string, hold: boolean) => string
+    marks: { held: string; stale: string; unknown: string }
+    sourceFrom: (when: string) => string
+    noSourceDate: string
+  }
   routineId: string
   runs: string
   noRuns: string
@@ -213,6 +224,21 @@ const en: RoutinesCopy = {
   runsUnit: 'runs',
   rememberLastRun: 'Remember last run',
   rememberHint: 'Each run sees what the previous run reported. It can continue where it left off.',
+  freshness: {
+    label: 'Source freshness',
+    hint: 'For briefings whose script says when its source is from. A run whose source is older than you allow is flagged, or held back instead of sent. A source with no date never counts as fresh.',
+    choices: {
+      off: 'Don’t check',
+      'same_day:warn': 'Flag if not from today',
+      'same_day:hold': 'Hold if not from today',
+      '24h:warn': 'Flag if older than 24 hours',
+      '24h:hold': 'Hold if older than 24 hours'
+    },
+    custom: (cutoff, hold) => (hold ? `Hold if older than ${cutoff}` : `Flag if older than ${cutoff}`),
+    marks: { held: 'Held: stale source', stale: 'Stale source', unknown: 'Source undated' },
+    sourceFrom: when => `Source from ${when}.`,
+    noSourceDate: 'The source gave no date.'
+  },
   routineId: 'Routine ID',
   runs: 'Run history',
   noRuns: 'No runs yet',
@@ -357,6 +383,22 @@ const fr: RoutinesCopy = {
   runsUnit: 'exécutions',
   rememberLastRun: 'Se souvenir de la dernière exécution',
   rememberHint: 'Chaque exécution voit ce que la précédente a rapporté et reprend là où elle s’était arrêtée.',
+  freshness: {
+    label: 'Fraîcheur de la source',
+    hint: 'Pour les synthèses dont le script indique la date de sa source. Une exécution dont la source est plus ancienne que permis est signalée, ou retenue au lieu d’être envoyée. Une source sans date n’est jamais considérée comme récente.',
+    choices: {
+      off: 'Ne pas vérifier',
+      'same_day:warn': 'Signaler si elle n’est pas du jour',
+      'same_day:hold': 'Retenir si elle n’est pas du jour',
+      '24h:warn': 'Signaler si plus de 24 heures',
+      '24h:hold': 'Retenir si plus de 24 heures'
+    },
+    custom: (cutoff, hold) =>
+      hold ? `Retenir si plus ancienne que ${cutoff}` : `Signaler si plus ancienne que ${cutoff}`,
+    marks: { held: 'Retenue : source périmée', stale: 'Source périmée', unknown: 'Source non datée' },
+    sourceFrom: when => `Source du ${when}.`,
+    noSourceDate: 'La source n’indiquait aucune date.'
+  },
   routineId: 'ID de la routine',
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
@@ -501,6 +543,21 @@ const de: RoutinesCopy = {
   runsUnit: 'Läufen',
   rememberLastRun: 'Letzten Lauf merken',
   rememberHint: 'Jeder Lauf sieht, was der vorige berichtet hat, und macht dort weiter.',
+  freshness: {
+    label: 'Aktualität der Quelle',
+    hint: 'Für Briefings, deren Skript angibt, von wann die Quelle stammt. Ein Lauf mit einer älteren Quelle als erlaubt wird markiert oder zurückgehalten statt gesendet. Eine Quelle ohne Datum gilt nie als aktuell.',
+    choices: {
+      off: 'Nicht prüfen',
+      'same_day:warn': 'Markieren, wenn nicht von heute',
+      'same_day:hold': 'Zurückhalten, wenn nicht von heute',
+      '24h:warn': 'Markieren, wenn älter als 24 Stunden',
+      '24h:hold': 'Zurückhalten, wenn älter als 24 Stunden'
+    },
+    custom: (cutoff, hold) => (hold ? `Zurückhalten, wenn älter als ${cutoff}` : `Markieren, wenn älter als ${cutoff}`),
+    marks: { held: 'Zurückgehalten: veraltete Quelle', stale: 'Veraltete Quelle', unknown: 'Quelle ohne Datum' },
+    sourceFrom: when => `Quelle vom ${when}.`,
+    noSourceDate: 'Die Quelle hat kein Datum angegeben.'
+  },
   routineId: 'Routinen-ID',
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
@@ -645,6 +702,21 @@ const es: RoutinesCopy = {
   runsUnit: 'ejecuciones',
   rememberLastRun: 'Recordar la última ejecución',
   rememberHint: 'Cada ejecución ve lo que informó la anterior y continúa donde lo dejó.',
+  freshness: {
+    label: 'Actualidad de la fuente',
+    hint: 'Para resúmenes cuyo script indica de cuándo es su fuente. Una ejecución con una fuente más antigua de lo permitido se marca, o se retiene en lugar de enviarse. Una fuente sin fecha nunca cuenta como actual.',
+    choices: {
+      off: 'No comprobar',
+      'same_day:warn': 'Marcar si no es de hoy',
+      'same_day:hold': 'Retener si no es de hoy',
+      '24h:warn': 'Marcar si tiene más de 24 horas',
+      '24h:hold': 'Retener si tiene más de 24 horas'
+    },
+    custom: (cutoff, hold) => (hold ? `Retener si es anterior a ${cutoff}` : `Marcar si es anterior a ${cutoff}`),
+    marks: { held: 'Retenida: fuente antigua', stale: 'Fuente antigua', unknown: 'Fuente sin fecha' },
+    sourceFrom: when => `Fuente del ${when}.`,
+    noSourceDate: 'La fuente no indicaba fecha.'
+  },
   routineId: 'ID de la rutina',
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
@@ -789,6 +861,21 @@ const ja: RoutinesCopy = {
   runsUnit: '回で停止',
   rememberLastRun: '前回の実行を覚える',
   rememberHint: '毎回、前回の報告内容を踏まえて続きから進めます。',
+  freshness: {
+    label: 'ソースの鮮度',
+    hint: 'スクリプトがソースの日時を報告するブリーフィング向けです。許容より古いソースの実行は警告表示するか、送信せずに保留します。日付のないソースは新しいとは見なしません。',
+    choices: {
+      off: '確認しない',
+      'same_day:warn': '今日のものでなければ警告',
+      'same_day:hold': '今日のものでなければ保留',
+      '24h:warn': '24時間より古ければ警告',
+      '24h:hold': '24時間より古ければ保留'
+    },
+    custom: (cutoff, hold) => (hold ? `${cutoff}より古ければ保留` : `${cutoff}より古ければ警告`),
+    marks: { held: '保留: 古いソース', stale: '古いソース', unknown: 'ソースの日付なし' },
+    sourceFrom: when => `ソースの日時: ${when}`,
+    noSourceDate: 'ソースに日付がありませんでした。'
+  },
   routineId: 'ルーティン ID',
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
@@ -933,6 +1020,21 @@ const zh: RoutinesCopy = {
   runsUnit: '次后停止',
   rememberLastRun: '记住上次运行',
   rememberHint: '每次运行都能看到上一次的报告，从上次停下的地方继续。',
+  freshness: {
+    label: '来源时效',
+    hint: '适用于脚本会报告来源时间的简报。来源早于允许范围的运行会被标记，或暂缓发送。没有日期的来源一律不视为最新。',
+    choices: {
+      off: '不检查',
+      'same_day:warn': '非当天来源时标记',
+      'same_day:hold': '非当天来源时暂缓',
+      '24h:warn': '超过 24 小时时标记',
+      '24h:hold': '超过 24 小时时暂缓'
+    },
+    custom: (cutoff, hold) => (hold ? `早于 ${cutoff} 时暂缓` : `早于 ${cutoff} 时标记`),
+    marks: { held: '已暂缓：来源过时', stale: '来源过时', unknown: '来源无日期' },
+    sourceFrom: when => `来源时间：${when}。`,
+    noSourceDate: '来源没有提供日期。'
+  },
   routineId: '例行任务 ID',
   runs: '运行记录',
   noRuns: '还没有运行记录',
@@ -1077,6 +1179,21 @@ const zhHant: RoutinesCopy = {
   runsUnit: '次後停止',
   rememberLastRun: '記住上次執行',
   rememberHint: '每次執行都能看到上一次的回報，從上次停下的地方繼續。',
+  freshness: {
+    label: '來源時效',
+    hint: '適用於腳本會回報來源時間的簡報。來源早於允許範圍的執行會被標記，或暫緩傳送。沒有日期的來源一律不視為最新。',
+    choices: {
+      off: '不檢查',
+      'same_day:warn': '非當天來源時標記',
+      'same_day:hold': '非當天來源時暫緩',
+      '24h:warn': '超過 24 小時時標記',
+      '24h:hold': '超過 24 小時時暫緩'
+    },
+    custom: (cutoff, hold) => (hold ? `早於 ${cutoff} 時暫緩` : `早於 ${cutoff} 時標記`),
+    marks: { held: '已暫緩：來源過時', stale: '來源過時', unknown: '來源無日期' },
+    sourceFrom: when => `來源時間：${when}。`,
+    noSourceDate: '來源沒有提供日期。'
+  },
   routineId: '例行任務 ID',
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
@@ -1237,6 +1354,21 @@ const ru: RoutinesCopy = {
   runsUnit: 'запусков',
   rememberLastRun: 'Помнить прошлый запуск',
   rememberHint: 'Каждый запуск видит отчёт предыдущего и продолжает с того же места.',
+  freshness: {
+    label: 'Свежесть источника',
+    hint: 'Для сводок, скрипт которых сообщает дату источника. Запуск со слишком старым источником помечается или задерживается вместо отправки. Источник без даты никогда не считается свежим.',
+    choices: {
+      off: 'Не проверять',
+      'same_day:warn': 'Помечать, если не за сегодня',
+      'same_day:hold': 'Задерживать, если не за сегодня',
+      '24h:warn': 'Помечать, если старше 24 часов',
+      '24h:hold': 'Задерживать, если старше 24 часов'
+    },
+    custom: (cutoff, hold) => (hold ? `Задерживать, если старше ${cutoff}` : `Помечать, если старше ${cutoff}`),
+    marks: { held: 'Задержано: устаревший источник', stale: 'Устаревший источник', unknown: 'Источник без даты' },
+    sourceFrom: when => `Источник от ${when}.`,
+    noSourceDate: 'Источник не указал дату.'
+  },
   routineId: 'ID регулярной задачи',
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
@@ -1382,6 +1514,21 @@ const ar: RoutinesCopy = {
   runsUnit: 'مرات تشغيل',
   rememberLastRun: 'تذكّر آخر تشغيل',
   rememberHint: 'يرى كل تشغيل ما أبلغ عنه التشغيل السابق ويكمل من حيث توقف.',
+  freshness: {
+    label: 'حداثة المصدر',
+    hint: 'للموجزات التي يذكر نصها البرمجي تاريخ مصدرها. يُعلَّم التشغيل الذي مصدره أقدم مما تسمح به، أو يُحتجز بدل إرساله. المصدر بلا تاريخ لا يُعدّ حديثًا أبدًا.',
+    choices: {
+      off: 'عدم التحقق',
+      'same_day:warn': 'التنبيه إن لم يكن من اليوم',
+      'same_day:hold': 'الاحتجاز إن لم يكن من اليوم',
+      '24h:warn': 'التنبيه إن كان أقدم من 24 ساعة',
+      '24h:hold': 'الاحتجاز إن كان أقدم من 24 ساعة'
+    },
+    custom: (cutoff, hold) => (hold ? `الاحتجاز إن كان أقدم من ${cutoff}` : `التنبيه إن كان أقدم من ${cutoff}`),
+    marks: { held: 'محتجز: مصدر قديم', stale: 'مصدر قديم', unknown: 'مصدر بلا تاريخ' },
+    sourceFrom: when => `المصدر من ${when}.`,
+    noSourceDate: 'لم يذكر المصدر تاريخًا.'
+  },
   routineId: 'معرّف المهمة الروتينية',
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',

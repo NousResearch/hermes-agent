@@ -41,6 +41,8 @@ from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
 )
 from cron import jobs_time
+from cron.jobs_time import classify_dispatch_lateness as _classify_dispatch_lateness
+from cron.freshness import normalize_freshness
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -962,22 +964,6 @@ def _compute_grace_seconds(schedule: dict, grace_minutes: Any = None) -> int:
     return max(_MIN_GRACE_SECONDS, min(int(period_seconds) // 2, _MAX_GRACE_SECONDS))
 
 
-# A recurring dispatch within this many seconds of schedule renders "on time": a busy once-a-minute
-# ticker can slip a couple of minutes — normal cadence, not gateway downtime.
-# See #99879.
-_LATE_DISPATCH_TOLERANCE_SECONDS = 300
-
-
-def _classify_dispatch_lateness(lateness_seconds: float, grace_seconds: int) -> str:
-    """``on_time`` (within ticker slack), ``late`` (within the catch-up grace window), or
-    ``catch_up`` (beyond grace; accumulated misses skipped, executed once now)."""
-    if lateness_seconds > grace_seconds:
-        return "catch_up"
-    if lateness_seconds > _LATE_DISPATCH_TOLERANCE_SECONDS:
-        return "late"
-    return "on_time"
-
-
 # Recovery counter for recurring jobs wedged in stale ``last_status == "error"`` with a future
 # next_run_at.
 _persisted_error_recoveries: int = 0
@@ -1738,6 +1724,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "freshness": normalize_freshness,
 }
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
@@ -1753,6 +1740,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "freshness": normalize_freshness,
 }
 
 
@@ -1808,6 +1796,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    freshness: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1820,7 +1809,8 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it.
+    freshness: opt-in source-freshness rule (cron/freshness.py)."""
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1911,7 +1901,7 @@ def create_job(
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
-        ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]), ("freshness", f["freshness"]),
     ):
         if value is not None:
             job[key] = value

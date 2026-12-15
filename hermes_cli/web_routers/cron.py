@@ -60,6 +60,7 @@ _DASHBOARD_UPDATABLE_FIELDS = frozenset({
     "enabled", "model", "provider", "base_url", "reasoning_effort", "pinned", "script",
     "monitor_script", "monitor_url", "interpreter", "context_from", "enabled_toolsets",
     "attach_to_session", "workdir", "no_agent", "timezone", "grace_minutes", "catch_up", "wrap_response",
+    "freshness",
 })
 
 
@@ -354,6 +355,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "status": str(row.get("status") or ""),
             "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
+            "freshness": row.get("freshness"),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
     return terminal
@@ -626,7 +628,9 @@ def _reconcile_cron_runs(
         represented.add(index)
         if attempt["id"] in by_execution or matches(doc_ts, legacy):
             continue
-        merged.append({**doc, "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"])})
+        merged.append({**doc, "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+                       # A script-only run's source freshness has no session to ride on.
+                       **({"execution_outcome": _attempt_outcome(attempt)} if attempt.get("freshness") else {})})
 
     # Attempts with neither a session nor a surviving doc (pruned, or the run never wrote one,
     # e.g. a failed fire) are still real executions: each keeps its own ledger row instead of
@@ -647,6 +651,15 @@ def _reconcile_cron_runs(
     return merged[:limit]
 
 
+def _attempt_outcome(attempt: dict[str, Any]) -> dict[str, Any]:
+    """A terminal attempt's verdict as a run row carries it: status, delivery, source freshness."""
+    outcome = {"status": attempt["status"]}
+    for key in ("delivery_outcome", "freshness"):
+        if attempt.get(key):
+            outcome[key] = attempt[key]
+    return outcome
+
+
 def _with_execution_outcomes(
     session_runs: list[dict[str, Any]], terminal: list[tuple[int, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
@@ -663,10 +676,7 @@ def _with_execution_outcomes(
             enriched.append(session)
             continue
         status = attempt["status"]
-        outcome = {"status": status}
-        if delivery := attempt.get("delivery_outcome"):
-            outcome["delivery_outcome"] = delivery
-        row = {**session, "execution_outcome": outcome}
+        row = {**session, "execution_outcome": _attempt_outcome(attempt)}
         if status == "cancelled":  # keep the existing cancellation reason in the title
             row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")
         enriched.append(row)

@@ -5,8 +5,9 @@ goal with the tree's own ``hermes_cli.goals.portfolio`` (the store ``hermes goal
 config asks for out-of-place compaction, so a real ``/compress`` typed in chat A goes through the gateway
 and moves the conversation to a continuation A2 with its own receipt. On A2 the scenario shoots the
 composer status stack, clicks B, checks that B links back to A2 (not the closed segment), clicks back and
-sends a fresh message that must get a stored reply. Then it deletes B through the app's own delete call,
-gives B's exact title to the third (unlinked) chat C, refocuses the window and shoots again: the removed
+sends a fresh message that must get a stored reply. A DOM watcher installed before compaction latches any
+resume-error toast shown at any point through both legs and the reply. Then it deletes B through the app's
+own delete call, gives B's exact title to the third (unlinked) chat C, refocuses the window and shoots again: the removed
 link must read Unavailable and do nothing when clicked, the renamed chat must show its new title in the
 sidebar, and it must not appear in the section.
 
@@ -14,7 +15,8 @@ sidebar, and it must not appear in the section.
         --expect "head.compacted=True" --expect "head.section_on_continuation=True" \\
         --expect "head.reached_b=True" --expect "head.b_links_continuation=True" \\
         --expect "head.back_on_continuation=True" --expect "head.reply_stored=True" \\
-        --expect "head.resume_error_seen=False" --expect "head.unavailable_after_delete=True" \\
+        --expect "head.resume_error_seen=False" --expect "head.resume_latch_survived=True" \\
+        --expect "head.unavailable_after_delete=True" \\
         --expect "head.unavailable_click_stayed=True" --expect "head.imposter_listed=False" \\
         --expect "head.sidebar_shows_rename=True"
 
@@ -32,6 +34,27 @@ SECTION = "[...document.querySelectorAll('[data-slot=\"status-section\"]')].find
 SECTION_TEXT = f"({SECTION})?.innerText ?? ''"
 HASH_ID = "location.hash.slice(2).split('?')[0]"
 RESUME_ERROR = "document.body.innerText.includes('Resume failed') || document.body.innerText.includes('storage_unavailable')"
+# Toasts clear on navigation and on a successful retry, so a final-state read can miss an error the flow showed.
+# This latch watches every DOM change from install time and keeps the first hit; the page is one SPA document
+# across the hash routes, so the window flag survives both legs (a lost flag means the page reloaded).
+WATCH_RESUME_ERRORS = """(() => {
+  if (window.__resumeErrorLatch) return true;
+  const latch = window.__resumeErrorLatch = { hits: [] };
+  const check = () => {
+    const text = document.body.innerText;
+    for (const needle of ['Resume failed', 'storage_unavailable']) {
+      if (text.includes(needle) && !latch.hits.some(h => h.needle === needle)) {
+        latch.hits.push({ needle, route: location.hash, at: Date.now() });
+      }
+    }
+  };
+  latch.observer = new MutationObserver(check);
+  latch.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  latch.timer = setInterval(check, 100);
+  check();
+  return true;
+})()"""
+RESUME_LATCH = "window.__resumeErrorLatch ? window.__resumeErrorLatch.hits : null"
 TREE = Path(__file__).resolve().parents[3]
 COMPRESSION = "\ncompression:\n  in_place: false\n  protect_first_n: 1\n  protect_last_n: 2\n"
 
@@ -190,6 +213,7 @@ print(goal.id)
 
     _open(leg, chat_a)
     _refocus(leg)
+    leg.eval(WATCH_RESUME_ERRORS)  # latched from here through compaction, both legs and the reply
     _frame(leg, 3)
     chat_a2 = _compact(leg, chat_a)
     leg.record("chat_a2", chat_a2)
@@ -230,7 +254,8 @@ db.close()
     leg.wait_for(f"({SECTION_TEXT}).includes('This chat')", 30, "section back on the plan chat")
     return_route = leg.eval(HASH_ID)
     leg.record("return_route", return_route)
-    leg.record("back_on_continuation", return_route in (chat_a, chat_a2))
+    leg.record("back_on_continuation", return_route == chat_a2)
+    leg.record("resume_errors_by_return", leg.eval(RESUME_LATCH))
     leg.record("transcript_has_history", bool(leg.eval(f"document.body.innerText.includes('plan {token} step 1')"
                                                        " || document.body.innerText.includes('Compressed:')")))
     _frame(leg, 2)
@@ -248,7 +273,10 @@ print(json.dumps(rows[-2:]))
     leg.record("last_rows_a2", stored)
     leg.record("reply_stored", _replies(leg, chat_a2) > replies_before
                and stored[0] == ["user", f"back from flights {token}"] and stored[1][0] == "assistant")
-    leg.record("resume_error_seen", bool(leg.eval(RESUME_ERROR)))
+    hits = leg.eval(RESUME_LATCH)
+    leg.record("resume_errors_latched", hits)
+    leg.record("resume_latch_survived", hits is not None)
+    leg.record("resume_error_seen", hits is None or bool(hits) or bool(leg.eval(RESUME_ERROR)))
     _frame(leg, 4)
     leg.shot("reply-after-return")
 

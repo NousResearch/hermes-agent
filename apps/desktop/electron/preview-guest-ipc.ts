@@ -2,11 +2,8 @@ import { BrowserWindow, ipcMain, webContents } from 'electron'
 
 import { notePreviewNavClaim } from './browser-nav-gestures'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
-import {
-  beginPreviewGuestActivity,
-  endPreviewGuestActivity,
-  executePreviewGuestScript
-} from './preview-guest-throttle'
+import { beginPreviewGuestActivity, endPreviewGuestActivity, executePreviewGuestScript } from './preview-guest-throttle'
+import { parsePreviewGuestViewport, setPreviewGuestViewport } from './preview-guest-viewport'
 
 export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => () => void): void {
   // Kept-alive, off-screen pages must not receive focused-guest gestures.
@@ -33,10 +30,16 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       throw new Error('Preview owner window is unavailable')
     }
 
-    return beginPreviewGuestActivity(
+    return beginPreviewGuestActivity(event.sender, webContents.fromId(webContentsId as number) ?? undefined, () =>
+      holdWindow(owner)
+    )
+  })
+
+  ipcMain.handle('hermes:preview-guest-viewport', (event, payload) => {
+    setPreviewGuestViewport(
       event.sender,
-      webContents.fromId(webContentsId as number) ?? undefined,
-      () => holdWindow(owner)
+      webContents.fromId(Number(payload?.webContentsId)) ?? undefined,
+      parsePreviewGuestViewport(payload?.size)
     )
   })
 

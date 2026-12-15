@@ -33,8 +33,12 @@ def test_presets_and_sizes_reach_the_renderer_as_numbers_and_bad_ones_do_not():
     assert _dispatch({"action": "viewport", "size": " 1024X768 "})[1] == [
         {"action": "viewport", "width": 1024, "height": 768, "label": "1024x768"}]
     assert _dispatch({"action": "viewport", "size": "reset"})[1] == [{"action": "viewport", "reset": True}]
+    assert _dispatch({"action": "viewport", "size": "mobile@3"})[1] == [
+        {"action": "viewport", "width": 390, "height": 844, "label": "mobile", "scale": 3.0}]
+    assert _dispatch({"action": "viewport", "size": "1440x900@2x"})[1] == [
+        {"action": "viewport", "width": 1440, "height": 900, "label": "1440x900", "scale": 2.0}]
 
-    for size in ("", "phone", "10x10", "99999x800", "390by844"):
+    for size in ("", "phone", "phone@2", "10x10", "99999x800", "390by844", "mobile@9", "mobile@0"):
         result, sent = _dispatch({"action": "viewport", "size": size})
         assert "size" in result["error"], size
         assert sent == [], size

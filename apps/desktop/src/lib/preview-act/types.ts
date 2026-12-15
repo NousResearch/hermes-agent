@@ -102,6 +102,8 @@ export interface PreviewActAction {
   label?: string
   /** viewport: drop the temporary size and give the page back to the pane. */
   reset?: boolean
+  /** viewport: device pixel ratio to emulate; absent = the monitor's. */
+  scale?: number
 }
 
 export interface PreviewActResult {

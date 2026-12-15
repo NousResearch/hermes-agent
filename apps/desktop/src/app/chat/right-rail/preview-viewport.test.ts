@@ -1,13 +1,42 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $sessionStates } from '@/store/session-states'
 
-import { $previewViewports, setPreviewViewport, settledViewportTabs } from './preview-viewport'
+import { $previewViewports, actOnPreviewViewport, setPreviewViewport, settledViewportTabs } from './preview-viewport'
 import { viewportFit } from './preview-viewport-frame'
+
+// The page the tool measures: whatever `pageSize` says, as the guest would.
+let pageSize = { dpr: 1, height: 900, width: 1440 }
+
+vi.mock('./preview-active-tab', () => ({ activePreviewTabFor: () => ({ id: 'tab-1' }) }))
+vi.mock('./preview-script-runner', () => ({
+  activePreviewScriptRunner: () => async () => JSON.stringify({ ...pageSize, offenders: [], overflowX: 0 })
+}))
 
 afterEach(() => {
   $previewViewports.set({})
   $sessionStates.set({})
+})
+
+describe('drive_preview viewport answers only with what the page measured', () => {
+  it('fails, and gives the pane back, when the page is not at the size asked for', async () => {
+    pageSize = { dpr: 1, height: 900, width: 1440 }
+
+    const result = await actOnPreviewViewport({ height: 844, kind: 'viewport', label: 'mobile', width: 390 })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('1440x900')
+    expect($previewViewports.get()['tab-1']).toBeUndefined()
+  }, 10_000)
+
+  it('succeeds at the measured size and pixel ratio, and the pane shows that measurement', async () => {
+    pageSize = { dpr: 3, height: 844, width: 390 }
+
+    const result = await actOnPreviewViewport({ height: 844, kind: 'viewport', label: 'mobile', scale: 3, width: 390 })
+
+    expect(result).toMatchObject({ success: true, viewport: { dpr: 3, height: 844, width: 390 } })
+    expect($previewViewports.get()['tab-1']?.measured).toEqual({ dpr: 3, height: 844, width: 390 })
+  })
 })
 
 describe('temporary preview viewport', () => {
@@ -24,7 +53,7 @@ describe('temporary preview viewport', () => {
       runtimeId: 'rt-other-window',
       width: 1024
     }
-    const unowned = { height: 900, label: 'desktop', width: 1440 }
+    const unowned = { height: 900, label: 'desktop', runtimeId: undefined, width: 1440 }
 
     expect(settledViewportTabs({ a: lease, b: other, c: unowned }, { 'rt-1': { busy: true } })).toEqual([])
     expect(settledViewportTabs({ a: lease, b: other, c: unowned }, { 'rt-1': { busy: false } })).toEqual(['a'])

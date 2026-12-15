@@ -189,6 +189,10 @@ def run(leg):
             leg.record("mobile_dpr", _guest(leg).split("@")[-1])
             leg.record("mobile_pill", _pill(leg))
             leg.record("mobile_busy", _busy(leg))
+            leg.record("mobile_badge", leg.eval("document.querySelector('[data-preview-viewport]')"
+                                                "?.getAttribute('data-preview-viewport-measured') || 'none'"))
+            leg.record("mobile_drawer", leg.eval(f"{GUEST}.executeJavaScript("
+                                                 "\"getComputedStyle(document.querySelector('nav.drawer')).display\")"))
             leg.shot("2-mobile-during-turn")
             _wait_idle(leg)
             leg.record("mobile_tool_result", _last_tool_result(leg)[:600])
@@ -202,9 +206,23 @@ def run(leg):
             time.sleep(4.0)
             leg.record("desktop_guest", _guest(leg).split("@")[0])
             leg.record("desktop_pill", _pill(leg))
+            leg.record("desktop_drawer", leg.eval(f"{GUEST}.executeJavaScript("
+                                                  "\"getComputedStyle(document.querySelector('nav.drawer')).display\")"))
             leg.shot("4-desktop-during-turn")
             _wait_idle(leg)
             leg.record("desktop_tool_result", _last_tool_result(leg)[:600])
+
+            _send(leg, "Phone width at a 3x pixel ratio. "
+                  + _bridged("drive_preview", {"action": "viewport", "size": "mobile@3"}) + " rig-hold: 7")
+            time.sleep(4.0)
+            leg.record("scale_guest", _guest(leg))
+            leg.record("scale_badge", leg.eval("document.querySelector('[data-preview-viewport]')"
+                                               "?.getAttribute('data-preview-viewport-measured') || 'none'"))
+            leg.shot("4b-mobile-3x")
+            _wait_idle(leg)
+            leg.record("scale_tool_result", _last_tool_result(leg)[:600])
+            time.sleep(1.0)
+            leg.record("scale_after_guest", _guest(leg))
 
             _send(leg, "Phone width again, then wait. "
                   + _bridged("drive_preview", {"action": "viewport", "size": "390x844"}) + " rig-hold: 40")

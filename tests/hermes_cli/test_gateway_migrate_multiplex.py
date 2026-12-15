@@ -527,6 +527,35 @@ def test_update_stays_silent_on_a_pending_restart_when_auto_migration_is_off(fle
     assert fleet.ops == [] and _config_flag(fleet.root) is None
 
 
+def test_a_pending_restart_keeps_the_service_domain_warning_on_screen_and_receipt(fleet, monkeypatch, capsys):
+    """Waiting for idle cannot remove a boundary, so the hook still names it and the receipt keeps it."""
+    fleet.services.update({"default": ("systemd", False), "ops": ("systemd", True)})
+    amended = []
+    monkeypatch.setattr(update_receipt, "amend_terminal_followup", lambda *args: amended.append(args))
+    restart = SimpleNamespace(self_restart_pending_pids={fleet.pids["coder"]})
+
+    fleet_verify._migrate_gateways_after_update("u1", restart)
+    out = capsys.readouterr().out
+    assert "different service domain" in out and "restart is pending" not in out
+    assert [(u, step) for u, step, _ in amended] == [("u1", "gateway_migration")]
+    assert "different service domain" in amended[0][2]
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
+
+
+def test_a_pending_restart_keeps_the_masked_unit_guidance(fleet, capsys, monkeypatch, tmp_path):
+    from hermes_cli import gateway as gw
+    unit = tmp_path / "systemd/user/hermes-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.symlink_to(os.devnull)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit if not system else tmp_path / "none")
+    fleet.services["default"] = ("systemd", False)
+
+    gm.maybe_auto_migrate_after_update(restart_pending=True)
+    out = capsys.readouterr().out
+    assert "masked" in out and gm.MIGRATE_COMMAND in out and "restart is pending" not in out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
+
+
 def test_update_hook_migrates_when_unblocked_and_only_warns_when_blocked(fleet, capsys):
     fleet.services["default"] = ("systemd", False)  # same service domain as the secondaries
     gm.maybe_auto_migrate_after_update()

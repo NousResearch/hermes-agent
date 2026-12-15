@@ -1369,10 +1369,6 @@ def maybe_auto_migrate_after_update(*, restart_pending: bool = False) -> str | N
     resuming = plan.manifest is not None
     if not plan.standalone_secondaries and not resuming:
         return None
-    if restart_pending:
-        print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
-              f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
-        return None
     from hermes_cli.gateway_migrate_guards import masked_default_unit
     masked = None if resuming else masked_default_unit(plan.default_home)
     if masked is not None:
@@ -1385,6 +1381,10 @@ def maybe_auto_migrate_after_update(*, restart_pending: bool = False) -> str | N
         warning = format_update_warning(plan, auto_blockers)
         _print(warning)
         return "\n".join(warning)
+    if restart_pending:
+        print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
+              f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
+        return None
     print("→ Migrating per-profile gateways onto one multiplexed default gateway...")
     _print(format_plan(plan, dry_run=False))
     apply_migration(plan)

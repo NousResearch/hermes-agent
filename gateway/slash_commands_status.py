@@ -9,7 +9,7 @@ import hashlib
 import os
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
@@ -17,6 +17,11 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import build_status_fields
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+    from gateway.session import SessionSource
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -294,6 +299,9 @@ def _capped_rows(items: list, render) -> list[str]:
 class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
+    if TYPE_CHECKING:
+        def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
         egress proxy status (what /egress showed), never the session's status."""
@@ -381,8 +389,33 @@ class GatewayStatusCommandsMixin:
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _declares_usage_policy(self, source, provider: str) -> bool:
+        """Whether *provider*'s profile, as the owning profile resolves it, declares an
+        ``account_usage_policy()``. Fail-open: False keeps the built-in /usage path."""
+        from agent.account_usage import declared_account_usage_policy
+        try:
+            with self._profile_scope_for_source(source):
+                return declared_account_usage_policy(provider) is not None
+        except Exception:  # health: allow BLE001 -- an unresolvable profile keeps the built-in /usage path
+            logger.debug("usage policy lookup failed", exc_info=True)
+            return False
+
+    def _status_account_usage_lines(self, source, provider: str) -> list[str]:
+        """The provider's account usage when its ``account_usage_policy()`` sets ``show_in_status``,
+        read under the owning profile (its plugins and login). Fail-open: never breaks /status."""
+        if not provider:
+            return []
+        from hermes_cli.status_report import account_usage_status_lines
+        try:
+            with self._profile_scope_for_source(source):
+                return account_usage_status_lines(provider)
+        except Exception:  # health: allow BLE001 -- optional /status section; a provider failure stays out of /status
+            logger.debug("status account usage section failed", exc_info=True)
+            return []
 
     def _status_egress_lines(self, source) -> list[str]:
         """What /egress shows, under the owning profile (slash dispatch does not bind it on a
@@ -725,12 +758,23 @@ class GatewayStatusCommandsMixin:
 
         # Account usage off the event loop so slow provider APIs don't block the gateway;
         # failures are non-fatal (account_lines stays []).
-        account_snapshot = provider and await _quiet(
-            lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
-        )
-        account_lines = (
-            render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
-        )
+        if provider and await asyncio.to_thread(self._declares_usage_policy, source, provider):
+            # A provider that declares account_usage_policy() is read under its owning profile
+            # (its plugin and login), bound inside the worker thread.
+            # Rendering reads the same declared policy, so it runs in that scope too.
+            def plugin_usage_lines() -> list[str]:
+                with self._profile_scope_for_source(source):
+                    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+                    return render_account_usage_lines(snapshot, markdown=True) if snapshot else []
+
+            account_lines = await _quiet(lambda: asyncio.to_thread(plugin_usage_lines), [])
+        else:
+            account_snapshot = provider and await _quiet(
+                lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
+            )
+            account_lines = (
+                render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
+            )
 
         # The Nous section (shared with CLI/TUI) after the provider's block, whenever Nous is signed in;
         # its top-up lines only on a Nous route. Fail-open: never break /usage.

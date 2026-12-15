@@ -169,7 +169,7 @@ def recorded_evictions() -> dict[Entry, dict]:
     """Plugins an earlier update disabled that their home still has disabled, with their record.
     A provider-only record (never in plugins.enabled) is retried only while memory.provider still
     names it, so a rejoin never installs a provider the user has since switched away from."""
-    from pm.plugins_state import dependency_homes, plugin_spellings, read_home_selection
+    from pm.plugins_state import _model_provider_manifest_name, dependency_homes, plugin_spellings, read_home_selection
     from pm.workspace import selected_plugin_dir
 
     entries: dict[Entry, dict] = {}
@@ -181,7 +181,9 @@ def recorded_evictions() -> dict[Entry, dict]:
         plugins = selection.get("plugins") or {}
         provider = str((selection.get("memory") or {}).get("provider") or "").strip()
         record, disabled = plugins.get(RECORD), plugins.get("disabled") or []
-        for name in record if isinstance(record, dict) else ():
+        if not isinstance(record, dict):
+            continue
+        for name in record:
             if not isinstance(name, str) or name not in disabled:
                 continue
             try:
@@ -189,7 +191,11 @@ def recorded_evictions() -> dict[Entry, dict]:
             except InstallError:
                 continue  # a hand-edited key that names no plugin tree
             earlier = record[name] if isinstance(record[name], dict) else {}
-            if plugin_dir is not None and (earlier.get("enabled") or provider in plugin_spellings(plugin_dir, name)):
+            if plugin_dir is not None and (
+                earlier.get("enabled")
+                or provider in plugin_spellings(plugin_dir, name)
+                or _model_provider_manifest_name(plugin_dir, nested=plugin_dir.parent.name == "model-providers") is not None
+            ):
                 entries[(home / "plugins", name, plugin_dir)] = earlier
     return entries
 

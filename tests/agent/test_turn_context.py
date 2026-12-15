@@ -404,7 +404,7 @@ def test_gateway_notes_on_a_multimodal_turn_stamp_the_persisted_ask():
                                            {"type": "text", "text": "[barge-in note]"}, image] if override else
                [{"type": "text", "text": "what is this"}, image]}
         agent = SimpleNamespace(_gateway_turn_context_notes="GATEWAY NOTE", _persist_user_message_override=override)
-        _merge_gateway_notes(agent, [row], 0, "")
+        _merge_gateway_notes(agent, [row], 0, "", "")
 
         assert row["content"][-1] == {"type": "text", "text": "GATEWAY NOTE"}
         assert _previous_user_message_text([row, {"role": "assistant", "content": "x"}]) == expected
@@ -467,7 +467,7 @@ def test_gateway_notes_alone_on_a_stored_image_turn_backfill_the_row(tmp_path):
     agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False,
                                   _gateway_turn_context_notes="GATEWAY NOTE")
-    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "")
+    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "", "")
     _append_multimodal_context(agent, row, "", plugin_user_context, preflight_compressed=False)
 
     reloaded = conversation(db, "s")
@@ -690,8 +690,8 @@ def test_between_turns_refresh_adds_late_tool_when_servers_registered():
     new_def = {"type": "function", "function": {"name": "mcp_x_tool", "description": "", "parameters": {}}}
 
     from tools import schemas as tool_schemas
-    import tools.mcp.client
-    with patch("tools.mcp.discovery.has_registered_mcp_tools", return_value=True), \
+    import tools.mcp.manager
+    with patch("tools.mcp.manager.has_registered_mcp_tools", return_value=True), \
          patch.object(tool_schemas, "get_tool_definitions", return_value=[new_def]):
         _build(agent)
 

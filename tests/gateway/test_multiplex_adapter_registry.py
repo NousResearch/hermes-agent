@@ -472,6 +472,32 @@ class TestSecondaryProfileFatalRecovery:
         assert replacement._dedup.is_duplicate("m2") is False
 
     @pytest.mark.asyncio
+    async def test_fatal_during_post_reconnect_replay_queues_a_new_reconnect(self, monkeypatch):
+        """A reconnected secondary that dies while its reconnect still replays gets a new reconnect (#166987)."""
+        runner = _secondary_recovery_runner()
+        stale, first, second = (_SecondaryRecoveryAdapter() for _ in range(3))
+        runner._profile_adapters["reviewer"] = {Platform.DISCORD: stale}
+        _install_secondary_reconnect_context(monkeypatch, runner, first)
+        builds = iter([first, second])
+        monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: next(builds))
+        monkeypatch.setattr(runner, "_connect_adapter_with_timeout", AsyncMock(return_value=True))
+        replaying, release = asyncio.Event(), asyncio.Event()
+
+        async def redeliver(platform, *, profile=None):
+            replaying.set()
+            await release.wait()
+
+        runner._redeliver_failed_obligations_for_platform.side_effect = redeliver
+        await runner._handle_profile_adapter_fatal_error("reviewer", Platform.DISCORD, stale)
+        await asyncio.wait_for(replaying.wait(), 5)
+        await runner._handle_profile_adapter_fatal_error("reviewer", Platform.DISCORD, first)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), 5)
+
+        assert first.disconnected is True
+        assert runner._profile_adapters["reviewer"].get(Platform.DISCORD) is second
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("connect_result", [True, False], ids=["success", "failure"])
     async def test_secondary_reconnect_does_not_publish_after_shutdown(
         self, monkeypatch, connect_result

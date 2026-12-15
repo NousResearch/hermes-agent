@@ -187,7 +187,23 @@ _FULLWIDTH_PIPE = "\uff5c"
 
 _TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 _IMAGE_PART_TYPES = {"image_url", "input_image"}
+_AUDIO_PART_TYPES = {"audio", "input_audio"}
 _VIDEO_PART_TYPES = {"video", "video_url", "input_video"}
+_AUDIO_MEDIA_TYPES = {
+    "wav": "audio/wav", "x-wav": "audio/wav", "wave": "audio/wav", "vnd.wave": "audio/wav",
+    "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "m4a": "audio/mp4", "x-m4a": "audio/mp4", "mp4": "audio/mp4",
+    "webm": "audio/webm", "ogg": "audio/ogg",
+}
+_MAX_INLINE_AUDIO_URL_CHARS = 50 * 1024 * 1024
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+_AUDIO_ROLE_OMISSIONS = {
+    "assistant": "only user messages can carry audio",
+    "tool": "this endpoint takes audio only in user messages",
+}
+
+
+class CodexUnsupportedVideoError(ValueError):
+    """Raised when a raw video content part reaches the Codex Responses adapter."""
 _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
@@ -210,6 +226,7 @@ _RESPONSES_BUILTIN_TOOL_TYPES = {
 # Server-side ``*_call`` output items. xAI leaves these ``in_progress`` even when the
 # response is ``completed``, so they must NOT flip the incomplete verdict (else every
 # server-search turn burns 3 fruitless continuation retries).
+_CLIENT_VIDEO_CALL_TYPES = frozenset({"video_metadata_call", "video_read_call"})
 _SERVER_SIDE_TOOL_CALL_TYPES = {
     "web_search_call", "file_search_call", "code_interpreter_call",
     "image_generation_call", "computer_call", "local_shell_call", "mcp_call",
@@ -300,7 +317,7 @@ def _neutralize_harmony_structure(value: Any) -> Any:
 # --- Multimodal content helpers ---------------------------------------------
 
 def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
-    """Yield ``("text", str)`` / ``("image", part)`` for recognized chat parts."""
+    """Yield ``("text", str)`` / ``("image", part)`` / ``("audio", part)`` for recognized chat parts."""
     for part in content:
         if isinstance(part, str) and part:
             yield "text", part
@@ -310,6 +327,10 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "text", part["text"]
             elif ptype in _IMAGE_PART_TYPES:
                 yield "image", part
+            elif ptype in _AUDIO_PART_TYPES:
+                yield "audio", part
+            elif ptype == "input_video_reference":
+                yield "video_ref", part
 
 
 def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
@@ -343,14 +364,68 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
     return image_part
 
 
+def _inline_audio_wire_part(mime: Optional[str], data: str) -> tuple[Optional[dict[str, Any]], str]:
+    if mime is None:
+        return None, "unsupported audio format (send wav, mp3, m4a, webm, or ogg)"
+    if len(data) + len(mime) + len("data:;base64,") > _MAX_INLINE_AUDIO_URL_CHARS:
+        return None, "inline audio is over the 50 MiB limit"
+    if not data or len(data) % 4 or _BASE64_RE.fullmatch(data) is None:
+        return None, "inline audio is not valid base64"
+    return {"type": "input_audio", "audio_url": f"data:{mime};base64,{data}"}, ""
+
+
+def _input_audio_part(part: dict[str, Any], role: str = "user") -> dict[str, Any]:
+    """Convert Chat Completions (``input_audio: {data, format}``) or Responses (``audio_url`` /
+    ``file_id``) audio parts to Responses ``input_audio``. Non-user or invalid clips degrade to
+    an explicit ``[audio omitted: ...]`` text part instead of silently dropping or 400ing."""
+    if role != "user":
+        reason = _AUDIO_ROLE_OMISSIONS.get(role, "only user messages can carry audio")
+        return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+    sources = [
+        k for k in ("file_id", "input_audio", "audio_url")
+        if (bool(v.strip()) if isinstance(v := part.get(k), str) else bool(v))
+    ]
+    if len(sources) != 1:
+        reason = "the clip names more than one source" if sources else "the clip has no data"
+        return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+    src_key = sources[0]
+    val = part[src_key]
+    if src_key == "file_id":
+        if not isinstance(val, str) or not val.strip():
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        return {"type": "input_audio", "file_id": val.strip()}
+    if src_key == "input_audio":
+        if not isinstance(val, dict) or not _nonblank(val.get("data")):
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        mime = _AUDIO_MEDIA_TYPES.get(str(val.get("format") or "").strip().lower())
+        wire, reason = _inline_audio_wire_part(mime, str(val["data"]).strip())
+    else:
+        if not isinstance(val, str):
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        url = val.strip()
+        header, _, data = url.partition(",")
+        if not header.lower().startswith("data:"):
+            return {"type": _text_type_for(role), "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}
+        media_type, *params = header[len("data:"):].lower().split(";")
+        if "base64" not in (p.strip() for p in params):
+            return {"type": _text_type_for(role), "text": "[audio omitted: inline audio must be base64-encoded]"}
+        subtype = media_type.strip().removeprefix("audio/") if media_type.strip().startswith("audio/") else ""
+        wire, reason = _inline_audio_wire_part(_AUDIO_MEDIA_TYPES.get(subtype), data)
+    return wire if wire is not None else {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+
+
+def _video_reference_part(part: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "input_video_reference", "execution": "client", "video_id": str(part.get("video_id") or "")}
+
+
 def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> list[dict[str, Any]]:
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
-    ``input_image`` is only legal on user messages (see :func:`_input_image_part`). Unsupported
-    video parts fail closed instead of silently turning a video request into a text-only request."""
+    ``input_image`` and ``input_audio`` are only legal on user messages. Unsupported video parts
+    fail closed instead of silently turning a video request into a text-only request."""
     for part in _as_list(content):
         if isinstance(part, dict) and (ptype := _part_type(part)) in _VIDEO_PART_TYPES:
-            raise ValueError(
+            raise CodexUnsupportedVideoError(
                 f"Codex Responses does not support {ptype} input; use a video-capable provider."
             )
     text_type = _text_type_for(role)
@@ -358,6 +433,11 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
     for kind, payload in _iter_content_parts(_as_list(content)):
         if kind == "text":
             converted.append({"type": text_type, "text": payload})
+        elif kind == "audio":
+            converted.append(_input_audio_part(payload, role))
+        elif kind == "video_ref":
+            if role == "user":  # only the client video_read route emits these (agent.transports.video_read)
+                converted.append(_video_reference_part(payload))
         elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
             converted.append(part)
     return converted
@@ -365,7 +445,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
 
 def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
     """Flatten message content to plain text: text parts joined with ``sep`` (``" "`` for logs; ``"\\n"`` for memory
-    providers feeding regexes), images → ``[N image(s)]`` marker, ``""`` for None, ``str(content)`` for other scalars."""
+    providers feeding regexes), images → ``[N image(s)]`` marker, audio → ``[N audio clip(s)]`` marker,
+    ``""`` for None, ``str(content)`` for other scalars."""
     if not isinstance(content, list):
         try:
             return _str_or_empty(content)
@@ -373,9 +454,14 @@ def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
             return ""
     parts = list(_iter_content_parts(content))
     text_bits = [payload for kind, payload in parts if kind == "text"]
-    image_count = len(parts) - len(text_bits)
-    note = f"[{image_count} image{'s' if image_count != 1 else ''}]" if image_count else ""
-    return " ".join(bit for bit in (note, sep.join(text_bits).strip()) if bit)
+    image_count = sum(1 for kind, _ in parts if kind == "image")
+    audio_count = sum(1 for kind, _ in parts if kind == "audio")
+    markers = []
+    if image_count:
+        markers.append(f"[{image_count} image{'s' if image_count != 1 else ''}]")
+    if audio_count:
+        markers.append(f"[{audio_count} audio clip{'s' if audio_count != 1 else ''}]")
+    return " ".join(bit for bit in (*markers, sep.join(text_bits).strip()) if bit)
 
 
 # --- ID helpers ---------------------------------------------------------------
@@ -433,7 +519,7 @@ def _derive_responses_function_call_id(call_id: str, response_item_id: Optional[
     if sanitized:
         return f"fc_{sanitized[:48]}"
     seed = source or str(response_item_id or "") or uuid.uuid4().hex
-    return f"fc_{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:24]}"
+    return f"fc_{hashlib.sha1(seed.encode('utf-8'), usedforsecurity=False).hexdigest()[:24]}"
 
 
 # --- Schema conversion --------------------------------------------------------
@@ -628,8 +714,12 @@ class _WireCallIds:
 
 def _replay_tool_call_items(
     msg: dict[str, Any], *, start_index: int, wire_ids: Optional[_WireCallIds] = None,
+    video_calls: Optional[dict[str, str]] = None,
 ) -> list[_ReplayItem]:
-    """Convert an assistant message's ``tool_calls`` into ``function_call`` items."""
+    """Convert an assistant message's ``tool_calls`` into ``function_call`` items; with ``video_calls``
+    (client ``video_read`` route) a stored video call goes back as its original item, recorded there
+    by call id so its tool result becomes the matching ``*_call_output``."""
+    from agent.transports.video_read import VIDEO_READ_TOOL, call_item
     replayed: list[_ReplayItem] = []
     for tc in _as_list(msg.get("tool_calls")):
         if not isinstance(tc, dict):
@@ -640,6 +730,12 @@ def _replay_tool_call_items(
             continue
         index = start_index + len(replayed)
         call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
+        if video_calls is not None and fn_name == VIDEO_READ_TOOL:
+            wire_call_id = wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id)
+            if (video_item := call_item(arguments, wire_call_id)) is not None:
+                video_calls[call_id] = video_item["type"]
+                replayed.append(_ReplayItem.from_stored(tc, video_item))
+                continue
         replayed.append(_ReplayItem.from_stored(tc, {
             "type": "function_call",
             "call_id": wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id),
@@ -648,8 +744,14 @@ def _replay_tool_call_items(
     return replayed
 
 
-def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] = None) -> list[dict[str, Any]]:
-    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable)."""
+def _tool_output_items(
+    msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
+    video_calls: Optional[dict[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
+    the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
+    CLI sends it); the public Responses API documents audio in user messages only, so elsewhere the clip
+    becomes an explicit omission rather than a part that could 400 every later turn."""
     raw_tool_call_id = msg.get("tool_call_id")
     call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
     if not _nonblank(call_id):
@@ -660,10 +762,17 @@ def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] 
             call_id = raw_tool_call_id.strip()
     if not _nonblank(call_id):
         return []
-    # ``output`` may be a string or an ``input_text``/``input_image`` array.
     tool_content = msg.get("content")
+    if video_calls and call_id in video_calls:
+        from agent.transports.video_read import output_item
+        wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
+        return [output_item(video_calls[call_id], wire_call_id, tool_content)]
+    # ``output`` may be a string or an ``input_text``/``input_image``/``input_audio`` array.
     is_parts = isinstance(tool_content, list)
-    output_value: Any = (_chat_content_to_responses_parts(tool_content) or "") if is_parts else str(tool_content or "")
+    parts_role = "user" if tool_audio else "tool"
+    output_value: Any = (
+        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+    )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
 
@@ -672,8 +781,13 @@ def _chat_messages_to_responses_input(
     messages: list[dict[str, Any]], *, is_xai_responses: bool = False, drop_replay_item_ids: bool = False,
     replay_encrypted_reasoning: bool = True, current_issuer_kind: Optional[str] = None,
     current_issuer_model: Optional[str] = None, native_compaction_eligible: bool = False,
+    client_video_read: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert internal chat-style messages to Responses input items.
+
+    ``client_video_read``: the request declares the client ``video_read`` tool (OpenAI API + a video-reading
+    model, decided by the transport): labelled video groups in user messages become ``input_video_reference``
+    parts and stored video calls replay as their original items (``agent.transports.video_read``).
 
     ``is_xai_responses``: signature compatibility only (xAI DOES replay encrypted reasoning).
     ``replay_encrypted_reasoning``: per-session kill switch, threaded False by
@@ -718,6 +832,11 @@ def _chat_messages_to_responses_input(
     item_sources: list[Optional[dict[str, Any]]] = []
     seen_item_ids: set = set()
     wire_ids = _WireCallIds()
+    if client_video_read:
+        from agent.transports.video_read import references_allowed, replace_video_groups
+        # A tool-free request (``video_read.frames_only``) declares no video_read: keep the frames groups.
+        client_video_read = references_allowed()
+    video_calls: Optional[dict[str, str]] = {} if client_video_read else None
     # The ChatGPT Codex backend rejects a role message whose ``content`` is a plain string with
     # ``{"detail": "Unsupported content type"}`` (400) — even a single user turn with no replay state
     # (#51512). It accepts only typed parts, so string text goes out as ``input_text``/``output_text``
@@ -731,11 +850,15 @@ def _chat_messages_to_responses_input(
             continue
         role = msg.get("role")
         if role == "tool":
-            emit(_tool_output_items(msg, wire_ids=wire_ids), msg)
+            emit(_tool_output_items(
+                msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids, video_calls=video_calls,
+            ), msg)
             continue
         if role not in {"user", "assistant"}:
             continue
         content = msg.get("content", "")
+        if client_video_read and role == "user":
+            content = replace_video_groups(content)[0]
         content_parts = _chat_content_to_responses_parts(content, role=role)  # [] unless a list
         text_type = _text_type_for(role)
         content_text = (
@@ -758,7 +881,7 @@ def _chat_messages_to_responses_input(
         if not message_items:
             fallback = content_parts or (content_text if content_text.strip() else "" if reasoning_items else None)
         start_index = len(items) + len(reasoning_items) + len(message_items) + (fallback is not None)
-        tool_items = _replay_tool_call_items(msg, start_index=start_index, wire_ids=wire_ids)
+        tool_items = _replay_tool_call_items(msg, start_index=start_index, wire_ids=wire_ids, video_calls=video_calls)
         replay = [i.wire for i in sorted([*reasoning_items, *message_items, *tool_items], key=lambda i: i.position)]
         # A function_call already follows its reasoning. Inventing an empty assistant
         # message between them changes the replayed turn (Muse can emit corrupt finals).
@@ -814,7 +937,7 @@ def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
         return hostname == domain or hostname.endswith("." + domain)
     return ResponsesRouteFlags(
         is_codex_backend=provider == "openai-codex" or (_host_is("chatgpt.com") and "/backend-api/codex" in lower),
-        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname == "api.x.ai",
+        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname in {"api.x.ai", "cli-chat-proxy.grok.com"},
         endpoint=responses_endpoint_quirks(base_url),
     )
 
@@ -905,18 +1028,27 @@ def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _Prefli
         raise ValueError(f"Codex Responses input[{idx}] function_call_output is missing call_id.")
     output = item.get("output", "")
     if isinstance(output, list):
-        # Multimodal tool result: keep recognised input_text/input_image parts, drop the rest (4xx otherwise).
+        # Multimodal tool result: keep recognised input_text/input_image/input_audio parts, drop the rest (4xx otherwise).
         cleaned: list[dict[str, Any]] = []
         for part in output:
-            ptype = part.get("type") if isinstance(part, dict) else None
+            ptype = _part_type(part) if isinstance(part, dict) else None
             if ptype == "input_text" and _nonempty_str(part.get("text")):
                 cleaned.append({"type": "input_text", "text": ctx.sanitize_text(part["text"])})
             elif ptype == "input_image" and _nonempty_str(part.get("image_url")):
                 cleaned.append(_input_image_part(part, keep_empty_url=False))
+            elif ptype in _AUDIO_PART_TYPES:
+                cleaned.append(_input_audio_part(part))
         output_value: Any = cleaned or ""
     else:
         output_value = ctx.sanitize_text(_str_or_empty(output))
     return {"type": "function_call_output", "call_id": call_id.strip(), "output": output_value}
+
+
+def _preflight_video_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
+    """Client ``video_read`` call / output items (built by ``agent.transports.video_read``): forwarded as built."""
+    if not _nonblank(item.get("call_id")):
+        raise ValueError(f"Codex Responses input[{idx}] {item.get('type')} is missing call_id.")
+    return dict(item)
 
 
 def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> Optional[dict[str, Any]]:
@@ -991,6 +1123,10 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
             validated.append({"type": text_type, "text": ctx.sanitize_text(text)})
         elif ptype in _IMAGE_PART_TYPES:
             validated.append(_input_image_part(part, role, keep_empty_url=True))
+        elif ptype in _AUDIO_PART_TYPES:
+            validated.append(_input_audio_part(part, role))
+        elif ptype == "input_video_reference" and role == "user":
+            validated.append(_video_reference_part(part))
         else:
             raise ValueError(
                 f"Codex Responses input[{idx}].content[{part_idx}] has unsupported type {part.get('type')!r}."
@@ -1001,6 +1137,10 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
 _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
     "function_call": _preflight_function_call, "function_call_output": _preflight_function_call_output,
     "reasoning": _preflight_encrypted, "compaction": _preflight_encrypted, "message": _preflight_message,
+    **dict.fromkeys(
+        ("video_metadata_call", "video_read_call", "video_metadata_call_output", "video_read_call_output"),
+        _preflight_video_item,
+    ),
 }
 
 
@@ -1027,7 +1167,7 @@ def _preflight_tool(tool: Any, idx: int) -> dict[str, Any]:
     if not isinstance(tool, dict):
         raise ValueError(f"Codex Responses tools[{idx}] must be an object.")
     tool_type = tool.get("type")
-    if tool_type in _RESPONSES_BUILTIN_TOOL_TYPES:  # provider-executed built-ins carry no name/parameters
+    if tool_type in _RESPONSES_BUILTIN_TOOL_TYPES or tool_type == "video_read":  # built-ins: no name/parameters
         return dict(tool)
     if tool_type != "function":
         raise ValueError(f"Codex Responses tools[{idx}] has unsupported type {tool.get('type')!r}.")
@@ -1313,6 +1453,9 @@ class _OutputScan:
         for output_index, item in enumerate(output):
             item_type = getattr(item, "type", None)
             item_status = _lower_or_none(getattr(item, "status", None))
+            if item_type in _CLIENT_VIDEO_CALL_TYPES:
+                self._video_call(item, output_index)
+                continue
             if item_status in _INCOMPLETE_STATUSES and item_type not in _SERVER_SIDE_TOOL_CALL_TYPES:
                 self.has_incomplete_items = True
                 self.saw_streaming_or_item_incomplete = True
@@ -1338,6 +1481,17 @@ class _OutputScan:
                 call = _response_tool_call(item, item_type, len(self.tool_calls))
                 call._codex_output_index = output_index
                 self.tool_calls.append(call)
+
+    def _video_call(self, item: Any, output_index: int) -> None:
+        """Client ``video_read`` request → a Hermes call to the reserved ``video_read`` tool (served locally)."""
+        from agent.transports.video_read import VIDEO_READ_TOOL, tool_call_from_item
+        call_id, arguments = tool_call_from_item(item)
+        if not call_id:
+            return
+        self.tool_calls.append(SimpleNamespace(
+            id=call_id, call_id=call_id, response_item_id=_derive_responses_function_call_id(call_id), type="function",
+            function=SimpleNamespace(name=VIDEO_READ_TOOL, arguments=arguments), _codex_output_index=output_index,
+        ))
 
     def _message(self, item: Any, item_status: Optional[str], output_index: int) -> None:
         normalized_phase = _lower_or_none(getattr(item, "phase", None))

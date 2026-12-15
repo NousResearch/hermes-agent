@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from agent.turn_context import extract_api_content_sidecar
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
     return kwargs
 
 
-class SessionTranscriptMixin:
+class SessionTranscriptMixin(SessionStoreHost):
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
@@ -107,10 +108,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:
@@ -142,16 +148,18 @@ class SessionTranscriptMixin:
         must fail closed."""
         if not session_key or not expected_session_id or not target_session_id:
             return None
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if entry.session_id == target_session_id:
                 return entry
             if not self._heal_compression_tip_locked(entry, expected_session_id, target_session_id):
                 return None  # route moved (session_id != expected) or nothing to heal
-            self._save()  # bookkeeping, not user activity: leave ``updated_at`` alone
-            return entry
+            save = self._routing_save_locked(session_key)  # bookkeeping: ``updated_at`` stays
+        self._persist_routing_data(*save)
+        return entry
 
     def _get_transcript_drain_lock(self):
         """Return the lock that serializes pending-queue drain boundaries."""
@@ -214,9 +222,7 @@ class SessionTranscriptMixin:
             self._transcript_append_failures.pop(session_id, None)
         for dropped in remaining:
             if _spool_dropped(session_id, dropped) is None:
-                logger.warning(
-                    "pending fallback failed for replaced state.db transcript on %s", session_id,
-                    exc_info=True)
+                logger.warning("pending fallback failed for replaced state.db transcript on %s", session_id)
         try:
             from hermes_constants import get_hermes_home
             from session_rescue import divert_session_transcript_jsonl
@@ -264,12 +270,14 @@ class SessionTranscriptMixin:
 
     def _publish_transcript_reroute(self, session_id: str, child_id: str) -> None:
         """Repoint every route at the compression child and save (index authoritative again)."""
+        self._ensure_loaded()
         with self._lock:
-            for entry in self._entries.values():
-                if entry.session_id == session_id:
-                    entry.session_id = child_id
-            self._save()
-        (getattr(self, "_session_owner_hints", None) or {}).pop(child_id, None)
+            repointed = [key for key, entry in self._entries.items() if entry.session_id == session_id]
+            for key in repointed:
+                self._entries[key].session_id = child_id
+            save = self._routing_save_locked(*repointed)
+        self._persist_routing_data(*save)
+        self._session_owner_hints.pop(child_id, None)
 
     def _append_to_transcript_serialized(self, session_id: str, message: dict[str, Any]) -> None:
         """Append a message to a session's transcript (SQLite), draining the per-session retry
@@ -318,7 +326,7 @@ class SessionTranscriptMixin:
                         # Record the child's owner BEFORE writing to it (the reroute is published
                         # only after the write succeeds — load-bearing for backlog order).
                         if _owner_key:
-                            self._lazy("_session_owner_hints", dict)[child_id] = _owner_key
+                            self._session_owner_hints[child_id] = _owner_key
                         try:
                             self._append_transcript_message(child_id, msg)
                         except Exception as reroute_exc:
@@ -521,7 +529,10 @@ class SessionTranscriptMixin:
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
-        session_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        resolved_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        if not resolved_id:
+            return None
+        session_id = resolved_id
         store = self._persistence_for_session_id(session_id)
         if not store:
             return None

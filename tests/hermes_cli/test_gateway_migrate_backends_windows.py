@@ -97,7 +97,9 @@ def test_startup_folder_entries_are_found_by_the_exact_command_they_start(tmp_pa
     assert gw.startup_entries_running(_BACKEND, dirs=[tmp_path, tmp_path / "missing"]) == [lnk]
 
 
-def test_a_script_in_the_startup_folder_is_matched_by_its_whole_command(tmp_path):
+def test_a_script_in_the_startup_folder_is_matched_by_its_whole_command(tmp_path, monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: _EXE if name == "hermes" else None)  # PATH: this install
     vbs = tmp_path / "dash.vbs"
     vbs.write_text(f'CreateObject("WScript.Shell").Run "hermes {_ARGS}", 0')
     (tmp_path / "dash9200.cmd").write_text(f'@"{_EXE}" dashboard --no-open --host 0.0.0.0 --port 9200\r\n')
@@ -109,6 +111,7 @@ def test_two_matching_startup_entries_name_none_and_the_steps_ask_the_operator(t
         (tmp_path / name).write_bytes(_lnk(_EXE, _ARGS))
     monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "")
 
     sup, unit, path = gw.supervisor(42, list(_BACKEND))
     steps = gw.manual_steps("0.0.0.0", 9119, _item(supervisor=sup, unit=unit, unit_path=path, pid=42))
@@ -184,6 +187,8 @@ def home(tmp_path, monkeypatch):
     h = tmp_path / "hermes-home"
     h.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(h))
+    for name in ("VERIFY_SECONDS", "ROLLBACK_VERIFY_SECONDS", "RESTART_HANDOFF_SECONDS"):
+        monkeypatch.setattr(engine, name, 0.0)
     (h / "config.yaml").write_text("model:\n  default: fake-model\n", encoding="utf-8")
     (h / ".env").write_text("OPENAI_API_KEY=t2-fake\n", encoding="utf-8")
     os.chmod(h / ".env", 0o600)
@@ -191,18 +196,66 @@ def home(tmp_path, monkeypatch):
 
 
 class WindowsHost(FakeHost):
-    """The dry-run tests' fake host with a Task Scheduler backend on Windows (credentials in its process env)."""
+    """The fake host on Windows: a Task Scheduler backend (credentials in its process env) in the signed-in
+    session, unelevated, as is this run. ``task_writable`` False is a task an administrator registered for
+    this user (it may end it, not disable it): those keep the printed steps (exit 6)."""
+
+    task_writable = False
+    caller = {"elevated": False, "session": 1}
+    backend = {"elevated": False, "session": 1}
+    supervisor_name = "scheduled-task"
 
     def os_family(self):
         return "win32"
 
     def backends(self):
-        return [BackendItem(supervisor="scheduled-task", running=True, pid=4242, argv=list(_BACKEND),
-                            unit="Hermes Dashboard", hermes_home=str(self.home), this_home=True)]
+        if not self.old["active"]:
+            return []  # the no-wmic scan lists running processes only
+        path = r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Hermes Dashboard.lnk"
+        unit = {"scheduled-task": "Hermes Dashboard", "startup-folder": "Hermes Dashboard.lnk"}.get(self.supervisor_name)
+        return [BackendItem(supervisor=self.supervisor_name, running=True, pid=4242, argv=list(_BACKEND), unit=unit,
+                            unit_path=path if self.supervisor_name == "startup-folder" else None,
+                            hermes_home=str(self.home), this_home=True)]
+
+    def same_process(self, pid, start_time):
+        return pid == 4242 and self.old["active"]
+
+    def windows_caller(self):
+        return dict(self.caller)
+
+    def windows_process(self, pid):
+        return dict(self.backend)
+
+    def windows_task_writable(self, name):
+        return self.task_writable
+
+    store_blocker = None
+    hidden_blocker = None
+
+    def windows_hidden_backend(self):
+        return self.hidden_blocker
+
+    def windows_store_autostart(self):
+        return self.store_blocker
+
+    def windows_task_state(self, name):
+        return "enabled" if self.old["enabled"] else "disabled"
+
+    def gateway_kind(self):
+        return "windows"
+
+    def linger(self):
+        return None  # no lingering on Windows: get_systemd_linger_status says "not supported"
+
+    def gateway_state(self):
+        return {**super().gateway_state(), "kind": "windows", "unit": "Hermes_Gateway",
+                "task": self.gw.get("task", False), "launcher_files": []}
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_windows_dry_run_exits_6_changes_nothing_and_prints_the_task_steps(home, capsys, dry_run):
+def test_a_task_this_user_cannot_change_exits_6_changes_nothing_and_prints_the_task_steps(home, capsys, dry_run):
+    """An administrator registered the task: this user may end it but never disable it, so the move stays the
+    printed steps, with the reason first."""
     host = WindowsHost(home)
     before = _files(home)
 
@@ -426,3 +479,485 @@ def test_detach_on_windows_refuses_up_front_with_the_steps_and_leaves_no_record(
     out = capsys.readouterr().out
     assert "schtasks /End" in out
     assert engine.status_payload(host)["state"] == "none"
+
+
+# --------------------------------------------------------------------------- the automatic move
+
+
+_USER_SID = "S-1-5-21-3192417069-1340710053-2985924268-1001"
+# Read on Windows 11 26100 with Schedule.Service GetSecurityDescriptor(4): a task the user registered
+# itself, and one an administrator registered for that user (schtasks /Create /RU user from an elevated shell).
+_SD_OWN = f"D:(A;ID;0x1f019f;;;BA)(A;ID;0x1f019f;;;SY)(A;ID;FA;;;{_USER_SID})(A;;FR;;;{_USER_SID})"
+_SD_ADMIN = f"D:(A;ID;0x1f019f;;;BA)(A;ID;0x1f019f;;;SY)(A;ID;FA;;;BA)(A;;FR;;;{_USER_SID})"
+
+
+@pytest.mark.parametrize(("sddl", "writable"), [
+    (_SD_OWN, True), (_SD_ADMIN, False), (f"O:BAD:(A;;0x1f019f;;;{_USER_SID})", True),
+    (f"D:(A;;FA;;;AU)(D;;FW;;;{_USER_SID})", False), ("D:(A;;GA;;;BU)", True), ("D:(A;;FRFX;;;WD)", False),
+    ("", False)])
+def test_who_may_change_a_task_is_read_from_its_security_descriptor(sddl, writable):
+    """Administrators does not count: an unelevated token carries it deny-only."""
+    assert gw.sddl_grants_write(sddl, _USER_SID) is writable
+
+
+def _drive(**kw):
+    item = BackendItem(supervisor=kw.pop("supervisor", "scheduled-task"), running=True, pid=4242,
+                       unit=kw.pop("unit", "Hermes Dashboard"), unit_path=kw.pop("unit_path", None))
+    host = SimpleNamespace(windows_store_autostart=lambda: kw.get("store"),
+                           windows_caller=lambda: kw.get("caller", {"elevated": False, "session": 1}),
+                           windows_process=lambda pid: kw.get("backend", {"elevated": False, "session": 1}),
+                           windows_task_writable=lambda name: kw.get("writable", True))
+    return gw.drive_kind(item, host)
+
+
+@pytest.mark.parametrize(("kw", "kind", "why"), [
+    ({}, "scheduled-task", None),
+    ({"supervisor": "manual", "unit": None}, "manual", None),
+    ({"supervisor": "startup-folder", "unit": "d.lnk", "unit_path": r"C:\S\d.lnk"}, "startup-folder", None),
+    ({"supervisor": "unknown", "unit": None}, "windows", None),  # where wmic did the scan: as before
+    ({"unit": None}, "windows", "No single Task Scheduler task"),
+    ({"supervisor": "startup-folder", "unit": None}, "windows", "More than one Startup-folder entry"),
+    ({"caller": {"elevated": True, "session": 1}}, "windows", "runs as administrator"),
+    ({"caller": {"elevated": False, "session": 0}}, "windows", "session 0"),
+    ({"backend": {"elevated": False, "session": 0}}, "windows", "another Windows session (0)"),
+    ({"backend": {"elevated": True, "session": 1}}, "windows", "(pid 4242) runs as administrator"),
+    ({"backend": {"elevated": None, "session": 1}}, "windows", "(pid 4242) runs as administrator"),
+    ({"writable": False}, "windows", "an administrator registered it"),
+    ({"writable": None}, "windows", "security descriptor cannot be read"),
+    ({"store": "a Store install"}, "windows", "a Store install"),
+    ({"supervisor": "manual", "unit": None, "store": "a Store install"}, "windows", "a Store install"),
+])
+def test_only_what_the_signed_in_unelevated_user_can_undo_is_moved_automatically(kw, kind, why):
+    got_kind, got_why = _drive(**kw)
+    assert got_kind == kind
+    assert (got_why is None) if why is None else (why in got_why)
+
+
+def _moved(host, home, capsys, **kw):
+    code = engine.cmd_apply(host, _args(**kw))
+    return code, capsys.readouterr().out
+
+
+def test_a_task_the_user_registered_is_ended_disabled_and_the_gateway_started(home, capsys):
+    host = WindowsHost(home)
+    host.task_writable = True
+
+    plan_code, plan = engine.cmd_apply(host, _args(dry_run=True, json=True)), json.loads(capsys.readouterr().out)
+    code, out = _moved(host, home, capsys)
+
+    assert plan_code == engine.EXIT_OK and plan["plan"]["old_backend"]["supervisor"] == "scheduled-task"
+    assert plan["plan"]["old_backend"]["unit_file_state"] == "enabled"
+    titles = {s["name"]: s["title"] for s in plan["steps"]}
+    assert titles["stop_old_backend"].startswith("end the old backend's task and disable it")
+    assert titles["gateway_service"].startswith("make sure the gateway starts at sign-in")
+    assert code == engine.EXIT_OK, out
+    assert host.calls[:2] == ["set_env", "set_config"]
+    assert host.calls[2:] == ["install_gateway", "old_stop", "old_disable", "gateway_start"]
+    assert "its task Hermes Dashboard disabled" in out and "starts when you sign in to Windows" in out
+    assert json.loads((home / "backend_migration.json").read_text())["state"] == "done"
+
+
+def test_a_failed_verify_puts_the_task_back_and_runs_it(home, capsys):
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.gateway_lies = True  # /api/status never answers 200
+
+    code, out = _moved(host, home, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK, out
+    undo = host.calls[host.calls.index("gateway_start") + 1:]
+    assert undo == ["gateway_stop", "uninstall_gateway", "old_enable", "old_start"], host.calls
+    assert host.old == {"enabled": True, "active": True}
+
+
+def test_restore_puts_a_disabled_task_back_disabled(home, capsys):
+    """A task that was disabled (started by hand once) stays disabled after --restore."""
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.old["enabled"] = False
+    assert _moved(host, home, capsys)[0] == engine.EXIT_OK
+    rec = json.loads((home / "backend_migration.json").read_text())["old_backend"]
+    assert rec["unit_file_state"] == "disabled"
+    assert engine.rec_enabled(rec) is False
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
+    assert "old_enable" not in host.calls and host.calls[-1] == "old_start"
+
+
+def test_an_elevated_run_keeps_the_printed_steps_and_changes_nothing(home, capsys):
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.caller = {"elevated": True, "session": 1}
+    before = _files(home)
+
+    code, out = _moved(host, home, capsys)
+
+    assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before
+    assert "This command runs as administrator" in out and 'schtasks /End /TN "Hermes Dashboard"' in out
+
+
+def test_detach_on_windows_starts_the_background_run_for_a_task_it_can_move(home, capsys):
+    host = WindowsHost(home)
+    host.task_writable = True
+
+    assert engine.cmd_apply(host, _args(detach=True)) == engine.EXIT_OK
+    assert host.spawned == [["-p", "default", "gateway", "migrate", "--backends", "--apply", "--yes", "--detached-run"]]
+
+
+def test_a_startup_entry_is_moved_into_the_home_and_back(tmp_path):
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    entry = startup / "Hermes Dashboard.lnk"
+    entry.write_bytes(_lnk(_EXE, _ARGS))
+    host = SimpleNamespace(home=tmp_path / "home")
+    rec = {"supervisor": "startup-folder", "unit_path": str(entry)}
+
+    gw.disable_backend(host, rec)
+    gw.disable_backend(host, rec)  # an interrupted run's retry: already moved
+
+    assert list(startup.iterdir()) == []  # nothing left for Explorer to open at sign-in, renamed or not
+    assert (tmp_path / "home" / "backend_migration" / entry.name).read_bytes() == _lnk(_EXE, _ARGS)
+    gw.enable_backend(host, rec)
+    assert [p.name for p in startup.iterdir()] == [entry.name]
+    assert not (tmp_path / "home" / "backend_migration" / entry.name).exists()
+
+
+def test_the_printed_and_the_automatic_move_park_a_startup_entry_in_the_same_place(tmp_path):
+    entry = r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Hermes dashboard.lnk"
+    home = r"C:\Users\u\AppData\Local\hermes"
+    steps = gw.manual_steps("127.0.0.1", 9120, _item(supervisor="startup-folder", unit_path=entry, pid=4), home=home)
+    import ntpath
+    assert f'move "{entry}" "{ntpath.join(home, "backend_migration", "Hermes dashboard.lnk")}"' in steps
+    assert gw.startup_backup(home, entry).name == "Hermes dashboard.lnk"
+    assert gw.startup_backup(home, entry).parent.name == "backend_migration"
+
+
+def test_rollback_removes_only_the_gateway_login_item_files_the_move_wrote(tmp_path, monkeypatch):
+    paths = [tmp_path / "Hermes_Gateway.vbs", tmp_path / "Hermes_Gateway.cmd", tmp_path / "launcher.vbs"]
+    for p in paths:
+        p.write_text("x")
+    monkeypatch.setattr(gw, "_launcher_paths", lambda: paths)
+
+    gw.uninstall_gateway([str(paths[1])])  # the .cmd was there before the move
+
+    assert [p.exists() for p in paths] == [False, True, False]
+
+
+def test_the_gateway_is_started_without_touching_a_registered_gateway_task(monkeypatch):
+    """`hermes gateway start` re-registers a drifted task first; an old task an administrator made cannot be
+    re-registered (or put back) by this user, so the move starts the process directly."""
+    from hermes_cli import gateway_windows as w
+    calls = []
+    pids = []
+    monkeypatch.setattr(w, "start", lambda: pytest.fail("gateway_windows.start re-registers the task"))
+    monkeypatch.setattr(w, "reconcile_scheduled_task", lambda name: pytest.fail("task re-registered"))
+    monkeypatch.setattr(w, "_gateway_pids", lambda: list(pids))
+    monkeypatch.setattr(w, "_spawn_detached", lambda: calls.append("spawn") or pids.append(7) or 7)
+    monkeypatch.setattr(w, "_wait_for_gateway_ready", lambda timeout_s=0: list(pids))
+    monkeypatch.setattr(w, "stop", lambda: calls.append("stop") or pids.clear())
+    monkeypatch.setattr(w, "_wait_for_gateway_absent", lambda timeout_s=0: not pids)
+    monkeypatch.setattr(w, "_mark_planned_restart", lambda: calls.append("marker"))
+    monkeypatch.setattr(gw, "foreign_task", lambda home: None)  # this home's task (test_..._task_owner.py)
+
+    gw.gateway_verb("start")
+    gw.gateway_verb("start")  # already running: nothing
+    gw.gateway_verb("restart")
+    gw.gateway_verb("enable")
+
+    assert calls == ["spawn", "stop", "marker", "spawn"]
+
+
+def test_a_gateway_that_dies_right_after_its_start_fails_the_step(monkeypatch):
+    from hermes_cli import gateway_windows as w
+    monkeypatch.setattr(w, "_gateway_pids", list)
+    monkeypatch.setattr(w, "_spawn_detached", lambda: 7)
+    monkeypatch.setattr(w, "_wait_for_gateway_ready", lambda timeout_s=0: [])
+    with pytest.raises(RuntimeError, match="did not stay up"):
+        gw.gateway_verb("start")
+
+
+class _Proc:
+    """psutil.Process for a fixed table: ``table[pid] = (ppid, name, username or None, create_time)``."""
+    table: dict = {}
+
+    def __init__(self, pid=None):
+        self.pid = pid
+        if pid not in self.table:
+            import psutil
+            raise psutil.NoSuchProcess(pid)
+
+    def ppid(self):
+        return self.table[self.pid][0]
+
+    def name(self):
+        return self.table[self.pid][1]
+
+    def username(self):
+        if self.table[self.pid][2] is None:
+            import psutil
+            raise psutil.AccessDenied(self.pid)
+        return self.table[self.pid][2]
+
+    def create_time(self):
+        return self.table[self.pid][3]
+
+
+def test_a_task_started_backend_is_traced_past_a_svchost_this_user_cannot_read(monkeypatch):
+    """psutil's parents() stopped at hermes.exe: the start time it read for the Task Scheduler's svchost
+    (SYSTEM) was later than the task's own launcher."""
+    import psutil
+    _Proc.table = {11: (10, "python.exe", "u", 500.0), 10: (2296, "hermes.exe", "u", 499.0),
+                   2296: (700, "svchost.exe", None, 900.0), 700: (4, "services.exe", None, 1.0)}
+    monkeypatch.setattr(psutil, "Process", _Proc)
+    assert [pid for pid, _name in gw._ancestors(11)] == [10, 2296, 700, 4]
+
+
+def test_a_reused_parent_pid_of_this_user_ends_the_chain(monkeypatch):
+    import psutil
+    _Proc.table = {11: (10, "python.exe", "u", 500.0), 10: (2296, "explorer.exe", "u", 800.0)}
+    monkeypatch.setattr(psutil, "Process", _Proc)
+    assert gw._ancestors(11) == []
+
+
+def test_the_by_hand_rollback_steps_name_the_task_or_the_entry(tmp_path):
+    task = {"old_backend": {"supervisor": "scheduled-task", "unit": "Dash", "unit_file_state": "enabled"}}
+    assert gw.rollback_steps(task) == ['schtasks /Change /TN "Dash" /ENABLE', 'schtasks /Run /TN "Dash"']
+    task["old_backend"]["unit_file_state"] = "disabled"
+    assert gw.rollback_steps(task) == ['schtasks /Change /TN "Dash" /ENABLE', 'schtasks /Run /TN "Dash"',
+                                       'schtasks /Change /TN "Dash" /DISABLE']
+    entry = r"C:\S\Dash.lnk"
+    steps = gw.rollback_steps({"home": r"C:\h", "old_address": "127.0.0.1:9230",
+                               "old_backend": {"supervisor": "startup-folder", "unit_path": entry}})
+    assert steps[0].startswith('move "') and steps[0].endswith(f'"{entry}"') and "127.0.0.1:9230" in steps[1]
+
+
+# --------------------------------------------------------------------------- Microsoft Store (MSIX) installs
+
+_PKG = r"C:\Program Files\WindowsApps\NousResearchInc.HermesAgent_2026.7946.591.0_x64__abc123"
+_PAYLOAD_PY = _PKG + r"\agent-payload\tools\python-3.14.9-win32-x64\python.exe"
+_ALIAS = r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\hermes.exe"
+
+
+@pytest.mark.parametrize(("path", "inside"), [
+    (_PAYLOAD_PY, True), (_PKG.lower() + r"\python.exe", True), (r"D:\WindowsApps\Pkg_1.0_x64__x\python.exe", True),
+    (_ALIAS, False), (r"C:\Users\u\AppData\Local\hermes\tools\python-3.14.9\python.exe", False),
+    (r"C:\Program Files\WindowsApps", False), (r"C:\Program Files\WindowsApps\python.exe", False), ("", False)])
+def test_a_package_folder_is_told_from_the_app_execution_alias_folder(path, inside):
+    assert gw.in_package_folder(path) is inside
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    """A faked install root: ``pm.user_facing.applies`` says sealed Windows payload or not, and the launcher
+    interpreter is the one the move would write (no launcher installed yet)."""
+    import pm.user_facing
+    from hermes_cli import gateway_windows as w
+    state = {"sealed": True, "python": _PAYLOAD_PY}
+    monkeypatch.setattr(pm.user_facing, "applies", lambda: state["sealed"])
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(w, "_launcher_settings", lambda home=None: (state["python"], str(tmp_path), str(tmp_path), ""))
+    monkeypatch.setattr(w, "_resolve_detached_python", lambda p: (p, Path(p).parent, []))
+    return state
+
+
+def test_a_store_install_whose_launcher_runs_the_packaged_python_is_a_plan_blocker(store, tmp_path):
+    why = gw.store_autostart_blocker(tmp_path)
+    assert why and "Microsoft Store (MSIX)" in why and _PAYLOAD_PY in why and "#154335" in why
+
+
+def test_a_store_install_whose_launcher_runs_the_alias_moves(store, tmp_path):
+    store["python"] = _ALIAS
+    assert gw.store_autostart_blocker(tmp_path) is None
+
+
+def test_an_installed_launcher_decides_over_the_one_the_move_would_write(store, tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime_service_identity as ident
+    store["python"] = _ALIAS
+    (tmp_path / "gateway-service").mkdir()
+    (tmp_path / "gateway-service" / "Hermes_Gateway.vbs").write_text("x")
+    monkeypatch.setattr(ident, "_vbs_identity", lambda text: (str(tmp_path), [_PAYLOAD_PY, "-m", "hermes_cli.main"]))
+    assert "Microsoft Store" in gw.store_autostart_blocker(tmp_path)
+
+
+@pytest.mark.parametrize("failure", ["unsealed", "raises"])
+def test_nothing_changes_for_an_install_that_is_not_a_sealed_payload(store, tmp_path, monkeypatch, failure):
+    import pm.user_facing
+    store["sealed"] = False
+    if failure == "raises":
+        monkeypatch.setattr(pm.user_facing, "applies", lambda: (_ for _ in ()).throw(OSError("no store root")))
+    assert gw.store_autostart_blocker(tmp_path) is None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_store_install_keeps_the_printed_steps_and_changes_nothing(home, capsys, dry_run):
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.store_blocker = gw.STORE_BLOCKER.format(interpreter=_PAYLOAD_PY)
+    before = _files(home)
+
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = capsys.readouterr().out
+
+    assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before
+    assert "Microsoft Store (MSIX) install" in out and 'schtasks /End /TN "Hermes Dashboard"' in out
+
+
+# --------------------------------------------------------------------------- a backend this user cannot read
+
+
+def test_a_listener_this_user_cannot_identify_is_a_blocker_not_nothing_to_do(home, capsys):
+    """An elevated or session-0 dashboard: its command line is unreadable, so the scan lists nothing."""
+    host = WindowsHost(home)
+    host.old["active"] = False  # the scan sees no backend
+    host.hidden_blocker = gw.hidden_listener_blocker(
+        [{"pid": 8096, "exe": r"C:\Users\u\AppData\Local\hermes\tools\python\python.exe", "host": "127.0.0.1",
+          "port": 9230, "session": 0, "hermes": True}])
+    before = _files(home)
+
+    code = engine.cmd_apply(host, _args(dry_run=True))
+    out = capsys.readouterr().out
+
+    assert code != engine.EXIT_OK and host.calls == [] and _files(home) == before
+    assert "pid 8096" in out and "taskkill /PID 8096 /T /F" in out and "nothing to migrate" not in out
+
+
+class _Conn(SimpleNamespace):
+    pass
+
+
+def test_hidden_listeners_lists_only_unreadable_processes_inside_the_install(monkeypatch):
+    import psutil
+    root = r"C:\Users\u\AppData\Local\hermes"
+    procs = {
+        1: (psutil.AccessDenied(1), root + r"\tools\python\python.exe"),  # elevated backend
+        2: (["python.exe", "-m", "x"], root + r"\tools\python\python.exe"),  # readable: the scan saw it
+        3: (psutil.AccessDenied(3), r"C:\Windows\System32\svchost.exe"),  # not Hermes
+    }
+
+    class P:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def cmdline(self):
+            v = procs[self.pid][0]
+            if isinstance(v, Exception):
+                raise v
+            return v
+
+        def exe(self):
+            return procs[self.pid][1]
+
+    listen = psutil.CONN_LISTEN
+    conns = [_Conn(status=listen, pid=p, laddr=SimpleNamespace(ip="127.0.0.1", port=9230 + p)) for p in procs]
+    conns.append(_Conn(status="ESTABLISHED", pid=1, laddr=SimpleNamespace(ip="127.0.0.1", port=1)))
+    monkeypatch.setattr(psutil, "net_connections", lambda kind="tcp": conns)
+    monkeypatch.setattr(psutil, "Process", P)
+    monkeypatch.setattr(gw, "_session_of", lambda pid: 0)
+
+    rows = gw.hidden_listeners([root])
+
+    assert [(r["pid"], r["port"], r["session"]) for r in rows] == [(1, 9231, 0)]
+    assert gw.hidden_listener_blocker([]) is None
+
+
+@pytest.mark.parametrize(("tasks", "expected"), [
+    ([("Hermes Dashboard", True)], ("scheduled-task", "Hermes Dashboard", None)),
+    ([("Hermes Dashboard", False)], ("manual", None, None)),  # a disabled task does not start it again
+    ([("A", True), ("B", True)], ("scheduled-task", None, None)),  # which to disable: printed steps
+    ([], ("manual", None, None)),
+])
+def test_a_backend_relaunched_outside_its_task_still_names_the_task(monkeypatch, tasks, expected):
+    """``hermes update`` stops a task-started backend and relaunches it from its argv: Task Scheduler is no
+    longer its ancestor, but the task still starts it at the next sign-in, so the move must disable it."""
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: 700)
+    monkeypatch.setattr(gw, "_ancestors", lambda pid: [(10, "python.exe")])
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv, **kw: list(tasks))
+    monkeypatch.setattr(gw, "startup_entries_running", lambda argv, **kw: [])
+    assert gw.supervisor(42, list(_BACKEND)) == expected
+
+
+# ---- review round: what the move may touch is proven, not guessed ----------------------------------------
+
+def test_a_task_that_only_mentions_the_command_in_its_arguments_is_not_the_backends_task():
+    xml = _dump(_task(r"\PrintHelp", "cmd.exe", f"/c echo {_EXE} {_ARGS}"),
+                _task(r"\Py", _PY, f"-I {_EXE} {_ARGS}"))
+    assert gw.tasks_running(xml, _BACKEND) == [("Py", True)]
+
+
+def test_two_enabled_tasks_that_start_the_backend_are_printed_steps(monkeypatch):
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml",
+                        lambda: _dump(_task(r"\Morning", _EXE, _ARGS), _task(r"\Login", _EXE, _ARGS)))
+    sup, unit, _path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit) == ("scheduled-task", None)
+    assert _drive(supervisor=sup, unit=unit)[0] == "windows"
+
+
+@pytest.mark.parametrize("entry", [
+    ("other.cmd", r"C:\B\hermes.exe " + _ARGS),  # another installation's hermes.exe
+    ("home.cmd", f"set HERMES_HOME=C:\\other\r\n\"{_EXE}\" {_ARGS}"),  # this install, another home
+    ("bare.cmd", f"hermes {_ARGS}"),  # a bare name PATH does not resolve to this install
+])
+def test_a_startup_entry_this_installation_cannot_be_shown_to_own_is_printed_steps(tmp_path, monkeypatch, entry):
+    monkeypatch.setattr(gw, "_on_path", lambda name: r"C:\B\hermes.exe")
+    (tmp_path / entry[0]).write_text(entry[1])
+    monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "")
+    sup, unit, path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit, path) == ("startup-folder", None, None)
+    assert _drive(supervisor=sup, unit=unit, unit_path=path)[0] == "windows"
+    assert (tmp_path / entry[0]).exists()
+
+
+def test_a_backend_whose_session_and_elevation_are_both_unreadable_is_printed_steps():
+    kind, why = _drive(supervisor="manual", unit=None, backend={"elevated": None, "session": None})
+    assert kind == "windows" and "cannot read" in why
+
+
+def test_a_disabled_gateway_task_is_not_autostart_and_blocks_the_plan(home, capsys, monkeypatch):
+    from hermes_cli import gateway_windows as w
+    import gateway.status
+    monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(w, "is_task_registered", lambda: True)
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gw, "task_state", lambda name: "disabled")
+    monkeypatch.setattr(gw, "foreign_task", lambda home: None)
+    monkeypatch.setattr(gw, "_launcher_paths", list)
+    state = gw.gateway_state(home)
+    assert state["installed"] and not state["enabled"]
+
+    host = WindowsHost(home)
+    host.task_writable = True  # a task this user may move: the plan reaches the gateway checks
+    host.gw.update(installed=True, enabled=False, task=True, unit="Hermes_Gateway")
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=True))
+    out = capsys.readouterr().out
+    assert code != engine.EXIT_OK and _files(home) == before
+    assert "Hermes_Gateway is disabled" in out and "Enable the task" in out
+
+
+def test_only_this_installations_own_launcher_is_ended_with_the_backend(monkeypatch):
+    import psutil
+    killed = []
+
+    def proc(pid, name, cmd, parent=None):
+        return SimpleNamespace(pid=pid, name=lambda: name, cmdline=lambda: cmd, parent=lambda: parent,
+                               children=lambda recursive: [], kill=lambda: killed.append(pid))
+
+    for launcher_exe, expected in ((r"C:\B\hermes.exe", [42]), (_EXE, [42, 40])):
+        killed.clear()
+        parent = proc(40, "hermes.exe", [launcher_exe, *_ARGS.split()])
+        child = proc(42, "python.exe", list(_BACKEND), parent)
+        monkeypatch.setattr(gw, "_protected_pids", lambda: set())
+        monkeypatch.setattr(psutil, "Process", lambda pid: child)
+        gw.terminate_tree(SimpleNamespace(same_process=lambda *a: True), 42, 1.0)
+        assert killed == expected
+
+
+def test_a_listener_that_only_shares_the_python_is_not_called_hermes(monkeypatch):
+    row = {"pid": 7, "exe": r"C:\Python314\python.exe", "host": "127.0.0.1", "port": 7777, "session": 0}
+    text = gw.hidden_listener_blocker([{**row, "hermes": False}])
+    assert text.startswith("An unidentified process") and "taskkill" not in text
+    assert gw.hidden_listener_blocker([{**row, "hermes": True}]).startswith("A Hermes process")

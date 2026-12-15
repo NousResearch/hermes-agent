@@ -42,6 +42,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,11 +60,17 @@ _ALIASES: dict[str, str] = {}
 # ``$HERMES_HOME`` plugin dir) / "runtime" (entry point, legacy module, direct call).
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
+_BUNDLED: dict[str, ProviderProfile] = {}
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
 _discovered = False
 _discovering = False  # process-wide discovery (``_discover_providers``) is running, on any thread
+_discovery_thread: int | None = None
+_DISCOVERY_DONE = threading.Event()
+_DISCOVERY_DONE.set()
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERY_WAIT_S = 30.0
 # .depth: home scans running on THIS thread (a plugin's import can re-enter one). Thread-local because
 # scans overlap across threads: a shared saved-and-restored flag left True by the last scan to leave.
 _SCANNING_HOME = threading.local()
@@ -113,9 +120,6 @@ _HOME_LAYERS_LOCK = threading.Lock()
 _REGISTRATION_TARGET: ContextVar[_HomeLayer | None] = ContextVar("_provider_registration_target", default=None)
 # Set by :func:`bundled_profiles`: registrations made in this context are collected, nothing else.
 _COLLECT: ContextVar[list | None] = ContextVar("_provider_collect", default=None)
-# Profile names an in-process import may register (None = all). Set while a hosted plugin's
-# profiles that cannot cross the host boundary are imported here: its hosted siblings stay hosted.
-_REGISTRATION_ONLY: ContextVar[frozenset[str] | None] = ContextVar("_provider_registration_only", default=None)
 _BUNDLED_IMPORT: ContextVar[bool] = ContextVar("_provider_bundled_import", default=False)
 
 # Repo-root ``plugins/model-providers/`` — populated at discovery time.
@@ -165,9 +169,6 @@ def register_provider(profile: ProviderProfile) -> None:
     if collect is not None:
         collect.append(profile)
         return
-    only = _REGISTRATION_ONLY.get()
-    if only is not None and profile.name not in only:
-        return
     if _safe_worker() and not _BUNDLED_IMPORT.get():
         return
     _REGISTRY_GENERATION += 1
@@ -179,11 +180,27 @@ def register_provider(profile: ProviderProfile) -> None:
     else:
         _REGISTRY[profile.name] = profile
         _SOURCES[profile.name] = _current_source or "runtime"
+        if _BUNDLED_IMPORT.get():
+            _BUNDLED[profile.name] = profile
         for alias in profile.aliases:
             _ALIASES[alias] = profile.name
         _PROVIDER_LIST_CACHE = None
     if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
+
+
+def bundled_profile(name: str) -> ProviderProfile | None:
+    """Return the bundled registration even if a later profile shadows it.
+
+    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    """
+    if not _discovered:
+        _discover_providers()
+    if (_discovering and _discovery_thread != threading.get_ident()
+            and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
+        logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
+                       _DISCOVERY_WAIT_S, name)
+    return _BUNDLED.get(name)
 
 
 def provider_source(name: str) -> str | None:
@@ -659,7 +676,7 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
 
 
 def _user_module_name(plugin_dir: Path, home_key: str) -> str:
-    digest = hashlib.sha1(home_key.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
 
 
@@ -693,23 +710,29 @@ def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> 
         _import_user_module(plugin_dir, source, module_name)
 
 
-def _import_user_module(plugin_dir: Path, source: str, module_name: str, code_dir: Path | None = None) -> None:
-    """*code_dir*: where in-process code is imported from (a frozen copy of *plugin_dir*), default the dir."""
+def _import_user_module(plugin_dir: Path, source: str, module_name: str,
+                        code_dir: Callable[[], Path] | None = None) -> None:
+    """*code_dir*: makes the dir in-process code is imported from (a frozen copy of *plugin_dir*), default the
+    dir. Called only on the in-process path: the plugin host reads *plugin_dir*."""
+    from hermes_cli.config import load_config_readonly
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    if isolation_mode() == ISOLATION_HOST:  # the plugin's code runs in the plugin host
-        _import_hosted_plugin_dir(plugin_dir, source, module_name, code_dir=code_dir)
+    config = load_config_readonly() or {}  # one read decides this load, refusal included
+    if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
+        _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
     else:
-        _exec_plugin_module(code_dir or plugin_dir, source, module_name)
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
 
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
-                              code_dir: Path | None = None) -> None:
-    """Register a plugin's profiles as plugin-host proxies; a profile that cannot cross the host
-    boundary (e.g. it overrides ``create_client``) is imported in-process ALONE, with a warning,
-    so it never takes its hosted siblings down with it. The host is keyed by *plugin_dir*; that in-process
-    import reads *code_dir* (a frozen copy) when given."""
+                              config: Mapping[str, Any]) -> None:
+    """Register a plugin's profiles as plugin-host proxies. A profile that cannot cross the host
+    boundary (e.g. it overrides ``create_client``) is refused with a stated reason, recorded as the
+    dir's load error, while its hosted siblings keep loading: the same refusal the pip entry-point
+    loader gives. The refusal is decided on *config*, the read that chose this path, never on a
+    later one. The host is keyed by *plugin_dir*."""
     global _current_source
     from hermes_cli.plugin_host_profiles import load_hosted_profiles
+    from hermes_cli.plugin_isolation import in_process_provider_refusal
     layer = _REGISTRATION_TARGET.get()
     if layer is not None and module_name in layer.hosted:
         return  # already imported into this home's layer
@@ -724,23 +747,20 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
         return
     finally:
         _current_source = None
-    if in_process:
-        for name, reason in in_process.items():
-            logger.warning("Provider plugin %s: profile %r cannot run in the plugin host (%s); loading it "
-                           "in-process, NOT isolated by plugins.isolation: host", plugin_dir.name, name, reason)
-        token = _REGISTRATION_ONLY.set(frozenset(in_process))
-        try:
-            _exec_plugin_module(code_dir or plugin_dir, source, module_name)
-        finally:
-            _REGISTRATION_ONLY.reset(token)
-        if module_name not in sys.modules:
-            return  # the in-process import failed: the next scan retries the plugin
+    # The plugin's own extraction names these profiles, so that answer may only refuse them.
+    refusal = in_process_provider_refusal(plugin_dir.name, in_process, config=config) if in_process else None
+    if refusal is not None:
+        logger.warning("%s", refusal)
+        if layer is not None:
+            layer.errors[plugin_dir.name] = refusal
     if layer is not None:
         layer.hosted.add(module_name)
 
 
 def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
     global _current_source
+    from hermes_cli.plugins_loader import adopt_published_for
+    adopt_published_for(plugin_dir)
     if module_name in sys.modules:
         return  # already imported
 
@@ -955,15 +975,20 @@ def _discover_providers() -> None:
     per profile home and load through :func:`_home_layer` at lookup time.
     A safe worker runs step 1 only.
     """
-    global _discovered, _discovering
-    if _discovered:
-        return
-    _discovered = True
-    _discovering = True
+    global _discovered, _discovering, _discovery_thread
+    with _DISCOVERY_LOCK:  # one thread runs discovery; the others see it in flight
+        if _discovered:
+            return
+        _DISCOVERY_DONE.clear()
+        _discovery_thread = threading.get_ident()
+        _discovering = True
+        _discovered = True
     try:
         (_discover_bundled_providers if _safe_worker() else _run_discovery_steps)()
     finally:
         _discovering = False
+        _discovery_thread = None
+        _DISCOVERY_DONE.set()
         # hermes_cli.auth may have been imported by a plugin during discovery and snapshotted a
         # partial profile list — hand it the complete one (no-op unless auth is already loaded).
         _sync_auth_registry()

@@ -24,6 +24,10 @@ from datetime import date, datetime, timedelta, timezone, UTC
 from typing import Any
 
 from . import shared_metrics_contract as contract
+from .shared_metrics_desktop_contract import (
+    DESKTOP_CONNECTION_KINDS, DESKTOP_CONNECTION_OUTCOMES, DESKTOP_CONNECTION_SWITCH_METRIC,
+    DESKTOP_CONNECTION_TRIGGERS, DESKTOP_CONNECTIONS_METRIC, DESKTOP_LAUNCH_MODES,
+)
 from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAMES_MARK, long_frame_rows
 from .shared_metrics_events import _emit
 
@@ -37,6 +41,8 @@ ONBOARDING_LATCH_DIRNAME = "desktop_onboarding"
 DAILY_ACTION_ROWS_MAX = len(contract.DESKTOP_ACTION_IDS) * len(contract.DESKTOP_ACTION_VIAS)
 DAILY_REPORT_STATE_KEY = "desktop_daily_reported"
 LONG_FRAMES_REPORT_STATE_KEY = "desktop_long_frames_reported"
+CONNECTIONS_REPORT_STATE_KEY = "desktop_connections_reported"
+CONNECTION_SWITCH_ROWS_MAX = len(DESKTOP_CONNECTION_KINDS) * len(DESKTOP_CONNECTION_TRIGGERS) * len(DESKTOP_CONNECTION_OUTCOMES)
 # The renderer holds a finished day for at most 7 days; anything older (or in the future) is settled
 # unrecorded, which keeps the durable per-day latch bounded.
 DAILY_REPORT_WINDOW_DAYS = 8
@@ -223,9 +229,10 @@ def _action_rows(actions: Any) -> list[tuple[str, dict[str, str]]]:
     ]
 
 
-def _frame_rows(frames: Any, visible_ms: Any) -> list[tuple[str, dict[str, str], int]]:
+def _frame_rows(frames: Any, visible_ms: Any, desktop_os: Any) -> list[tuple[str, dict[str, str], int]]:
     visible = contract.desktop_active_minutes_bucket(visible_ms)
-    return [(DESKTOP_LONG_FRAMES_MARK, row["dimensions"], row["amount"]) for row in long_frame_rows(frames, visible)]
+    return [(DESKTOP_LONG_FRAMES_MARK, row["dimensions"], row["amount"])
+            for row in long_frame_rows(frames, visible, desktop_os)]
 
 
 def _daily_rollup(usage_day: str, oldest: str, marks: list[tuple[str, dict[str, str], int]], resource: dict[str, str]):
@@ -269,10 +276,62 @@ def record_desktop_daily(*, day: Any, modes: Any, actions: Any, bot_count: Any) 
         (mark, data, 1) for mark, data in _mode_rows(modes, bot_count) + _action_rows(actions)])
 
 
-def record_desktop_long_frames(*, day: Any, frames: Any, visible_ms: Any) -> bool:
-    """One finished Desktop day's long-frame histogram (uncapped counts) with its visible time, latched
-    apart from the daily report so either can land without the other."""
-    return _record_day(LONG_FRAMES_REPORT_STATE_KEY, day, lambda: _frame_rows(frames, visible_ms))
+def record_desktop_long_frames(*, day: Any, frames: Any, visible_ms: Any, desktop_os: Any = None) -> bool:
+    """One finished Desktop day's long-frame histogram (uncapped counts) with its visible time and the OS the
+    window ran on, latched apart from the daily report so either can land without the other."""
+    return _record_day(LONG_FRAMES_REPORT_STATE_KEY, day, lambda: _frame_rows(frames, visible_ms, desktop_os))
+
+
+def _mix(first: int, second: int, names: tuple[str, str]) -> str:
+    if first and second:
+        return "mixed"
+    return names[0] if first else names[1] if second else "none"
+
+
+def _connection_inventory_row(inventory: Any, used_kinds: Any, used_count: Any) -> dict[str, str]:
+    inv = inventory if isinstance(inventory, dict) else {}
+    saved = {kind: _count(inv.get(f"saved_{kind}")) for kind in ("cloud", "remote", "ssh")}
+    used = {_word(kind) for kind in used_kinds} if isinstance(used_kinds, list) else set()
+    primary = _word(inv.get("primary_kind"))
+    launch = _word(inv.get("launch_mode")).replace("-", "_")
+    return {
+        # The local connection always exists and is never removable, so the total counts it.
+        "saved_total_bucket": contract.size_bucket(1 + sum(saved.values())),
+        **{f"saved_{kind}_bucket": contract.size_bucket(count) for kind, count in saved.items()},
+        "distinct_backends_bucket": contract.size_bucket(_count(inv.get("distinct_backends"))),
+        "used_count_bucket": contract.size_bucket(_count(used_count)),
+        **{f"used_{kind}": "yes" if kind in used else "no" for kind in sorted(DESKTOP_CONNECTION_KINDS)},
+        "primary_kind": primary if primary in DESKTOP_CONNECTION_KINDS else "unknown",
+        "launch_mode": launch if launch in DESKTOP_LAUNCH_MODES else "unknown",
+        "remote_auth": _mix(_count(inv.get("token_auth")), _count(inv.get("oauth_auth")), ("token", "oauth")),
+        "cloud_source": _mix(_count(inv.get("cloud_synced")), _count(inv.get("cloud_manual")), ("synced", "manual")),
+        "access_headers": "yes" if _count(inv.get("access_headers")) else "no",
+    }
+
+
+def _connection_switch_rows(switches: Any) -> list[tuple[str, dict[str, str], int]]:
+    totals: dict[tuple[str, str, str], int] = {}
+    for entry in (switches if isinstance(switches, list) else [])[:CONNECTION_SWITCH_ROWS_MAX]:
+        if not isinstance(entry, dict):
+            continue
+        kind, trigger, outcome = _word(entry.get("kind")), _word(entry.get("trigger")), _word(entry.get("outcome"))
+        if kind in DESKTOP_CONNECTION_KINDS and trigger in DESKTOP_CONNECTION_TRIGGERS and outcome in DESKTOP_CONNECTION_OUTCOMES:
+            totals[(kind, trigger, outcome)] = totals.get((kind, trigger, outcome), 0) + _count(entry.get("count"))
+    return [
+        (DESKTOP_CONNECTION_SWITCH_METRIC,
+         {"count_bucket": contract.size_bucket(count), "kind": kind, "outcome": outcome, "trigger": trigger}, 1)
+        for (kind, trigger, outcome), count in sorted(totals.items()) if count
+    ]
+
+
+def record_desktop_connections(*, day: Any, inventory: Any, used_kinds: Any, used_count: Any, switches: Any) -> bool:
+    """One finished Desktop day of machine connections: one inventory row (saved connections by type as
+    of the report, the types used that day) plus a row per (type, trigger, outcome) of that day's
+    connects. Counts and closed words only. See ``_record_day`` for the result."""
+    return _record_day(CONNECTIONS_REPORT_STATE_KEY, day, lambda: [
+        (DESKTOP_CONNECTIONS_METRIC, _connection_inventory_row(inventory, used_kinds, used_count), 1),
+        *_connection_switch_rows(switches),
+    ])
 
 
 def record_desktop_feature_use(*, area: Any) -> None:

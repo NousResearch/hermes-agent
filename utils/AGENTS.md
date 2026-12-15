@@ -38,6 +38,7 @@ Code that fails a test has an owner elsewhere:
 | Hermes home and paths | `hermes_constants.py` |
 | Host facts, executable lookup | `hermes_platform/` |
 | Secrets and credentials | `agent/secret_scope.py` |
+| `.env` file contents, process-global env names, the process's own home | `hermes_cli/profile_env.py` |
 | Config reads and writes | `hermes_cli/config.py`, `hermes_cli/config_backend.py` |
 | YAML parsing policy | `hermes_yaml.py` |
 
@@ -53,8 +54,8 @@ first-party module: not at module top, not inside a function, not under `TYPE_CH
 Take the value or a callable as a parameter instead, or keep the helper in the package that owns
 the knowledge.
 
-A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are seven:
-two in the config writer's round-trip YAML functions in `files.py`, four in `url_safety.py`,
+A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are eight:
+three in the config writer's round-trip YAML functions in `files.py`, four in `url_safety.py`,
 which reads its policy keys from config with the managed scope laid on top, and one in
 `spill_safety.py`, which creates directories through `hermes_dir_acl`.
 

@@ -10,6 +10,7 @@ so ``hermes_cli.auth.<name>`` patches still intercept (and no import cycle).
 
 from __future__ import annotations
 
+import importlib
 import logging
 import hashlib
 import json
@@ -25,6 +26,19 @@ from hermes_cli.auth_constants import (
     CODEX_RATE_LIMITED_CODE, DEFAULT_CODEX_BASE_URL, _codex_err, httpx)
 from hermes_cli.version_info import hermes_user_agent
 from utils import env_float, normalize_proxy_env_vars
+
+
+def _unavailable_probe_atomic_write(_path: str | Path, _size: int = 0) -> None:
+    """Fail closed: defer single-use refresh rotation when cached utils.files lacks probe_atomic_write."""
+    raise OSError("atomic-write preflight unavailable until restart")
+
+
+# v0.23.6 processes cache utils.files at boot before probe_atomic_write existed.
+probe_atomic_write = getattr(
+    importlib.import_module("utils.files"),
+    "probe_atomic_write",
+    _unavailable_probe_atomic_write,
+)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -815,6 +829,21 @@ def _codex_usage_probe_url(base_url: Optional[str]) -> str:
     return prefix + "/usage"
 
 
+def _record_codex_quota_exhausted(entry: Any) -> None:
+    """Pin a pool entry's cached probe verdict to "not restored" after a live quota 429 (#134327).
+
+    The 429 is first-hand and newer than any cached probe: a "restored" verdict cached minutes before the
+    account hit its cap (or a probe still in flight) would otherwise lift the fresh bench on the next selection.
+    """
+    from hermes_cli.auth import _codex_quota_probe_cache
+    token = _stripped(getattr(entry, "access_token", None))
+    if token and _is_codex_rate_limit_shaped(
+            getattr(entry, "last_error_code", None), getattr(entry, "last_error_reason", None),
+            getattr(entry, "last_error_message", None)):
+        with _codex_quota_probe_lock:
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (time.monotonic(), False)
+
+
 def _probe_codex_quota_restored(
     access_token: Any, *, base_url: Optional[str] = None,
     min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> Optional[bool]:
@@ -836,7 +865,8 @@ def _probe_codex_quota_restored(
         if cached is not None and (now - cached[0]) < min_interval_seconds:
             return cached[1]
         # Reserve the slot immediately so concurrent selectors don't stampede the endpoint.
-        _codex_quota_probe_cache[cache_key] = (now, None)
+        reservation = (now, None)
+        _codex_quota_probe_cache[cache_key] = reservation
     result: Optional[bool] = None
     try:
         # Account/residency headers from the JWT (required for some account shapes).
@@ -868,6 +898,9 @@ def _probe_codex_quota_restored(
         logger.debug("Codex quota probe failed", exc_info=True)
         result = None
     with _codex_quota_probe_lock:
+        current = _codex_quota_probe_cache.get(cache_key)
+        if current is not reservation:  # a live 429 replaced the slot while this probe was in flight
+            return current[1] if current is not None else None
         _codex_quota_probe_cache[cache_key] = (now, result)
     return result
 
@@ -891,22 +924,30 @@ def _refresh_expired_codex_probe_token(
     until the interval has elapsed.
     """
     from hermes_cli.auth import _codex_quota_probe_cache
-    token, refresh = _stripped(access_token), _stripped(refresh_token)
-    if not token or not refresh or not _codex_access_token_is_expiring(token, 0):
+    if not _codex_probe_refresh_due(access_token, refresh_token, min_interval_seconds=min_interval_seconds):
         return None
-    cache_key = _codex_quota_probe_cache_key(token)
+    token, refresh = _stripped(access_token), _stripped(refresh_token)
     now = time.monotonic()
-    with _codex_quota_probe_lock:
-        cached = _codex_quota_probe_cache.get(cache_key)
-        if cached is not None and (now - cached[0]) < min_interval_seconds:
-            return None
     try:
         return refresh_codex_oauth_pure(token, refresh)
     except Exception:
         logger.debug("Codex pre-probe token refresh failed", exc_info=True)
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[cache_key] = (now, None)
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (now, None)
         return None
+
+
+def _codex_probe_refresh_due(
+    access_token: Any, refresh_token: Any, *,
+    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> bool:
+    """Whether ``_refresh_expired_codex_probe_token`` would POST: an expired token with a grant, not throttled."""
+    from hermes_cli.auth import _codex_quota_probe_cache
+    token = _stripped(access_token)
+    if not token or not _stripped(refresh_token) or not _codex_access_token_is_expiring(token, 0):
+        return False
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    return cached is None or (time.monotonic() - cached[0]) >= min_interval_seconds
 
 
 def _codex_pool_owner_store() -> Optional[Path]:
@@ -926,7 +967,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
     lock serialises peers holding the same grant. Resolving the owner after the POST could write
     the rotated pair to a store that no longer holds the row. A row a peer already rotated is
     adopted, never re-POSTed. None = nothing to refresh, or the refresh failed."""
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+    from hermes_cli.auth import _auth_file_path, _auth_store_lock, _load_auth_store, _save_auth_store
     grant = (_stripped(entry.get("access_token")), _stripped(entry.get("refresh_token")))
     if not all(grant) or not _codex_access_token_is_expiring(grant[0], 0):
         return None
@@ -945,6 +986,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
                               _stripped(disk_entry.get("refresh_token")))
                 if disk_grant != grant:
                     return disk_grant[0] or None  # a peer rotated it: newer than ours, and spent
+                probe_atomic_write(target or _auth_file_path(), 4096)  # never spend a token it can't save
                 fresh = _refresh_expired_codex_probe_token(*grant)
                 if fresh:
                     disk_entry.update(fresh)

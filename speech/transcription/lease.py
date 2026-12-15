@@ -46,7 +46,7 @@ def warm_stt_provider(
 
     if stt_config is None:
         stt_config = transcription_tools._load_stt_config()
-    name = (provider or transcription_tools._get_provider(stt_config) or "").lower().strip()
+    name = (provider or transcription_tools._action_provider(stt_config) or "").lower().strip()
     result: dict[str, Any] = {"provider": name, "warmed": False, "action": "noop"}
     if name not in {"local", "local_command"}:
         return result
@@ -54,7 +54,7 @@ def warm_stt_provider(
         result.update(warmed=True)
         return result
     if not transcription_tools._HAS_FASTER_WHISPER and not transcription_tools._try_lazy_install_stt():
-        result.update(action="error", error="faster-whisper not installed")
+        result.update(action="error", error=transcription_tools._local_stt_unavailable())
         return result
     local_cfg = stt_config.get("local") or {}
     # Same name transcription itself resolves (config > default, cloud-only

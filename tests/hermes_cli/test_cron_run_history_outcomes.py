@@ -78,3 +78,50 @@ async def test_an_interrupted_attempt_opens_only_a_real_transcript_and_never_rer
     # Neither attempt is re-executed: no new attempt, and the job is not due again.
     assert len(executions.list_executions(job_id=job)) == 2
     assert job not in {due['id'] for due in jobs.get_due_jobs()}
+
+
+async def _finished_fire(owner, job, answer, **verdict):
+    session_id, execution_id = await admit_fire(owner, job, running=True)
+    if answer is not None:
+        seed_messages(owner.persistence, session_id, {'role': 'assistant', 'content': answer})
+    executions.finish_execution(execution_id, success=verdict.pop('success', True), **verdict)
+    return execution_id
+
+
+@pytest.mark.asyncio
+async def test_run_history_shows_the_result_and_keeps_delivery_apart_from_execution(owner):
+    job = jobs.create_job(prompt='watch the deploy', schedule='every 1h', deliver='local')['id']
+    sent = await _finished_fire(owner, job, 'Deploy finished: 3 files changed.', delivery_outcome='delivered')
+    quiet = await _finished_fire(owner, job, '[SILENT]', delivery_outcome='suppressed')
+    unsent = await _finished_fire(owner, job, 'Report ready.', delivery_outcome='failed')
+    blank = await _finished_fire(owner, job, None, success=False, error='model refused')
+
+    rows = {row.get('cron_execution_id'): row for row in _runs(job)}
+    assert rows[sent]['result'] == {'state': 'output', 'excerpt': 'Deploy finished: 3 files changed.'}
+    assert rows[quiet]['result'] == {'state': 'silent', 'excerpt': None}
+    # The run itself succeeded; only the send failed, and its output is still readable.
+    assert rows[unsent]['execution_outcome'] == {'status': 'completed', 'delivery_outcome': 'failed'}
+    assert rows[unsent]['result'] == {'state': 'output', 'excerpt': 'Report ready.'}
+    # The prompt is never passed off as a result.
+    assert rows[blank]['result'] == {'state': 'missing', 'excerpt': None}
+
+
+@pytest.mark.asyncio
+async def test_outcome_filter_finds_an_old_delivery_failure_and_cancel_leaves_success_alone(owner):
+    job = jobs.create_job(prompt='send the digest', schedule='every 1h', deliver='local')['id']
+    unsent = await _finished_fire(owner, job, 'Digest.', delivery_outcome='failed')
+    good = [await _finished_fire(owner, job, f'Digest {n}.', delivery_outcome='delivered') for n in range(3)]
+    stopped = await _finished_fire(owner, job, None, success=False, cancelled=True, error='stopped by user')
+
+    def ids(outcome, limit=2):
+        runs = cron_routes._list_cron_job_runs_sync(job, profile='default', limit=limit, outcome=outcome)['runs']
+        return [row.get('cron_execution_id') for row in runs]
+
+    assert ids('delivery_failed') == [unsent]
+    assert ids('cancelled') == [stopped]
+    # Execution and delivery are separate facets: the unsent run still ran successfully.
+    assert ids('succeeded', limit=20) == [*reversed(good), unsent]
+    assert ids('failed') == []
+    with pytest.raises(cron_routes.HTTPException) as refused:
+        ids('bogus')
+    assert refused.value.status_code == 400

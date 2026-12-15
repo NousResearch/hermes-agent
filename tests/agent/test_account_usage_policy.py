@@ -431,3 +431,5 @@ def test_failed_background_refresh_reports_unavailable_through_the_real_cache(mo
     assert codex_usage["last_known"]["windows"][0]["used_percent"] == 15.0
     assert codex_usage["last_known"]["reason"] == "failed"
     assert account_usage_cache.cached_account_usage("openai-codex").windows[0].used_percent == 15.0
+    signed_in._policy = {"display_mode": "persistent", "show_unavailable": False}
+    assert read(error=RuntimeError("transport"))[0] is None  # opt-out cannot resurrect a live 55%

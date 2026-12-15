@@ -46,7 +46,7 @@ class _429Client:
 @pytest.fixture(autouse=True)
 def _isolated_cache(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    tables = [cache._snapshots, cache._started, cache._last_try, cache._inflight]
+    tables = [cache._snapshots, cache._started, cache._last_try, cache._inflight, cache._failed, cache._logins]
     if hasattr(cache, "_rate_limited_until"):
         tables.append(cache._rate_limited_until)
     for table in tables:
@@ -108,6 +108,7 @@ def test_anthropic_429_retry_after_accepts_http_date_and_defaults_when_absent(
     now = time.monotonic()
     assert cache._claim_refresh(key, now + 240) is False
 
+    cache._rate_limited_until.clear()  # independent response with no prior deadline
     _fake_429(monkeypatch, None)
     snapshot = fetch_account_usage("anthropic", api_key=_FAKE_OAUTH)
     assert snapshot is not None and "Rate limited" in (
@@ -141,3 +142,44 @@ def test_per_credential_429_blocks_both_the_account_and_the_legacy_slot(monkeypa
     assert cache._claim_refresh(cache._key("anthropic", "acct-1"), now + 130) is False
     assert cache._claim_refresh(cache._key("anthropic"), now + 130) is False
     assert cache._claim_refresh(cache._key("anthropic", "acct-1"), now + 610) is True
+
+def test_openrouter_quota_429_is_not_a_successful_credits_only_read(monkeypatch):
+    def response(_client, url, headers):
+        return httpx.Response(429 if url.endswith("/key") else 200, request=httpx.Request("GET", url),
+                              headers={"retry-after": "600"}, json={"data": {"total_credits": 10}})
+
+    monkeypatch.setattr(httpx.Client, "get", response)
+    snapshot = fetch_account_usage("openrouter", api_key="fake-key", base_url="https://usage.invalid")
+    assert snapshot is not None and "Rate limited" in (snapshot.unavailable_reason or "")
+    assert not cache._claim_refresh(cache._key("openrouter"), time.monotonic() + 590)
+
+
+def test_shorter_response_cannot_shorten_outstanding_deadline():
+    cache.note_rate_limited("anthropic", 600, identity_id="A")
+    cache.note_rate_limited("anthropic", 120, identity_id="B")
+    now = time.monotonic() + 240
+    assert not cache._claim_refresh(cache._key("anthropic"), now)
+    assert cache._claim_refresh(cache._key("anthropic", "B"), now)
+
+
+@pytest.mark.parametrize("delay", ["99999999999999", "1e999"])
+def test_unrepresentable_retry_after_uses_normal_cooldown(monkeypatch, delay):
+    _fake_429(monkeypatch, delay)
+    snapshot = fetch_account_usage("anthropic", api_key=_FAKE_OAUTH)
+    assert snapshot is not None and "Rate limited" in (snapshot.unavailable_reason or "")
+    now = time.monotonic()
+    assert not cache._claim_refresh(cache._key("anthropic"), now + 60)
+    assert cache._claim_refresh(cache._key("anthropic"), now + 130)
+
+
+def test_broken_worker_does_not_strand_the_remaining_accounts(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("worker failed")
+
+    monkeypatch.setattr("agent.account_usage.fetch_account_usage", broken)
+    requests = [{"provider": "anthropic", "identity_id": name, "api_key": name} for name in ("A", "B")]
+    for request in requests:
+        assert cache._claim_refresh(cache._key("anthropic", request["identity_id"]), time.monotonic())
+    with pytest.raises(RuntimeError, match="worker failed"):
+        cache._refresh_entries(requests)
+    assert not cache._inflight

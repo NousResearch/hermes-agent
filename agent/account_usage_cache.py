@@ -92,6 +92,10 @@ def _identity_id_for(provider: str, entry: Any) -> str:
     token = str(getattr(entry, "runtime_api_key", "") or "").strip()
     if not token:
         return f"entry:{getattr(entry, 'id', '')}"
+    return _token_identity(provider, token)
+
+
+def _token_identity(provider: str, token: str) -> str:
     if provider == "openai-codex":
         from agent.credential_pool import _codex_principal_identity
 
@@ -107,13 +111,17 @@ def _login_id(provider: str) -> Optional[str]:
     """The non-secret identity of the provider's current single login (``_identity_id_for`` of
     its one pool entry), or None when it has none. Read from the auth store each time, so a login
     written by another process (``hermes auth``) is seen too."""
-    from agent.credential_pool import load_pool
+    from agent.credential_pool import PooledCredential
+    from hermes_cli.auth import read_credential_pool
 
     try:
-        entries = list(load_pool(provider).entries())
+        # This runs on catalog reads too: do not seed, heal or rewrite the pool.
+        entries = read_credential_pool(provider)
+        if len(entries) != 1:
+            return None
+        return _identity_id_for(provider, PooledCredential.from_dict(provider, entries[0]))
     except Exception:  # health: allow BLE001 -- an unreadable pool binds the reading to no login
         return None
-    return _identity_id_for(provider, entries[0]) if len(entries) == 1 else None
 
 
 def remember_account_usage(
@@ -171,6 +179,9 @@ def cached_account_usage(
     at once instead of letting it pose as the new account's until a fetch lands."""
     key = _key(provider, identity_id, base_url)
     with _lock:
+        if identity_id is not None and key in _failed:
+            # Pool rows have no dated-reading slot. Never advertise a throttled reading as live.
+            return None
         if key not in _snapshots or identity_id is not None:
             return _snapshots.get(key)
         fetched_under = _logins.get(key)
@@ -205,8 +216,9 @@ def last_known_account_usage(provider: str, snapshot: Optional[AccountUsageSnaps
         failed = _failed.get(key)
         if failed is None or failed <= _started.get(key, float("-inf")):
             return None
-        limited_until = _rate_limited_until.get(key, float("-inf"))
-        retry_mono = max(_last_try.get(key, float("-inf")) + REFRESH_AFTER_S, limited_until)
+        claim = _key(provider, _logins.get(key))
+        limited_until = _rate_limited_until.get(claim, float("-inf"))
+        retry_mono = max(_last_try.get(claim, float("-inf")) + REFRESH_AFTER_S, limited_until)
     try:
         age = time.time() - snapshot.fetched_at.timestamp()
     except (AttributeError, TypeError, ValueError, OSError, OverflowError):
@@ -259,18 +271,27 @@ def _claim_refresh(key: tuple[str, str, str, str], now: float) -> bool:
         return True
 
 
-def note_rate_limited(provider: str, retry_after_s: float, *, identity_id: Optional[str] = None) -> None:
+def note_rate_limited(provider: str, retry_after_s: float, *, identity_id: Optional[str] = None,
+                      started_monotonic: Optional[float] = None) -> None:
     """Record that *provider* answered 429: do not re-poll the slot before ``retry_after_s``.
 
     The deadline is keyed exactly like ``_claim_refresh``'s keys (no base URL), so the next
     background claim sees it. With an ``identity_id`` (per-credential refresh) it lands on that
     account's slot and on the provider-wide legacy slot, since both paths poll the same endpoint.
     """
-    deadline = time.monotonic() + max(0.0, float(retry_after_s))
+    now = time.monotonic()
+    deadline = now + max(0.0, float(retry_after_s))
+    started = now if started_monotonic is None else started_monotonic
+    legacy, account = _key(provider), _key(provider, identity_id)
     with _lock:
-        _rate_limited_until[_key(provider, identity_id)] = deadline
-        if identity_id is not None:
-            _rate_limited_until[_key(provider)] = deadline
+        for key in {legacy, account}:
+            _rate_limited_until[key] = max(_rate_limited_until.get(key, 0.0), deadline)
+        # Direct /usage and per-turn reads can fail outside _refresh_legacy. A sibling's
+        # failure must never make the current login's good reading look stale.
+        if _logins.get(legacy) == identity_id:
+            _failed[legacy] = max(_failed.get(legacy, 0.0), started)
+        if identity_id is not None and started > _started.get(account, 0.0):
+            _failed[account] = max(_failed.get(account, 0.0), started)
 
 
 def _release_refresh(key: tuple[str, str, str, str]) -> None:
@@ -284,7 +305,9 @@ def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thre
     started: list[threading.Thread] = []
     now = time.monotonic()
     for provider in dict.fromkeys(providers):
-        key = _key(provider)
+        # Share the account's claim across pool expansion and contraction. An unrelated
+        # login must not inherit either the last attempt or the other login's Retry-After.
+        key = _key(provider, _login_id(provider))
         if not _claim_refresh(key, now):
             continue
         thread = threading.Thread(
@@ -303,9 +326,10 @@ def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
         snapshot = fetch_account_usage(provider)  # remembers its own result
         ok = snapshot is not None and snapshot.available and bool(snapshot.windows)
     finally:
+        legacy = _key(provider)
         with _lock:
-            if not ok:
-                _failed[key] = started
+            if not ok and (_logins.get(legacy) or "") == key[2]:
+                _failed[legacy] = max(_failed.get(legacy, 0.0), started)
             _inflight.discard(key)
 
 
@@ -338,13 +362,13 @@ def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[thread
 def _refresh_entries(requests: list[dict]) -> None:
     from agent.account_usage import fetch_account_usage
 
-    for request in requests:
-        provider = request["provider"]
-        key = _key(provider, request["identity_id"])
-        try:
+    try:
+        for request in requests:
             fetch_account_usage(
-                provider, base_url=request.get("base_url"), api_key=request.get("api_key"),
+                request["provider"], base_url=request.get("base_url"), api_key=request.get("api_key"),
                 read_only=True, identity_id=request["identity_id"],
             )
-        finally:
-            _release_refresh(key)
+    finally:
+        # All accounts were claimed before starting this worker, including any not reached.
+        for request in requests:
+            _release_refresh(_key(request["provider"], request["identity_id"]))

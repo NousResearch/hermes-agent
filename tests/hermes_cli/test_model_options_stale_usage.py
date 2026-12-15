@@ -144,3 +144,35 @@ def test_offsetless_plugin_window_survives_throttle(monkeypatch, tmp_path):
     _refresh()
     reset = _row_usage()["last_known"]["windows"][0]["resets_at"]
     assert datetime.fromisoformat(reset).tzinfo is not None
+
+def test_direct_throttle_dates_the_gauge_and_survives_adding_a_sibling(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _login(tmp_path, "tok-a")
+    _answers(monkeypatch, _good(92))
+    _refresh()
+    _answers(monkeypatch, _throttled())
+    account_usage.fetch_account_usage("openrouter")
+    assert _row_usage()["last_known"]["reason"] == "throttled"
+
+    auth = json.loads((tmp_path / "auth.json").read_text())
+    entries = auth["credential_pool"]["openrouter"]
+    entries.append(dict(entries[0], id="c2", label="c2", access_token="tok-b", priority=1))
+    (tmp_path / "auth.json").write_text(json.dumps(auth))
+    calls = []
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", lambda _, token: calls.append(token))
+    _row_usage()
+    for worker in __import__("threading").enumerate():
+        if worker.name == "hermes-account-usage-refresh":
+            worker.join(10)
+    assert calls == ["tok-b"]
+
+def test_new_login_does_not_inherit_previous_accounts_throttle(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _login(tmp_path, "tok-a")
+    _answers(monkeypatch, _throttled())
+    _refresh()
+    _login(tmp_path, "tok-b")
+    _answers(monkeypatch, _good(23))
+    for worker in cache.refresh_account_usage_async(["openrouter"]):
+        worker.join(10)
+    assert _row_usage()["windows"][0]["used_percent"] == 23

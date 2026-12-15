@@ -361,8 +361,8 @@ def _apply_usage(rows: list[dict]) -> None:
             if windows and not snapshot_is_stale(snapshot):
                 row["usage"] = {"windows": windows}
             continue
-        if supports_usage:
-            wanted.append(slug)
+        # Only the per-entry workers know which account they read. A second provider-wide
+        # fetch would duplicate the selected account and bypass its own cooldown.
         accounts = _pool_usage_accounts(slug, _wire_windows, _account_resets_at, entry_requests)
         if accounts is not None:
             row["usage"] = {"accounts": accounts}

@@ -37,8 +37,15 @@ class AccountUsageRateLimited(Exception):
     """
 
     def __init__(self, retry_after_s: float) -> None:
-        self.retry_after_s = max(0.0, float(retry_after_s))
-        self.reset_at = _utc_now() + timedelta(seconds=self.retry_after_s)
+        now = _utc_now()
+        try:
+            seconds = float(retry_after_s)
+            self.retry_after_s = max(0.0, seconds) if math.isfinite(seconds) else DEFAULT_RATE_LIMIT_S
+            self.reset_at = now + timedelta(seconds=self.retry_after_s)
+        except (OverflowError, ValueError):
+            # An infinite or unrepresentable header must not abort the rest of a pool refresh.
+            self.retry_after_s = DEFAULT_RATE_LIMIT_S
+            self.reset_at = now + timedelta(seconds=self.retry_after_s)
         super().__init__(
             f"usage endpoint rate-limited; retry after {self.retry_after_s:g}s"
         )
@@ -753,7 +760,11 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
         credits = _data("credits")
         try:
             key_data = _data("key")
-        except Exception:
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                raise
+            key_data = {}
+        except (httpx.RequestError, ValueError, AttributeError):
             key_data = {}
     balance = float(credits.get("total_credits") or 0.0) - float(credits.get("total_usage") or 0.0)
     details = [f"Credits balance: ${max(0.0, balance):.2f}"]
@@ -847,12 +858,14 @@ def fetch_account_usage(
         fetcher = _USAGE_FETCHERS.get(slug)
     import time as _time
 
-    from agent.account_usage_cache import _login_id
+    from agent.account_usage_cache import _login_id, _token_identity
 
     started = _time.monotonic()
     # The login this fetch reads under, captured before it starts: the single-account slot keeps
     # the reading for that login only.
-    login_id = _login_id(slug) if identity_id is None and not api_key else None
+    login_id = None
+    if identity_id is None:
+        login_id = _token_identity(slug, api_key.strip()) if api_key else _login_id(slug)
     try:
         if fetcher:
             snapshot = fetcher(base_url, api_key)
@@ -870,7 +883,8 @@ def fetch_account_usage(
             # good snapshot stays cached — a windowless snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
-            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id)
+            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or login_id,
+                              started_monotonic=started)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the

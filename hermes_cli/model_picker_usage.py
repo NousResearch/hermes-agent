@@ -97,8 +97,8 @@ def persistent_background_usage(policy: dict[str, Any], snapshot: Any, *, fresh:
     usage: dict[str, Any] = usage_display_config(policy)
     available = bool(snapshot and getattr(snapshot, "available", True))
     windows = wire_usage_windows(snapshot) if available else []
-    if policy.get("show_unavailable") and (refresh_failed or (fresh and not windows)):
-        return {**usage, "unavailable": True}
+    if refresh_failed or (fresh and not windows):
+        return {**usage, "unavailable": True} if policy.get("show_unavailable") else None
     if not (windows and fresh):
         return None
     return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot)}

@@ -34,7 +34,10 @@ describe('btw.complete event', () => {
   // #99065: prompt.btw delivers the answer here. The slash-worker route
   // printed it after the stdout capture window closed, so only the ack rendered.
   it('appends the answer to the originating session as a system message', () => {
-    emit('btw.complete', { task_id: 'btw_ab12cd', question: 'which file was that error in?', text: 'src/main.ts' })
+    const answer = { task_id: 'btw_ab12cd', question: 'which file was that error in?', text: 'src/main.ts' }
+    emit('btw.complete', answer)
+    emit('btw.complete', answer)
+    expect(stream.state(SID).messages).toHaveLength(1)
 
     const message = lastMessage()
 

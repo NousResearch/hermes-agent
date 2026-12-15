@@ -847,6 +847,8 @@ Search and Archived bypass grouping. Always render `pinned` (also the empty drop
 target) and make every section reachable. Each map value has `items` (metadata)
 and `rows` (the native list, including selection, menus and branch grouping).
 `pinnedOpen`, `pinnedCount` and `settled` support sizing and empty states.
+While grouping is active the layout owns sizing: Desktop sets aside its Pinned
+divider and saved height. The Pinned eye still toggles contributed details.
 
 - `renderDetail({ sessionId, section, agent, project })` replaces the inline agent
   label with a second line for pins (`section: null`) and grouped rows. The

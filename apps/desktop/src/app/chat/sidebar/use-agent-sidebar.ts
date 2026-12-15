@@ -115,11 +115,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
-  // Each row paints its own dot. Up here live status is read by the status sort and a narrowing
-  // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
-  // would re-render the whole sidebar.
-  const readsStatus = ordering === 'status' || narrowingStatusFilter(statusFilter).length > 0
-  const dotStates = useStoreSelector($sessionDotStateById, states => (readsStatus ? states : NO_DOT_STATES))
+
   const statusOrArchivedFiltering = hasPortalSessionFilter(statusFilter, showArchived)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived, hideMessaging)
   // Unsent new chats are never in `$sessions`; they ride one provisional row each
@@ -243,6 +239,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
 
   const trimmedQuery = query.trim()
   const isSearching = Boolean(trimmedQuery)
+  const group = isSearching || showArchived || typeof view?.render !== 'function' ? undefined : view.group
+  // Each row paints its own dot. Subscribe above the rows only when a status change
+  // can move a chat between sections, reorder it or filter it out.
+  const readsStatus = group || ordering === 'status' || narrowingStatusFilter(statusFilter).length > 0
+  const dotStates = useStoreSelector($sessionDotStateById, states => (readsStatus ? states : NO_DOT_STATES))
 
   const matches = useCallback(
     (row: SessionInfo) =>
@@ -480,7 +481,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
     [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
   )
 
-  const group = isSearching || showArchived || typeof view?.render !== 'function' ? undefined : view.group
   const sectionRows = useMemo(() => {
     if (!group) {
       return []
@@ -593,6 +593,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>, view?
     search,
     rows,
     shared,
+    grouped: Boolean(group),
     partition,
     roster,
     agents,

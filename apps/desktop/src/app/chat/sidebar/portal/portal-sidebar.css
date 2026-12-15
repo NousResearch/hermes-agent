@@ -482,7 +482,7 @@
     min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row));
   }
 
-  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+  .portal-sidebar [data-slot='pinned-section'][data-open='true']:has(> .portal-pinned-resize) {
     min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row) + var(--portal-touch-target));
     padding-block-end: var(--portal-touch-target);
   }

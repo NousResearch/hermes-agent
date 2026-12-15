@@ -13,6 +13,7 @@ import { type $portalAgentProjects, agentPortalProjectsFor } from '@/store/porta
 import { sessionPinId } from '@/store/session'
 
 import { FocusedSessionList } from '../focused-session-list'
+import { drawableProjectIcon } from '../projects/project-appearance'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { SIDEBAR_SESSIONS_AREA, sidebarSessionOwner, type SidebarSessionView } from '../session-view'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
@@ -72,7 +73,7 @@ function PortalPinnedShelf() {
 }
 
 function renderPins(
-  { ordering, pinned, shared, resumePinned, statusOrArchivedFiltering, dotStates }: ReturnType<typeof useAgentSidebar>,
+  { grouped, ordering, pinned, shared, resumePinned, statusOrArchivedFiltering, dotStates }: ReturnType<typeof useAgentSidebar>,
   searching: boolean,
   pinnedAgentLabel: ReturnType<typeof sessionAgentLabeler>,
   detail: ComponentProps<typeof SimplifiedPinnedSessions>['detail']
@@ -81,6 +82,7 @@ function renderPins(
     <SimplifiedPinnedSessions
       {...shared}
       agentLabel={pinnedAgentLabel}
+      customLayout={grouped}
       detail={detail}
       onReorder={
         ordering === 'updated' || ordering === 'manual'
@@ -111,7 +113,6 @@ export function usePortalSessionLayout(
     shared,
     ordering,
     dotStates,
-    showArchived,
     partition: { sections: buckets }
   } = sidebar
   const searching = Boolean(sidebar.query.trim())
@@ -141,7 +142,7 @@ export function usePortalSessionLayout(
         <span data-slot="session-subline">
           <Detail
             agent={{ ...agent }}
-            project={project ? { id: project.id, name: project.name, icon: project.icon, color: project.color } : null}
+            project={project ? { id: project.id, name: project.name, icon: drawableProjectIcon(project.icon), color: project.color } : null}
             section={section}
             sessionId={sessionPinId(row)}
           />
@@ -149,7 +150,7 @@ export function usePortalSessionLayout(
       )
     }
   }, [resolvedProjectsByAgent, allProjects, owners, roster.owner, view?.renderDetail])
-  const Layout = !searching && !showArchived && view?.group ? view.render : undefined
+  const Layout = sidebar.grouped ? view?.render : undefined
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const pins = renderPins(sidebar, searching, pinnedAgentLabel, detail)
   if (!Layout) {

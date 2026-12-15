@@ -737,8 +737,8 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
+hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -1088,21 +1088,21 @@ The protection is good, but it has one sharp edge. If you edit a bundled skill a
 ```bash
 # Safe: clears the manifest entry for this skill. Your current copy is preserved,
 # but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
+hermes skills reset himalaya
 
 # Full restore: also deletes your local copy and re-copies the current bundled
 # version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
+hermes skills reset himalaya --restore
 
 # Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya --restore --yes
 ```
 
 The same command works in chat as a slash command:
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills reset himalaya
+/skills reset himalaya --restore
 ```
 
 :::note[Agents]
@@ -1121,7 +1121,7 @@ All the same commands work with `/skills`:
 /skills install openai/skills/skill-creator --force
 /skills check
 /skills update
-/skills reset google-workspace
+/skills reset himalaya
 /skills list
 ```
 

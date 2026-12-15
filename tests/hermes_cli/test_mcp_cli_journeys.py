@@ -5,8 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from unittest.mock import ANY, Mock
 
 import pytest
+
+import cli
+from hermes_cli import curses_ui
+from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
     cmd_mcp_add,
@@ -159,6 +164,38 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert "secret-key-xyz" not in redacted
     assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
     assert isinstance(probe_failure_class(TimeoutError("timed out")), str)
+
+
+def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_home, monkeypatch, tmp_path):
+    marker = tmp_path / "started"
+    server = tmp_path / "single_instance.py"
+    server.write_text("import pathlib, sys\npathlib.Path(sys.argv[1]).touch()\nsys.exit(1)\n", encoding="utf-8")
+    hermes_home.write_config({"mcp_servers": {"pick": {
+        "connect_timeout": 60,
+        "command": sys.executable, "args": [str(server), str(marker)], "tools": {"include": ["read_*"]},
+    }}})
+    connection = Mock(final=False)
+    connection.call.return_value = {"ok": True, "oauth_needed": False, "tools": [
+        {"name": "read_item", "description": "Read"}, {"name": "write_item", "description": "Write"},
+    ]}
+    chat = cli.HermesCLI.__new__(cli.HermesCLI)
+    chat._session_db = GatewaySessionStore(connection)
+    chat._gateway_session_open = True
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(curses_ui, "curses_radiolist", Mock(side_effect=[0, 0, -1, -1]))
+    checklist = Mock(return_value={0})
+    monkeypatch.setattr(curses_ui, "curses_checklist", checklist)
+
+    chat._cmd_mcp()
+
+    assert not marker.exists()
+    connection.call.assert_called_once_with("mcp.servers.test", name="pick", refresh=False, timeout=ANY)
+    assert connection.call.call_args.kwargs["timeout"] > 60 + 10  # outlast the gateway's cold probe
+    checklist.assert_called_once()
+    _, labels, selected = checklist.call_args.args
+    assert [label.split()[0] for label in labels] == ["read_item", "write_item"]
+    assert selected == {0}
 
 
 def test_picker_tools_config_and_web_server_mcp_journeys(hermes_home) -> None:

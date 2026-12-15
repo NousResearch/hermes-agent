@@ -274,3 +274,15 @@ it('a default-profile session link opened on a gateway launched as a named profi
   expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
   expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })
+
+it('a remote new-chat draft hash URL does not stamp the saved local default or apply a stale ?profile=', async () => {
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
+  await bootWebappTab('/#/?connection=hosted&profile=Reviewer')
+
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  expect(window.location.hash).toBe('#/?connection=hosted&profile=Reviewer')
+})

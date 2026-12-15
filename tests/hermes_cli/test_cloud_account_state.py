@@ -70,14 +70,14 @@ def test_an_in_flight_token_mint_finishing_after_sign_out_is_not_reused_after_re
     real_mint = nous.mint_agent_token
     calls = 0
 
-    def gated_mint(session, agent_id):
+    def gated_mint(session, agent_id, actor_token=""):
         nonlocal calls
         calls += 1
         if calls == 1:
             mint_entered.set()
             assert release_mint.wait(15)
             return {"access_token": "stale-pass-from-before-signout", "expires_in": 300, "scope": "agent:connect"}
-        return real_mint(session, agent_id)
+        return real_mint(session, agent_id, actor_token)
 
     monkeypatch.setattr(nous, "mint_agent_token", gated_mint)
 

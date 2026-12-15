@@ -385,10 +385,11 @@ def read_claude_code_credentials() -> Optional[dict[str, Any]]:
     non-expired one (Claude Code 2.1.x refreshes one source but not the other), else the later ``expiresAt`` so a
     refresh uses the freshest refreshToken. ~/.claude.json primaryApiKey is deliberately excluded.
 
-    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false`` is enforced here:
-    every resolver, pool seed/sync and 401 refresher then sees "no Claude Code login" and never touches the file."""
-    from agent.credential_sources import adopt_external_logins_enabled
-    if not adopt_external_logins_enabled():
+    This is the only reader of the borrowed login, so ``auth.adopt_external_logins: false`` and a provider plugin
+    serving this login are enforced here: every resolver, pool seed/sync and 401 refresher then sees "no Claude
+    Code login" and never touches the file."""
+    from agent.credential_sources import adopt_claude_code_login_enabled
+    if not adopt_claude_code_login_enabled():
         return None
     kc_creds = _read_claude_code_credentials_from_keychain()
     file_creds = _read_claude_code_credentials_from_file()

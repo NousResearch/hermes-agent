@@ -86,5 +86,34 @@ export const enOnboarding: Translations['onboarding'] = {
   price: (input, output) => `${input} in / ${output} out per Mtok`,
   change: 'Change',
   startChatting: 'Begin',
-  docs: provider => `${provider} docs`
+  docs: provider => `${provider} docs`,
+  cliSignIn: {
+    intro: 'Your browser opens the sign-in page. Approve it there and Hermes finishes the rest.',
+    runYourself: 'Prefer the terminal? Run the command yourself',
+    starting: 'Opening the sign-in page…',
+    opened:
+      'The sign-in page is open in your browser. Approve it there and this finishes by itself. If the page shows a code instead, paste it below.',
+    startButton: 'Open sign-in page',
+    rowSubtitle: 'Sign in through your browser',
+    codeLabel: 'Code from the sign-in page',
+    codePlaceholder: 'Paste the code',
+    reopen: 'Re-open sign-in page',
+    waiting: 'Waiting for you to finish in the browser…',
+    accountAddedTitle: 'Account added',
+    signedInAgainTitle: 'Signed in',
+    accountAdded: provider =>
+      `Added another ${provider} account. Hermes switches to the next account when one reaches its plan limit.`,
+    signedInAgain: provider => `${provider} account signed in again.`,
+    accountsTitle: 'Accounts',
+    accountsIntro: 'Hermes uses one account at a time and moves to the next when it reaches its plan limit.',
+    addAccount: provider => `Add another ${provider} account`,
+    stateActive: 'In use',
+    stateReady: 'Ready',
+    stateSignedOut: 'Signed out',
+    stateRateLimited: time => `Plan limit reached · back at ${time}`,
+    signInAgain: 'Sign in again',
+    remove: label => `Remove ${label}`,
+    removeDetail:
+      'Hermes stops using this account and forgets its sign-in on this computer. The account itself is not changed.'
+  }
 }

@@ -19,7 +19,7 @@ import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import type * as ProfileStore from '@/store/profile'
-import { $profiles, refreshProfiles } from '@/store/profile'
+import { $profiles, $unfinishedProfileDeletes, refreshProfiles } from '@/store/profile'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as SimplifiedAgents from '../chat/sidebar/use-simplified-agents'
@@ -209,6 +209,27 @@ it.each(['directory', 'navigation'])(
     expect(refreshProfiles).toHaveBeenCalledTimes(2)
   }
 )
+
+it('keeps the unfinished-delete notice when the roster loads empty', async () => {
+  narrow = false
+  roster.agents = []
+  const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+  $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+  try {
+    render(
+      <MemoryRouter>
+        <AgentDirectory onClose={vi.fn()} />
+      </MemoryRouter>,
+      { wrapper: withQueries }
+    )
+
+    expect(await screen.findByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+    expect(screen.getByText(message)).toBeTruthy()
+  } finally {
+    $unfinishedProfileDeletes.set([])
+  }
+})
 
 it.each(['local', null] as const)(
   'moves the DEFAULT badge and Agents landing target to the saved default agent (connectionId=%s)',

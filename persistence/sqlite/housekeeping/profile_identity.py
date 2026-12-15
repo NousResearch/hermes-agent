@@ -64,13 +64,30 @@ def _rekey_entry(entry: dict, old: str, new: str) -> bool:
     return changed
 
 
-def _rekey_session_receipts(conn, prefix: str, old: str, new: str) -> int:
+def _rebind_config_reference(payload: dict, homes: tuple[str, str]) -> bool:
+    """Point a frozen ``profile-config-v1`` credential reference stamped by the departed home ``homes[0]``
+    at the moved home ``homes[1]`` (its ``home`` and ``profile``); fingerprints and bindings stay. True
+    when it changed."""
+    from gateway.session_policy_credentials import PREFIX
+    policy = payload.get("policy")
+    if not isinstance(policy, dict):
+        return False
+    ref = policy.get("config_secret_ref")
+    source = _receipt(ref[len(PREFIX):]) if isinstance(ref, str) and ref.startswith(PREFIX) else None
+    if source is None or source.get("home") != homes[0] or source.get("profile") != homes[0]:
+        return False
+    policy["config_secret_ref"] = PREFIX + json.dumps(dict(source, home=homes[1], profile=homes[1]), sort_keys=True)
+    return True
+
+
+def _rekey_session_receipts(conn, prefix: str, old: str, new: str, homes: Optional[tuple[str, str]] = None) -> int:
     """Rewrite the session receipts under *prefix* a profile rename would strand; returns how many
     changed.
 
     Every receipt stores the route it was minted on, as its top-level ``route`` and in its
     ``entry``. Only the ``agent:<old>:`` namespace and ``origin.profile`` move. ``profile_id``
-    stays as stored: it is the home that minted the receipt, and a local session id hashes it.
+    stays as stored: it is the home that minted the receipt, and a local session id hashes it. With
+    *homes* (the renamed profile's own store), a credential reference of the departed home moves too.
     """
     rewritten = 0
     rows = conn.execute("SELECT key, value FROM state_meta WHERE key GLOB ?", (prefix + "*",)).fetchall()
@@ -83,6 +100,8 @@ def _rekey_session_receipts(conn, prefix: str, old: str, new: str) -> int:
             changed = True
         entry = payload.get("entry")
         if isinstance(entry, dict) and _rekey_entry(entry, old, new):
+            changed = True
+        if homes is not None and _rebind_config_reference(payload, homes):
             changed = True
         if changed:
             conn.execute("UPDATE state_meta SET value=? WHERE key=?",
@@ -198,7 +217,9 @@ class SQLiteProfileIdentityRepository:
                     (new_session_key, new_json, rowid))
             counts["gateway_routing"] = len(routing)
             counts["api_binding_receipts"] = _rekey_session_receipts(conn, API_BINDING_PREFIX, old, new)
-            counts["local_policy_receipts"] = _rekey_session_receipts(conn, POLICY_PREFIX, old, new)
+            home = self._store.scope.profile_dir
+            homes = (str(home.with_name(old)), str(home)) if home.name == new else None
+            counts["local_policy_receipts"] = _rekey_session_receipts(conn, POLICY_PREFIX, old, new, homes)
 
         with translated():
             self._store.holder()._execute_write(_do)

@@ -881,11 +881,13 @@ class RelayHostRegistry:
             self._hosts[key] = host
             return host
 
-    def shutdown_all(self) -> None:
+    def shutdown_all(self) -> tuple[threading.Event, ...]:
+        """Start closing every host and expose completion for callers about to hard-exit."""
         with self._lock:
             hosts, self._hosts = list(self._hosts.values()), {}
         for host in hosts:
             host.shutdown()
+        return tuple(host._shutdown_complete for host in hosts if isinstance(host, RelayRuntime))
 
 
 HOST_REGISTRY = RelayHostRegistry()

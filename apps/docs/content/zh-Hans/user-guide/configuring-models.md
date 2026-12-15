@@ -238,4 +238,4 @@ curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TO
   http://localhost:PORT/api/model/set
 ```
 
-session token 在启动时注入仪表板 HTML，每次服务器重启后轮换。如需对运行中的仪表板编写脚本，可从浏览器开发者工具中获取（`window.__HERMES_SESSION_TOKEN__`）。
+session token 每次服务器重启后轮换，除非你自行提供：用 `HERMES_DASHBOARD_SESSION_TOKEN=<token>`（或 `file:<path>`）启动仪表板，即可用已知 token 编写脚本。仪表板页面不再包含该 token。

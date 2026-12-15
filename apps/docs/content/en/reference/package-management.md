@@ -758,7 +758,11 @@ Nexus). The bytes must match the lock's SHA256 before PM uses them, a plain-http
 download over 256 MiB is abandoned, and a plain-http redirect must stay on the
 registry's host. When the registry is unreachable, lacks the file, sends too much
 or redirects elsewhere, PM falls back to its own pinned HTTPS archive. Every other
-download stays HTTPS-only.
+download stays HTTPS-only. To refuse the plain-http registry too, set
+`security.require_https_downloads: true` in `config.yaml` (`hermes config set
+security.require_https_downloads true`): PM then fails the download with
+`refusing non-https url` instead of using it, so point `registry=` at an
+`https://` mirror.
 
 ## Diagnostics
 

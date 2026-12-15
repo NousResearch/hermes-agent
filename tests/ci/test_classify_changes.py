@@ -197,15 +197,13 @@ CASES = {
         ["apps/docs/public/oauth/client-metadata.json"],
         _lanes(python=True, site=True),
     ),
-    # A new docs page must reach llms.txt, and the generator that puts it there
-    # has its own tests. Skipping Python on either is how the index drifted to
-    # 53% coverage while every PR stayed green.
+    # tests/docs_site/ reads docs pages and the scripts that generate them.
     "docs page → python + site": (
         ["apps/docs/content/en/user-guide/bot-mode.md"],
         _lanes(python=True, site=True),
     ),
     "docs generator → python + site": (
-        ["apps/docs/scripts/generate-llms-txt.py"],
+        ["apps/docs/scripts/generate-skill-docs.py"],
         _lanes(python=True, scan=True, site=True),
     ),
     # SKILL.md reads like docs, but the skill-doc tests read skills/, so a
@@ -421,7 +419,7 @@ CASES = {
         ["scripts/ci/start_test_sshd.sh"], _lanes(python=True, remote_backends=True)),
     "sshd container setup → remote_backends": (
         ["scripts/ci/test_sshd_container_setup.sh"], _lanes(python=True, remote_backends=True)),
-    "other tool → no remote_backends": (["tools/file_tools.py"], _lanes(python=True, scan=True)),
+    "other tool → no remote_backends": (["tools/builtin/files/tool.py"], _lanes(python=True, scan=True)),
     "gateway python → no slow lane": (["gateway/run.py", "agent/x.py"], _lanes(python=True, scan=True)),
     "desktop renderer → no slow lane": (["apps/desktop/src/app/chat/composer.tsx"], _lanes(frontend=True)),
     "python e2e suite → e2e only": (

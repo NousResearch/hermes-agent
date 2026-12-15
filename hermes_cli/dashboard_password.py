@@ -184,9 +184,9 @@ def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Op
     quoted multi-line value counts too, and so does the line that opens one (a whole-value tokenizer
     rejects that line alone): the refusal is safe. Off Windows (*is_windows* defaults to this host) such
     a key is another variable."""
-    from agent.secret_scope import _decode_env_bytes
     from hermes_cli import managed_scope
     from hermes_cli.config import _IS_WINDOWS
+    from hermes_cli.dotenv_parser import decode_dotenv_bytes
     if not (_IS_WINDOWS if is_windows is None else is_windows):
         return None
 
@@ -194,7 +194,7 @@ def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Op
         found, read_as = [], []
         for path in paths:
             try:
-                lines = _decode_env_bytes(Path(path).read_bytes()).splitlines()
+                lines = decode_dotenv_bytes(Path(path).read_bytes()).splitlines()
             except OSError:
                 continue
             hits = [(number, key) for number, key in enumerate(map(_assigned_name, lines), 1)
@@ -262,7 +262,7 @@ def _multiline_refusal() -> Optional[str]:
     it needs whole-assignment removal, is not UTF-8 text (which the rewrite would re-encode) and has an
     override assignment to remove. With none to remove, the file is left alone, as on main."""
     from hermes_cli.config import get_env_path
-    from hermes_cli.env_loader import _quoted_name, dotenv_assigned, dotenv_multiline
+    from hermes_cli.dotenv_parser import dotenv_assigned, dotenv_has_quoted_name, dotenv_multiline
     try:
         raw = get_env_path().read_bytes()
         raw.decode("utf-8")
@@ -271,7 +271,7 @@ def _multiline_refusal() -> Optional[str]:
         return None
     except UnicodeDecodeError:
         assigned = set(SHADOWING_ENV) & set(dotenv_assigned(raw))
-        if not assigned or not (dotenv_multiline(raw) or any(_quoted_name(raw, key) for key in assigned)):
+        if not assigned or not (dotenv_multiline(raw) or any(dotenv_has_quoted_name(raw, key) for key in assigned)):
             return None
     return (f"{get_env_path()} is not UTF-8 text, so "
             f"{', '.join(SHADOWING_ENV)} cannot be removed from it safely: remove them there by hand")
@@ -282,7 +282,7 @@ def _dotenv_shadows() -> list[str]:
     (the loader) assigns under a quoted name (``'KEY'=value``), which the line reader keeps quoted. The refusal
     before the write and the cleanup after it both use this list."""
     from hermes_cli.config import get_env_path, load_env
-    from hermes_cli.env_loader import dotenv_assigned
+    from hermes_cli.dotenv_parser import dotenv_assigned
     try:
         assigned = set(dotenv_assigned(get_env_path().read_bytes()))
     except OSError:
@@ -295,7 +295,7 @@ def _clear_dotenv_shadows() -> tuple[list[str], list[str]]:
     ``remove_env_value`` removes whole assignments from a ``.env`` with a quoted value over several lines, so a
     name the line reader saw only inside another value there is not one to remove."""
     from hermes_cli.config import get_env_path, remove_env_value
-    from hermes_cli.env_loader import dotenv_assigned, dotenv_multiline
+    from hermes_cli.dotenv_parser import dotenv_assigned, dotenv_multiline
     in_dotenv = _dotenv_shadows()
     removed, left = [], []
     for name in in_dotenv:

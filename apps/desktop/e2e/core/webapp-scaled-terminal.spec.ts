@@ -111,11 +111,11 @@ async function readTerminalGeometry(page: Page) {
   })
 }
 
-/** Rendered height of the rail's host badge (the tab whose gateway is gone). */
-async function readHostBadgeHeight(page: Page) {
-  return page.evaluate(
-    () => document.querySelector<HTMLElement>('[data-terminal-host="removed"]')!.getBoundingClientRect().height
-  )
+/** The Portal rail names the removed gateway inside its tab rather than drawing an icon badge. */
+async function readHostLabelHeight(page: Page) {
+  const label = page.getByRole('tab').getByText(/Removed machine/)
+  await expect(label).toBeVisible()
+  return label.evaluate(element => element.getBoundingClientRect().height)
 }
 
 async function dragRowPrefix(page: Page, row: number, colsToSelect: number) {
@@ -149,7 +149,7 @@ test('terminal overlay, WebGL viewport, and pointer selection stay aligned acros
     await page.waitForTimeout(200)
 
     const cellHeights = new Map<number, number>()
-    const badgeHeights = new Map<number, number>()
+    const hostLabelHeights = new Map<number, number>()
 
     for (const percent of [100, 125, 150, 80, 200]) {
       const scale = percent / 100
@@ -190,7 +190,7 @@ test('terminal overlay, WebGL viewport, and pointer selection stay aligned acros
       ])
 
       cellHeights.set(percent, geo.screenRect.height / geo.ptySize.rows)
-      badgeHeights.set(percent, await readHostBadgeHeight(page))
+      hostLabelHeights.set(percent, await readHostLabelHeight(page))
 
       const selected = await dragRowPrefix(page, 5, 15)
       expect(selected, `drag selection at ${percent}%`).toBe('ROW_05: 0123456')
@@ -202,11 +202,11 @@ test('terminal overlay, WebGL viewport, and pointer selection stay aligned acros
     expect(cellHeights.get(125)!).toBeLessThan(cellHeights.get(150)!)
     expect(cellHeights.get(150)!).toBeLessThan(cellHeights.get(200)!)
 
-    // Only the emulator host counter-zooms: the rail's host badge scales with its tab.
-    expect(badgeHeights.get(100)!).toBeGreaterThan(0)
+    // Only the emulator host counter-zooms: the rail's host label scales with its tab.
+    expect(hostLabelHeights.get(100)!).toBeGreaterThan(0)
 
-    for (const [percent, height] of badgeHeights) {
-      expect(height / badgeHeights.get(100)!, `host badge scale at ${percent}%`).toBeCloseTo(percent / 100, 1)
+    for (const [percent, height] of hostLabelHeights) {
+      expect(height / hostLabelHeights.get(100)!, `host label scale at ${percent}%`).toBeCloseTo(percent / 100, 1)
     }
 
     // Also verify the sibling read-only AgentTerminalInstance at 125% UI scale.
@@ -266,6 +266,32 @@ test('terminal overlay, WebGL viewport, and pointer selection stay aligned acros
       return instance.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.value ?? ''
     })
     expect(agentSelected).toContain('AGENT_00:')
+  } finally {
+    await page.close()
+  }
+})
+
+test('the classic icon rail host badge scales with its tab across Webapp UI scales', async () => {
+  // The Portal pill names the host in text; the classic icon rail still draws TerminalHostBadge,
+  // whose `data-terminal-host` a counter-zoom aimed at the emulator once matched too.
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(`${url}?shell=classic`)
+    const badge = page.locator('[data-terminal-host="removed"]')
+    await expect(badge).toBeAttached()
+    const badgeHeights = new Map<number, number>()
+
+    for (const percent of [100, 125, 150, 80, 200]) {
+      await setScale(page, percent)
+      badgeHeights.set(percent, await badge.evaluate(element => element.getBoundingClientRect().height))
+    }
+
+    expect(badgeHeights.get(100)!).toBeGreaterThan(0)
+
+    for (const [percent, height] of badgeHeights) {
+      expect(height / badgeHeights.get(100)!, `host badge scale at ${percent}%`).toBeCloseTo(percent / 100, 1)
+    }
   } finally {
     await page.close()
   }

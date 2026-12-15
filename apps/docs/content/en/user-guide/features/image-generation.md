@@ -363,6 +363,8 @@ In the classic CLI, `/image brief` keeps a small, profile-local draft of what yo
 
 `/image brief` lists the shapes the active backend really offers with their native size (for example `portrait (1024x1536)`). If the backend cannot render your shape, the brief shows what it would render instead and keeps your original intent. After you confirm, switching to a backend or model that would render the brief differently pauses `image_generate`: it refuses before any provider call until you run `/image brief confirm` again or `/image brief clear`.
 
+In the Desktop app, open the composer's **+** menu and pick **Image brief…** (next to the image attachment actions). The dialog edits the same per-profile brief: pick a shape, type the text to keep exactly, add an optional reference path or URL and a starter, then **Save draft**. It shows the active image backend, the shapes it renders with their native sizes, and any conversion of your shape. **Confirm target** pins what the dialog shows; if the backend or model changed since you confirmed, the dialog names the old and new target and the button reads **Confirm new target**. **Clear brief** removes the draft. Nothing in the dialog sends a message or generates an image: ask for the image in chat when you are ready.
+
 ## Upscaling
 
 ### Opt-in only

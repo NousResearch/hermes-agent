@@ -1,0 +1,46 @@
+import type { ImageBriefCopy } from './types_image_brief'
+
+export const frImageBrief: ImageBriefCopy = {
+  menuItem: 'Brief d’image…',
+  title: 'Brief d’image',
+  description:
+    'Un brouillon de l’apparence de la prochaine image. Rien n’est généré ici : demandez l’image dans le chat quand vous êtes prêt.',
+  shapeLabel: 'Format',
+  shapeNames: { landscape: 'Paysage', square: 'Carré', portrait: 'Portrait' },
+  shapeUnset: 'Non défini',
+  textLabel: 'Texte à conserver tel quel',
+  textPlaceholder: 'ex. SOLDES D’ÉTÉ',
+  textHint: 'Affiché mot pour mot dans l’image.',
+  referenceLabel: 'Image de référence',
+  referencePlaceholder: 'Chemin ou URL',
+  optional: '(facultatif)',
+  starterLabel: 'Modèle de départ',
+  starterNone: 'Aucun',
+  starterNames: {
+    poster: 'Affiche',
+    'social-post': 'Publication sociale',
+    infographic: 'Infographie',
+    'product-shot': 'Photo produit',
+    banner: 'Bannière'
+  },
+  backendLabel: 'Backend d’images actif',
+  backendValue: (provider, model) => (model ? `${provider} · ${model}` : provider),
+  backendNone: 'Aucun backend d’images configuré',
+  backendShapes: shapes => `Formats : ${shapes}`,
+  providerSize: 'taille du fournisseur',
+  converted: (intent, shape, size) =>
+    `Ce backend ne peut pas produire le format « ${intent} » : il utilisera ${shape} (${size}).`,
+  statusDraft: 'Brouillon non confirmé',
+  statusConfirmed: 'Confirmé pour ce backend',
+  statusNeedsReconfirm: 'Le backend a changé depuis la confirmation',
+  statusEdited: 'Modifié depuis la confirmation : confirmez à nouveau avant la prochaine image',
+  changedTarget: (pinned, active) =>
+    `Confirmé pour ${pinned}. Le backend actif est maintenant ${active}. La génération d’images est suspendue jusqu’à ce que vous confirmiez la nouvelle cible ou effaciez le brief.`,
+  unsavedHint: 'Enregistrez vos modifications avant de confirmer.',
+  save: 'Enregistrer le brouillon',
+  confirm: 'Confirmer la cible',
+  confirmChanged: 'Confirmer la nouvelle cible',
+  clear: 'Effacer le brief',
+  working: 'En cours…',
+  loadFailed: 'Impossible de charger le brief d’image depuis ce backend.'
+}

@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantImageBrief } from './zh-hant_image_brief'
 
 export const zhHantChat = {
   composer: {
@@ -230,6 +231,7 @@ export const zhHantChat = {
     folder: '資料夾…',
     images: '圖片…',
     pasteImage: '貼上圖片',
+    imageBrief: zhHantImageBrief,
     url: 'URL…',
     promptSnippets: '提示詞片段…',
     tipPre: '提示：輸入 ',

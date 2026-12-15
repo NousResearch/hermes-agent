@@ -13,6 +13,7 @@ import { deErrorCard } from './de_error_card'
 import { deErrorCodes } from './de_error_codes'
 import { deFirstRun } from './de_first_run'
 import { deGatewayHost } from './de_gateway_host'
+import { deImageBrief } from './de_image_brief'
 import { deInbox } from './de_inbox'
 import { deLocalModels } from './de_local_models'
 import { deMemoryLayers } from './de_memory_layers'
@@ -4317,6 +4318,7 @@ export const deOverrides = {
     folder: 'Ordner…',
     images: 'Bilder…',
     pasteImage: 'Bild einfügen',
+    imageBrief: deImageBrief,
     url: 'URL…',
     promptSnippets: 'Prompt-Schnipsel…',
     tipPre: 'Tipp: Geben Sie ',

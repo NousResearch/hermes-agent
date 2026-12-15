@@ -1,3 +1,4 @@
+import { arImageBrief } from './ar_image_brief'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -214,6 +215,7 @@ export const arChat = {
     folder: 'مجلد',
     images: 'صور',
     pasteImage: 'لصق صورة',
+    imageBrief: arImageBrief,
     url: 'رابط',
     promptSnippets: 'مقتطفات جاهزة',
     tipPre: 'نصيحة: اكتب ',

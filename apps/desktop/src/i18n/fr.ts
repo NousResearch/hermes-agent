@@ -14,6 +14,7 @@ import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
 import { frGatewayHost } from './fr_gateway_host'
+import { frImageBrief } from './fr_image_brief'
 import { frInbox } from './fr_inbox'
 import { frLocalModels } from './fr_local_models'
 import { frMemoryLayers } from './fr_memory_layers'
@@ -4324,6 +4325,7 @@ export const frOverrides = {
     folder: 'Dossier…',
     images: 'Images…',
     pasteImage: 'Coller une image',
+    imageBrief: frImageBrief,
     url: 'URL…',
     promptSnippets: "Extraits d'invite…",
     tipPre: 'Conseil : tapez ',

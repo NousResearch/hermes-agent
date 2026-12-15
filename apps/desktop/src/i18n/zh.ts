@@ -15,6 +15,7 @@ import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
+import { zhImageBrief } from './zh_image_brief'
 import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
@@ -3761,6 +3762,7 @@ export const zhOverrides = {
     folder: '文件夹…',
     images: '图片…',
     pasteImage: '粘贴图片',
+    imageBrief: zhImageBrief,
     url: 'URL…',
     promptSnippets: '提示词片段…',
     tipPre: '提示：输入 ',

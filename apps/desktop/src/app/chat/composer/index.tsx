@@ -1462,8 +1462,11 @@ export function ChatBar({
   // dispatchSubmitRef — no effect needed for a plain mirror.
   voiceStopRef.current = { active: voiceConversationActive, end: endConversation }
 
+  const imageBriefScope = useMemo(() => ({ profile }), [profile])
+
   const contextMenu = (
     <ContextMenu
+      imageBrief={imageBriefScope}
       onInsertText={insertText}
       onOpenUrlDialog={openUrlDialog}
       onPasteClipboardImage={onPasteClipboardImage}

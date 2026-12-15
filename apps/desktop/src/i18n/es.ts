@@ -14,6 +14,7 @@ import { esErrorCard } from './es_error_card'
 import { esErrorCodes } from './es_error_codes'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
+import { esImageBrief } from './es_image_brief'
 import { esInbox } from './es_inbox'
 import { esLocalModels } from './es_local_models'
 import { esMemoryLayers } from './es_memory_layers'
@@ -4308,6 +4309,7 @@ export const esOverrides = {
     folder: 'Carpeta…',
     images: 'Imágenes…',
     pasteImage: 'Pegar imagen',
+    imageBrief: esImageBrief,
     url: 'URL…',
     promptSnippets: 'Fragmentos de prompt…',
     tipPre: 'Consejo: escribe ',

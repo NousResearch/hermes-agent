@@ -5,6 +5,8 @@
 
 import { randomUuid } from '@hermes/shared'
 
+import { isDispatchApproval } from '../lib/execution-authority'
+
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
@@ -39,9 +41,6 @@ export function observeCanonicalAdmissions(observer: AdmissionObserver): () => v
 
   return () => admissionObservers.delete(observer)
 }
-
-const isDispatchApproval = (type: string, lifetime: unknown) =>
-  lifetime === 'dispatch' && ['approval.request', 'approval.settled'].includes(type)
 
 /** Live events and retained snapshots must describe the same answerable card. */
 export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: Record<string, unknown>): Record<string, unknown> {

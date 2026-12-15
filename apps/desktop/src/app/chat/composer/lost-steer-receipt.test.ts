@@ -165,6 +165,22 @@ it('an ambiguous loss read queued is not reported not sent just because the loca
   expect(sends(request)).toBe(1)
 })
 
+it.each([
+  ['completed', 'ran_separately'],
+  ['failed', 'ran_separately_failed']
+])('a lost steer whose card then ran as its own turn (%s) resolves as ran separately, sent once', async (settled, verdict) => {
+  working(true)
+  const { outcome, reads, request } = lostSteer()
+  await vi.waitFor(() => expect(reads).toHaveLength(1))
+  reads[0].resolve({ status: 'started' })
+
+  working(false)
+  await vi.waitFor(() => expect(reads).toHaveLength(2))
+  reads[1].resolve({ status: 'terminal', outcome: settled })
+  await expect(outcome).resolves.toBe(verdict)
+  expect(sends(request)).toBe(1)
+})
+
 it('cancelling before the steer itself answers never sends it twice and reads nothing after', async () => {
   working(true)
   reconcilePendingSubmissions('stored', [

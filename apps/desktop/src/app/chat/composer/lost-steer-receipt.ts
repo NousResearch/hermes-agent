@@ -19,8 +19,17 @@ import { steerQueuedPrompt } from './discard-lost-prompt'
 /** What a Steer whose acknowledgement never arrived actually reached, read back from the owner's
  *  durable `prompt.receipt`. `steered`: it landed in the live turn. `consumed` / `needs_confirmation`
  *  / `unknown`: it was steered into a turn that then ended, and a model response came back after it
- *  was sent / none came back / there is no evidence. Neither says the correction was applied. */
-export type LostSteerOutcome = 'consumed' | 'needs_confirmation' | 'steered' | 'unknown'
+ *  was sent / none came back / there is no evidence (also every receipt this client cannot read).
+ *  `ran_separately` / `ran_separately_failed`: the steer never reached the turn, but the queue then
+ *  ran the message as its own turn, which completed / failed. Delivered either way, so never "not
+ *  sent". None of them says the correction was applied. */
+export type LostSteerOutcome =
+  | 'consumed'
+  | 'needs_confirmation'
+  | 'ran_separately'
+  | 'ran_separately_failed'
+  | 'steered'
+  | 'unknown'
 
 /** Why a pending recheck woke: the chat's turn settled, the owner's socket came back, or the
  *  admission's card moved in the owner's pending fanout. */
@@ -162,28 +171,34 @@ function watchReceiptRechecks(
   }
 }
 
-type Verdict = Exclude<LostSteerOutcome, 'steered'> | 'not_sent' | 'pending' | 'steered'
+type Verdict = LostSteerOutcome | 'not_sent' | 'pending'
+
+/** A terminal admission's outcome (gateway/session_authority.py settlements) as the steer's
+ *  verdict. `interrupted` reads the steer's evidence instead; only `cancelled` (withdrawn) proves
+ *  the message reached no turn at all. An outcome missing from this table reads as unconfirmed. */
+const SETTLED_AS: Partial<Record<string, Verdict>> = {
+  cancelled: 'not_sent',
+  completed: 'ran_separately',
+  failed: 'ran_separately_failed',
+  steered: 'steered'
+}
 
 /** One receipt read against the steer's failure. `pending`: delivery is still open (the read
  *  failed, the admission is still queued after an ambiguous failure, or it is in transfer), so wait
  *  and read again. Only the owner's answer closes it: the local turn state can lag the owner, so an
- *  idle-looking chat never turns a lost acknowledgement into "not sent". */
+ *  idle-looking chat never turns a lost acknowledgement into "not sent". A receipt this client
+ *  cannot read (an unknown status or outcome) is unconfirmed, never "not sent" and never waited on. */
 function classify(receipt: PromptReceiptResult | null, refused: boolean): Verdict {
   if (!receipt) {
     return 'pending'
   }
 
   if (receipt.status === 'terminal') {
-    if (receipt.outcome === 'steered') {
-      return 'steered'
+    if (receipt.outcome === 'interrupted') {
+      return receipt.steer_evidence ?? 'unknown'
     }
 
-    // Settled some other way (ran as its own turn, withdrawn): a steer settles only those two.
-    return receipt.outcome === 'interrupted' ? (receipt.steer_evidence ?? 'unknown') : 'not_sent'
-  }
-
-  if (receipt.status === 'unknown') {
-    return 'unknown' // lost to an owner restart: it never settles by itself
+    return (receipt.outcome && SETTLED_AS[receipt.outcome]) || 'unknown'
   }
 
   if (receipt.status === 'queued') {
@@ -192,7 +207,9 @@ function classify(receipt: PromptReceiptResult | null, refused: boolean): Verdic
     return refused ? 'not_sent' : 'pending'
   }
 
-  return 'pending' // started: in transfer (steering) or running, its turn decides
+  // started: in transfer (steering) or running, its turn decides. `unknown` (lost to an owner
+  // restart) and any status this client does not know never settle by themselves.
+  return receipt.status === 'started' ? 'pending' : 'unknown'
 }
 
 async function readReceipt(
@@ -287,8 +304,9 @@ export function cancelLostSteerReconciliation(queueSessionKey: string, admission
  *  transfer) ask again when the turn settles, the owner reconnects or the card moves, including
  *  when that happens while a read is in flight. Bounded by `RECEIPT_RECHECK_WINDOW_MS` and
  *  `MAX_RECEIPT_READS`, and cancellable. Never re-sends: every follow-up is a read. Rejects with the
- *  steer's own error only when the steer provably never landed (no owner, a refusal, settled some
- *  other way); every ambiguous end reports delivery unconfirmed. */
+ *  steer's own error only when the message provably reached no turn (no owner, a refusal that kept
+ *  it queued, withdrawn); a message the queue ran as its own turn reports that, and every
+ *  ambiguous end reports delivery unconfirmed. */
 export function steerQueuedPromptReconciled(
   sessionId: string | null | undefined,
   queueSessionKey: string,

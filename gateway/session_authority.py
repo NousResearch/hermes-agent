@@ -27,6 +27,7 @@ from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection
+from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
@@ -990,6 +991,7 @@ class SessionAuthority:
 
         ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
         (``session_queue_hold``) when, and only when, this write admitted it as new."""
+        received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
@@ -1000,10 +1002,11 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold)
+                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
+                                          _trace=received)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False):
+                      api_target=None, hosted=None, resumes_hold=False, _trace=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1052,6 +1055,8 @@ class SessionAuthority:
 
         def admitted(result):
             row, created = result
+            if created and _trace is not None and row is not None:
+                park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:
                 # In the commit's own loop step: an idempotent duplicate (a retry, or a submit racing
                 # under the same id) names the row the Stop held, and never resumes the queue.

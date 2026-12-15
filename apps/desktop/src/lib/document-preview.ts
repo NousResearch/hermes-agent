@@ -1231,6 +1231,10 @@ function renderCell(
       : textCell('')
   }
 
+  return renderNumericCell(cell, raw, styles, date1904)
+}
+
+function renderNumericCell(cell: Element, raw: string, styles: SpreadsheetStyles, date1904: boolean): RenderedCell {
   const styleIndex = Number(cell.getAttribute('s') ?? '-1')
   const numeric = Number(raw)
 

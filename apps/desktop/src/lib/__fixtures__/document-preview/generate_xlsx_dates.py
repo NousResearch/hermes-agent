@@ -67,6 +67,7 @@ subprocess.run(
         str(source),
     ],
     check=True,
+    timeout=90,
 )
 (out / "recalculated.xlsx").write_bytes((converted / "recalculated.xlsx").read_bytes())
 

@@ -482,7 +482,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
-          data-selecting={selecting || undefined}
+          data-selecting={selecting}
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
@@ -514,9 +514,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               searchBox.inputRef.current?.focus({ preventScroll: true })
             }}
           />
-          {searching && rows.length > 0 && (
-            <PortalSearchMove agents={agents} onSelectingChange={setSelecting} selecting={selecting} />
-          )}
+          <PortalSearchMove
+            agents={agents}
+            onSelectingChange={setSelecting}
+            searching={searching}
+            selecting={selecting}
+          />
           <SimplifiedAgentList
             agents={agents}
             allSessions={all}

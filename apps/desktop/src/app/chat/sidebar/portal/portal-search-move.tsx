@@ -38,6 +38,8 @@ interface SearchAgents {
 interface PortalSearchMoveProps {
   agents: SearchAgents
   onSelectingChange: (selecting: boolean) => void
+  /** Select is offered only while a search lists matching chats. */
+  searching: boolean
   selecting: boolean
 }
 
@@ -108,7 +110,7 @@ function outcomeText(outcome: SearchMoveOutcome, undone: SearchUndoStatus | unde
 }
 
 /** Search results' select mode: check chats under any agent, then move them into one project. */
-export function PortalSearchMove({ agents, onSelectingChange, selecting }: PortalSearchMoveProps) {
+export function PortalSearchMove({ agents, onSelectingChange, searching, selecting }: PortalSearchMoveProps) {
   const copy = useSearchMoveCopy()
   const dots = useStore($sessionDotStateById)
   const groups = useSearchHits(agents)
@@ -121,6 +123,10 @@ export function PortalSearchMove({ agents, onSelectingChange, selecting }: Porta
       setDialogOpen(false)
     }
   }, [selecting])
+
+  if (!searching || groups.length === 0) {
+    return null
+  }
 
   if (!selecting) {
     return (

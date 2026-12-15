@@ -176,6 +176,10 @@ class MessageEvent:
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # Startup-restore gate: the saved receive cursor waits on the hold; parked = in the gate's memory-only queue
+    # (session_ingress_burst.held_while_starting).
+    _startup_hold: Any = field(default=None, init=False, repr=False, compare=False)
+    _startup_parked: bool = field(default=False, init=False, repr=False, compare=False)
     # Mutable client label override when ``session.steer`` / ``session.redirect`` / ``prompt.steer_queued``
     # joins a running turn; ``surface_turn_client()`` prefers it over the opening admission's stamp.
     _turn_client: Optional[dict[str, Any]] = field(default=None, init=False, repr=False, compare=False)

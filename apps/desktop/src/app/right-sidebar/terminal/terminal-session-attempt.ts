@@ -72,6 +72,8 @@ export interface SessionAttemptController {
   input: (data: string) => void
   /** Whether the current shell is server-owned (replayed and resumed by the server). */
   isPersistent: () => boolean
+  /** Whether server-replayed output from a reattach is still being parsed. */
+  isReplaying: () => boolean
   /** Release the current attempt: unsubscribe, then detach or dispose its shell. */
   release: () => void
   start: () => void
@@ -336,6 +338,7 @@ export function createSessionAttemptController(
   return {
     input,
     isPersistent: () => persistent,
+    isReplaying: () => replayWrites > 0,
     release: () => cleanupAttempt?.(),
     start: startSession
   }

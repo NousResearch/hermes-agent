@@ -29,6 +29,8 @@ const OSC52_MAX_PAYLOAD_CHARS = Math.ceil(OSC52_MAX_TEXT_BYTES / 3) * 4
 
 interface Osc52Options {
   isFocused?: () => boolean
+  /** True while reattach replays old output: its copies already ran when live. */
+  isReplaying?: () => boolean
   now?: () => number
 }
 
@@ -37,7 +39,7 @@ interface Osc52Options {
 export function installOsc52ClipboardHandler(
   terminal: Osc52Terminal,
   writeClipboardText: (text: string) => Promise<unknown>,
-  { isFocused = () => document.hasFocus(), now = () => Date.now() }: Osc52Options = {}
+  { isFocused = () => document.hasFocus(), isReplaying = () => false, now = () => Date.now() }: Osc52Options = {}
 ) {
   let lastWriteAt = Number.NEGATIVE_INFINITY
 
@@ -55,7 +57,7 @@ export function installOsc52ClipboardHandler(
       return false
     }
 
-    if (!isFocused() || now() - lastWriteAt < OSC52_MIN_INTERVAL_MS) {
+    if (isReplaying() || !isFocused() || now() - lastWriteAt < OSC52_MIN_INTERVAL_MS) {
       return false
     }
 

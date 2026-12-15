@@ -6,6 +6,7 @@ import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
+  $indexUploads,
   $itemIndex,
   _resetItemIndexForTests,
   activeItemIndexOwner,
@@ -13,7 +14,8 @@ import {
   ownerItems,
   persistOwner,
   recordChatMessages,
-  refreshItemIndex
+  refreshItemIndex,
+  setIndexUploads
 } from './item-index'
 import { $connection } from './session'
 import { $removedSessionIds } from './session-removal'
@@ -69,11 +71,52 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setIndexUploads(false)
   vi.clearAllMocks()
   $removedSessionIds.set(new Set())
 })
 
 describe('item index', () => {
+  it('honors a peer revocation before the storage event, including a queued flush', async () => {
+    serveList([row('a')])
+    getSessionMessages.mockResolvedValue({ session_id: 'a', messages: [{ role: 'user', content: '@file:/work/private.xlsx' }] })
+    setIndexUploads(true)
+    await refreshItemIndex()
+    expect(values()).toContain('/work/private.xlsx')
+    const key = 'hermes.desktop.library.indexUploads'
+    localStorage.setItem(key, 'false')
+    persistOwner('local')
+    expect(localStorage.getItem('hermes:item-index:v1:local')).not.toContain('private.xlsx')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'true' }))
+    expect($indexUploads.get()).toBe(false)
+    expect(values()).not.toContain('/work/private.xlsx')
+  })
+
+  it('revisits cold chats skipped before consent changed during an ongoing refresh', async () => {
+    serveList([row('a')])
+    await refreshItemIndex()
+    reopen()
+    serveList([row('a'), row('b')])
+    getSessionMessages.mockImplementation(async (id: string) => {
+      if (id === 'b') {
+        setIndexUploads(true)
+      }
+      return { session_id: id, messages: [{ role: 'user', content: `@file:/work/${id}.xlsx` }] }
+    })
+    await refreshItemIndex()
+    expect(values().sort()).toEqual(['/work/a.xlsx', '/work/b.xlsx'])
+    reopen()
+    $connection.set(machine('other'))
+    setIndexUploads(false)
+    setIndexUploads(true)
+    await refreshItemIndex()
+    $connection.set(null)
+    expect(ownerIndex('local').snapshot.checkedAt).toBeNull()
+    await refreshItemIndex()
+    expect(values().sort()).toEqual(['/work/a.xlsx', '/work/b.xlsx'])
+  })
+
+
   it('paints the stored list on a cold open before any request', async () => {
     serveList([row('a'), row('b')])
     await refreshItemIndex()

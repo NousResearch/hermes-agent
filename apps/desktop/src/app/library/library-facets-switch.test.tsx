@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { $indexUploads, _resetItemIndexForTests, persistOwner } from '@/store/item-index'
+import { _resetItemIndexForTests, persistOwner, setIndexUploads } from '@/store/item-index'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -46,7 +46,7 @@ const side = () => ($connection.get()?.connectionId === 'homelab' ? 'remote' : '
 
 beforeEach(() => {
   $shellChoice.set(true)
-  $indexUploads.set(!expect.getState().currentTestName?.includes('opts in'))
+  setIndexUploads(!expect.getState().currentTestName?.includes('opts in'))
   listAllProfileSessions.mockImplementation(async () => ({ sessions: [CHATS[side()]!.session] }))
   getSessionMessages.mockImplementation(async (id: string) => ({
     session_id: id,
@@ -59,7 +59,7 @@ afterEach(() => {
   cleanup()
   $connection.set(null)
   $activeGatewayProfile.set('default')
-  $indexUploads.set(false)
+  setIndexUploads(false)
   $shellChoice.set(null)
   vi.clearAllMocks()
   vi.unstubAllGlobals()

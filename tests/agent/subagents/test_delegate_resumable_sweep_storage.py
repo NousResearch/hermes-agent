@@ -126,6 +126,37 @@ def test_the_record_keeps_no_endpoint_credential_and_still_refuses_a_changed_end
     assert model.builds[-1]["base_url"] == secret_url  # the real URL comes back from the route, not the record
 
 
+def test_a_restarted_child_routes_with_its_original_task_context():
+    from agent.delegation_provider import DelegationProvider
+    from agent.subagents.spawn import delegate_task
+
+    seen = []
+
+    class Backend(DelegationProvider):
+        name = "context-router"
+
+        def task_parameters(self, config):
+            return {"queue": {"type": "string"}}
+
+        def route_task(self, task, config):
+            seen.append((task["goal"], task["context"], task["queue"]))
+            return dict(config)
+
+    parent = _parent()
+    model = _FailingModel(resets_at=time.time() + 3600)
+    task = {"goal": "review", "context": "parser only", "queue": "small"}
+    with (patch("agent.subagents.routes._active_provider", return_value=Backend()),
+          patch("run_agent.AIAgent", side_effect=model)):
+        out = json.loads(delegate_task(tasks=[task], background=True, parent_agent=parent))
+        _completion(out["delegation_id"])
+        _forget_process_state()
+        cont = json.loads(delegate_task(action="continue", subagent_id=out["subagent_ids"][0], message="go on",
+                                        background=True, parent_agent=parent))
+        assert cont.get("status") == "dispatched", cont
+        _completion(cont["delegation_id"])
+    assert seen == [("review", "parser only", "small")] * 2
+
+
 @pytest.mark.parametrize("failing", ["first-write", "start-never-lands"])
 def test_a_failed_first_record_write_is_retried_whole_and_never_leaves_a_partial_row(failing):
     from agent.subagents import resumable as r

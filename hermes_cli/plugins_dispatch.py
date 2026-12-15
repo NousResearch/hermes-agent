@@ -322,6 +322,13 @@ class PluginDispatchMixin:
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
 
+    def _note_hook_activity(self, hook_name: str, cb: Callable) -> None:
+        """A plugin's hook ran: background use counts toward "still useful" (content-free, local)."""
+        owner = self._tracked_hook_owner(hook_name, cb)
+        if owner is not None:
+            from hermes_cli.plugin_activity import record_hook
+            record_hook(owner, hook_name)
+
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
         owners = getattr(self, "_hook_owners", None)
@@ -372,6 +379,7 @@ class PluginDispatchMixin:
                         continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
+                self._note_hook_activity(hook_name, cb)
                 if ret is not None:
                     results.append(ret)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated

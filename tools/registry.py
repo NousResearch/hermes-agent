@@ -1029,6 +1029,9 @@ class ToolRegistry:
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
             # plugin handler is not broken by every field the dispatcher injects (#68318).
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
+            if not self.is_builtin(entry):
+                from hermes_cli.plugin_activity import record_tool
+                record_tool(name)  # name + time only: lets the plugin listing see this tool in use
             if entry.is_async:
                 result = run_async(entry.handler(args, **kwargs))
             else:

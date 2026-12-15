@@ -1652,6 +1652,9 @@ def _plugin_rows() -> list[dict]:
     owned_tools = _plugin_tool_ownership()
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
+    activity = _tools_mod("hermes_cli.plugin_activity")
+    activity.note_present(keys)  # a first listing opens the observation window: fresh installs read unknown
+    activity_data = activity.load()
     for name, version, desc, source, _dir, key in sorted(entries):
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
@@ -1672,6 +1675,11 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            # Last observed use by component (hooks, tools; no content). Default-on bundled plugins and the
+            # selected category provider are required: never offered as "may no longer be useful".
+            "activity": activity.classify(
+                key, tools=owned_tools.get(key, []), data=activity_data,
+                required=bool((_dir_path and pc._default_on(_dir_path, source)) or {name, key} & active)),
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),

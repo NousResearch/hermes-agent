@@ -107,11 +107,33 @@ def _token_identity(provider: str, token: str) -> str:
     return f"fp:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _anthropic_saved_login(entry: Any) -> Optional[str]:
+    """Project the pool's singleton sources onto a private list, never load or persist a pool."""
+    from agent.anthropic_credentials import _anthropic_pool_token_from_entries, read_hermes_oauth_credentials
+    from agent.credential_pool import _Seeder, _prune_stale_seeded_entries, _seed_anthropic_singletons
+    from agent.credential_pool_selection import borrowed_pool_root, eligible_pool_entries
+
+    owned = (read_hermes_oauth_credentials() or {}).get("accessToken")
+    if not entry or entry.source == "claude_code":
+        return _token_identity("anthropic", owned) if owned else None
+    if owned and entry.source != "hermes_pkce" and entry.runtime_api_key.strip() != owned:
+        return _AMBIGUOUS
+    # A second seeded login affects the sole-credential TTL even when skipped by the
+    # OAuth picker. Use the runtime seeder's rotation and suppression rules, in memory only.
+    rows = [entry]
+    seed = _Seeder("anthropic", rows)
+    _seed_anthropic_singletons(seed)
+    if borrowed_pool_root("anthropic") is None:
+        _prune_stale_seeded_entries(rows, seed.active_sources, prune_env_sources=False)
+    selected = _anthropic_pool_token_from_entries(eligible_pool_entries(rows), skip_borrowed=True)
+    return _token_identity("anthropic", selected) if selected else None
+
+
 def _anthropic_login(entry: Any) -> Optional[str]:
     """Mirror resolve_anthropic_token precedence without loading a pool or refreshing a grant."""
     from agent.anthropic_credentials import (
         _first_env, _is_oauth_token, is_claude_code_token_valid, read_claude_code_credentials,
-        read_hermes_oauth_credentials,
+        claude_code_credentials_path, is_rotation_consumed_uncommitted,
     )
 
     setup = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -119,30 +141,21 @@ def _anthropic_login(entry: Any) -> Optional[str]:
         token = _first_env("ANTHROPIC_API_KEY")
         if token:
             return _token_identity("anthropic", token)
-        # A Hermes-owned login is backed by the file, not its potentially stale pool mirror.
-        owned = (read_hermes_oauth_credentials() or {}).get("accessToken")
-        if entry and entry.source not in {"claude_code", "hermes_pkce"}:
-            saved = entry.runtime_api_key.strip()
-            if owned and saved != owned:
-                return _AMBIGUOUS
-            return _token_identity("anthropic", saved) if saved else _AMBIGUOUS
-        if owned:
-            return _token_identity("anthropic", owned)
-        if entry and entry.source == "hermes_pkce":
-            from agent.credential_pool_selection import borrowed_pool_root
-
-            # A named profile borrows the root row, not a local singleton file.
-            # Never revive a local mirror after sign-out or fall through to another login.
-            if borrowed_pool_root("anthropic") is not None:
-                return _identity_id_for("anthropic", entry) if entry.runtime_api_key.strip() else _AMBIGUOUS
+        saved = _anthropic_saved_login(entry)
+        if saved:
+            return saved
     # A refreshable Claude Code login takes precedence over a static setup token.
     # Never attempt the refresh here: we cannot predict its resulting credential.
     creds = read_claude_code_credentials() if not setup or _is_oauth_token(setup) else None
     if creds and (not setup or creds.get("refreshToken")):
-        if not is_claude_code_token_valid(creds) or not creds.get("accessToken"):
+        if (not is_claude_code_token_valid(creds) or not creds.get("accessToken")
+                or is_rotation_consumed_uncommitted(creds["accessToken"], source_path=claude_code_credentials_path())):
             return _AMBIGUOUS
         return _token_identity("anthropic", creds["accessToken"])
-    return _token_identity("anthropic", setup) if setup else None
+    if setup:
+        return _token_identity("anthropic", setup)
+    # A saved but unusable login is not an anonymous provider. Never reuse a legacy slot.
+    return _AMBIGUOUS if entry else None
 
 
 def _login_id(provider: str) -> Optional[str]:

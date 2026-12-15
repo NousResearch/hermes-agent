@@ -253,8 +253,8 @@ def test_hermes_oauth_file_replacement_invalidates_usage_without_loading_a_pool(
     assert not (tmp_path / "auth.json").exists()
 
 
-@pytest.mark.parametrize("other_login", [False, True])
-def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(monkeypatch, tmp_path, other_login):
+@pytest.fixture
+def borrowed_login(monkeypatch, tmp_path):
     from agent.credential_pool_selection import borrowed_pool_root
 
     root = tmp_path / "hermes-root"
@@ -267,8 +267,6 @@ def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(mon
     monkeypatch.setattr("hermes_cli.auth._global_auth_store_cache", None)
     for key in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    other = {"accessToken": "sk-ant-oat01-test-other", "expiresAt": 4102444800000} if other_login else None
-    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: other)
     token = "sk-ant-oat01-test-root"
     entry = {"id": "shared", "label": "shared", "priority": 0, "source": "hermes_pkce",
              "auth_type": "oauth", "access_token": token}
@@ -277,7 +275,16 @@ def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(mon
     (root / ".anthropic_oauth.json").write_text(json.dumps({"accessToken": token}))
     assert borrowed_pool_root("anthropic") == root / "auth.json"
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda *_: pytest.fail("identity must be read-only"))
-    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", lambda _: {"five_hour": {"utilization": 0.92}})
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload",
+                        lambda key: {"five_hour": {"utilization": 0.92 if key == token else 0.23}})
+    return root, profile, token, store
+
+
+@pytest.mark.parametrize("other_login", [False, True])
+def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(monkeypatch, borrowed_login, other_login):
+    root, profile, token, store = borrowed_login
+    other = {"accessToken": "sk-ant-oat01-test-other", "expiresAt": 4102444800000} if other_login else None
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: other)
     snapshot = account_usage.fetch_account_usage("anthropic", api_key=token)
     assert snapshot and snapshot.windows[0].used_percent == 92
     cache.remember_account_usage("anthropic", snapshot)
@@ -291,3 +298,48 @@ def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(mon
     assert cache._login_id("anthropic") == cache._token_identity("anthropic", "local")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "override")
     assert cache._login_id("anthropic") == cache._token_identity("anthropic", "override")
+
+
+@pytest.mark.parametrize("status", ["dead", "exhausted"])
+def test_benched_root_cannot_mask_fallback_usage_or_its_cooldown(monkeypatch, borrowed_login, status):
+    root, profile, token, store = borrowed_login
+    other = "sk-ant-oat01-test-other"
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: {"accessToken": other})
+    good = account_usage.fetch_account_usage("anthropic", api_key=token)
+    assert good and cache.cached_account_usage("anthropic") is good
+    auth = json.loads(store)
+    row = auth["credential_pool"]["anthropic"][0]
+    row.update(last_status=status, last_error_code=429, last_error_reset_at=datetime.now(UTC).timestamp() + 600)
+    (root / "auth.json").write_text(json.dumps(auth))
+    assert cache.cached_account_usage("anthropic") is None
+    fallback = account_usage.fetch_account_usage("anthropic", api_key=other)
+    assert fallback and fallback.windows[0].used_percent == 23
+    assert cache.cached_account_usage("anthropic") is fallback
+    cache.note_rate_limited("anthropic", 600, identity_id=fallback.identity)
+    assert cache.refresh_account_usage_async(["anthropic"]) == []
+    assert cache.last_known_account_usage("anthropic", fallback) is not None
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    assert cache._login_id("anthropic") == cache._AMBIGUOUS
+    assert cache.cached_account_usage("anthropic") is None
+    row["last_error_reset_at"] = datetime.now(UTC).timestamp() - 1
+    (root / "auth.json").write_text(json.dumps(auth))
+    assert cache.cached_account_usage("anthropic") is (good if status == "exhausted" else None)
+    assert (root / "auth.json").read_text() == json.dumps(auth)
+    assert not (profile / "auth.json").exists() and not (profile / ".anthropic_oauth.json").exists()
+
+
+def test_borrowed_cooldown_without_reset_uses_the_effective_pool_size(monkeypatch, borrowed_login):
+    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+
+    root, _, token, store = borrowed_login
+    auth = json.loads(store)
+    row = auth["credential_pool"]["anthropic"][0]
+    row.update(last_status="exhausted", last_error_code=429,
+               last_status_at=datetime.now(UTC).timestamp() - EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS - 5)
+    (root / "auth.json").write_text(json.dumps(auth))
+    other = {"accessToken": "sk-ant-oat01-test-other"}
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: other)
+    assert cache._login_id("anthropic") == cache._token_identity("anthropic", other["accessToken"])
+    # Without an alternative the short sole-credential bench has elapsed.
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    assert cache._login_id("anthropic") == cache._token_identity("anthropic", token)

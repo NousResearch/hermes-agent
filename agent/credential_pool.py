@@ -6,7 +6,8 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, _endpoint_scope, _serving, borrowed_pool_root, persisted_row, seen_in_store
+from agent.credential_pool_selection import (
+    CredentialPoolSelectionMixin, _endpoint_scope, _serving, active_exhaustion, borrowed_pool_root, persisted_row, seen_in_store, sole_credential)
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 from agent.custom_entry_pool import bare_custom_owns_keyed_pool
 from agent.credential_sources import adopt_claude_code_login_enabled, claude_code_row_off
@@ -1033,8 +1034,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return list(self._entries)
 
     def _is_sole_credential(self) -> bool:
-        """DEAD entries never re-enter rotation, so <=1 non-DEAD entry means nothing to rotate to."""
-        return sum(1 for e in self._entries if e.last_status != STATUS_DEAD) <= 1
+        return sole_credential(self._entries)
 
     def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]:
         return next((e for e in self._entries if predicate(e)), None)
@@ -1984,8 +1984,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
-                exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                if exhausted_until is not None and now < exhausted_until:
+                if active_exhaustion(entry, now=now, sole=sole_credential):
                     # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
                     # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
                     if clear_expired and self._codex_probe_needs_grant(entry):

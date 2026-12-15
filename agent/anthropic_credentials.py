@@ -816,11 +816,18 @@ def _resolve_anthropic_pool_token(*, skip_borrowed: bool = False) -> Optional[st
     refresh=False`` (never ``select()``) so diagnostic call sites (account_usage, ``hermes models``) never mutate
     auth.json or hit the network; refresh-on-expiry belongs to the API call path's pool recovery."""
     try:
-        from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
+        from agent.credential_pool import load_pool
         entries, _pending = load_pool("anthropic")._available_entries(clear_expired=False, refresh=False)
     except Exception:
         logger.debug("Failed to read Anthropic credential_pool", exc_info=True)
         return None
+    return _anthropic_pool_token_from_entries(entries, skip_borrowed=skip_borrowed)
+
+
+def _anthropic_pool_token_from_entries(entries: list[Any], *, skip_borrowed: bool) -> Optional[str]:
+    """Choose the same unspent OAuth login for a runtime resolution and a read-only cache lookup."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+
     for entry in entries:
         if skip_borrowed and entry.source == "claude_code":
             continue

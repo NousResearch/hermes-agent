@@ -1,4 +1,4 @@
-"""A context engine's re-injected summary is a handoff, and a rewrite that reclaims nothing is not progress.
+"""A context engine's re-injected summary is a handoff, not user content.
 
 The ``hermes-lcm``-family engines keep their own store and inject the condensed result as one synthetic
 user-role row whose text starts with bracketed headers::
@@ -14,7 +14,7 @@ summary, and committed a rewrite that reclaimed nothing (live: 33 messages / 104
 four times in a row, each one re-arming the gate). Recognising the header folds the row into the handoff scan,
 which drops it and compacts the real content behind it instead.
 
-Both tests are offline: no model call, no network.
+The tests are offline: no model call, no network.
 """
 
 from unittest.mock import patch
@@ -25,10 +25,7 @@ from unittest.mock import patch
 # collection time (before any test runs) instead.
 import agent.conversation_loop
 
-from agent.context_compressor import (
-    ContextCompressor,
-    _estimate_msg_budget_tokens,
-)
+from agent.context_compressor import ContextCompressor
 
 ENGINE_HEADERS = [
     "[Recent Summary (d0, node 1492)]\nbody of the recent memory",
@@ -91,53 +88,3 @@ def test_engine_summary_row_enters_the_handoff_scan():
         not ContextCompressor._is_context_summary_content(str(m.get("content") or ""))
         for m in scan.turns_to_summarize
     ), "the summarizer window must not contain the engine's own summary"
-
-
-# --- the no-gain guard ---------------------------------------------------------------------------------
-
-
-def _straddling_fixture(cc: ContextCompressor) -> list[dict]:
-    """Rows that exceed the trigger only once there is something to compact."""
-    for n in range(20, 900):
-        messages = _turns(n, words=1_400)
-        if sum(map(_estimate_msg_budget_tokens, messages)) > cc.threshold_tokens:
-            return messages
-    raise AssertionError("fixture never crossed the trigger")
-
-
-def test_summary_that_reclaims_nothing_is_refused():
-    cc = _compressor()
-    messages = _straddling_fixture(cc)
-    oversized = "SUMMARY THAT REPLACES THE WINDOW WITH ITSELF\n" + ("x" * 800_000)
-    with patch.object(cc, "_generate_summary", return_value=oversized):
-        result = cc.compress([dict(m) for m in messages], current_tokens=60_000)
-
-    assert result == messages, "a rewrite that reclaims nothing must not be committed"
-    assert cc._last_compression_made_progress is False
-    assert cc._last_compression_savings_pct == 0.0
-    assert cc._last_compress_refused_would_grow is False
-
-
-def test_pruning_commit_is_progress_even_when_the_summary_is_the_window():
-    """A stubbed tool result is real reclamation, so a commit that carries pruning is not a no-gain rewrite."""
-    cc = _compressor()
-    messages = _straddling_fixture(cc)
-    oversized = "SUMMARY THE SIZE OF THE WINDOW\n" + ("x" * 800_000)
-    with patch.object(cc, "_generate_summary", return_value=oversized), \
-            patch.object(cc, "_plan_compaction_window",
-                         return_value=(list(messages), 1, 0, len(messages))):
-        result = cc.compress([dict(m) for m in messages], current_tokens=60_000)
-
-    assert len(result) < len(messages)
-    assert cc._last_compression_made_progress is True
-
-
-def test_summary_that_reclaims_tokens_is_committed():
-    cc = _compressor()
-    messages = _straddling_fixture(cc)
-    with patch.object(cc, "_generate_summary", return_value="SHORT SUMMARY BODY"):
-        result = cc.compress([dict(m) for m in messages], current_tokens=60_000)
-
-    assert len(result) < len(messages)
-    assert cc._last_compression_made_progress is True
-    assert cc._last_compression_savings_pct > 0

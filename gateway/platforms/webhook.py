@@ -43,6 +43,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
+from gateway.platforms.webhook_classify import ClassifierGate, Verdict, classify, event_excerpt, hold_event
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
@@ -787,6 +788,9 @@ class WebhookAdapter(BasePlatformAdapter):
                     logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
                     return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
                 payload = transformed_payload or payload
+            if (gated := await self._classifier_gate(route_config, route_name, payload, event_type, headers,
+                                                     delivery_id)) is not None:
+                return gated
             prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
                       or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
@@ -815,6 +819,28 @@ class WebhookAdapter(BasePlatformAdapter):
                                       "delivery_id": delivery_id}, status=202)
         return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
                                         delivery_id, now, pre_upgrade_id=pre_upgrade_id)
+
+    async def _classifier_gate(self, route_config: dict, route_name: str, payload: Any, event_type: str,
+                               headers: Any, delivery_id: str) -> Optional[web.Response]:
+        """Run the route's ``classify`` gate (one tool-less aux call); None lets the event through.
+        Called inside the routed profile's scope, so the held queue and aux config are that profile's."""
+        gate = ClassifierGate.from_route(route_config)
+        if gate is None:
+            return None
+        picked = self._route_processor.resolve_present_fields(gate.fields, payload, event_type, headers)
+        excerpt = event_excerpt(gate, picked)
+        decision = await asyncio.to_thread(classify, gate, excerpt)
+        logger.info("[webhook] classifier verdict=%s reason=%s route=%s delivery=%s", decision.verdict.value,
+                    decision.reason, route_name, delivery_id)
+        if decision.verdict is Verdict.MATCH:
+            return None
+        if decision.verdict is Verdict.NO_MATCH:
+            return web.json_response({"status": "ignored", "reason": "classifier", "route": route_name})
+        from hermes_constants import get_hermes_home
+        hold_event(get_hermes_home(), route_name=route_name, delivery_id=delivery_id, event_type=event_type,
+                   reason=decision.reason, payload=payload)
+        return web.json_response({"status": "held", "reason": f"classifier_{decision.reason}", "route": route_name,
+                                  "delivery_id": delivery_id}, status=202)
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float,

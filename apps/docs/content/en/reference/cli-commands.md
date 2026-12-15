@@ -983,7 +983,7 @@ A chat belongs to the project whose folder contains its working directory. A lin
 ## `hermes webhook`
 
 ```bash
-hermes webhook <subscribe|list|remove|test>
+hermes webhook <subscribe|list|held|remove|test>
 ```
 
 Manage dynamic webhook subscriptions for event-driven agent activation. Requires the webhook platform to be enabled in config — if not configured, prints setup instructions.
@@ -992,6 +992,7 @@ Manage dynamic webhook subscriptions for event-driven agent activation. Requires
 |------------|-------------|
 | `subscribe` / `add` | Create a webhook route. Prints the URL and a masked HMAC secret; the full secret is stored in `webhook_subscriptions.json` under the Hermes home. |
 | `list` / `ls` | Show all agent-created subscriptions. |
+| `held [name]` | List events a route's classifier held for review (newest first): route, delivery ID, time, event type and reason. Payloads stay under `~/.hermes/webhook_held/`. |
 | `remove` / `rm` | Delete a dynamic subscription. Static routes from config.yaml are not affected. |
 | `test` | Send a test POST to verify a subscription is working. |
 
@@ -1014,6 +1015,9 @@ hermes webhook subscribe <name> [options]
 | `--deliver-only` | Skip the agent — deliver the rendered `--prompt` as the literal message. Zero LLM cost, sub-second delivery. Requires `--deliver` to be a real target (not `log`). |
 | `--mirror-to-session` | Also write each delivered message into the target chat's session, so replying to it in that chat has context. Off by default; only enable it for sources whose content you trust in your conversation. |
 | `--script` | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin; JSON stdout replaces the payload, and empty stdout, `[SILENT]`, or a nonzero exit code ignores the webhook. See [Script Filters and Transforms](../user-guide/messaging/webhooks.mdx#script-filters-and-transforms). |
+| `--classify` | Plain-language gate run after `--events`, filters and `--script` (e.g. `"the customer is complaining"`). Costs one small auxiliary-model call (`auxiliary.webhook_classify`) per event that reaches it, with no tools. Only an exact match starts the run; a clear non-match is ignored; anything else is held for `hermes webhook held`. Requires `--classify-field`. See [Plain-language classifier](../user-guide/messaging/webhooks.mdx#plain-language-classifier). |
+| `--classify-field` | Payload field (dot notation, repeatable) sent to the classifier; nothing else leaves the machine. |
+| `--classify-max-chars` | Cap on characters sent to the classifier per event (100-8000, default 2000). |
 | `--route-profile` | Bind the route to a multiplexed agent: it is then reachable only at `/p/<profile>/webhooks/<name>` and the turn runs as that agent. Validated against existing agents; kept on update when omitted. Not the same as the global `-p/--profile`, which selects the gateway whose subscriptions file is written. See [Multi-agent gateways](../user-guide/multi-profile-gateways.md). |
 
 Subscriptions persist to `~/.hermes/webhook_subscriptions.json` and are hot-reloaded by the webhook adapter without a gateway restart. Re-running `subscribe` for an existing name keeps its secret, signature pin and agent binding unless you pass `--secret` / `--signature` / `--route-profile`. `hermes webhook test` signs the way the route's pin expects (V2 for `generic` and unpinned routes).

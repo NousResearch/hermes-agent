@@ -61,7 +61,26 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         "per-run context; the job's own prompt, skills, and delivery settings apply. Mutually exclusive "
         "with --deliver-only.")
 
+    wh_sub.add_argument(
+        "--classify", default="", metavar="CRITERIA",
+        help="Plain-language gate run after --events and --script, e.g. 'the customer is complaining'. "
+        "Costs one small auxiliary-model call (auxiliary.webhook_classify) per event that reaches it, with "
+        "no tools. Only an exact match starts the run; a clear non-match is ignored; anything else "
+        "(unsure, unreadable answer, provider error) is held locally: see 'hermes webhook held'. "
+        "Requires --classify-field.")
+    wh_sub.add_argument(
+        "--classify-field", dest="classify_fields", action="append", default=[], metavar="FIELD",
+        help="Payload field (dot notation, repeatable) sent to the classifier; nothing else leaves "
+        "this machine.")
+    wh_sub.add_argument(
+        "--classify-max-chars", type=int, default=2000, metavar="N",
+        help="Cap on the characters sent to the classifier per event (100-8000, default 2000).")
+
     webhook_subparsers.add_parser("list", aliases=["ls"], help="List all dynamic subscriptions")
+
+    wh_held = webhook_subparsers.add_parser(
+        "held", help="List events a route's classifier held for review (newest first)")
+    wh_held.add_argument("name", nargs="?", default="", help="Only this subscription")
 
     wh_rm = webhook_subparsers.add_parser("remove", aliases=["rm"], help="Remove a subscription")
     wh_rm.add_argument("name", help="Subscription name to remove")

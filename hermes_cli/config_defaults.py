@@ -774,6 +774,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "profile_describer": _aux(60),   # 1-2 sentence profile blurb; short, cheap
         "goal_judge": _aux(60),          # /goal satisfaction + contract drafting; JSON calls
         "group_router": _aux(20),        # Group Chat routing "auto": who answers; fast/cheap model OK
+        # Webhook route `classify` gates: one one-word verdict per event that passed the filters.
+        "webhook_classify": _aux(30),
         # Curator skill-usage review can take minutes on reasoning models (umbrellas over hundreds
         # of skills); route cheaper via `hermes model` → auxiliary → Curator.
         "curator": _aux(600),

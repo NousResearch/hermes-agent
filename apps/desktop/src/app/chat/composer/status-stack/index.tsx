@@ -43,7 +43,7 @@ import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from '
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
-import { snapshotRetrySections } from './snapshot-retry'
+import { SnapshotRetry } from './snapshot-retry'
 import { StatusItemRow } from './status-row'
 import { SeededSubagentSection } from './subagent-section'
 import { insertTasksLine, useSimpleTasks } from './tasks-running-line'
@@ -237,7 +237,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // Billing wall sits at the very top of the stack — it's the most important
   // thing above the composer when the account is out of credits. Rendered here
   // (not as a composer-disable) so slash commands stay usable.
-  if (billing && sessionId && billing.sessionId === sessionId) {
+  if (sessionId && billing?.sessionId === sessionId) {
     sections.push({ key: 'billing', node: <BillingBanner sessionId={sessionId} /> })
   }
 
@@ -318,7 +318,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     })
   }
 
-  sections.push(...snapshotRetrySections(snapshotRetry))
+  if (snapshotRetry) {
+    sections.push({ key: 'snapshot-retry', node: <SnapshotRetry {...snapshotRetry} /> })
+  }
 
   insertTasksLine(sections, tasks)
 

@@ -37,6 +37,7 @@ export interface KeptAppsCopy {
   remove: string
   removeTitle: (title: string) => string
   removeDescription: string
+  listFailed: string
   loadFailed: string
   saveFailed: string
 }

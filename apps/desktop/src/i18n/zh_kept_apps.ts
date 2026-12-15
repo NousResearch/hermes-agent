@@ -38,6 +38,7 @@ export const zhKeptApps: KeptAppsCopy = {
   remove: '移除',
   removeTitle: title => `移除 ${title}？`,
   removeDescription: '从此智能体的文件夹中删除该应用、其修订和已保存的条目。',
+  listFailed: '无法加载已保存的应用',
   loadFailed: '无法打开此应用',
   saveFailed: '无法保存此应用的条目'
 }

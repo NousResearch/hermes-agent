@@ -2,7 +2,9 @@
 """Spend-free OpenAI-compatible model for rig homes: every chat completion answers "done".
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
-path, message count and last role so a scenario can assert a turn reached the model.
+path, message count and last role so a scenario can assert a turn reached the model. A scenario
+that needs a specific answer (an HTML page, a long report) writes it to ``reply.txt`` in the run
+dir (this process's cwd); every completion then answers with that file until it is removed.
 """
 
 import json
@@ -34,14 +36,18 @@ class Handler(BaseHTTPRequestHandler):
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+        try:
+            text = open("reply.txt", encoding="utf-8").read()
+        except FileNotFoundError:
+            text = "done"
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
-            chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
+            chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}]),
                       dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage=usage)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
-                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
+                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]}
         return self._send("application/json", json.dumps(reply).encode())
 
     def log_message(self, format, *args) -> None:

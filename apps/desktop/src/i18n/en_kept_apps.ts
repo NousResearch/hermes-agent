@@ -38,6 +38,7 @@ export const enKeptApps: KeptAppsCopy = {
   remove: 'Remove',
   removeTitle: title => `Remove ${title}?`,
   removeDescription: 'Deletes the app, its revisions and its saved entries from this agent’s folder.',
+  listFailed: 'Could not list kept apps',
   loadFailed: 'Could not open this app',
   saveFailed: 'Could not save this app’s entries'
 }

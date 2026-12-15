@@ -78,6 +78,7 @@
     "artifactPreview.keepApp.keeping",
     "artifactPreview.keepApp.kept",
     "artifactPreview.keepApp.keptMessage",
+    "artifactPreview.keepApp.listFailed",
     "artifactPreview.keepApp.loadFailed",
     "artifactPreview.keepApp.nameLabel",
     "artifactPreview.keepApp.networkHint",

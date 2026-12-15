@@ -39,6 +39,22 @@ export function KeptAppsList({ onOpen, query }: { onOpen: (app: KeptApp) => void
     return <Skeleton className="h-16 w-full" />
   }
 
+  if (state.error && apps.length === 0) {
+    return (
+      <div data-slot="kept-apps-error" role="alert">
+        <EmptyState
+          action={
+            <Button onClick={() => void loadKeptApps()} variant="secondary">
+              {t.common.retry}
+            </Button>
+          }
+          description={state.error instanceof Error ? state.error.message : String(state.error)}
+          title={copy.listFailed}
+        />
+      </div>
+    )
+  }
+
   if (apps.length === 0) {
     return <EmptyState description={copy.emptyDescription} title={copy.emptyTitle} />
   }

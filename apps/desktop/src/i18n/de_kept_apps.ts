@@ -41,6 +41,7 @@ export const deKeptApps: KeptAppsCopy = {
   remove: 'Entfernen',
   removeTitle: title => `${title} entfernen?`,
   removeDescription: 'Löscht die App, ihre Revisionen und ihre gespeicherten Einträge aus dem Ordner dieses Agenten.',
+  listFailed: 'Behaltene Apps konnten nicht geladen werden',
   loadFailed: 'Diese App konnte nicht geöffnet werden',
   saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden'
 }

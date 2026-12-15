@@ -171,7 +171,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const [keeping, setKeeping] = useState(false)
   const keptApps = useStore($keptApps)
   // Kept apps reopen from the redesign Library's Apps tab; classic has no place to open them.
-  const canKeep = usePortalShell() && !keptApps.error
+  const canKeep = usePortalShell()
 
   useEffect(() => {
     void loadKeptApps()

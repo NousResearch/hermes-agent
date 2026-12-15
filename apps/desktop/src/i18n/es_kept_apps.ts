@@ -40,6 +40,7 @@ export const esKeptApps: KeptAppsCopy = {
   remove: 'Quitar',
   removeTitle: title => `¿Quitar ${title}?`,
   removeDescription: 'Borra la app, sus revisiones y sus entradas guardadas de la carpeta de este agente.',
+  listFailed: 'No se pudieron cargar las apps guardadas',
   loadFailed: 'No se pudo abrir esta app',
   saveFailed: 'No se pudieron guardar las entradas de esta app'
 }

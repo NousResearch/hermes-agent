@@ -41,6 +41,7 @@ export const frKeptApps: KeptAppsCopy = {
   remove: 'Supprimer',
   removeTitle: title => `Supprimer ${title} ?`,
   removeDescription: 'Supprime l’app, ses révisions et ses saisies enregistrées du dossier de cet agent.',
+  listFailed: 'Impossible de charger les apps gardées',
   loadFailed: 'Impossible d’ouvrir cette app',
   saveFailed: 'Impossible d’enregistrer les saisies de cette app'
 }

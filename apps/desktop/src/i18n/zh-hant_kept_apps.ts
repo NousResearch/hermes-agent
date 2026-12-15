@@ -38,6 +38,7 @@ export const zhHantKeptApps: KeptAppsCopy = {
   remove: '移除',
   removeTitle: title => `移除 ${title}？`,
   removeDescription: '從此代理程式的資料夾中刪除該應用程式、其修訂和已儲存的項目。',
+  listFailed: '無法載入已儲存的應用程式',
   loadFailed: '無法開啟此應用程式',
   saveFailed: '無法儲存此應用程式的項目'
 }

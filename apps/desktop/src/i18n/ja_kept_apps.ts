@@ -39,6 +39,7 @@ export const jaKeptApps: KeptAppsCopy = {
   remove: '削除',
   removeTitle: title => `${title} を削除しますか？`,
   removeDescription: 'このエージェントのフォルダーから、アプリとそのリビジョン、保存した入力を削除します。',
+  listFailed: '保存したアプリを読み込めませんでした',
   loadFailed: 'このアプリを開けませんでした',
   saveFailed: 'このアプリの入力を保存できませんでした'
 }

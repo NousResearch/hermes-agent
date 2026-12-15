@@ -40,6 +40,7 @@ export const ruKeptApps: KeptAppsCopy = {
   remove: 'Удалить',
   removeTitle: title => `Удалить ${title}?`,
   removeDescription: 'Удаляет приложение, его ревизии и сохранённые записи из папки этого агента.',
+  listFailed: 'Не удалось загрузить сохранённые приложения',
   loadFailed: 'Не удалось открыть приложение',
   saveFailed: 'Не удалось сохранить записи приложения'
 }

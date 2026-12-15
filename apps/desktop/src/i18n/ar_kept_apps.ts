@@ -38,6 +38,7 @@ export const arKeptApps: KeptAppsCopy = {
   remove: 'إزالة',
   removeTitle: title => `إزالة ${title}؟`,
   removeDescription: 'يحذف التطبيق ومراجعاته وإدخالاته المحفوظة من مجلد هذا الوكيل.',
+  listFailed: 'تعذّر تحميل التطبيقات المحفوظة',
   loadFailed: 'تعذّر فتح هذا التطبيق',
   saveFailed: 'تعذّر حفظ إدخالات هذا التطبيق'
 }

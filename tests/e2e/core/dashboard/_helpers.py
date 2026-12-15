@@ -4,8 +4,8 @@ Every scenario drives the REAL web server as a child process: ``python -m hermes
 --no-open --skip-build --port 0`` with HOME=<tmp>/home and HERMES_HOME=<tmp>/home/.hermes (profiles
 resolve under $HOME, never the real install), every credential env var stripped, the LLM vendor
 replaced by ``tests.fakes.fake_llm_provider.FakeLLMServer``. The client side speaks only what the SPA
-speaks: it reads the session token out of the served ``index.html`` (the browser's bootstrap), sends
-it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
+speaks: it holds the session token the dashboard was started with (``HERMES_DASHBOARD_SESSION_TOKEN``;
+no page carries it), sends it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
 ``?profile=<name>`` exactly like the profile switcher in ``web/src/lib/api.ts``.
 """
 
@@ -41,7 +41,7 @@ PROVIDER_KEY_ENV = "DASH_PROVIDER_KEY"  # same NAME in every profile's .env, dis
 _STRIP_SUFFIXES = ("_API_KEY", "_TOKEN", "_BASE_URL", "_SECRET", "_ACCESS_KEY", "_KEY_ID", "_KEY")
 _STRIP_PREFIXES = ("HERMES_", "OPENAI", "ANTHROPIC", "OPENROUTER", "AWS_", "AZURE_", "GOOGLE_", "GEMINI",
                    "PYTEST_", "NOUS_", "XAI_", "LLM_", "CUSTOM_", "TERMINAL_", "DASH_")
-_TOKEN_RE = re.compile(r'__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"')
+_LAUNCH_RE = re.compile(r"http://\S+/webapp/launch#ticket=[A-Za-z0-9_-]{43}\S*")
 _READY_RE = re.compile(r"HERMES_DASHBOARD_READY port=(\d+)")
 
 
@@ -252,14 +252,17 @@ def kill_group(proc: subprocess.Popen, sig: int | None = None) -> None:
 
 
 class Dashboard:
-    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, token scraped from index.html."""
+    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, with a provisioned session token."""
 
     def __init__(self, sb: Sandbox, log_path: Path, extra_env: dict[str, str] | None = None,
                  argv: tuple[str, ...] = ()) -> None:
         self.sb = sb
         self.log_path = log_path
         self._log = open(log_path, "a", encoding="utf-8")
-        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"), **(extra_env or {})})
+        # Not the generated form: a provisioned token (Nix sessionTokenFile) may be anything.
+        self.token = f"e2e-provisioned.{secrets.token_hex(12)}"
+        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"),
+                      "HERMES_DASHBOARD_SESSION_TOKEN": self.token, **(extra_env or {})})
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "hermes_cli.main", "dashboard", "--no-open", "--skip-build",
              "--host", "127.0.0.1", "--port", "0", *argv],
@@ -283,9 +286,7 @@ class Dashboard:
         self.base = f"http://127.0.0.1:{self.port}"
         self.http = httpx.Client(base_url=self.base, timeout=60.0, trust_env=False)
         index = self.http.get("/")
-        m = _TOKEN_RE.search(index.text)
-        assert index.status_code == 200 and m, f"index.html carried no session token: {index.status_code}"
-        self.token = m.group(1)
+        assert index.status_code == 200 and self.token not in index.text, "index.html carried the session token"
 
     def log_tail(self, n: int = 4000) -> str:
         try:
@@ -352,14 +353,15 @@ def run_py(sb: Sandbox, code: str, *args: str, hermes_home: Path | None = None,
 
 SEED_SESSIONS = """
 import sys
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 prefix, n = sys.argv[1], int(sys.argv[2])
-db = SessionDB()
+db = open_persistence(profile_scope())
 for i in range(n):
     sid = f"{prefix}-{i:04d}"
-    db.create_session(sid, source="cli", model="seed")
-    db.append_message(sid, "user", f"hello {sid}")
-    db.append_message(sid, "assistant", f"answer {sid}")
+    seed_session(db, sid, "cli", model="seed")
+    seed_messages(db, sid, {"role": "user", "content": f"hello {sid}"},
+                  {"role": "assistant", "content": f"answer {sid}"})
 db.close()
 print("seeded", n)
 """

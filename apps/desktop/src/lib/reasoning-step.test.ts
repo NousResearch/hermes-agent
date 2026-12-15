@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { $notifications } from '@/store/notifications'
 
 describe('stepReasoningEffort', () => {
   it('steps up and down through off and the normal levels, clamping at both ends', () => {
@@ -29,6 +31,19 @@ describe('stepReasoningEffort', () => {
     expect(stepReasoningEffort('xhigh', 1)).toBe('xhigh')
   })
 
+  it("steps only through a model's declared levels (#164122), joining them from an undeclared one", () => {
+    const qwen = ['low', 'high', 'xhigh']
+
+    expect(stepReasoningEffort('low', 1, undefined, qwen)).toBe('high')
+    expect(stepReasoningEffort('high', -1, undefined, qwen)).toBe('low')
+    expect(stepReasoningEffort('low', -1, undefined, qwen)).toBe('none')
+    // The unset default `medium` the template rejects steps to the nearest declared level.
+    expect(stepReasoningEffort('', 1, undefined, qwen)).toBe('high')
+    expect(stepReasoningEffort('', -1, undefined, qwen)).toBe('low')
+    expect(stepReasoningEffort('xhigh', 1, undefined, qwen)).toBe('xhigh')
+    expect(stepReasoningEffort('max', -1, undefined, ['low', 'high'])).toBe('high')
+  })
+
   it('resolves an unset or stale value through the fallback before stepping', () => {
     expect(stepReasoningEffort('', 1, 'low')).toBe('medium')
     expect(stepReasoningEffort('', -1, 'low')).toBe('minimal')
@@ -53,5 +68,16 @@ describe('writeSessionReasoningEffort', () => {
     // The gateway echoed something unrecognized: settle on the default level
     // rather than passing the stale string back into the store.
     await expect(writeSessionReasoningEffort(request, 'runtime-1', 'high')).resolves.toBe('medium')
+  })
+
+  it('says a level stepped while a reply streams applies from the next message', async () => {
+    $notifications.set([])
+    const request = vi.fn().mockResolvedValue({ status: 'deferred', value: 'high' })
+
+    await expect(writeSessionReasoningEffort(request, 'runtime-1', 'high')).resolves.toBe('high')
+
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ kind: 'info', message: 'high applies from your next message' })
+    )
   })
 })

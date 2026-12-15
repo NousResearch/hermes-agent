@@ -162,6 +162,20 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
 
+    @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
+    def test_codex_gpt62_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
+        from hermes_cli import models as mod
+
+        gated = ["gpt-6.2-sol", "openai/gpt-6.2-astra"]
+        row = {**self._cache_entry([*gated, "gpt-6-sol"], age), "fallback": fallback}
+        monkeypatch.setattr(mod, "_load_provider_models_cache", lambda: {"openai-codex": row})
+        monkeypatch.setattr(mod, "_credential_fingerprint", lambda _: "fp")
+        monkeypatch.setattr(mod, "_spawn_swr_refresh", lambda _: None)
+        monkeypatch.setattr(mod, "provider_model_ids", lambda *a, **kw: [])
+        assert mod.cached_provider_model_ids("openai-codex", ttl_seconds=1, non_blocking=True) == (
+            row["models"] if expected else ["gpt-6-sol"])
+        assert mod.cached_provider_model_ids("openai-codex", force_refresh=True) == ["gpt-6-sol"]
+
     def test_force_refresh_bypasses_swr(self):
         import hermes_cli.models as mod
 
@@ -233,7 +247,7 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(manifest, time.time() - 7200)), \
+             patch.object(mc, "_read_disk_cache", return_value=mc._DiskCopy(manifest, time.time() - 7200, None)), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_fetch_manifest_with_fallback") as fetch:
             out = mc.get_catalog()
@@ -250,10 +264,11 @@ class TestCatalogSWR:
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
-             patch.object(mc, "_read_disk_cache", return_value=(None, 0.0)), \
+             patch.object(mc, "_read_disk_cache", return_value=None), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
              patch.object(mc, "_write_disk_cache"), \
-             patch.object(mc, "_fetch_manifest_with_fallback", return_value=manifest) as fetch:
+             patch.object(mc, "_fetch_manifest_with_fallback",
+                          return_value=mc.Changed(body=manifest, etag="", url="https://example/cat.json")) as fetch:
             out = mc.get_catalog()
         assert out == manifest
         fetch.assert_called_once()

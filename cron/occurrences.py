@@ -55,6 +55,27 @@ def completed_occurrence(job, instant):
         return False
 
 
+def redelivered_occurrence_taken(job, occurrence, current_instant):
+    """Whether *occurrence*, the slot an external fire names (NAS sends the ``fire_at`` it was
+    armed for), is a past slot a run already took: it completed, or it is still in flight. A
+    redelivery (the hosted caller timed out while the first delivery waited on a busy ledger, then
+    retried) would otherwise claim as an off-tick fire once the first run cleared its claim, and
+    run the job twice. In flight is read off the ledger, not the fire claim, because completion
+    clears the claim before the ledger row turns ``completed``. Failed, unknown and cancelled
+    attempts stay eligible, as for :func:`completed_occurrence`. Raises when the ledger cannot be
+    read, so the transport answers a retryable error instead of running twice."""
+    from cron.executions import _transaction
+
+    instant = scheduled_instant(occurrence)
+    if instant is None or instant == current_instant:
+        return False  # no identity, or the job's own current slot (the claim checks that one)
+    with _transaction() as conn:
+        in_flight = conn.execute(
+            "SELECT 1 FROM executions WHERE job_id=? AND scheduled_instant=? "
+            "AND status IN ('claimed','running') LIMIT 1", (str(job['id']), instant)).fetchone()
+    return in_flight is not None or completed_occurrence(job, instant)
+
+
 # --- Pending slot: the occurrence a tick took off the schedule but has not yet claimed ---
 #
 # The tick advances a recurring job's ``next_run_at`` BEFORE dispatch (at-most-once: a crash

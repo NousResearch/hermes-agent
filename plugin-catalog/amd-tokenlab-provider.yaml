@@ -1,0 +1,28 @@
+name: amd-tokenlab-provider
+repo: https://github.com/matrived/hermes-amd-tokenlab-provider
+sha: 8e2538f5ca4193c1fb010667dfcb8236fbe46414
+title: AMD Token Lab
+description: >-
+  AMD Token Lab as a Hermes model provider (`--provider amd-tokenlab`, or AMD Token Lab in
+  `hermes model`): DeepSeek V4, Qwen3.8, Gemma 4 and MiniCPM on AMD Instinct GPUs through Token
+  Lab's OpenAI-compatible API, for AMD AI Developer Program members. Reasoning effort is sent only
+  at levels each model accepts (Qwen3.8 answers HTTP 400 to `high`, so it is lowered to `medium`),
+  and the model list leaves out Token Lab's non-chat routing endpoints. Disclosure — registers one
+  model provider and nothing else (no tools, hooks, middleware, commands or threads); prompts,
+  tool definitions and results, attached images and AMD_TOKENLAB_API_KEY go to
+  https://api.tokenlab.amd.com/v1 (or AMD_TOKENLAB_BASE_URL when set) through Hermes's own client,
+  which reads the key; the plugin itself opens no connections, reads and writes no files and
+  starts no processes.
+maintainer: matrived
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/matrived/hermes-amd-tokenlab-provider#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - AMD_TOKENLAB_API_KEY

@@ -142,15 +142,15 @@ def _corpus_stats(catalog: list[CatalogEntry]) -> _CorpusStats:
     return doc_lengths, avg_dl, dict(doc_freq), len(catalog)
 
 
-def _gate_token(query_tokens: list[str], doc_freq: dict[str, int], n_docs: int) -> str:
-    """The query token with the highest IDF: the word that names the intent. ``send``,
+def _gate_tokens(query_tokens: list[str], doc_freq: dict[str, int]) -> frozenset[str]:
+    """The query tokens with the highest IDF: the words that name the intent. ``send``,
     ``read``, ``create`` sit in dozens of tool documents and separate nothing; ``gmail``,
-    ``github``, ``incident`` sit in a few and separate everything. A document without this
-    token answered a different question, however many common tokens it shares."""
-    def _idf(token: str) -> float:
-        df = doc_freq.get(token, 0)
-        return math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
-    return max(query_tokens, key=_idf)
+    ``github``, ``incident`` sit in a few and separate everything. A document without one of
+    them answered a different question, however many common tokens it shares. Equally rare
+    tokens all gate: on a small catalog "owned echo" has both words in one tool each, and
+    picking the first would hide the echo tool behind whichever tool says "owned"."""
+    rarest = min(doc_freq.get(token, 0) for token in query_tokens)
+    return frozenset(token for token in query_tokens if doc_freq.get(token, 0) == rarest)
 
 
 # Relevance floor. The rarest-token gate stops queries whose intent word no tool carries; it
@@ -177,7 +177,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
                    corpus_stats: Optional[_CorpusStats] = None) -> list[CatalogEntry]:
     """Top-``limit`` catalog entries for ``query`` by BM25 (exact name match ranks first).
 
-    Admission is by the query's rarest token (:func:`_gate_token`), not by ``score > 0``:
+    Admission is by the query's rarest token (:func:`_gate_tokens`), not by ``score > 0``:
     BM25 is additive over the tokens a document shares with the query, so on a large catalog
     ``score > 0`` admits one-token matches and fills every slot with them (measured: "send
     gmail email" returned 5 incident tools that only shared ``email``). A token no document
@@ -188,7 +188,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
         return []
     corpus_stats = corpus_stats or _corpus_stats(catalog)
     doc_freq = corpus_stats[2]
-    gate = _gate_token(query_tokens, doc_freq, corpus_stats[3])
+    gates = _gate_tokens(query_tokens, doc_freq)
     answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
     required_terms = _required_term_coverage(len(answerable))
     exact_name = query.strip().lower()
@@ -198,7 +198,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
         if entry.name.lower() == exact_name:
             return True
         tokens = set(entry._tokens)
-        return gate in tokens and sum(1 for t in answerable if t in tokens) >= required_terms
+        return not gates.isdisjoint(tokens) and sum(1 for t in answerable if t in tokens) >= required_terms
 
     scored = [
         (float("inf") if entry.name.lower() == exact_name
@@ -212,7 +212,12 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
 _SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)[.!?](?=\s|$)")
 
 
-def _short_desc(description: str, max_chars: int = 60) -> str:
+# A catalog line is its tool's first sentence: built-in tools keep that sentence within this cap
+# and lead with the key capability (tests/tools/test_tool_search.py pins it), so no line clips.
+CATALOG_SUMMARY_MAX_CHARS = 80
+
+
+def _short_desc(description: str, max_chars: int = CATALOG_SUMMARY_MAX_CHARS) -> str:
     """First sentence of a tool description, clipped to ``max_chars`` on a word boundary.
     ``e.g.``/``i.e.``/``etc.`` do not end a sentence; whitespace normalization and the regex
     search stay linear-time on hostile input."""
@@ -235,7 +240,7 @@ def _listing_group_label(source_name: str) -> str:
 def hidden_declared_sources() -> list[dict[str, Any]]:
     """Return deterministic summaries for declared MCP servers hidden by their check."""
     from hermes_platform import declaration
-    from tools.mcp_liveness import unavailable_details
+    from tools.mcp.errors import unavailable_details
     from tools.registry import registry
 
     grouped: dict[str, list[Any]] = {}
@@ -283,18 +288,23 @@ def build_catalog_listing_with_form(
         if mode == "summary":
             return (f"{label} ({len(tools)} tools — names not listed; "
                     f"discover via `{TOOL_SEARCH_NAME}`)")
-        lines = [f"{label} tools ({len(tools)}):"]
         if mode == "full":
-            lines.extend(f"- {name}: {desc}" if desc else f"- {name}" for name, desc in tools)
+            lines = [f"- {name}: {desc}" if desc else f"- {name}" for name, desc in tools]
         else:
-            lines.append(", ".join(name for name, _ in tools))
-        return "\n".join(lines)
+            lines = [", ".join(name for name, _ in tools)] if len(tools) > 1 else [f"- {tools[0][0]}"]
+        # A one-tool group's "<label> tools (1):" heading says nothing its single line does not.
+        return "\n".join(lines if len(tools) == 1 else [f"{label} tools ({len(tools)}):", *lines])
 
     header = ("Deferred tool catalog (call schemas via "
               f"`{TOOL_DESCRIBE_NAME}`, invoke via `{TOOL_CALL_NAME}`):")
 
     def assemble_if_fits(modes: dict[str, str]) -> Optional[str]:
-        available_blocks = {label: render_group(label, modes[label]) for label in groups}
+        # Headless one-tool lines go first, straight under the catalog header: placed between
+        # groups they would read as members of the group above them.
+        singles = [render_group(label, modes[label]) for label in sorted(groups)
+                   if len(groups[label]) == 1 and modes[label] != "summary"]
+        available_blocks = {label: render_group(label, modes[label]) for label in groups
+                            if len(groups[label]) > 1 or modes[label] == "summary"}
         unavailable_blocks = {
             row["name"]: (
                 f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
@@ -307,18 +317,20 @@ def build_catalog_listing_with_form(
             available_blocks[label] if label in available_blocks else unavailable_blocks[label]
             for label in sorted(available_blocks | unavailable_blocks)
         ]
-        text = "\n".join([header] + blocks)
+        text = "\n".join([header] + singles + blocks)
         return text if math.ceil(len(text) / CHARS_PER_TOKEN) <= max_tokens else None
 
     for mode in ("full", "names"):  # 1. everything full; 2. everything names-only
-        modes = {lbl: mode for lbl in groups}
-        text = assemble_if_fits(modes)
+        text = assemble_if_fits({lbl: mode for lbl in groups})
         if text is not None:
             return text, mode
-    # 3. Collapse the LARGEST rendered groups first (deterministic: size then label).
+    # 3. Collapse the LARGEST rendered groups first (deterministic: size then label); the servers
+    # left uncollapsed get their full lines back when those fit, else names-only.
+    summarized: set[str] = set()
     for lbl in sorted(groups, key=lambda lbl: (-len(render_group(lbl, "names")), lbl)):
-        modes[lbl] = "summary"
-        text = assemble_if_fits(modes)
-        if text is not None:
-            return text, "groups" if all(m == "summary" for m in modes.values()) else "mixed"
+        summarized.add(lbl)
+        for rest in ("full", "names"):
+            text = assemble_if_fits({g: "summary" if g in summarized else rest for g in groups})
+            if text is not None:
+                return text, "groups" if len(summarized) == len(groups) else "mixed"
     return None, "none"

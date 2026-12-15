@@ -30,6 +30,7 @@ _CALLS = {
     "heartbeat": frozenset({"state", "set", "pause", "resume", "clear", "due_prompt", "abandon_fire"}),
 }
 _READS = frozenset({"state", "is_waiting", "goal_blocks_tick"})
+_JUDGED = frozenset({"evaluate_after_turn", "complete_tick"})  # the calls that run the goal judge
 # /heartbeat set and resume start the CLI's watchdog when they return a state (cli_commands_mixin);
 # only it calls due_prompt.
 _WATCHDOG_CALLS = frozenset({"set", "resume", "due_prompt"})
@@ -162,7 +163,11 @@ async def automation(connection, ref, params):
         from gateway.run import _profile_runtime_scope
         from gateway.session_commands import _session_workspace
         with _profile_runtime_scope(home), _session_workspace(runner, live.source):
-            return invoke(runner, kind, target, call, args, kwargs)
+            if call not in _JUDGED:
+                return invoke(runner, kind, target, call, args, kwargs)
+            # The viewer's turn has ended: judge on this chat's route, not the config default (#170166).
+            with runner._goal_judge_runtime(live.source, None):
+                return invoke(runner, kind, target, call, args, kwargs)
     from gateway.session_persistence import authority_persistence
     meta = authority_persistence(authority).state_meta
     rows = lambda: tuple(meta.get(f"{k}:{target}") for k in ("goal", "loop", "heartbeat"))

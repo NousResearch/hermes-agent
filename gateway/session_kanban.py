@@ -471,7 +471,12 @@ def _run_task_turns(agent, frame, history, context):
         nonlocal result
         result = _run_card_turn(agent, context, prompt, _stored_conversation(agent), turn_author=KANBAN_TURN_AUTHOR)
         return result.get('final_response', '')
-    run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
-        task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
-        first_response=result.get('final_response', ''))
+    from agent.auxiliary_client import scoped_runtime_main
+    # The judge runs between the card's turns, when no live route is bound: judge on the card's route,
+    # not the config default (#170166). Each turn binds and restores its own.
+    route = getattr(agent, '_current_main_runtime', None)
+    with scoped_runtime_main(route() if callable(route) else None):
+        run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
+            task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
+            first_response=result.get('final_response', ''))
     return result

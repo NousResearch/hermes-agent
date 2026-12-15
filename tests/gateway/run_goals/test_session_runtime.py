@@ -1,5 +1,6 @@
 """Regression for #170166: post-turn judge routing belongs to the session."""
 
+import functools
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, sentinel
@@ -29,6 +30,7 @@ def goal_session(monkeypatch):
     runner = Mock()
     runner._post_turn_manager = AsyncMock(return_value=manager)
     runner._run_in_executor_with_context = run_inline
+    runner._goal_judge_runtime = functools.partial(GatewayGoalsMixin._goal_judge_runtime, runner)
     entry = SimpleNamespace(session_id="goal-session", session_key="goal-key")
 
     async def evaluate():

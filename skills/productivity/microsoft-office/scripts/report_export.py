@@ -10,8 +10,7 @@ Every format is built from the same snapshot of report.md (its sha256 is in
 the manifest). Before anything is written the script checks which converters
 exist: Word needs python-docx, PDF needs python-docx plus LibreOffice
 (``soffice``). A requested format whose converter is missing is listed under
-``unavailable`` with the reason, and the Markdown copy is still written, so
-nothing is lost; ``--require-all`` turns that into exit 3 before any output.
+``unavailable`` with the reason, and the other selected formats are still written; ``--require-all`` turns that into exit 3 before any output.
 
 Citations ``[n]`` become superscript links to the matching Sources entry,
 each Sources entry and every inline ``[text](url)`` stays a clickable
@@ -21,7 +20,8 @@ Images ``![alt](path)`` are embedded in Word and PDF and copied beside the
 Markdown copy when they are PNG/JPEG/GIF/BMP files in the report's folder
 (``--base-dir``); a URL, ``../`` path, other type or missing file stops the
 export (exit 2) before anything is written. ``--plan`` lists every file an
-export would write (manifest and PDF's Word input included) without writing.
+export publishes without opening images or writing files. If --out-dir already
+exists, a fresh subfolder is used; read out_dir in the result.
 
 After writing, each output is reopened and its link targets compared with
 the report's sources and links (``verified`` per format). Output is JSON;
@@ -42,6 +42,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +65,7 @@ def _has_module(name):
 _REASONS = {
     "python_docx_missing": "python-docx is not importable in this interpreter",
     "needs_word": "PDF is converted from the Word file, which needs python-docx",
+    "documents_env_missing": "pypdf is needed to verify the PDF; install the documents environment",
     "libreoffice_missing": "LibreOffice (soffice) is not installed",
 }
 
@@ -76,6 +79,8 @@ def preflight_codes(formats):
         codes["pdf"] = "needs_word"
     elif not soffice:
         codes["pdf"] = "libreoffice_missing"
+    elif not _has_module("pypdf"):
+        codes["pdf"] = "documents_env_missing"
     return {f: codes[f] for f in formats if f in codes}, soffice
 
 
@@ -207,12 +212,12 @@ def read_docx_links(path):
 
 def write_pdf(docx_path, out_dir, soffice):
     with tempfile.TemporaryDirectory() as profile:
-        profile_url = "file:///" + os.path.abspath(profile).replace(os.sep, "/").lstrip("/")
+        profile_url = Path(profile).as_uri()
         proc = subprocess.run(
             [soffice, f"-env:UserInstallation={profile_url}", "--headless",
              "--convert-to", "pdf", "--outdir", out_dir, docx_path],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=300, check=False)
+            timeout=240, check=False)
     pdf = os.path.splitext(os.path.join(out_dir, os.path.basename(docx_path)))[0] + ".pdf"
     if proc.returncode != 0 or not os.path.exists(pdf):
         raise RuntimeError(f"soffice PDF conversion failed: {proc.stderr.strip()}")
@@ -305,18 +310,19 @@ def image_problems(report, base_dir):
         parts = rel.split("/")
         if re.match(r"^[a-zA-Z][\w+.-]*:", rel) or rel.startswith("/") or ".." in parts:
             problems.append(f"{target}: only images in the report's folder are exported (no URLs or ../)")
+        elif "\\" in target or any(":" in part for part in parts):
+            problems.append(f"{target}: use a relative path with forward slashes")
         elif os.path.splitext(rel)[1].lower() not in IMAGE_TYPES:
             problems.append(f"{target}: {os.path.splitext(rel)[1] or 'no extension'} is not one of {', '.join(IMAGE_TYPES)}")
         else:
-            problem = _image_file_problem(base_dir, parts)
+            problem = _image_file_problem(base_dir, parts) if base_dir else None
             if problem:
                 problems.append(f"{target}: {problem}")
     return problems
 
 
 def _image_file_problem(base_dir, parts):
-    """Why the file is not a plain image of its type: missing, a link (anywhere on its path),
-    not a regular file, or content that does not start like that image type."""
+    """Refuse missing files, non-regular files and links along the path."""
     path = base_dir
     for part in parts:
         path = os.path.join(path, part)
@@ -328,50 +334,63 @@ def _image_file_problem(base_dir, parts):
         return "file not found beside the report"
     if not stat.S_ISREG(st.st_mode):
         return "is not a regular file"
-    with open(path, "rb") as fh:
-        head = fh.read(16)
-    if not head.startswith(_IMAGE_MAGIC[os.path.splitext(path)[1].lower()]):
-        return f"is not a {os.path.splitext(path)[1].lstrip('.').upper()} image"
     return None
 
 
+def _snapshot_image(src, dst):
+    # All writers consume this private copy, not a second read of a live chart.
+    st = src.lstat()
+    with src.open("rb") as fh:
+        if not stat.S_ISREG(st.st_mode) or not os.path.samestat(st, os.fstat(fh.fileno())):
+            raise ValueError(f"{src.name}: image changed while opening")
+        head = fh.read(32)
+        ext = src.suffix.lower()
+        if not head.startswith(_IMAGE_MAGIC[ext]):
+            raise ValueError(f"{src.name}: is not a {ext[1:].upper()} image")
+        fh.seek(max(0, st.st_size - 12))
+        tail = fh.read(12)
+        if (len(head) < 16 or (ext == ".png" and (head[12:16] != b"IHDR" or b"IEND" not in tail))
+                or (ext in (".jpg", ".jpeg") and b"\xff\xd9" not in tail)
+                or (ext == ".gif" and not tail.endswith(b";"))
+                or (ext == ".bmp" and int.from_bytes(head[2:6], "little") != st.st_size)):
+            raise ValueError(f"{src.name}: incomplete {ext[1:].upper()} image")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fh.seek(0)
+        with dst.open("xb") as copy:
+            shutil.copyfileobj(fh, copy)
+
+
 def planned_files(report, stem, ready):
-    """Every file an export writes, relative to its folder (the manifest and PDF's Word input too)."""
-    files = [stem + ".md", stem + ".export.json"]
-    files += [stem + ".docx"] if "docx" in ready or "pdf" in ready else []
-    files += [stem + ".pdf"] if "pdf" in ready else []
-    return files + [i.replace("\\", "/") for i in dict.fromkeys(report.images())]
+    """Only files that leave staging. PDF's Word input is private unless selected."""
+    files = [stem + "." + fmt for fmt in ready] + [stem + ".export.json"]
+    if "md" in ready:
+        files.extend(dict.fromkeys(report.images()))
+    return files
 
 
-def _copy_images(report, base_dir, out_dir):
-    """Put each image at the same relative path in the export folder, so the Markdown copy still shows it."""
-    for rel in dict.fromkeys(i.replace("\\", "/") for i in report.images()):
-        src, dst = os.path.join(base_dir, rel), os.path.join(out_dir, rel)
-        if not (os.path.exists(dst) and os.path.samefile(src, dst)):
-            os.makedirs(os.path.dirname(dst) or out_dir, exist_ok=True)
-            shutil.copyfile(src, dst)
-
-
-def _build(report, raw, source, out_dir, stem, ready, soffice, base_dir):
-    """Write every ready format from the one snapshot ``raw`` (bytes)."""
+def _build(report, raw, staging, stem, ready, soffice, base_dir):
     outputs, text = {}, raw.decode("utf-8")
-    _copy_images(report, base_dir, out_dir)
-    md_path = os.path.join(out_dir, stem + ".md")
-    if not os.path.exists(md_path) or not os.path.samefile(md_path, source):
-        with open(md_path, "wb") as fh:  # the snapshot bytes, never a re-read of the source
-            fh.write(raw)
-    with open(md_path, "rb") as fh:
-        same = hashlib.sha256(fh.read()).hexdigest() == hashlib.sha256(raw).hexdigest()
-    images_ok = all(os.path.isfile(os.path.join(out_dir, i)) for i in report.images())
-    outputs["md"] = {"path": md_path, "verified": same and images_ok, "images": len(report.images())}
+    delivery = staging / "delivery"
+    delivery.mkdir()
+    images = delivery if "md" in ready else staging / "images"
+    for name in dict.fromkeys(Path(i) for i in report.images()):
+        _snapshot_image(Path(base_dir) / name, images / name)
+    if "md" in ready:
+        path = delivery / (stem + ".md")
+        path.write_bytes(raw)
+        same = path.read_bytes() == raw and all((images / i).is_file() for i in report.images())
+        outputs["md"] = {"path": path.name, "verified": same, "images": len(report.images())}
     if "docx" in ready or "pdf" in ready:
-        docx_path = os.path.join(out_dir, stem + ".docx")
-        write_docx(report, docx_path, base_dir)
+        word = (delivery if "docx" in ready else staging) / (stem + ".docx")
+        write_docx(report, str(word), str(images))
+        checked = verify_docx(report, str(word), text)
+        if not checked["verified"]:
+            raise ValueError(f"Word verification failed: {checked}")
         if "docx" in ready:
-            outputs["docx"] = {"path": docx_path, **verify_docx(report, docx_path, text)}
-    if "pdf" in ready:
-        pdf_path = write_pdf(docx_path, out_dir, soffice)
-        outputs["pdf"] = {"path": pdf_path, **verify_pdf(report, pdf_path, text)}
+            outputs["docx"] = {"path": word.name, **checked}
+        if "pdf" in ready:
+            pdf = write_pdf(str(word), str(delivery), soffice)
+            outputs["pdf"] = {"path": os.path.basename(pdf), **verify_pdf(report, pdf, text)}
     return outputs
 
 
@@ -393,14 +412,15 @@ def plan(source, formats, base_dir=None):
     codes, _ = preflight_codes(formats)
     ready = [f for f in formats if f not in codes]
     stem = os.path.splitext(os.path.basename(source))[0]
-    error = _refusal(report, base_dir)
+    # Planning must not open any image before the gateway approves its read.
+    error = _refusal(report, None)
     return {"ok": error is None, **({"error": error} if error else {}),
             "writes": [] if error else planned_files(report, stem, ready),
             "reads": [] if error else [i.replace("\\", "/") for i in dict.fromkeys(report.images())],
             "unavailable_codes": codes}
 
 
-def export(source, out_dir, formats, require_all=False, base_dir=None):
+def export(source, out_dir, formats, require_all=False, base_dir=None, fresh=False):
     with open(source, "rb") as fh:
         raw = fh.read()
     report = parse_report(raw.decode("utf-8"))
@@ -415,20 +435,38 @@ def export(source, out_dir, formats, require_all=False, base_dir=None):
     ready = [f for f in formats if f not in codes]
     unavailable = {f: _REASONS[c] for f, c in codes.items()}
     result.update(unavailable=unavailable, unavailable_codes=codes)
-    if unavailable and require_all:
+    if not ready or (unavailable and require_all):
         result.update(ok=False, error="required format unavailable; nothing written")
         return result, 3
-    os.makedirs(out_dir, exist_ok=True)
-    stem = os.path.splitext(os.path.basename(source))[0]
-    result["outputs"] = _build(report, raw, source, out_dir, stem, ready, soffice, base_dir)
-    result["ok"] = all(o.get("verified") for o in result["outputs"].values())
-    # The record sits beside the files it describes, so it names them relative to
-    # that folder: it stays true when the folder moves and shows no host paths.
-    record = {**result, "source": os.path.basename(source),
-              "outputs": {f: {**o, "path": os.path.basename(o["path"])} for f, o in result["outputs"].items()}}
-    with open(os.path.join(out_dir, stem + ".export.json"), "w", encoding="utf-8") as fh:
-        json.dump(record, fh, indent=2)
-    return result, 0 if result["ok"] else 1
+    try:
+        return _publish(result, report, raw, Path(out_dir), ready, soffice, base_dir, fresh), 0
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {**result, "ok": False, "error": f"nothing published: {exc}"}, 2
+
+
+def _publish(result, report, raw, target, ready, soffice, base_dir, fresh):
+    """Publish one complete directory. Never mix snapshots or replace a prior delivery."""
+    stem = Path(result["source"]).stem
+    if target.is_symlink():
+        raise ValueError("export directory cannot be a link")
+    if target.exists():
+        if fresh or not target.is_dir():
+            raise ValueError("export destination already exists; retry with a new folder")
+        # CLI users often supply an existing directory. Do not replace the
+        # directory itself (including its permissions) or anything inside it.
+        target = target / f"{stem}-export-{uuid4().hex[:10]}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".report-", dir=target.parent) as staging:
+        outputs = _build(report, raw, Path(staging), stem, ready, soffice, base_dir)
+        for name, output in outputs.items():
+            if not output["verified"]:
+                raise ValueError(f"{name} verification failed: {output}")
+        record = {**result, "ok": True, "source": Path(result["source"]).name, "outputs": outputs}
+        delivery = Path(staging) / "delivery"
+        (delivery / (stem + ".export.json")).write_text(json.dumps(record, indent=2), encoding="utf-8")
+        delivery.rename(target)
+    return {**result, "ok": True, "out_dir": str(target),
+            "outputs": {f: {**o, "path": str(target / o["path"])} for f, o in outputs.items()}}
 
 
 def main(argv=None):
@@ -438,10 +476,11 @@ def main(argv=None):
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("report", nargs="?", help="approved Markdown report (the snapshot)")
     ap.add_argument("--out-dir")
+    ap.add_argument("--fresh", action="store_true", help="require an unused output directory")
     ap.add_argument("--preflight", action="store_true",
                     help="print which formats can be written here and why not, then exit")
     ap.add_argument("--formats", default="md,docx,pdf",
-                    help="comma list from md,docx,pdf (md is always written)")
+                    help="comma list from md,docx,pdf (only selected formats are published)")
     ap.add_argument("--base-dir", help="folder the report's relative image paths are read from "
                                         "(default: the report's own folder)")
     ap.add_argument("--plan", action="store_true",
@@ -449,7 +488,9 @@ def main(argv=None):
     ap.add_argument("--require-all", action="store_true",
                     help="exit 3 without writing when any requested format is unavailable")
     args = ap.parse_args(argv)
-    formats = [f.strip() for f in args.formats.split(",") if f.strip()]
+    formats = list(dict.fromkeys(f.strip() for f in args.formats.split(",") if f.strip()))
+    if not formats:
+        ap.error("select at least one format")
     bad = [f for f in formats if f not in FORMATS]
     if bad:
         ap.error(f"unknown format(s): {bad}")
@@ -459,12 +500,17 @@ def main(argv=None):
                           "unavailable": {f: _REASONS[c] for f, c in codes.items()},
                           "unavailable_codes": codes}, indent=2))
         return 0
-    if args.plan and args.report:
-        print(json.dumps(plan(args.report, formats, args.base_dir), indent=2, ensure_ascii=False))
-        return 0
-    if not (args.report and args.out_dir):
-        ap.error("report and --out-dir are required unless --preflight")
-    result, code = export(args.report, args.out_dir, formats, args.require_all, args.base_dir)
+    if not args.report or (not args.plan and not args.out_dir):
+        ap.error("report and --out-dir are required unless --preflight or --plan")
+    try:
+        if args.plan:
+            result, code = plan(args.report, formats, args.base_dir), 0
+        else:
+            result, code = export(args.report, args.out_dir, formats, args.require_all, args.base_dir, args.fresh)
+    except Exception as exc:
+        # Third-party readers have independent exception hierarchies. At the
+        # subprocess boundary even a malformed stream must yield a JSON refusal.
+        result, code = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 2
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code
 

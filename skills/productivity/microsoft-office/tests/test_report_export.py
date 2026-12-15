@@ -215,3 +215,45 @@ def test_unrepresentable_links_and_images_never_report_success(tmp_path):
         code, result = run(tmp_path, body, '--formats', 'md,docx')
         assert code == 2 and result.get('error'), (body, result)
         assert not (tmp_path / 'out').exists()
+
+
+@pytest.mark.skipif(not shutil.which('soffice'), reason='LibreOffice not installed')
+def test_selected_formats_are_the_only_files_published(tmp_path):
+    from pathlib import Path
+    from pypdf import PdfReader
+    _png(tmp_path / 'plot.png')
+    out = tmp_path / 'out'
+    out.mkdir()
+    (out / 'report.docx').write_bytes(b'manually edited')
+    text = REPORT + '\n## Appendix\n![plot](plot.png)\n'
+    code, result = run(tmp_path, text, '--formats', 'pdf')
+    assert code == 0 and set(result['outputs']) == {'pdf'}
+    pdf = Path(result['outputs']['pdf']['path'])
+    assert len(PdfReader(pdf).pages[0].images) == 1
+    assert {p.name for p in pdf.parent.iterdir()} == {'report.pdf', 'report.export.json'}
+    assert (out / 'report.docx').read_bytes() == b'manually edited'
+    code, result = run(tmp_path, text, '--formats', 'pdf', path_env='')
+    assert code == 3 and result['unavailable_codes']['pdf'] == 'libreoffice_missing'
+    assert not (out / 'report.md').exists()
+
+
+def test_incomplete_export_never_changes_previous_snapshot(tmp_path):
+    from pathlib import Path
+    code, first = run(tmp_path, REPORT, '--formats', 'md,docx')
+    assert code == 0, first
+    out = tmp_path / 'out'
+    before = {p: p.read_bytes() for p in out.iterdir()}
+    (tmp_path / 'broken.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+    for formats in ('md', 'md,docx'):
+        code, result = run(tmp_path, 'Updated ![plot](broken.png)', '--formats', formats)
+        assert code == 2 and result['error']
+        assert {p: p.read_bytes() for p in out.iterdir()} == before
+    # Complete signature and end marker, corrupt payload: fail inside the writer.
+    (tmp_path / 'broken.png').write_bytes(b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRxxxxIEND')
+    code, result = run(tmp_path, 'Updated ![plot](broken.png)', '--formats', 'md,docx')
+    assert code == 2 and result['error']
+    assert {p: p.read_bytes() for p in out.iterdir()} == before
+    code, result = run(tmp_path, 'Updated', '--formats', 'md')
+    assert code == 0
+    assert Path(result['outputs']['md']['path']).read_text() == 'Updated'
+    assert all(p.read_bytes() == data for p, data in before.items())

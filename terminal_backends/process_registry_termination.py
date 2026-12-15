@@ -129,63 +129,6 @@ class ProcessTerminationMixin:
                     proc.kill()  # SIGKILL on POSIX
                     logger.info("Escalated to SIGKILL for pid %d (ignored SIGTERM within %.1fs grace)", proc.pid, grace)
 
-    @classmethod
-    def _terminate_host_pgid(
-        cls,
-        pgid: Optional[int],
-        *,
-        owner_pid: Optional[int] = None,
-        expected_start: Optional[int] = None,
-        grace_s: float = 2.0,
-    ) -> None:
-        """Sweep remaining POSIX process-group members ONLY when *pgid* is safely owned by *owner_pid*.
-
-        Safety invariants:
-          * Only signals ``-pgid`` when ``owner_pid`` matches ``pgid`` (the spawned process led
-            its own process group via ``start_new_session``), never a shared parent group.
-          * Refuses group kill if ``expected_start`` fails identity validation (prevents PID recycling).
-          * Checks all live members against protected Hermes core processes before TERM and KILL.
-          * Waits up to *grace_s* between SIGTERM and SIGKILL instead of killing immediately.
-        """
-        if os.name == "nt" or pgid is None or pgid <= 1 or owner_pid is None or pgid != owner_pid:
-            return
-        if pgid == os.getpgrp():  # windows-footgun: ok — guarded by os.name check
-            return
-        if expected_start is not None:
-            checker = getattr(cls, "_host_pid_is_ours", None)
-            if callable(checker) and not checker(owner_pid, expected_start):
-                return
-        try:
-            from gateway.orphan_process_reaper import (  # health: allow PLC0415 -- avoid terminal_backends <-> gateway import cycle
-                _ancestor_pids,
-                _host_rendezvous_pids,
-                _pgid_safe_to_signal,
-            )
-
-            protected_pids = _ancestor_pids(os.getpid()) | _host_rendezvous_pids()
-            protected_pgids = {os.getpgrp()}  # windows-footgun: ok — guarded above
-            if not _pgid_safe_to_signal(pgid, owner_pid, protected_pids=protected_pids, protected_pgids=protected_pgids):
-                return
-        except (ImportError, OSError):
-            return
-
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — guarded above
-        deadline = time.monotonic() + max(0.0, grace_s)
-        while time.monotonic() < deadline:
-            try:
-                os.killpg(pgid, 0)  # windows-footgun: ok — guarded above
-            except ProcessLookupError:
-                return
-            except OSError:
-                return
-            time.sleep(0.05)
-
-        if not _pgid_safe_to_signal(pgid, owner_pid, protected_pids=protected_pids, protected_pgids=protected_pgids):
-            return
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(pgid, signal.SIGKILL)  # windows-footgun: ok — guarded above
-
     @staticmethod
     def _live_descendants(pid: int) -> list[int]:
         """PIDs of living non-zombie descendants of host PID ``pid`` (best-effort)."""

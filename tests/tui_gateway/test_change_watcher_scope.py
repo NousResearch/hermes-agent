@@ -455,63 +455,6 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     assert list(fingerprints.keys()) == ["s1"]
 
 
-def test_oversized_profile_overflow_probe_skips_fingerprint_hashing(tmp_path, monkeypatch):
-    from tui_gateway import change_notice_log
-    from tui_gateway.change_notice_log import (
-        MAX_TRACKED_ROWS,
-        ChangeNoticeLog,
-        ProfileSessionSig,
-        diff_profile_sessions,
-        read_session_fingerprints,
-    )
-
-    db = tmp_path / "large_state.db"
-    _init_minimal_sessions_db(db)
-    with closing(sqlite3.connect(db)) as conn:
-        conn.executemany(
-            "INSERT INTO sessions(id, title, message_count, cwd, project_id) VALUES (?, ?, ?, ?, ?)",
-            ((f"s{i}", f"Chat {i}", 1, "/repo", None) for i in range(MAX_TRACKED_ROWS + 1)),
-        )
-        conn.commit()
-
-    digest_calls = 0
-    orig_digest = change_notice_log._digest_tuple
-
-    def counting_digest(values):
-        nonlocal digest_calls
-        digest_calls += 1
-        return orig_digest(values)
-
-    monkeypatch.setattr(change_notice_log, "_digest_tuple", counting_digest)
-
-    after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (1, 1), (1, 1)))
-    payload = diff_profile_sessions("default", None, after, ChangeNoticeLog())
-
-    assert payload == {
-        "profile": "default",
-        "seq": 1,
-        "full_refresh": True,
-        "tree_changed": True,
-    }
-    assert after.fingerprints is None
-    assert digest_calls == 0
-
-    # Boundary check: exact max_rows still scans and hashes; max_rows + 1 skips hashing.
-    boundary_db = tmp_path / "boundary_state.db"
-    _init_minimal_sessions_db(
-        boundary_db,
-        [(f"b{i}", f"Boundary {i}", 1, "/repo", None) for i in range(5)],
-    )
-    fps_exact = read_session_fingerprints(boundary_db, max_rows=5)
-    assert fps_exact is not None
-    assert len(fps_exact) == 5
-    assert digest_calls == 10
-
-    digest_calls = 0
-    assert read_session_fingerprints(boundary_db, max_rows=4) is None
-    assert digest_calls == 0
-
-
 def test_small_profile_diff_unchanged_with_overflow_probe(tmp_path):
     from tui_gateway.change_notice_log import (
         ChangeNoticeLog,

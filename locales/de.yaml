@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp abgebrochen. MCP-Tools unverändert."
     always_followup: "ℹ️ Künftige `/reload mcp`-Aufrufe laufen ohne Bestätigung. Wieder aktivieren über `approvals.mcp_reload_confirm: true` in `config.yaml`."
+    always_save_failed: "⚠️ Diese Einstellung konnte nicht gespeichert werden, daher fragt `/reload mcp` beim nächsten Mal erneut. Um es dauerhaft abzuschalten, setze `approvals.mcp_reload_confirm: false` in config.yaml."
     confirm_prompt: "⚠️ **/reload mcp bestätigen**\n\nDas Neuladen der MCP-Server baut das Toolset für diese Sitzung neu auf und **invalidiert den Prompt-Cache des Anbieters** — die nächste Nachricht sendet die vollständigen Eingabetokens erneut. Bei langem Kontext oder Modellen mit hohem Reasoning-Aufwand kann das teuer sein.\n\nWählen Sie:\n• **Einmal genehmigen** — jetzt neu laden\n• **Immer genehmigen** — jetzt neu laden und diese Bestätigung dauerhaft unterdrücken\n• **Abbrechen** — MCP-Tools unverändert lassen\n\n_Text-Alternative: Antworten Sie mit `/approve`, `/always` oder `/cancel`._"
     header: "🔄 **MCP-Server neu geladen**\n"
     reconnected: "♻️ Wiederverbunden: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Keine MCP-Server verbunden."
     tools_available: "\n🔧 {tools} Tool(s) von {servers} Server(n) verfügbar"
     failed: "❌ MCP-Neuladen fehlgeschlagen: {error}"
+    not_connected: "⚠️ Nicht verbunden: {names}"
   reload_skills:
     header: "🔄 **Skills neu geladen**\n"
     no_new: "Keine neuen Skills erkannt."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "codex app-server-Runtime für OpenAI/Codex-Modelle umschalten"
     status-egress: "Status des Docker-Egress-Proxys anzeigen"
     help-pages: "Alle Befehle und Skills durchsuchen (seitenweise)"
+    reload-mcp: "MCP-Server aus der Konfiguration neu laden"
+    reload-skills: "{home}/skills/ erneut nach neuen oder entfernten Skills durchsuchen"
   rewind:
     description: "Zu einem früheren Prompt zurückspulen, um ihn zu bearbeiten & erneut zu senden, oder von dort abzweigen (Esc Esc)"
   approve:

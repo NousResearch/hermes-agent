@@ -260,6 +260,34 @@ def test_bulk_save_strips_locked_keys_and_sends_the_rest(plane, capsys):
     assert "locked by Remote Config were not saved: terminal" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("name, lock", [("poet", "personalities"), (r"a.b\c", r"personalities.a\.b\\c")])
+def test_config_put_refuses_a_locked_personality_removal(plane, name, lock):
+    plane.upper = {"personalities": {name: "Write verse."}}
+    plane.upper_locks = [{"path": lock, "level": "tenant"}]
+
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+    response = client.put("/api/config", json={
+        "config": {"display": {"personality": ""}}, "unset": [["personalities", name]],
+    })
+    assert plane.effective("default")["config"]["personalities"][name] == "Write verse."
+    assert response.status_code == 409, response.text
+    assert "locked by the tenant" in response.json()["detail"]
+    assert plane.patches() == []
+
+    # An ordinary document save still applies unlocked changes.
+    response = client.put("/api/config", json={
+        "config": {"personalities": {name: "New"}, "display": {"personality": "pirate"}},
+    })
+    assert response.status_code == 200, response.text
+    saved = plane.effective("default")["config"]
+    assert saved["display"]["personality"] == "pirate"
+    assert saved["personalities"][name] == "Write verse."
+
+
 def test_secret_literal_refused_client_side(plane, capsys):
     with pytest.raises(ConfigValueError) as exc:
         write_config_key(plane.home / "config.yaml", "mcp_servers.github.env.GITHUB_TOKEN", "ghp_live")

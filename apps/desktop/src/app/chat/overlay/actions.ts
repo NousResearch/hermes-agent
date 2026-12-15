@@ -4,6 +4,7 @@ import type { ChatOverlay, ChatOverlayActivity } from '@/lib/chat-overlay'
 import { focusEditorWithCaret } from '../composer/focus'
 import { RICH_INPUT_SLOT } from '../composer/rich-editor'
 
+import { measureOverlay } from './geometry'
 import { playTextEffect } from './text-effect'
 
 export interface OverlayElements {
@@ -14,7 +15,8 @@ export interface OverlayElements {
 }
 
 /** The layer measures only the latest pointer position, once for all its overlays. */
-export function overlayActions({ bounds, dock, surface }: OverlayElements) {
+export function overlayActions(elements: OverlayElements) {
+  const { bounds, dock, surface } = elements
   const editor = () => dock.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)
   const listeners = new Set<(activity: ChatOverlayActivity) => void>()
   let controller: AbortController | undefined
@@ -96,13 +98,18 @@ export function overlayActions({ bounds, dock, surface }: OverlayElements) {
     }
   }
 
-  return () => overlayOwner(surface, editor, subscribe)
+  return () => overlayOwner(elements, editor, subscribe)
 }
 
 /** A registration owns only its own subscriptions and its most recent effect. */
-function overlayOwner(surface: HTMLElement, editor: () => HTMLElement | null, subscribe: ChatOverlay['onActivity']) {
+function overlayOwner(
+  { bounds, dock, input, surface }: OverlayElements,
+  editor: () => HTMLElement | null,
+  subscribe: ChatOverlay['onActivity']
+) {
   const subscriptions = new Set<() => void>()
   let cancel: (() => void) | undefined
+  let scattering = false
   let active = true
   const actions: Pick<ChatOverlay, 'onActivity' | 'focusComposer' | 'playTextEffect'> = {
     focusComposer() {
@@ -130,12 +137,19 @@ function overlayOwner(surface: HTMLElement, editor: () => HTMLElement | null, su
         return () => {}
       }
       cancel?.()
-      cancel = playTextEffect(surface, options)
+      scattering = options.mode === 'scatter'
+      const floor = scattering ? measureOverlay(bounds, dock, input)?.composer.top : undefined
+      cancel = playTextEffect(surface, options, floor)
       return cancel
     }
   }
   return {
     actions,
+    cancelScatter() {
+      if (scattering) {
+        cancel?.()
+      }
+    },
     mount() {
       active = true
       return () => {

@@ -71,12 +71,16 @@ export function isPrimaryRider(scope: string, current: PrimaryIdentity): boolean
   return Boolean(owner && owner.gateway === current.gateway && owner.connectionId === current.connectionId)
 }
 
+/** A bare profile routes directly to the primary only for its own profile.
+ *  Other profiles may have a dedicated backend, even on the same machine. */
+export function primaryConnectionForProfile(profile: string): null | string {
+  return normKey(profile) === gatewayState().primaryProfile ? $primaryGatewayRoute.get().connectionId : null
+}
+
 export function isPrimaryRegistryRoute(connectionId: null | string, profile: string): boolean {
   const id = String(connectionId ?? '').trim()
 
-  return (
-    normKey(profile) === gatewayState().primaryProfile && Boolean(id) && id === $primaryGatewayRoute.get().connectionId
-  )
+  return Boolean(id) && id === primaryConnectionForProfile(profile)
 }
 
 /** True when `connectionId` is the window's already-attached source AND main

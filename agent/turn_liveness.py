@@ -278,7 +278,7 @@ class TurnLivenessWatchdog:
             "no progress for %.1fs (last activity: %r). "
             "Attempting recovery: force-interrupting the turn and "
             "stopping lease renewal if it cannot resume (#95548).",
-            getattr(self._agent, "session_id", None) or self._session_id,
+            self._current_session_id(),
             snapshot.idle_seconds,
             getattr(self._agent, "_last_activity_desc", None),
         )
@@ -288,6 +288,10 @@ class TurnLivenessWatchdog:
             "attempting recovery so the session can continue.",
             "Failed to emit turn liveness warning",
         )
+
+    def _current_session_id(self) -> str:
+        """Use the live id after session rotation, or the id captured at startup."""
+        return getattr(self._agent, "session_id", None) or self._session_id
 
     def _reconciled_steers(self) -> dict | None:
         """Per-admission state of each correction the aborted turn held; logged by ingress id so a
@@ -300,7 +304,7 @@ class TurnLivenessWatchdog:
             return _RECONCILE_FAILED
         if states:
             logger.warning("Turn liveness abort for session %s: queued corrections %s",
-                           getattr(self._agent, "session_id", None) or self._session_id, states)
+                           self._current_session_id(), states)
         return states
 
     def _surface_committed_abort(self, snapshot: ActivitySnapshot) -> None:
@@ -315,7 +319,7 @@ class TurnLivenessWatchdog:
             "Turn liveness watchdog aborted turn for session %s: "
             "no progress for %.1fs; turn interrupted and lease renewal "
             "stopped (#95548).",
-            getattr(self._agent, "session_id", None) or self._session_id,
+            self._current_session_id(),
             snapshot.idle_seconds,
         )
         self._emit_warning(

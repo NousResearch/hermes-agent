@@ -1304,9 +1304,7 @@ def build_turn_context(
     # Set every turn so a cached agent never carries a wake turn's kind into the human turn after it.
     agent._turn_display_kind = persist_user_display_kind
     # web.search_allowance: a user message opens one; automatic turns and children spend from it.
-    open_search_allowance(
-        depth=getattr(agent, "_delegate_depth", 0), display_kind=persist_user_display_kind,
-        session_id=getattr(agent, "session_id", None), parent_session_id=getattr(agent, "_parent_session_id", None))
+    open_search_allowance(display_kind=persist_user_display_kind, session_id=agent.session_id)
 
     # Tag log records on this thread with the session ID for ``hermes logs``; bind the
     # skill write-origin ContextVar; restore the primary runtime after a fallback turn.

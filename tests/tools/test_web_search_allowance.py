@@ -2,6 +2,8 @@
 
 import contextvars
 import threading
+import weakref
+from collections import OrderedDict
 
 import pytest
 
@@ -32,6 +34,9 @@ class _CountingProvider:
 def _fresh_memo(monkeypatch):
     monkeypatch.setattr(wrc, "_web_config", dict)  # cache on, default TTL
     monkeypatch.setattr(wrc, "search_memo", wrc.SearchMemo())
+    for registry in ("_BY_SESSION", "_BY_SUBAGENT"):
+        monkeypatch.setattr(wsa, registry, OrderedDict())
+    monkeypatch.setattr(wsa, "_BY_CHILD", weakref.WeakKeyDictionary())
     token = wsa._CURRENT.set(None)  # tests share one thread: never inherit the previous test's allowance
     yield
     wsa._CURRENT.reset(token)
@@ -90,33 +95,66 @@ def test_identical_requests_coalesce_and_exhaustion_differs_from_zero_results():
     assert "search_allowance" not in _memoized_search(provider, "another topic", 5)
 
 
+class _Child:
+    """A delegated child agent as the runner sees it: only its identity matters here."""
+
+
 def test_config_allowance_spans_automatic_turns_and_resumed_children():
     """Read from config.yaml; only a user message refills it, automatic turns and resumed children spend it."""
     _set_allowance_in_config(1)
     provider = _CountingProvider()
-    turn = dict(depth=0, session_id="root-sid", parent_session_id=None)
 
-    first = wsa.open_turn(display_kind=None, **turn)
+    first = wsa.open_turn(display_kind=None, session_id="root-sid")
     assert first is not None and first.limit == 1
-    assert _memoized_search(provider, "alpha", 5)["success"]
+    child = _Child()
+    with wsa.child_scope(child, "sub-1", rebuilt=False):  # spawned during the user's turn
+        assert wsa.open_turn(display_kind=None, session_id="child-sid") is first
+        assert _memoized_search(provider, "alpha", 5)["success"]
 
     # A background delegation result wakes the root agent: same allowance, no refill.
-    woke = wsa.open_turn(display_kind="async_delegation_complete", **turn)
+    woke = wsa.open_turn(display_kind="async_delegation_complete", session_id="root-sid")
     assert woke is first and _memoized_search(provider, "beta", 5)["allowance_exhausted"]
 
-    # An auto-resumed child runs from the watcher's empty context and finds its parent's allowance.
-    def resumed(parent_sid):
-        wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid)
-        return _memoized_search(provider, "gamma", 5)
+    # An auto-resumed child is rebuilt in the watcher's empty context and keeps its delegation's counter.
+    def resumed(sub_id):
+        with wsa.child_scope(_Child(), sub_id, rebuilt=True):
+            wsa.open_turn(display_kind=None, session_id="child-sid")
+            return _memoized_search(provider, "gamma", 5)
 
-    assert contextvars.Context().run(resumed, "root-sid")["allowance_exhausted"]
+    assert contextvars.Context().run(resumed, "sub-1")["allowance_exhausted"]
     orphan = contextvars.Context().run(resumed, "gone-after-restart")
     assert orphan["allowance_exhausted"] and "no longer available" in orphan["error"]
     assert provider.calls == ["alpha"]
 
     # The user's next message opens a fresh allowance.
-    wsa.open_turn(display_kind=None, **turn)
+    wsa.open_turn(display_kind=None, session_id="root-sid")
     assert _memoized_search(provider, "beta", 5)["success"] and provider.calls == ["alpha", "beta"]
+
+
+def test_child_of_uncapped_parent_keeps_one_allowance_for_its_whole_delegation(monkeypatch):
+    """Its own profile's allowance opens once: the output_schema retry, an automatic resume and an evicted
+    subagent id never refill it, and an unrelated delegation never shares it."""
+    _set_allowance_in_config(0)
+    wsa.open_turn(display_kind=None, session_id="parent-sid")  # the parent runs uncapped
+    _set_allowance_in_config(1)  # the child's profile: one paid search
+    provider, child = _CountingProvider(), _Child()
+
+    def turn(agent, sub_id, query, *, rebuilt):
+        with wsa.child_scope(agent, sub_id, rebuilt=rebuilt):
+            wsa.open_turn(display_kind=None, session_id="child-sid")
+            return _memoized_search(provider, query, 5)
+
+    assert contextvars.copy_context().run(turn, child, "sub-1", "alpha", rebuilt=False)["success"]
+    retry = contextvars.copy_context().run(turn, child, None, "beta", rebuilt=True)  # output_schema retry
+    resumed = contextvars.Context().run(turn, _Child(), "sub-1", "gamma", rebuilt=True)  # auto-resume
+    assert retry["allowance_exhausted"] and resumed["allowance_exhausted"]
+    assert contextvars.copy_context().run(turn, _Child(), "sub-2", "delta", rebuilt=False)["success"]
+
+    monkeypatch.setattr(wsa, "_BY_SESSION_CAP", 1)  # sub-1 ages out of the registry
+    contextvars.copy_context().run(turn, _Child(), "sub-3", "epsilon", rebuilt=False)
+    evicted = contextvars.Context().run(turn, _Child(), "sub-1", "zeta", rebuilt=True)
+    assert evicted["allowance_exhausted"] and "no longer available" in evicted["error"]
+    assert provider.calls == ["alpha", "delta", "epsilon"]
 
 
 def test_child_in_another_profile_spends_the_parent_allowance_whatever_its_own_setting(tmp_path, monkeypatch):
@@ -131,26 +169,26 @@ def test_child_in_another_profile_spends_the_parent_allowance_whatever_its_own_s
     monkeypatch.setattr(codex_mod, "_xai_prefers_native_web_search", lambda: True)
     client_tool = [{"type": "function", "name": "web_search", "parameters": {}}]
 
-    def child_turn(query, parent_sid="parent-sid"):
-        with delegated_profile_scope(child_home):  # the scope a profile-routed child converses in
-            wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid)
+    def child_turn(query, sub_id="sub-a", rebuilt=False):
+        with delegated_profile_scope(child_home), wsa.child_scope(_Child(), sub_id, rebuilt=rebuilt):
+            wsa.open_turn(display_kind=None, session_id="child")
             wire = codex_mod._alias_wire_tools(list(client_tool), {}, True, False)[0]
             return _memoized_search(provider, query, 5), wire
 
-    parent = wsa.open_turn(depth=0, display_kind=None, session_id="parent-sid", parent_session_id=None)
+    parent = wsa.open_turn(display_kind=None, session_id="parent-sid")
     assert parent is not None and _memoized_search(provider, "alpha", 5)["success"]
-    # Copied context (live delegation) and empty context (auto-resume) both hit the spent allowance,
+    # Live delegation (copied context) and its auto-resume (empty context) both hit the spent allowance,
     # and the native-search route keeps the metered client tool.
-    for run in (contextvars.copy_context().run, contextvars.Context().run):
-        refused, wire = run(child_turn, "beta")
+    for run, rebuilt in ((contextvars.copy_context().run, False), (contextvars.Context().run, True)):
+        refused, wire = run(child_turn, "beta", rebuilt=rebuilt)
         assert refused["allowance_exhausted"] and [t["name"] for t in wire] == [codex_mod._XAI_CLIENT_WEB_SEARCH_ALIAS]
     assert provider.calls == ["alpha"] and parent.refused == 2
 
-    # Control: an unrelated parent session that ran uncapped leaves the child on its own (off) setting.
+    # Control: a parent that ran uncapped leaves the child on its own (off) setting.
     _set_allowance_in_config(0)
-    wsa.open_turn(depth=0, display_kind=None, session_id="other-sid", parent_session_id=None)
+    wsa.open_turn(display_kind=None, session_id="other-sid")
     _set_allowance_in_config(1)
-    free, wire = contextvars.Context().run(child_turn, "gamma", "other-sid")
+    free, wire = contextvars.copy_context().run(child_turn, "gamma", "sub-b")
     assert free["success"] and "search_allowance" not in free and wire == [{"type": "web_search"}]
 
 

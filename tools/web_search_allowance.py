@@ -5,12 +5,15 @@ user message may send, counted across the root agent and all of its delegated wo
 message the user sent opens a fresh allowance (:func:`open_turn`); everything that message set in
 motion spends from the same counter:
 
-* delegated children run in a copied context, so they read the same ContextVar object;
+* delegated children spend what their parent run bound (:func:`child_scope`, entered by the
+  delegation runner around every child turn: first run, ``output_schema`` retry, continue);
 * automatic turns of the root agent (a background delegation result, a finished process: the
   "machinery" display kinds) keep the allowance the session's last user message opened;
-* a stopped child that ``delegation.auto_resume`` continues later has no copied context; its turn
-  binds the allowance registered for its parent session. When that allowance is gone (the process
-  restarted, the session aged out of the registry) it gets an empty one, so it never runs uncapped.
+* a delegation keeps one counter for its whole lifetime: held per child agent (its run and its
+  retry) and per subagent id (a continue or ``delegation.auto_resume`` rebuilds the agent). A child
+  of an uncapped parent whose own profile sets an allowance opens it once, at its first run, never
+  again. When a rebuilt child's counter is gone (the process restarted, the id aged out of the
+  registry) it gets an empty one, so it never runs uncapped and is never refilled.
 
 A slot is reserved at the paid dispatch point only (``tools.web_tools._memoized_search``, inside the
 memo's single-flight lock), so memo hits and coalesced identical requests never spend it; they are
@@ -26,8 +29,11 @@ that only exists as a server-side built-in.
 
 from __future__ import annotations
 
+import contextlib
 import threading
+import weakref
 from collections import OrderedDict
+from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Optional
 
@@ -71,7 +77,7 @@ class SearchAllowance:
 
 
 # Bound by a run whose profile has the setting off, so its children can tell "parent ran uncapped"
-# apart from "nothing bound" (an auto-resumed child whose parent's allowance is gone).
+# apart from "nothing bound" (a child no parent turn bound, e.g. an automatic resume after a restart).
 _UNCAPPED = object()
 _CURRENT: ContextVar[object] = ContextVar("hermes_web_search_allowance", default=None)
 # Session id -> the allowance its latest user message opened (or _UNCAPPED), newest last; the oldest
@@ -79,6 +85,12 @@ _CURRENT: ContextVar[object] = ContextVar("hermes_web_search_allowance", default
 _BY_SESSION: OrderedDict[str, object] = OrderedDict()
 _BY_SESSION_CAP = 512
 _BY_SESSION_LOCK = threading.Lock()
+# True inside a delegated child's turn: its allowance was bound by child_scope, open_turn keeps it.
+_IN_CHILD: ContextVar[bool] = ContextVar("hermes_web_search_allowance_child", default=False)
+# A delegation's counter: per child agent object (freed with it, so a run and its retry never lose it)
+# and per subagent id (newest last, capped like _BY_SESSION) for the rebuilt agent of a continue.
+_BY_CHILD: weakref.WeakKeyDictionary[object, SearchAllowance] = weakref.WeakKeyDictionary()
+_BY_SUBAGENT: OrderedDict[str, SearchAllowance] = OrderedDict()
 
 
 def configured_limit() -> int:
@@ -107,13 +119,13 @@ def begin_root_run(limit: Optional[int] = None) -> Optional[SearchAllowance]:
     return allowance
 
 
-def _register(session_id: Optional[str], allowance: object) -> None:
-    if session_id:
+def _remember(registry: OrderedDict, key: Optional[str], allowance: object) -> None:
+    if key:
         with _BY_SESSION_LOCK:
-            _BY_SESSION[session_id] = allowance
-            _BY_SESSION.move_to_end(session_id)
-            while len(_BY_SESSION) > _BY_SESSION_CAP:
-                _BY_SESSION.popitem(last=False)
+            registry[key] = allowance
+            registry.move_to_end(key)
+            while len(registry) > _BY_SESSION_CAP:
+                registry.popitem(last=False)
 
 
 def _for_session(session_id: Optional[str]) -> object:
@@ -121,32 +133,60 @@ def _for_session(session_id: Optional[str]) -> object:
         return _BY_SESSION.get(session_id) if session_id else None
 
 
-def _child_allowance(limit: int, parent_session_id: Optional[str]) -> Optional[SearchAllowance]:
-    """A child spends what its parent run bound, whatever its own profile sets: a delegated profile
-    with the setting off must not run the parent's research uncapped. Only the counter object is
-    shared (no config or credentials), and it is found by this child's own context or parent session,
-    never another run's. When the parent ran uncapped, the child's own profile setting applies."""
+def _held(child: object, subagent_id: Optional[str]) -> Optional[SearchAllowance]:
+    with _BY_SESSION_LOCK:
+        try:
+            held = _BY_CHILD.get(child)
+        except TypeError:  # a stand-in child that cannot be weakly referenced: only its subagent id counts
+            held = None
+        return held or (_BY_SUBAGENT.get(subagent_id) if subagent_id else None)
+
+
+def _child_allowance(child: object, subagent_id: Optional[str], rebuilt: bool) -> object:
+    """What one child turn spends: its parent run's allowance whatever the child's own profile sets
+    (a delegated profile with the setting off must not run the parent's research uncapped), else the
+    counter this delegation already holds, else (parent uncapped) one opened from the child's own
+    profile setting, at its first run only. Only the counter object is shared, never config."""
     inherited = _CURRENT.get()
-    if inherited is None:  # no copied context (auto-resume): the parent session's registry entry
-        inherited = _for_session(parent_session_id)
     if isinstance(inherited, SearchAllowance):
         return inherited
+    held = _held(child, subagent_id)
+    if held is not None:
+        return held
+    limit = configured_limit()
     if limit <= 0:
-        return None
-    return SearchAllowance(limit, lost=inherited is not _UNCAPPED)
+        return _UNCAPPED
+    # A retry or a rebuilt child whose counter is gone, or a child no parent run bound: never refilled.
+    return SearchAllowance(limit, lost=rebuilt or inherited is not _UNCAPPED)
 
 
-def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[str],
-              parent_session_id: Optional[str]) -> Optional[SearchAllowance]:
+@contextlib.contextmanager
+def child_scope(child: object, subagent_id: Optional[str], *, rebuilt: bool) -> Iterator[None]:
+    """Bind one delegated child's turn (enter it inside the child's profile scope). ``rebuilt``: not the
+    first run of this delegation (an ``output_schema`` retry, a continue or an automatic resume)."""
+    bound = _child_allowance(child, subagent_id, rebuilt)
+    if isinstance(bound, SearchAllowance):
+        with _BY_SESSION_LOCK, contextlib.suppress(TypeError):  # same stand-in children as _held
+            _BY_CHILD[child] = bound
+        _remember(_BY_SUBAGENT, subagent_id, bound)
+    tokens = (_CURRENT.set(bound), _IN_CHILD.set(True))
+    try:
+        yield
+    finally:
+        _IN_CHILD.reset(tokens[1])
+        _CURRENT.reset(tokens[0])
+
+
+def open_turn(*, display_kind: Optional[str], session_id: Optional[str]) -> Optional[SearchAllowance]:
     """Bind the allowance one turn spends from (None when uncapped) and return it.
 
-    Root agent: a user message opens a fresh allowance; an automatic turn keeps its session's.
-    Child: the allowance its parent run bound (see :func:`_child_allowance`).
+    A delegated child keeps what :func:`child_scope` bound. Root agent: a user message opens a fresh
+    allowance; an automatic turn keeps its session's.
     """
+    if _IN_CHILD.get():
+        return current()
     limit = configured_limit()
-    if depth:
-        allowance = _child_allowance(limit, parent_session_id)
-    elif limit <= 0:
+    if limit <= 0:
         allowance = None
     elif display_kind in AUTOMATIC_TURN_KINDS:
         allowance = _for_session(session_id)
@@ -156,8 +196,7 @@ def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[s
         allowance = SearchAllowance(limit)
     bound = _UNCAPPED if allowance is None else allowance
     _CURRENT.set(bound)
-    if not depth:
-        _register(session_id, bound)
+    _remember(_BY_SESSION, session_id, bound)
     return allowance
 
 

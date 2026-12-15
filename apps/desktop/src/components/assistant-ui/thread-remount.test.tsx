@@ -2,7 +2,7 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { createdAt, stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from './test-utils'
+import { createdAt, stubThreadEnvironment, stubThreadViewportSize } from './test-utils'
 import { Thread } from './thread'
 
 stubThreadEnvironment()
@@ -54,20 +54,6 @@ function Harness({
 }
 
 describe('thread message mount stability', () => {
-  it('hides the previous reply as soon as New chat centers the composer', () => {
-    // The runtime can still hold the previous messages on the first landing render.
-    const thread = (centered: boolean) => (
-      <ThreadRuntime messages={MESSAGES}>
-        <Thread centered={centered} />
-      </ThreadRuntime>
-    )
-    const { rerender } = render(thread(false))
-
-    expect(screen.getByText('stable assistant reply')).toBeTruthy()
-    rerender(thread(true))
-    expect(screen.queryByText('stable assistant reply')).toBeNull()
-  })
-
   // Regression: the desktop controller re-renders every 15s (status
   // snapshot poll) and used to pass freshly-created callbacks down to
   // <Thread/>. Those callbacks were deps of the `messageComponents`

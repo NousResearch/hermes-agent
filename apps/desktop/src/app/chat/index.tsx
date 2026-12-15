@@ -1,8 +1,8 @@
-import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
+import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, Suspense, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -148,22 +148,17 @@ const NO_MESSAGES: ChatMessage[] = []
  * Keep-alive keeps every ever-active tab MOUNTED (tree-group.tsx), so without
  * this gate a hidden tab re-renders its entire thread on every streaming
  * delta flush (~30×/s) — five busy tabs quintuple the per-token render cost
- * and the app crawls. Hidden tabs freeze their transcript instead (status
- * dots stay live through the separate status atoms) and catch up in one
- * commit on reveal — the subscribe fires immediately with the current value.
+ * and the app crawls. Don't subscribe while hidden, but always read the
+ * current snapshot on a session change or reveal, never the previous tab's.
  */
 function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
   const visible = usePaneVisible()
-  const [messages, setMessages] = useState(() => $messages.get())
-
-  // nanostores types the listener value ReadonlyIfObject; the store publishes
-  // a fresh array per flush, so the cast is safe and avoids a per-token clone.
-  useEffect(
-    () => (visible && enabled ? $messages.subscribe(value => setMessages(value as ChatMessage[])) : undefined),
+  const subscribe = useCallback(
+    (notify: () => void) => (visible && enabled ? $messages.listen(notify) : () => {}),
     [$messages, visible, enabled]
   )
 
-  return messages
+  return useSyncExternalStore(subscribe, () => $messages.get())
 }
 
 /**
@@ -418,6 +413,7 @@ export function ChatRuntimeBoundary({
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    extras: runtimeId,
     messageRepository: runtimeMessageRepository,
     isRunning: !isHistorical && busy,
     isDisabled: isHistorical,
@@ -451,6 +447,14 @@ export function ChatRuntimeBoundary({
       </TranscriptWindowProvider>
     </ComposerScopeProvider>
   )
+}
+
+// The view can reach New chat and even send before assistant-ui publishes
+// the matching rows. Wait for their owner without remounting the composer.
+function SessionThread(props: React.ComponentProps<typeof Thread>) {
+  const owner = useAuiState(s => s.thread.extras)
+
+  return owner === props.sessionId ? <Thread {...props} /> : null
 }
 
 /** Vibe hearts are a classic-only flourish: the portal redesign never mounts the field. */
@@ -744,11 +748,11 @@ const ChatViewContent = memo(function ChatViewContent({
           data-slot="composer-bounds"
           {...dropHandlers}
         >
-          <Thread
-            {...landing}
+          <SessionThread
             clampToComposer={showChatBar}
             cwd={currentCwd}
             gateway={gateway}
+            intro={landing.intro}
             loading={threadLoading}
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}

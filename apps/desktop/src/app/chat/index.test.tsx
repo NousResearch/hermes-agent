@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { Profiler, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,13 +23,13 @@ import {
 const threadRenderCount = vi.hoisted(() => ({ current: 0 }))
 
 vi.mock('@/components/assistant-ui/thread', async () => {
-  const React = await import('react')
+  const { useAuiState } = await import('@assistant-ui/react')
 
   return {
     Thread: () => {
       threadRenderCount.current += 1
 
-      return React.createElement('div', { 'data-testid': 'thread' })
+      return <div data-testid="thread">{useAuiState(s => s.thread.messages[0]?.id)}</div>
     }
   }
 })
@@ -106,8 +106,8 @@ describe('ChatView render isolation', () => {
     $sessions.set([])
   })
 
-  it('does not re-render chat history when an unrelated parent idle tick updates', () => {
-    const props = {
+  function chatProps() {
+    return {
       gateway: null,
       onAddContextRef: vi.fn(),
       onAddUrl: vi.fn(),
@@ -130,7 +130,43 @@ describe('ChatView render isolation', () => {
       onToggleSelectedPin: vi.fn(),
       onTranscribeAudio: vi.fn()
     }
+  }
 
+  it('never shows the previous transcript during New chat or its first send', async () => {
+    // The old reply disappears by the time act settles. Check every commit.
+    let stale = false
+    const capture = () => {
+      stale ||= $activeSessionId.get() !== 'runtime-1' && Boolean(screen.queryByText('assistant-1'))
+    }
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Profiler id="chat" onRender={capture}>
+            <ChatView {...chatProps()} />
+          </Profiler>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    expect(screen.getByText('assistant-1')).toBeTruthy()
+    act(() => {
+      $activeSessionId.set(null)
+      $selectedStoredSessionId.set(null)
+      $messages.set([])
+      $freshDraftReady.set(true)
+    })
+    act(() => {
+      $freshDraftReady.set(false)
+      $activeSessionId.set('runtime-2')
+      $selectedStoredSessionId.set('stored-2')
+      $messages.set([{ id: 'first', role: 'user', parts: [{ type: 'text', text: 'Hello' }] }])
+    })
+    await screen.findByText('first')
+    expect(stale).toBe(false)
+  })
+
+  it('does not re-render chat history when an unrelated parent idle tick updates', () => {
+    const props = chatProps()
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } }
     })

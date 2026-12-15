@@ -4,7 +4,8 @@ Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
 deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
-(ALWAYS ask), ``_check_approval_required_write`` (normal gate),
+(ALWAYS ask; ``_check_protected_instruction_command`` is its terminal/execute_code twin),
+``_check_approval_required_write`` (normal gate),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
 ``_stale_overwrite_blocker`` (write_file only, under the per-path lock) refuses a
 whole-file overwrite of content this task never saw or that changed since.
@@ -12,6 +13,7 @@ whole-file overwrite of content this task never saw or that changed since.
 
 import fnmatch
 import os
+import re
 from pathlib import Path
 
 from agent.file_safety import get_nt_namespace_error
@@ -351,6 +353,56 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
         return None
     reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra)
                            for p in paths) if r]
+    if not reasons:
+        return None
+    return _request_protected_instruction_approval(reasons, task_id)
+
+
+# Shell/Python text that mutates a file: a redirect, an rm/mv/cp/tee-style command, in-place sed/perl, or an
+# open()/Path/os/shutil write primitive. It only gates when a protected instruction name is also present.
+_PROTECTED_INSTRUCTION_MUTATION_RE = re.compile(
+    r"(?:"
+    r"(?:^|[;&|\s])(?:rm|mv|cp|install|touch|truncate|chmod|chown|tee)\b"
+    r"|(?:^|[;&|\s])(?:sed\s+-[^\s;|]*i|perl\s+-[^\s;|]*i)\b"
+    r"|(?:^|[^>])>{1,2}(?!>)"
+    r"|\bopen\s*\([^)]{0,500},\s*['\"][wax+][^'\"]*['\"]"
+    r"|\.(?:write_text|write_bytes|unlink|rename|replace)\s*\("
+    r"|\bos\.(?:remove|unlink|rename|replace)\s*\("
+    r"|\bshutil\.(?:copy|copy2|copyfile|move)\s*\("
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _check_protected_instruction_command(text: str, task_id: str = "default") -> str | None:
+    """Gate terminal/execute_code text that can mutate instruction files.
+
+    File tools know their exact destination paths. Shell and Python execution are less structured, so this
+    is a conservative lexical gate: a protected basename (or configured extra pattern) must appear together
+    with a file-mutation primitive. Read-only references pass. Callers invoke it before the normal
+    dangerous-command approval ladder, so terminal ``force=True`` and YOLO cannot skip it.
+    """
+    if not text or not _PROTECTED_INSTRUCTION_MUTATION_RE.search(text):
+        return None
+    enabled, extra = _protected_instruction_config()
+    if not enabled:
+        return None
+
+    reasons: list[str] = []
+    lowered = text.casefold()
+    for basename in sorted(_PROTECTED_INSTRUCTION_BASENAMES):
+        if basename.casefold() in lowered:
+            reasons.append(basename)
+
+    if extra:
+        tokens = re.findall(r"[^\s'\"`<>|;&()]+", text)
+        for token in tokens:
+            base = os.path.basename(token.replace("\\", "/")).casefold()
+            for pattern in extra:
+                if fnmatch.fnmatch(base, pattern.casefold()):
+                    reasons.append(base)
+                    break
+
     if not reasons:
         return None
     return _request_protected_instruction_approval(reasons, task_id)

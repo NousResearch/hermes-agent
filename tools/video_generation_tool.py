@@ -4,7 +4,9 @@
 
 Ships **no in-tree provider**: enable a plugin and select it in ``hermes tools`` → Video
 Generation. The tool layer only does lightweight validation; each provider clamps/ignores
-unsupported params inside ``generate``. Video edit/extend are deliberately not exposed here.
+unsupported params inside ``generate``. Source media (``video_url`` to edit a clip, ``audio_url``
+to drive an avatar) are accepted only when the active model's ``capabilities()`` declares a
+``video_input`` / ``audio_input`` spec; params outside that spec are refused, never dropped.
 """
 
 from __future__ import annotations
@@ -154,6 +156,54 @@ def _normalize_reference_images(value: Any) -> Optional[list[str]]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()] or None
 
 
+# Optional args a media-input call may carry, checked against the spec's ``params``; the
+# defaults of the text/image path (aspect 16:9, 720p) are never applied on this path.
+_MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "audio", "seed", "upscale")
+_MEDIA_KINDS = (("video_url", "video_input", "video"), ("audio_url", "audio_input", "audio"))
+
+
+def _clean_str(value: Any) -> Optional[str]:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_name: str,
+                         model: Optional[str]) -> tuple[dict[str, Any], Optional[str]]:
+    """Validate ``video_url`` / ``audio_url`` / ``source_request_id`` against the active model's
+    media spec. Returns ``(provider kwargs, error)``; empty kwargs = not a media-input call."""
+    present = [(arg, cap, kind) for arg, cap, kind in _MEDIA_KINDS if _clean_str(args.get(arg))]
+    source_request_id = _clean_str(args.get("source_request_id"))
+    if "operation" in args:
+        return {}, ("`operation` is not a video_generate parameter: pass video_url to edit a clip or "
+                    "audio_url to drive a talking avatar, when the configured model supports it")
+    if not present:
+        return {}, ("source_request_id only applies together with video_url" if source_request_id else None)
+    if len(present) > 1:
+        return {}, "pass either video_url (edit a clip) or audio_url (talking avatar), not both"
+    arg, cap, kind = present[0]
+    spec = caps.get(cap)
+    if not isinstance(spec, dict):
+        return {}, (f"the configured video model ({provider_name}/{model or 'default'}) cannot take {arg}; "
+                    f"the user can pick a model that does via `hermes tools` → Video Generation")
+    if source_request_id and kind != "video":
+        return {}, "source_request_id only applies together with video_url"
+    if _normalize_reference_images(args.get("reference_image_urls")):
+        return {}, f"reference_image_urls cannot be combined with {arg}"
+    if kind == "video" and _clean_str(args.get("image_url")):
+        return {}, "image_url cannot be combined with video_url; describe the edit in the prompt"
+    if spec.get("requires_image") and not _clean_str(args.get("image_url")):
+        return {}, f"image_url (the face to animate) is required with {arg}"
+    allowed = set(spec.get("params") or ())
+    refused = [k for k in _MEDIA_TUNABLES if k not in allowed and args.get(k) not in (None, "")]
+    if refused:
+        return {}, (f"{', '.join(refused)} not supported with {arg} on this model"
+                    f" (supported: {', '.join(sorted(allowed)) or 'prompt only'})")
+    resolution = _clean_str(args.get("resolution"))
+    if resolution and spec.get("resolutions") and resolution not in spec["resolutions"]:
+        return {}, f"resolution must be one of {', '.join(spec['resolutions'])} with {arg}"
+    return {arg: _clean_str(args.get(arg)), **({"source_request_id": source_request_id} if source_request_id else {})}, None
+
+
+
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
     image_url = (args.get("image_url") or "").strip() or None
@@ -171,7 +221,12 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     # provider declaring an inline body budget gets its sources downscaled.
     sources = ([image_url] if image_url else []) + (reference_image_urls or [])
     provider = _resolve_active_provider()
-    caps = _provider_call(provider, "capabilities", {}) if sources else {}
+    caps = _provider_call(provider, "capabilities", {}) if provider is not None else {}
+    model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
+    media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
+                          if provider is not None else ({}, None))
+    if media_error is not None:
+        return tool_error(media_error)
     if sources and not caps.get("accepts_local_image_paths"):
         from tools.fal_media_inputs import _fit_inline_budget, _inline_local_sources
         try:
@@ -193,22 +248,20 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
+    if media:  # only what the caller passed: text/image-path defaults would change price or be refused
+        optional = {k: v for k, v in optional.items() if args.get(k) not in (None, "")}
 
     # Soft validation — providers do their own; our surface never accepts image-only.
     if not prompt:
         return tool_error("prompt is required for video generation")
-    if "operation" in args or "video_url" in args:
-        return tool_error(
-            "video_generate only supports text-to-video, image-to-video, and "
-            "reference-to-video; use a provider-specific tool for video edit/extend")
     configured = _read_configured_video_provider()
     if provider is None:
         return _missing_provider_error(configured)
 
     # Config, then provider default; a ``model`` in args is ignored (models do not choose models).
-    model = _read_configured_video_model() or provider.default_model()
     kwargs: dict[str, Any] = {
-        "model": model, "image_url": image_url, "reference_image_urls": reference_image_urls, **optional}
+        "model": model, "image_url": image_url, "reference_image_urls": reference_image_urls, **optional, **media,
+        **({"task_id": task_id} if media and task_id else {})}
     # Drop None entries so providers see clean defaults.
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
     pname = getattr(provider, "name", "?")
@@ -263,15 +316,43 @@ _CAPABILITY_PARAMS = (
 _GENERIC_DESCRIPTION = (
     "Generate video from text, a still image or reference images (configured model). "
     "Pass `image_url` to animate an image or `reference_image_urls` for "
-    "reference-to-video. Video edit/extend workflows are not part of this "
-    "unified surface; use a dedicated provider-specific tool when one is "
-    "available. The backend and model family are user-configured via "
+    "reference-to-video. Source-video edits and audio-driven avatars are "
+    "available only when listed below for the configured model. "
+    "The backend and model family are user-configured via "
     "`hermes tools` → Video Generation; the agent does not pick them. "
     "Long-running generations may take 30 seconds to several minutes — "
     "the call blocks until the video is ready. Returns the result in the "
     "`video` field — either an HTTP URL or an absolute file path; reference "
     "it in your response using the current platform's file-delivery convention."
 )
+
+
+_MEDIA_PARAMS = {
+    "video_url": ("video_input", {
+        "type": "string",
+        "description": ("Source clip to edit: an HTTPS URL, a local file path, or the `video` of an "
+                        "earlier video_generate result (then also pass its `request_id` as source_request_id).")}),
+    "source_request_id": ("video_input", {
+        "type": "string",
+        "description": ("`request_id` of the earlier video_generate result whose `video` you pass as video_url "
+                        "(proves the clip is yours on the managed route). Omit for other clips.")}),
+    "audio_url": ("audio_input", {
+        "type": "string",
+        "description": "Speech that drives the avatar's lips: an HTTPS URL or a local audio file path."}),
+}
+
+
+def _media_input_schema(caps: dict[str, Any], parts: list[str]) -> dict[str, Any]:
+    """``video_url`` / ``source_request_id`` / ``audio_url`` for the specs the active model declares,
+    plus one description line per operation naming the params it honours."""
+    properties = {key: param for key, (cap, param) in _MEDIA_PARAMS.items() if isinstance(caps.get(cap), dict)}
+    for cap in ("video_input", "audio_input"):
+        spec = caps.get(cap)
+        if isinstance(spec, dict):
+            params = ", ".join(spec.get("params") or ()) or "prompt only"
+            resolutions = f"; resolution {'/'.join(spec['resolutions'])}" if spec.get("resolutions") else ""
+            parts.append(f"- {spec.get('note') or cap} (other params with it: {params}{resolutions})")
+    return properties
 
 
 def _schema(description: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -359,6 +440,9 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):
             properties[key] = param
+    properties.update(_media_input_schema(caps, parts))
+    if caps.get("audio_input") and not t2v and not caps.get("aspect_ratios"):
+        properties.pop("aspect_ratio", None)  # avatar-only model: framing follows the face image
     if caps.get("audio_always_on") and not caps.get("supports_audio"):
         parts.append(
             "- audio: native stereo audio is generated with every video "
@@ -377,7 +461,7 @@ registry.register(
     is_async=False,
     emoji="🎬",
     dynamic_schema_overrides=_build_dynamic_video_schema,
-    # ``operation``/``video_url`` are refused by the handler (edit/extend unsupported); the
-    # rest are advertised only for backends that support them.
-    compat_args=("operation", "video_url", "image_url", "reference_image_urls", "negative_prompt",
-                 "audio", "seed", "upscale"))
+    # ``operation`` is always refused; the rest are advertised only for backends that support
+    # them (``video_url``/``audio_url``/``source_request_id`` via a media-input spec).
+    compat_args=("operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
+                 "negative_prompt", "audio", "seed", "upscale"))

@@ -4,8 +4,9 @@ Providers register via ``PluginContext.register_video_gen_provider()`` and live
 in ``<repo>/plugins/video_gen/<name>/`` (built-in) or
 ``~/.hermes/plugins/video_gen/<name>/``; mirrors ``agent/image_gen_provider.py``.
 One tool covers text-to-video and image-to-video: ``image_url`` present routes to
-the provider's image-to-video endpoint. Video edit/extend are deliberately NOT
-exposed — backends are too inconsistent for one unified tool.
+the provider's image-to-video endpoint. Source media (``video_url`` edit,
+``audio_url`` avatar) are opt-in per model via ``capabilities()["video_input"]`` /
+``["audio_input"]`` specs; the tool refuses them (and params outside the spec) otherwise.
 
 Response shape (:func:`success_response` / :func:`error_response`): ``success``,
 ``video`` (URL or absolute path), ``model``, ``prompt``, ``modality``

@@ -211,7 +211,7 @@ def test_every_family_has_required_metadata():
     for fid, meta in FAL_FAMILIES.items():
         assert meta.get("display"), fid
         assert meta.get("tier") in {"cheap", "premium"}, fid
-        assert meta.get("text_endpoint") or meta.get("image_endpoint"), fid
+        assert meta.get("text_endpoint") or meta.get("image_endpoint") or (meta.get("audio_input") or {}).get("endpoint"), fid
 
 
 class TestFamilyRouting:
@@ -550,7 +550,11 @@ class TestPayloadBuilder:
 
         for row in FALVideoGenProvider().list_models():
             meta = FAL_FAMILIES[row["id"]]
-            assert set(row["modalities"]) == {m for m in ("text", "image") if meta[f"{m}_endpoint"]}, row["id"]
+            endpoints = {m for m in ("text", "image") if meta[f"{m}_endpoint"]}
+            media = {k for k in ("video", "audio") if meta.get(f"{k}_input")}
+            if (meta.get("audio_input") or {}).get("requires_image"):
+                endpoints.add("image")  # the avatar's face rides as image_url
+            assert set(row["modalities"]) == endpoints | media, row["id"]
 
     def test_ltx_omits_duration_aspect_resolution(self):
         """LTX 2.3 doesn't declare duration/aspect/resolution enums —
@@ -992,3 +996,60 @@ def test_direct_job_inlines_a_local_start_frame(monkeypatch, tmp_path):
 
     assert result["success"] is True
     assert jobs[0]["image_url"].startswith("data:image/png;base64,")
+
+
+class TestMediaInputs:
+    """Source-video edit (grok edit-video) and speech-driven avatar (infinitalk): strict payloads per route."""
+
+    @pytest.fixture
+    def submitted(self, monkeypatch):
+        import types
+
+        from plugins.video_gen import fal as fal_plugin
+
+        calls: list = []
+        uploads: list = []
+        monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
+        monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
+        monkeypatch.setattr(fal_plugin, "_submit_fal_video_request",
+                            lambda ep, args: calls.append((ep, args)) or types.SimpleNamespace(request_id="req-1"))
+        monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda h: {"video": {"url": "https://v3.fal.media/o.mp4"}})
+        monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_input", lambda value, *, kind, managed, task_id=None: (
+            uploads.append((value, kind, managed)) or f"https://v3.fal.media/up/{kind}"))
+        return fal_plugin, calls, uploads
+
+    @pytest.mark.parametrize("managed", [False, True])
+    def test_grok_edit_sends_only_declared_keys_and_provenance_on_managed(self, submitted, monkeypatch, managed):
+        fal_plugin, calls, uploads = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object() if managed else None)
+        result = fal_plugin.FALVideoGenProvider().generate(
+            "make it snow", model="grok-imagine-1.5", video_url="https://v3.fal.media/prev.mp4",
+            source_request_id="prev-req", duration=9, aspect_ratio="9:16", seed=4)
+        assert result["success"] is True and result["request_id"] == "req-1" and result["operation"] == "edit"
+        expected = {"prompt": "make it snow", "video_url": "https://v3.fal.media/prev.mp4"}
+        if managed:  # the gateway's ownership check; FAL itself has no such field
+            expected["source_request_id"] = "prev-req"
+        assert calls == [("xai/grok-imagine-video/edit-video", expected)]
+        assert uploads == []
+        # A local clip goes through the guarded upload helper on either route.
+        fal_plugin.FALVideoGenProvider().generate("x", model="grok-imagine-1.5", video_url="/home/u/clip.mp4")
+        assert uploads == [("/home/u/clip.mp4", "video", managed)]
+        assert calls[-1][1]["video_url"] == "https://v3.fal.media/up/video"
+
+    def test_infinitalk_payload_and_families_without_the_input_refuse_it(self, submitted, monkeypatch):
+        fal_plugin, calls, uploads = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
+        result = fal_plugin.FALVideoGenProvider().generate(
+            "talks", model="infinitalk", image_url="data:image/png;base64,AA", audio_url="/home/u/voice.mp3", duration=3, seed=7)
+        assert result["success"] is True and result["duration"] == 3
+        # Managed: every media input is an owned upload; 3 s snaps to the 4k+1 frame grid; no resolution = FAL's 480p.
+        assert calls == [("fal-ai/infinitalk", {"prompt": "talks", "image_url": "https://v3.fal.media/up/image",
+                                                "audio_url": "https://v3.fal.media/up/audio", "num_frames": 73, "seed": 7})]
+        assert [k for _v, k, _m in uploads] == ["image", "audio"]
+        calls.clear()
+        for model, kwargs in (("minimax-h3-max", {"video_url": "https://e.com/c.mp4"}),
+                              ("pixverse-v6", {"audio_url": "https://e.com/a.mp3", "image_url": "https://e.com/i.png"}),
+                              ("infinitalk", {"image_url": "https://e.com/i.png"})):
+            out = fal_plugin.FALVideoGenProvider().generate("x", model=model, **kwargs)
+            assert out["success"] is False, model
+        assert calls == []  # never silently downgraded to text-to-video

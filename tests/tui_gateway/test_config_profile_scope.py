@@ -22,25 +22,25 @@ LAUNCH_ROOTS = ["/workspace/default"]
 WORKER_ROOTS = ["/workspace/code"]
 
 
-def _write_cfg(home: Path, cwd: str, roots: list[str]) -> None:
+def _write_cfg(home: Path, cwd: str, roots: list[str], *, show_reasoning: bool = True) -> None:
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(
         yaml.safe_dump(
             {
                 "terminal": {"cwd": cwd},
                 "desktop": {"repo_scan_roots": list(roots)},
-                "display": {"busy_input_mode": "queue"},
+                "display": {"busy_input_mode": "queue", "show_reasoning": show_reasoning},
             }
         ),
         encoding="utf-8",
     )
 
 
-def _homes(tmp_path: Path) -> tuple[Path, Path]:
+def _homes(tmp_path: Path, *, launch_reasoning: bool = True, worker_reasoning: bool = True) -> tuple[Path, Path]:
     launch = tmp_path / "launch"
     worker = tmp_path / "profiles" / "code"
-    _write_cfg(launch, LAUNCH_CWD, LAUNCH_ROOTS)
-    _write_cfg(worker, WORKER_CWD, WORKER_ROOTS)
+    _write_cfg(launch, LAUNCH_CWD, LAUNCH_ROOTS, show_reasoning=launch_reasoning)
+    _write_cfg(worker, WORKER_CWD, WORKER_ROOTS, show_reasoning=worker_reasoning)
     return launch, worker
 
 
@@ -200,3 +200,37 @@ def test_launch_profile_cwd_write_updates_non_local_terminal_task(tmp_path, monk
     assert _read_yaml(launch)["terminal"]["cwd"] == str(new_cwd)
     assert server.os.environ["TERMINAL_CWD"] == str(new_cwd)
     assert server._terminal_task_cwd(None) == str(new_cwd)
+
+
+# ── display.show_reasoning (the session's flag silences every reasoning.delta) ───────────────
+
+
+def test_show_reasoning_follows_the_sessions_profile_not_the_launcher(tmp_path, monkeypatch):
+    """Regression for #164037 (HX002): a launcher running with ``display.show_reasoning: false``
+    handed that value to the live record of every session it hosted for another profile, and
+    ``_emit_reasoning_delta`` re-checks exactly that record — so every ``reasoning.delta`` of those
+    chats was dropped although the profile's own config enabled reasoning."""
+    launch, worker = _homes(tmp_path, launch_reasoning=False, worker_reasoning=True)
+    _bind_homes(monkeypatch, launch, worker)
+
+    assert server._load_show_reasoning() is False, "the launcher keeps its own display flag"
+    assert server._load_show_reasoning(str(worker)) is True, (
+        "a session record for a hosted profile reads THAT profile's display config"
+    )
+
+
+def test_session_create_records_the_hosted_profiles_show_reasoning(tmp_path, monkeypatch):
+    launch, worker = _homes(tmp_path, launch_reasoning=False, worker_reasoning=True)
+    _bind_homes(monkeypatch, launch, worker)
+    monkeypatch.setattr(server, "_schedule_agent_build", lambda _sid: None)
+    monkeypatch.setattr(server, "_schedule_session_cap_enforcement", lambda: None)
+
+    resp = server._methods["session.create"](
+        "rid-create", {"profile": "code", "source": "tui", "cwd": str(tmp_path)}
+    )
+    sid = resp["result"]["session_id"]
+    try:
+        assert server._sessions[sid]["show_reasoning"] is True
+    finally:
+        with server._sessions_lock:
+            server._sessions.pop(sid, None)

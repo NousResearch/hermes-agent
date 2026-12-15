@@ -23,6 +23,28 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { vi } from 'vitest'
 
+import type { DurableGroupChat } from './types'
+
+export const HELD_GROUP_ROOM: DurableGroupChat = {
+  log: [{ id: 'm1', thread: 't1', at: 1, from: { kind: 'user', name: 'You' }, text: '@alpha stop' }],
+  holdDetection: false,
+  heldMessages: { alpha: ['m1'] },
+  watermarks: { 't1::alpha': 1 },
+  sessions: { alpha: 'sid-alpha' },
+  sessionOwners: { alpha: { name: 'alpha', connectionId: 'owner' } },
+  stranded: { beta: 0 },
+  holds: { alpha: { at: 1 } },
+  externalCursors: { beta: 3 },
+  members: [{ name: 'alpha' }, { name: 'beta' }],
+  roomId: 'room-held',
+  engine: 'desktop',
+  image: 'data:image/png;base64,AA',
+  rosterOrder: 2,
+  pinned: true,
+  sectionId: 'work',
+  syncRevision: 4
+}
+
 /** One message in a scripted session transcript, in the gateway's own shape. */
 export interface ScriptedMessage {
   content: string
@@ -83,6 +105,9 @@ export interface RpcCall {
 }
 
 export interface GatewayOptions {
+  /** Profiles `profiles.list` reports besides `default`: the room mirror
+   *  only lives on a gateway hosting one of the room's members. */
+  hostedProfiles?: string[]
   /** Per profile: report inflight/running on its first N `session.resume`s. */
   busyResumes?: Record<string, number>
   /** Per profile: carry `pending_approval` on its first `until` resumes. */
@@ -146,8 +171,12 @@ export interface ScriptedGateway {
   uiMetaRevisions: Record<string, number>
 }
 
+/** The member names the room suites seat; a real gateway lists each profile
+ *  it serves, and the mirror is scoped by that list (group-chat-scope.ts). */
+const SCRIPTED_GATEWAY_PROFILES = ['research', 'builder', 'reviewer', 'alpha', 'beta', 'gamma', 'impl', 'ops', 'helper', 'renamed', 'a', 'b']
+
 export function createGroupGateway(options: GatewayOptions = {}): ScriptedGateway {
-  const { turn = () => '(pass)' } = options
+  const { hostedProfiles = SCRIPTED_GATEWAY_PROFILES, turn = () => '(pass)' } = options
   const sessions = new Map<string, ScriptedSession>()
   const runtimeToStored = new Map<string, string>()
   const titleToStored = new Map<string, string>()
@@ -230,7 +259,10 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
 
     if (method === 'profiles.list') {
       return {
-        profiles: [{ name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } }]
+        profiles: [
+          { name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } },
+          ...hostedProfiles.map(name => ({ name }))
+        ]
       }
     }
 
@@ -381,6 +413,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     activeConnectionId: () => 'local',
     notify: vi.fn(),
     notifyError: vi.fn(),
+    prepareUserOpen: async () => undefined,
     request: async (method: string, params: Record<string, unknown> = {}) => record(method, params),
     requestProfile: async (
       _route: unknown,
@@ -428,6 +461,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     state: {
       connectionId: { get: () => 'local', listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
+      gatewayProfile: { get: () => 'default', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
     }
   }
@@ -458,20 +492,41 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { Textarea } = await import('@/components/ui/textarea')
   const { cn } = await import('@/lib/utils')
   const { randomUuid } = await import('@hermes/shared')
+  const { LruCache } = await import('@/lib/lru-cache')
 
   // The gateway Group Chat row's right-click menu (#143571) renders the real one.
   const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } =
     await import('@/components/ui/context-menu')
+  const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
+    await import('@/components/ui/dropdown-menu')
+  const icons = await import('@/lib/icons')
+  const combo = await import('@/lib/keybinds/combo')
+  const ime = await import('@/lib/ime')
+  const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
+  const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
+  const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
 
   return {
     Textarea,
+    haptic: () => undefined,
+    isEditableTarget: combo.isEditableTarget,
+    isImeComposing: ime.isImeComposing,
+    OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
+    DictationStrip: PortalDictationStrip,
+    useActiveComposerClaim,
+    useSurfaceDictation,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,
     ContextMenuSeparator,
     ContextMenuTrigger,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+    icons,
     cn,
-    // Real value: approval.respond forwards it as its client deadline (#60654).
     APPROVAL_RESPOND_TIMEOUT_MS: 300_000,
     atom: nanostores.atom,
     // Feature-detected SDK members: the modules read them off the namespace
@@ -494,10 +549,34 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     Tip: ({ children }: { children: unknown }) => children,
     useGatewayActivationEpoch: () => 0,
     host,
+    LruCache,
     randomUuid,
     CapabilitiesView: undefined,
     MessageTextContent: undefined,
+    ToolRecordRows: undefined,
     Streamdown: undefined,
+    $artifactRegistry: nanostores.atom({}),
+    AgentOrb: () => null,
+    artifactPreviewTarget: () => ({ kind: 'artifact', title: '', value: '' }),
+    openExternalLink: () => undefined,
+    openPreview: () => undefined,
+    OVERVIEW_STATUS_LABELS: {
+      background: 'Running in background',
+      'needs-you': 'Needs you',
+      offline: 'Offline',
+      ready: 'Ready',
+      'still-working': 'Still working',
+      thinking: 'Thinking',
+      working: 'Working'
+    },
+    PixelIcon: () => null,
+    publishOverviewContribution: undefined,
+    unpublishOverviewContribution: undefined,
+    useChatItemsCopy: () => ({
+      pane: 'Items',
+      tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' },
+      tabsLabel: 'Items'
+    }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()
@@ -518,6 +597,24 @@ export function scriptedStorage(storage: Map<string, unknown>): PluginContext {
   } as unknown as PluginContext
 }
 
+/** Node 26 undici timers call `.unref()` on whatever `globalThis.setTimeout` returns. */
+export function stubTimerHandle(id = 0) {
+  return {
+    ref() {
+      return this
+    },
+    refresh() {
+      return this
+    },
+    unref() {
+      return this
+    },
+    [Symbol.toPrimitive]() {
+      return id
+    }
+  }
+}
+
 /** Run the room engine's timers inline.
  *
  *  The turn poll sleeps `GROUP_TURN_POLL_MS` between resumes and the sync
@@ -528,7 +625,7 @@ export function runTimersInline() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     fn()
 
-    return 0
+    return stubTimerHandle(0)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }
@@ -543,7 +640,7 @@ export function deferTimers() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     setImmediate(fn)
 
-    return 1
+    return stubTimerHandle(1)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }

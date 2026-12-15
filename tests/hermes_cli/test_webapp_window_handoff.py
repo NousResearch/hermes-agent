@@ -69,7 +69,7 @@ def test_child_handoff_is_private_single_use_and_authorizes_real_api(local_webap
     assert token not in client.get("/webapp/window-session", params={"ticket": ticket}).text
 
 
-@pytest.mark.parametrize("invalidate", ["expiry", "restart", "gated", "dashboard"])
+@pytest.mark.parametrize("invalidate", ["expiry", "restart", "gated", "gateway"])
 def test_child_handoff_is_bound_to_local_webapp_start(local_webapp, monkeypatch, invalidate):
     from hermes_cli.web_routers import webapp
 
@@ -85,7 +85,7 @@ def test_child_handoff_is_bound_to_local_webapp_start(local_webapp, monkeypatch,
     elif invalidate == "gated":
         server.app.state.auth_required = True
     else:
-        server.app.state.ui_surface = "dashboard"
+        server.app.state.ui_surface = "gateway"  # the native clients' listener: no launch links
     denied = client.post("/webapp/window-session",
                          headers={"Origin": "http://127.0.0.1", "X-Hermes-Window-Ticket": ticket}, follow_redirects=False)
     assert denied.status_code in (302, 401, 403, 404)

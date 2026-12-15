@@ -39,27 +39,13 @@
       transparent 70%
     )
     var(--ui-chat-bubble-background);
-  transition:
-    border-color 0.1s ease,
-    box-shadow 0.1s ease,
-    opacity 0.15s ease,
-    filter 0.15s ease,
-    --catalog-x 5s cubic-bezier(0.2, 0.8, 0.2, 1),
-    --catalog-y 5s cubic-bezier(0.2, 0.8, 0.2, 1),
-    --catalog-near 5s ease;
+  contain: layout style paint;
+  transition: border-color 0.1s ease, box-shadow 0.1s ease;
 }
 
-/* Hover paints instantly; only the return eases (DESIGN.md → Motion). That
-   covers the hovered card and the siblings it dims; the pointer-follow lean
-   keeps its glide. The arc below is the one exception and fades both ways. */
-[data-catalog-card]:is(:hover, :focus-within),
-[data-catalog-hover-group]:has([data-catalog-card]:hover) [data-catalog-card] {
-  transition:
-    --catalog-x 5s cubic-bezier(0.2, 0.8, 0.2, 1),
-    --catalog-y 5s cubic-bezier(0.2, 0.8, 0.2, 1),
-    --catalog-near 5s ease;
+[data-catalog-card]:is(:hover, :focus-within) {
+  transition: none;
 }
-
 :root.dark [data-catalog-card] {
   --catalog-rest-x: 0%;
   --catalog-rest-y: 0%;
@@ -71,27 +57,21 @@
   box-shadow: none;
 }
 
-/* The arc lives on every card and only its visibility changes: it fades in on
-   hover. Its rotation is driven by `syncCatalogArcs` on the document timeline,
-   so every card shares one sweep and hovering the next card continues it. */
-[data-catalog-card]::after {
+/* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
+   always-present mask-composite pseudo-element on every card forces dozens of masked layers and
+   jank while scrolling the Hermes Market discovery page. */
+[data-catalog-card]:is(:hover, :focus-within)::after {
   background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
   border-radius: inherit;
   content: '';
   inset: 0;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  opacity: 0;
+  opacity: 1;
   padding: 1.5px;
   pointer-events: none;
   position: absolute;
-  transition: opacity 0.35s ease;
 }
-
-[data-catalog-card]:is(:hover, :focus-within)::after {
-  opacity: 1;
-}
-
 @property --catalog-arc { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 
 /* Uniform alternative to Masonry: same column tracks, cards in a row share one
@@ -105,19 +85,42 @@
   gap: calc(var(--spacing) * 3);
 }
 
-/* Store-browsing feel: hovering one card dims its siblings in the same group. */
-[data-catalog-hover-group]:has([data-catalog-card]:hover) [data-catalog-card]:not(:hover) {
-  opacity: 1;
-  filter: saturate(0.8);
+/* Every card fills its row, so a short description never leaves a card (or its footer) floating
+   above its neighbours' baseline. */
+.catalog-grid > [data-catalog-card] {
+  height: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
   [data-catalog-card] {
-    transition: border-color 0.1s ease, box-shadow 0.1s ease, opacity 0.15s ease, filter 0.15s ease;
-  }
-
-  [data-catalog-card]:is(:hover, :focus-within),
-  [data-catalog-hover-group]:has([data-catalog-card]:hover) [data-catalog-card] {
     transition: none;
   }
+}
+
+/* The redesign has no pointer aura and no card border (HADESK-379): flat fill only, hover lifts
+   the surface softly. Classic keeps the gradient and the sweep. */
+:root[data-shell='portal'] [data-catalog-card] {
+  border: 0;
+  background: var(--ui-bg-card);
+  transition: none;
+}
+/* Editorial artwork keeps its brand wash, on the redesign's card surface instead of Classic's. */
+:root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
+  background: color-mix(in srgb, var(--color-primary) 28%, var(--ui-bg-card));
+}
+:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
+  background:
+    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
+    var(--ui-bg-card);
+  box-shadow: none;
+}
+:root[data-shell='portal'] [data-catalog-card]::after {
+  content: none;
+}
+
+/* portal-controls' page-scale button radius (3px) out-specifies the disc's rounded-full; the
+   catalog's artwork close is a true circle in the redesign too. */
+:root[data-shell='portal']
+  [data-catalog-detail-close][data-size][data-variant]:not([data-variant='grip']) {
+  border-radius: var(--portal-radius-round);
 }

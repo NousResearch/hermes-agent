@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Collection, Optional
+from typing import Any, Collection, Optional
 
 from hermes_cli._early_recovery import _keep_aside
 from hermes_cli._early_recovery_zip import (
@@ -36,15 +36,17 @@ _ZIP_JOURNAL_TEMP = re.compile(r"\.hermes-update-zip-swap\.[0-9a-f]{12}\.tmp")
 _ZIP_PRESERVED_TOP_LEVEL = {"venv", ".venv", "node_modules", ".git", ".env"}
 
 # Gitignored build outputs the source ZIP never ships, nested under top-level entries the swap replaces
-# (so `_ZIP_PRESERVED_TOP_LEVEL` cannot shield them): the packaged Desktop app, its renderer bundle and
-# its own node_modules (electron itself), and the dashboard assets. The dirty-tree guard admits them and
-# `_stage_entries` grafts the live copies into the staged tree so the swap keeps them (#90495).
+# (so `_ZIP_PRESERVED_TOP_LEVEL` cannot shield them): the packaged Desktop app, its renderer bundle,
+# the TUI and dashboard bundles, and the WhatsApp bridge's npm install. The dirty-tree guard admits them
+# and `_stage_entries` grafts the live copies into the staged tree so the swap keeps them (#90495).
+# Workspace node_modules are not carried: they hold only pnpm's links into the root virtual store, and
+# Windows links are junctions, which the copy turns into real directories that no longer resolve their
+# own dependencies. The next build relinks them from pnpm's store.
 _ZIP_PRESERVED_NESTED = {
-    "apps": ("desktop/release", "desktop/dist", "desktop/dist-webapp", "desktop/node_modules", "desktop/build"),
+    "apps": ("desktop/release", "desktop/dist", "desktop/dist-webapp", "desktop/build"),
     "hermes_cli": ("web_dist",),
     "scripts": ("whatsapp-bridge/node_modules",),
-    "ui-tui": ("dist", "node_modules", "packages/hermes-ink/dist"),
-    "web": ("node_modules",),
+    "ui-tui": ("dist", "packages/hermes-ink/dist"),
 }
 
 _STASH_HINT = "  Stash or commit your changes, then rerun `hermes update`."
@@ -159,7 +161,7 @@ def _hardlink_backup(path: str, backup: str) -> bool:
     killed swap never leaves a short backup the restore would put back."""
     try:
         os.link(path, backup)
-    except OSError:
+    except (OSError, AttributeError):
         return False
     return True
 
@@ -409,12 +411,12 @@ def _require_staging_space(extracted: str, entries: list[str], project_root: str
 
 
 def _link_or_copy_artifact(source: str, destination: str) -> None:
-    """Hardlink where the filesystem allows (apps/desktop/node_modules is hundreds of MB, and a link stays
+    """Hardlink where the filesystem allows (apps/desktop/release is hundreds of MB, and a link stays
     valid after the swap unlinks the old tree; on Windows a link also succeeds on a locked Hermes.exe
     where copy2 raises); byte copy otherwise."""
     try:
         os.link(source, destination)
-    except OSError:
+    except (OSError, AttributeError):
         shutil.copy2(source, destination)
 
 
@@ -445,7 +447,7 @@ def _stage_entries(extracted: str, entries: list[str], project_root: str,
                 os.path.join(extracted, item), dst,
                 None if on_created is None else (lambda path, i=index: on_created(i, path))), dst))
             # The source ZIP carries only source; the built outputs (#70337/#87331 release/, then
-            # dist/, apps/desktop/node_modules and web_dist — #90495) exist only in the LIVE tree. Graft
+            # dist/ and web_dist — #90495) exist only in the LIVE tree. Graft
             # them into the staged copy BEFORE the swap so the commit preserves them atomically.
             _graft_nested_artifacts(item, dst, staged[-1][0])
     except Exception:
@@ -484,8 +486,8 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # Each entry also carries the identities recovery needs before it may delete anything (review
         # Z1): its staging copy's, recorded as the copy comes into existence, and the live entry's (the
         # one its backup links or renames), recorded at the swapping phase.
-        journal_entries = [[item, any(os.path.lexists(os.path.join(root, item + suffix))
-                                      for suffix in ("", ".hermes-update-old")), "", ""] for item in entries]
+        journal_entries: list[list[Any]] = [[item, any(os.path.lexists(os.path.join(root, item + suffix))
+                                                       for suffix in ("", ".hermes-update-old")), "", ""] for item in entries]
         gen = os.urandom(6).hex()
         write_zip_swap_journal(root, "staging", journal_entries, gen)
 
@@ -522,6 +524,13 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # under the interpreter the target admits (``startup_syntax_error``, review N15).
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
+        # Shared atomic pre-commit cancel gate: abort untouched if Cancel won while downloading/staging.
+        if refused := _commit.claim_commit_gate_or_refuse():
+            _discard_staged(staged)
+            _drop_journal_if_clean(root, entries)
+            print(f"✗ {refused}.")
+            _record_stop("commit_point_refused")
+            _m().sys.exit(1)
         # The commit point: tail + fleet restart owed before the first live rename.
         _commit.arm_commit_obligations(root, target_sha or "")
         for entry in journal_entries:

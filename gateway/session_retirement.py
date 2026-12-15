@@ -27,7 +27,7 @@ def _pinned(authority, session_id, live):
     task = live.task
     return (authority.sessions.get(session_id) is not live
             or live.source is None or live.source.platform not in _RETIRABLE
-            or live.subscribers or live.event_stream.observers or live.rescan or live.settling
+            or live.subscribers or live.event_stream.observers or live.rescan or live.settling or live.shown
             or live.detached or live.detaching or is_history_mount(live)
             or live.mutation_lock.locked() or live.claim_gate.locked()
             or (task is not None and not task.done() and task is not asyncio.current_task())
@@ -101,10 +101,10 @@ def restore_retired(authority, session_id):
         restore_local_session(authority, session_id)
     else:
         from gateway.session_api import restore_api_session
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         try:
             restore_api_session(authority, session_id)
-        except RuntimeStoreError:
+        except AuthorityRefusal:
             return  # no binding: the caller's lookup fails exactly as it did before retirement
     touch_restored(authority, session_id)
 

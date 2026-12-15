@@ -317,6 +317,30 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
 
         assert (sessions.get(bricked.session_id).project_id, cwd_of(bricked)) == (project, str(target))
         assert (sessions.get(healthy.session_id).project_id, cwd_of(healthy)) == (project, str(kept))
+
+        # A viewer's own move landing between the folder check and the write wins: the automatic move
+        # is fenced on the revision it checked, so it is refused as stale instead of overwriting it.
+        import asyncio
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        raced = create_local_session(authority, actor, {
+            "request_id": "c3", "source": "gui", "cwd": str(gone), "model": "m", "toolsets": []})
+        gone.rmdir()
+        viewer = tmp_path / "viewer"
+        viewer.mkdir()
+        loop, real = asyncio.get_running_loop(), projects_db.active_project_primary_path
+
+        def lookup_while_viewer_moves(home, project_id):
+            asyncio.run_coroutine_threadsafe(mutate_session(authority, actor, raced, {
+                "session_id": raced.session_id, "request_id": "viewer-move",
+                "expected_revision": sessions.get(raced.session_id).runtime_revision,
+                "expected_generation": sessions.get(raced.session_id).runtime_generation,
+                "operation": "workspace", "payload": {"cwd": str(viewer)}}), loop).result()
+            return real(home, project_id)
+
+        monkeypatch.setattr(projects_db, "active_project_primary_path", lookup_while_viewer_moves)
+        await assign(raced, "m3")
+        assert (sessions.get(raced.session_id).project_id, cwd_of(raced)) == (project, str(viewer))
     finally:
         store.close_all_db_handles()
 

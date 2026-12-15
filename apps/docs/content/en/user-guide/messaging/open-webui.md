@@ -239,17 +239,20 @@ To give each user a separate Hermes agent — each with their own config, memory
 
 `API_SERVER_*` are env vars, not YAML config keys, so write them to each agent's `.env`. Enable the API server on the **default** agent (it owns the listener, port `8642` by default). Give each named agent only its own `API_SERVER_KEY` — do not set `API_SERVER_ENABLED` or `API_SERVER_PORT` there; the key authenticates that agent's prefix and starts no second listener:
 
+For a fresh setup, generate a separate random key for each agent. If the variables already exist, replace them instead of appending duplicates. Keep these files private.
+
 ```bash
-cat >> ~/.hermes/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_KEY=default-secret
-EOF
-
+(
+set -e
+umask 077
 hermes profile create alice
-echo "API_SERVER_KEY=alice-secret" >> ~/.hermes/profiles/alice/.env
-
 hermes profile create bob
-echo "API_SERVER_KEY=bob-secret" >> ~/.hermes/profiles/bob/.env
+for file in ~/.hermes/.env ~/.hermes/profiles/{alice,bob}/.env; do
+  key=$(openssl rand -hex 32)
+  printf '\nAPI_SERVER_KEY=%s\n' "$key" >> "$file"
+done
+printf '\nAPI_SERVER_ENABLED=true\n' >> ~/.hermes/.env
+)
 ```
 
 ### 2. Start the gateway [#2-start-each-gateway]
@@ -266,8 +269,8 @@ In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add
 
 | Connection | URL | API Key |
 |-----------|-----|---------|
-| Alice | `http://host.docker.internal:8642/p/alice/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8642/p/bob/v1` | `bob-secret` |
+| Alice | `http://host.docker.internal:8642/p/alice/v1` | `API_SERVER_KEY` from `~/.hermes/profiles/alice/.env` |
+| Bob | `http://host.docker.internal:8642/p/bob/v1` | `API_SERVER_KEY` from `~/.hermes/profiles/bob/.env` |
 
 The model dropdown will show `alice` and `bob` as distinct models. You can assign models to Open WebUI users via the admin panel, giving each user their own isolated Hermes agent.
 

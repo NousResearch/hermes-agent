@@ -239,17 +239,20 @@ Open WebUI 在首次启动后会将 OpenAI 兼容连接设置持久化到其自�
 
 `API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个智能体的 `.env`。在**默认**智能体上启用 API 服务器（它拥有监听端口，默认 `8642`）。每个命名智能体只设置自己的 `API_SERVER_KEY`——不要在其中设置 `API_SERVER_ENABLED` 或 `API_SERVER_PORT`；该密钥只用于验证该智能体的前缀，不会启动第二个监听端口：
 
+首次配置时，为每个智能体生成独立的随机密钥。变量已存在时请替换原值，避免重复追加。请妥善保管这些文件。
+
 ```bash
-cat >> ~/.hermes/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_KEY=default-secret
-EOF
-
+(
+set -e
+umask 077
 hermes profile create alice
-echo "API_SERVER_KEY=alice-secret" >> ~/.hermes/profiles/alice/.env
-
 hermes profile create bob
-echo "API_SERVER_KEY=bob-secret" >> ~/.hermes/profiles/bob/.env
+for file in ~/.hermes/.env ~/.hermes/profiles/{alice,bob}/.env; do
+  key=$(openssl rand -hex 32)
+  printf '\nAPI_SERVER_KEY=%s\n' "$key" >> "$file"
+done
+printf '\nAPI_SERVER_ENABLED=true\n' >> ~/.hermes/.env
+)
 ```
 
 ### 2. 启动 gateway [#2-启动各-gateway]
@@ -266,8 +269,8 @@ hermes gateway restart
 
 | 连接 | URL | API Key |
 |-----------|-----|---------|
-| Alice | `http://host.docker.internal:8642/p/alice/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8642/p/bob/v1` | `bob-secret` |
+| Alice | `http://host.docker.internal:8642/p/alice/v1` | `API_SERVER_KEY` 取自 `~/.hermes/profiles/alice/.env` |
+| Bob | `http://host.docker.internal:8642/p/bob/v1` | `API_SERVER_KEY` 取自 `~/.hermes/profiles/bob/.env` |
 
 模型下拉列表将显示 `alice` 和 `bob` 作为独立模型。你可以通过管理员面板将模型分配给 Open WebUI 用户，为每个用户提供其独立的 Hermes agent。
 

@@ -400,6 +400,8 @@ def test_session_account_usage_callable_is_opaque_and_never_ambient(monkeypatch,
     seen = []
 
     class Owner(_UsageProfile):
+        supports_callable_usage_key = True
+
         def fetch_account_usage(self, *, base_url=None, api_key=None):
             seen.append(api_key)
             return AccountUsageSnapshot(provider=self.name, source="hook", fetched_at=datetime.now(UTC),
@@ -431,9 +433,19 @@ def test_registered_fetcher_receives_the_callers_attempt(monkeypatch, read_only)
 def test_callable_hook_throttle_does_not_bench_an_ambient_login(monkeypatch):
     from agent.account_usage import AccountUsageRateLimited
 
-    profile = _UsageProfile(error=AccountUsageRateLimited(600))
+    class Owner(_UsageProfile):
+        supports_callable_usage_key = True
+
+    profile = Owner(error=AccountUsageRateLimited(600))
     _register_profile(monkeypatch, profile)
     monkeypatch.setattr("agent.account_usage_cache.note_rate_limited",
                         lambda *a, **kw: pytest.fail("unbound cooldown"))
     result = fetch_account_usage(profile.name, api_key=lambda: pytest.fail("unexpected mint"))
     assert profile.calls == 1 and "Rate limited" in result.unavailable_reason
+
+
+def test_string_only_usage_hook_never_receives_an_opaque_key(monkeypatch):
+    profile = _UsageProfile()
+    _register_profile(monkeypatch, profile)
+    assert fetch_account_usage(profile.name, api_key=lambda: pytest.fail("unexpected mint")) is None
+    assert profile.calls == 0

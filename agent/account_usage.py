@@ -859,6 +859,9 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
     from agent.deadline import run_bounded_sync
     from providers.base import ProviderProfile
 
+    if api_key is not None and not isinstance(api_key, str):
+        if not callable(api_key) or getattr(type(profile), "supports_callable_usage_key", False) is not True:
+            return None
     if type(profile).fetch_account_usage is ProviderProfile.fetch_account_usage:
         return None  # base no-op: no thread to spawn
     bounded = run_bounded_sync(

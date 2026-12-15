@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 
-export function SnapshotRetry({ retry, since }: { retry: () => void; since: number }) {
+type RetryProps = { retry: () => void; since: number }
+
+export function snapshotRetrySections(props: RetryProps | null) {
+  return props ? [{ key: 'snapshot-retry', node: <SnapshotRetry {...props} /> }] : []
+}
+
+function SnapshotRetry({ retry, since }: RetryProps) {
   const { t } = useI18n()
   const [now, setNow] = useState(() => Date.now())
 

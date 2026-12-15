@@ -732,6 +732,7 @@ export function ChatBar({
     busyInputMode,
     compacting,
     hasComposerPayload,
+    hasReplyTarget: pendingReply,
     hasSteerHandler: !!onSteer,
     isSteerableText
   })

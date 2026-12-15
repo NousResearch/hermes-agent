@@ -800,6 +800,15 @@ export function useComposerSubmit({
       return
     }
 
+    // A quote reply cannot ride a steer: the redirect carries no reply metadata, so the quote would be
+    // left behind (and could then attach to the next message). Apply the busy Send policy here too —
+    // the draft queues as the next turn WITH its target — so every Steer entry point behaves alike.
+    if (replyTargetFor(scope.sessionKey ?? activeQueueSessionKeyRef.current)) {
+      void queueCurrentDraft()
+
+      return
+    }
+
     // Guard on live editor state, not the render-lagged `canSteer`: a redirect
     // fired on a fast Enter must not be dropped because state hasn't synced.
     if (!onSteer || !text || attachments.length > 0 || SLASH_COMMAND_RE.test(text)) {

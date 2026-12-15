@@ -128,6 +128,13 @@ def _anthropic_login(entry: Any) -> Optional[str]:
             return _token_identity("anthropic", saved) if saved else _AMBIGUOUS
         if owned:
             return _token_identity("anthropic", owned)
+        if entry and entry.source == "hermes_pkce":
+            from agent.credential_pool_selection import borrowed_pool_root
+
+            # A named profile borrows the root row, not a local singleton file.
+            # Never revive a local mirror after sign-out or fall through to another login.
+            if borrowed_pool_root("anthropic") is not None:
+                return _identity_id_for("anthropic", entry) if entry.runtime_api_key.strip() else _AMBIGUOUS
     # A refreshable Claude Code login takes precedence over a static setup token.
     # Never attempt the refresh here: we cannot predict its resulting credential.
     creds = read_claude_code_credentials() if not setup or _is_oauth_token(setup) else None

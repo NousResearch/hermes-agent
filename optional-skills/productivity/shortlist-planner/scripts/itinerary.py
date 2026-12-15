@@ -11,9 +11,11 @@ end, end_tz (local wall times + IANA zones), price {amount, fees, currency},
 quote_expires / hold_expires / refund_deadline (ISO 8601 with offset),
 verify_url, receipt {reference, source}.
 
-Status rules: "confirmed" counts only with a receipt reference that names
-something (not blank, not a placeholder such as "n/a" or "pending"); otherwise it
-is reported as "unverified". An expired quote or lapsed hold leaves the totals and
+Status rules: "confirmed" counts only with affirmative receipt evidence: a
+reference shaped like a confirmation code (one token such as "ZX81Q", or any
+reference with a digit) and a source saying where it came from. Blank,
+placeholder ("n/a", "pending") or negative ("not received", "awaiting email")
+evidence is reported as "unverified". An expired quote or lapsed hold leaves the totals and
 the calendar until refreshed. Only receipt-backed items become STATUS:CONFIRMED
 calendar events; the rest are TENTATIVE and say so in their title.
 """
@@ -35,8 +37,12 @@ FORBIDDEN_KEY = re.compile(
     r"national_id|date_of_birth|dob|iban|account_number|password)$",
     re.IGNORECASE,
 )
-# A receipt reference that names nothing is no evidence of a booking.
-PLACEHOLDER_REFERENCES = {"n/a", "na", "none", "null", "unknown", "tbd", "tba", "pending", "todo", "?", "-", "x"}
+# Receipt evidence that names nothing (whole value) or says no booking exists (any word).
+PLACEHOLDER_EVIDENCE = {"n a", "na", "none", "null", "nil", "unknown", "tbd", "tba", "tbc", "todo", "x"}
+NEGATIVE_EVIDENCE_WORDS = {
+    "not", "no", "never", "pending", "awaiting", "waiting", "missing", "unconfirmed", "unpaid",
+    "requested", "cancelled", "canceled", "declined", "failed", "refunded", "void", "voided", "invalid",
+}
 TITLE_PREFIX = {
     "unverified": "[NOT CONFIRMED - no receipt] ",
     "quoted": "[QUOTED - not booked] ",
@@ -85,13 +91,27 @@ def _local(item: dict, which: str) -> datetime:
     return naive.replace(tzinfo=zone)
 
 
+def _states_evidence(text) -> bool:
+    words = re.findall(r"\w+", text.casefold()) if isinstance(text, str) else []
+    return (bool(words) and " ".join(words) not in PLACEHOLDER_EVIDENCE
+            and not NEGATIVE_EVIDENCE_WORDS.intersection(words))
+
+
 def _receipt_reference(item: dict) -> str | None:
+    """The confirmation code, when the receipt affirmatively proves a booking.
+
+    Proof is a code-shaped reference (one token, or one carrying a digit) plus a
+    source naming where it came from; blank, placeholder or negative wording in
+    either field is no evidence.
+    """
     receipt = item.get("receipt")
-    reference = receipt.get("reference") if isinstance(receipt, dict) else None
-    if not isinstance(reference, str):
+    if not isinstance(receipt, dict):
+        return None
+    reference = receipt.get("reference")
+    if not (_states_evidence(reference) and _states_evidence(receipt.get("source"))):
         return None
     reference = reference.strip()
-    if not re.search(r"\w", reference) or reference.casefold() in PLACEHOLDER_REFERENCES:
+    if len(reference.split()) > 1 and not re.search(r"\d", reference):
         return None
     return reference
 
@@ -103,7 +123,7 @@ def _effective_status(item: dict, now: datetime) -> tuple[str, list[str]]:
     notes = []
     if status == "confirmed":
         if _receipt_reference(item) is None:
-            return "unverified", ["marked confirmed but no receipt reference: treat as unbooked until one is shown"]
+            return "unverified", ["marked confirmed without receipt evidence (a confirmation code and its source): treat as unbooked until one is shown"]
         return "confirmed", notes
     if status == "quoted" and item.get("quote_expires"):
         if _instant(item["quote_expires"], f"{item['id']}.quote_expires") <= now:

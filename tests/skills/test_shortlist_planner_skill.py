@@ -194,6 +194,25 @@ def test_travel_exact_set_stays_empty_and_alternatives_relax_one_constraint(tmp_
     assert (watch.read_bytes(), watch.stat().st_mtime_ns) == watch_before
 
 
+def test_fingerprints_keep_identifier_punctuation(tmp_path):
+    sheet = {
+        "goal": "Used items",
+        "constraints": [{"id": "budget", "attribute": "price", "op": "<=", "value": 1000, "kind": "required"}],
+        "candidates": [
+            {"id": "bike", "title": "Bike", "seller": "ann", "price": 300, "fingerprint": "AB/12"},
+            {"id": "car", "title": "Car", "seller": "bo", "price": 900, "fingerprint": "AB+12"},
+            # The same serial with different case and padding is still the same item.
+            {"id": "bike2", "title": "Cycle", "seller": "cy", "price": 280, "fingerprint": " ab/12 "},
+        ],
+    }
+    proc = _run("shortlist.py", "evaluate", str(_write(tmp_path, "fp.json", sheet)), "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    out = {c["id"]: c for c in json.loads(proc.stdout)["candidates"]}
+    assert out["bike"]["status"] == "exact" and out["car"]["status"] == "exact"
+    assert out["bike2"]["duplicate_of"] == "bike"
+
+
+
 TRIP = {
     "currency": "USD",
     "items": [
@@ -279,3 +298,32 @@ def test_blank_receipt_stays_unverified_and_dst_night_uses_elapsed_time(tmp_path
     trip["items"] = [dict(trip["items"][2], end="2027-03-14T01:20")]
     bad = _run("itinerary.py", str(_write(tmp_path, "bad.json", trip)), "--now", "2027-03-01T00:00:00+00:00")
     assert bad.returncode == 2 and "ends before it starts" in bad.stderr
+
+
+def test_negative_or_unsourced_receipt_never_confirms(tmp_path):
+    trip = json.loads(json.dumps(TRIP))
+    show = trip["items"][2]
+    ics, tentative = tmp_path / "c.ics", tmp_path / "all.ics"
+    for receipt in ({"reference": "not received"},
+                    {"reference": "not received", "source": "email"},
+                    {"reference": "TH-4471", "source": "still awaiting the email"},
+                    {"reference": "TH-4471"}):
+        show["receipt"] = receipt
+        sheet = _write(tmp_path, "t.json", trip)
+        proc = _run("itinerary.py", str(sheet), "--now", "2027-03-02T09:00:00+00:00",
+                    "--format", "json", "--ics", str(ics), "--confirmed-only")
+        assert proc.returncode == 0, proc.stderr
+        report = json.loads(proc.stdout)
+        items = {i["id"]: i for i in report["items"]}
+        assert items["show"]["effective_status"] == "unverified", receipt
+        assert report["totals"]["USD"]["confirmed"] == 352, receipt
+        assert "Theatre" not in ics.read_text(encoding="utf-8"), receipt
+        _run("itinerary.py", str(sheet), "--now", "2027-03-02T09:00:00+00:00", "--ics", str(tentative))
+        theatre = next(e for e in tentative.read_text(encoding="utf-8").split("BEGIN:VEVENT") if "Theatre" in e)
+        assert "STATUS:TENTATIVE" in theatre and "NOT CONFIRMED" in theatre, receipt
+
+    show["receipt"] = {"reference": "TH-4471", "source": "box office email"}
+    report = json.loads(_run("itinerary.py", str(_write(tmp_path, "t.json", trip)),
+                             "--now", "2027-03-02T09:00:00+00:00", "--format", "json").stdout)
+    assert {i["id"]: i for i in report["items"]}["show"]["effective_status"] == "confirmed"
+    assert report["totals"]["USD"]["confirmed"] == 472

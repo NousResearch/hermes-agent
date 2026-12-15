@@ -76,7 +76,7 @@ Starter files: `templates/listing-worksheet.json`, `templates/travel-worksheet.j
 | `origin {lat, lon, label}` | Enables the derived `distance_km` attribute (straight-line). |
 | `candidates[].attributes` | Observed facts. Missing or `"unknown"` stays unknown. |
 | `candidates[].evidence` | Where a fact came from (photo, report, seller message). |
-| `candidates[].fingerprint` | Serial, VIN or image hash; used to spot reposts. |
+| `candidates[].fingerprint` | Serial, VIN or image hash; used to spot reposts. Compared exactly apart from case and spacing, so `AB/12` and `AB+12` stay distinct. |
 
 | Report section | Rule |
 |---|---|
@@ -87,8 +87,8 @@ Starter files: `templates/listing-worksheet.json`, `templates/travel-worksheet.j
 
 | Itinerary status | Counted as |
 |---|---|
-| `confirmed` with `receipt.reference` | Confirmed, calendar `STATUS:CONFIRMED`. |
-| `confirmed` without a receipt | `unverified`; tentative until a receipt is shown. A blank or placeholder reference (`n/a`, `pending`) counts as none. |
+| `confirmed` with `receipt.reference` and `receipt.source` | Confirmed, calendar `STATUS:CONFIRMED`. |
+| `confirmed` without receipt evidence | `unverified`; tentative until a receipt is shown. Evidence is a code-shaped reference (one token, or one with a digit) plus its source; blank, placeholder or negative wording (`n/a`, `not received`, `awaiting email`) counts as none. |
 | `quoted` / `held` | Tentative and labelled in the calendar title. |
 | quote or hold past its expiry | Left out of totals and the calendar until refreshed. |
 

@@ -121,8 +121,10 @@ def _norm_text(text) -> str:
 def _duplicate_key(candidate: dict) -> tuple[str, ...]:
     """Identity keys; a key whose text normalises to nothing identifies nothing."""
     keys = []
-    fingerprint = _norm_text(candidate.get("fingerprint"))
-    if fingerprint:
+    # A serial or hash is opaque: its punctuation can be what tells two items apart
+    # (AB/12 vs AB+12), so only case and surrounding space are ignored.
+    fingerprint = " ".join(str(candidate.get("fingerprint") or "").split()).casefold()
+    if re.search(r"\w", fingerprint):
         keys.append("fp:" + fingerprint)
     seller, title = _norm_text(candidate.get("seller")), _norm_text(candidate.get("title"))
     if seller and title:

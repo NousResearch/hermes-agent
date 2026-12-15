@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
+from persistence.conversation.search import ProjectRecallScope
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -1141,7 +1142,7 @@ def list_recent_sessions_bounded(
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
     lineage_limit: int | None = None,
-    project_scope: Any = None,
+    project_scope: ProjectRecallScope | None = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across

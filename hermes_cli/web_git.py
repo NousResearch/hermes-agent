@@ -291,10 +291,113 @@ def _review_result(cwd: str, files: list[dict], base: str | None) -> dict:
     return {"files": files, "base": base}
 
 
+# ── pinned ranges (a past turn, a chosen base) ───────────────────────────────
+
+# A full object id: SHA-1 (40) or SHA-256 (64) hex. A range names its ends by id only, so a moved
+# branch or a new commit can never change what a pinned comparison shows.
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+# A snapshot copies untracked files into the object store; past these bounds it is skipped
+# (that turn reads as unavailable) rather than writing a dataset or a dependency tree.
+_SNAPSHOT_UNTRACKED_CAP = 2000
+_SNAPSHOT_FILE_MAX_BYTES = 10 * 1024 * 1024
+_TARGET_MODES = ("mergeBase", "commit")
+# Distinct private index names when two snapshots of one repository overlap in this process.
+_SNAPSHOT_SEQ = itertools.count()
+
+
+def _range_ends(spec: str | None) -> tuple[str, str]:
+    """``<id>..<id>`` or ``<id>..HEAD`` → (base, head); anything else is refused, never guessed."""
+    base, sep, head = (spec or "").partition("..")
+    if not sep or not _OBJECT_ID.fullmatch(base) or not (head == "HEAD" or _OBJECT_ID.fullmatch(head)):
+        raise RuntimeError("Invalid review range")
+    return base, head
+
+
+def _objects_present(cwd: str, *ids: str) -> bool:
+    """Every id still names a tree-ish here (a pruned snapshot or a foreign id does not)."""
+    return all(_git(cwd, ["cat-file", "-e", f"{oid}^{{tree}}"])[0] == 0 for oid in ids)
+
+
+def _range_list(cwd: str, spec: str | None) -> dict:
+    base, head = _range_ends(spec)
+    if not _objects_present(cwd, base, head):
+        return {"files": [], "base": None, "unavailable": "missing"}
+    files = [
+        {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
+        for path, (a, r) in _numstat(cwd, ["--end-of-options", base, head, "--"]).items()
+    ]
+    return _review_result(cwd, files, base)
+
+
+def _snapshot_excludes(root: str) -> list[str] | None:
+    """Pathspecs keeping oversized untracked files out of a snapshot; None when there are too
+    many untracked files to snapshot at all."""
+    raw = _git_out(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+    untracked = [p for p in raw.split("\0") if p]
+    if len(untracked) > _SNAPSHOT_UNTRACKED_CAP:
+        return None
+    big = []
+    for rel in untracked:
+        try:
+            if (Path(root) / rel).stat().st_size > _SNAPSHOT_FILE_MAX_BYTES:
+                big.append(f":(exclude,literal){rel}")
+        except OSError:
+            continue
+    return big
+
+
+def review_snapshot(cwd: str) -> dict | None:
+    """Name the working tree as it is now (tracked + untracked, ``.gitignore`` honoured) without
+    touching the user's index, refs or files: a private copy of the index under the git dir stages
+    it and ``write-tree`` returns the tree id. Nothing references the tree, so git's own gc prunes
+    it on its schedule and a range over it then reads as unavailable. Repository filters are
+    neutralised like every automatic read (this runs at turn edges, not on a user action)."""
+    root = repo_root(cwd)
+    guarded = workspace_git(root) if root else None
+    if not root or guarded is None:
+        return None
+    index = _git_line(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    excludes = _snapshot_excludes(root)
+    if not index or excludes is None:
+        return None
+    git, env = guarded
+    scratch = f"{index}.hermes-review-{os.getpid()}-{next(_SNAPSHOT_SEQ)}"
+    env = {**env, "GIT_INDEX_FILE": scratch}
+    try:
+        if os.path.isfile(index):
+            shutil.copyfile(index, scratch)
+        if _git_in(root, ["add", "-A", "--", ":/", *excludes], _GIT_TIMEOUT, env, git)[0] != 0:
+            return None
+        code, tree, _ = _git_in(root, ["write-tree"], _GIT_TIMEOUT, env, git)
+    finally:
+        Path(scratch).unlink(missing_ok=True)
+    head = _git_line(root, ["rev-parse", "--verify", "--quiet", "HEAD"]) or None
+    return {"tree": tree.strip(), "head": head} if code == 0 and _OBJECT_ID.fullmatch(tree.strip()) else None
+
+
+def review_resolve_target(cwd: str, ref: str, mode: str) -> dict:
+    """Resolve a user-chosen comparison target to an immutable commit id: ``mergeBase`` is the
+    merge base of HEAD and ``ref`` (a release branch's real fork point), ``commit`` is ``ref``
+    itself. An unknown ref or mode raises; there is no fallback to another base."""
+    name = (ref or "").strip()
+    if mode not in _TARGET_MODES or not name:
+        raise RuntimeError("Choose a branch, tag or commit to compare with")
+    target = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options",
+                             f"{_revision_arg(name)}^{{commit}}"])
+    if not target:
+        raise RuntimeError(f"No branch, tag or commit named {name}")
+    sha = target if mode == "commit" else _git_line(cwd, ["merge-base", "HEAD", target])
+    if not sha:
+        raise RuntimeError(f"{name} shares no history with HEAD")
+    return {"ref": name, "mode": mode, "target": target, "sha": sha}
+
+
 def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
     """Changed files for a scope. Mirrors the Electron reviewList shapes."""
     if not _is_dir(cwd):
         return {"files": [], "base": None}
+    if scope == "range":
+        return _range_list(cwd, base_ref)
     if scope in ("branch", "lastTurn"):
         base = _branch_base(cwd) if scope == "branch" else base_ref
         if not base:
@@ -355,6 +458,9 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
         return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
+    if scope == "range":
+        base, head = _range_ends(base_ref)
+        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path)
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)

@@ -232,6 +232,16 @@ async def git_rev_parse_route(path: str, ref: Optional[str] = None):
     return {"sha": await _git_op(_web_git.review_rev_parse, _git_path(path), ref)}
 
 
+@router.get("/api/git/review/resolve-target")
+async def git_resolve_target_route(path: str, ref: str, mode: str = "mergeBase"):
+    return await _git_op(_web_git.review_resolve_target, _git_path(path), ref, mode)
+
+
+@router.post("/api/git/review/snapshot")
+async def git_snapshot_route(body: GitPathBody):
+    return {"snapshot": await _git_op(_web_git.review_snapshot, _git_path(body.path))}
+
+
 @router.get("/api/git/review/ship-info")
 async def git_ship_info_route(path: str):
     return await _git_op(_web_git.review_ship_info, _git_path(path))

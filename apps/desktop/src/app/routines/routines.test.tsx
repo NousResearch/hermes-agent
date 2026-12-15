@@ -36,6 +36,7 @@ import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, 
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
+  createPausedCronJob: vi.fn(),
   deleteCronJob: vi.fn(),
   getAutomationBlueprints: vi.fn(),
   getCronJobRuns: vi.fn(),
@@ -670,7 +671,7 @@ describe('creating a routine', () => {
   })
 
   it('saves a new routine paused in its one create request, then opens it to inspect before it is armed', async () => {
-    api.createCronJob.mockResolvedValue({ ...paused, id: 'job-staged', name: 'Inbox sweep', profile: 'ops' })
+    api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: 'ops' })
     openRoutineSheet({ mode: 'create', profile: 'ops' })
     renderPage()
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
@@ -683,9 +684,10 @@ describe('creating a routine', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
 
     // Paused at birth: the scheduler never holds an armed copy, so no later request can lose the pause.
-    expect(api.createCronJob).toHaveBeenCalledTimes(1)
-    expect(api.createCronJob).toHaveBeenCalledWith(
-      { deliver: 'local', name: 'Inbox sweep', paused: true, prompt: 'Summarize my inbox', schedule: '0 9 * * *' },
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(1)
+    expect(api.createPausedCronJob).toHaveBeenCalledWith(
+      expect.any(String),
+      { deliver: 'local', name: 'Inbox sweep', prompt: 'Summarize my inbox', schedule: '0 9 * * *' },
       { profile: 'ops' }
     )
     expect(api.pauseCronJob).not.toHaveBeenCalled()
@@ -698,7 +700,7 @@ describe('creating a routine', () => {
   })
 
   it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async () => {
-    api.createCronJob.mockRejectedValue(new Error('network down'))
+    api.createPausedCronJob.mockRejectedValue(new Error('network down'))
     renderPage()
     const created = await openNewRoutine()
     fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
@@ -708,10 +710,38 @@ describe('creating a routine', () => {
 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
 
-    expect(api.createCronJob).toHaveBeenCalledTimes(1)
-    expect(api.createCronJob.mock.calls[0][0]).toMatchObject({ paused: true })
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(1)
+    const [key, payload, owner] = api.createPausedCronJob.mock.calls[0]
+    expect(key).toBeTruthy()
     expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
-    expect((within(created).getByLabelText(copy.instruction) as HTMLTextAreaElement).value).toBe('Summarize my inbox')
+    const instruction = within(created).getByLabelText(copy.instruction) as HTMLTextAreaElement
+    expect(instruction.value).toBe('Summarize my inbox')
+    fireEvent.change(instruction, { target: { value: 'Updated draft' } })
+    const form = within(created).getByLabelText(copy.instruction).closest('form')
+    if (!form) {
+      throw new Error('Missing routine form')
+    }
+
+    await act(async () => fireEvent.submit(form))
+    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner)
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+    const original = $apiRequestScope.get()
+    try {
+      act(() => $apiRequestScope.set({ ...original, connectionId: 'another-machine' }))
+      await act(async () => fireEvent.submit(form))
+      expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+    } finally {
+      act(() => $apiRequestScope.set(original))
+    }
+    api.createPausedCronJob.mockResolvedValueOnce({ ...brief, profile: owner.profile })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
+    api.createPausedCronJob.mockResolvedValueOnce({ ...paused, next_run_at: null, profile: 'somewhere-else' })
+    await act(async () => fireEvent.submit(form))
+    expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
+    expect(api.createCronJob).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: en.cron.createAction })).toBeNull()
   })
 
   it('opens for the agent an agent’s page asked for', async () => {

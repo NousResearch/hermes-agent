@@ -127,6 +127,16 @@ export function createCronJob(body: CronJobCreatePayload, scope?: CronOwnerScope
   })
 }
 
+/** Never fall back to ordinary creation: servers predating paused creation ignore unknown fields. */
+export function createPausedCronJob(draftId: string, body: CronJobCreatePayload, scope: CronOwnerScope): Promise<CronJob> {
+  return hermesApi<CronJob>({
+    ...cronScoped(scope),
+    path: `/api/cron/jobs/paused/${encodeURIComponent(draftId)}${ownerQuery(scope)}`,
+    method: 'POST',
+    body: { ...body, paused: true }
+  })
+}
+
 export function updateCronJob(jobId: string, updates: CronJobUpdates, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),

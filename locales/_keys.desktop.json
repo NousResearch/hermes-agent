@@ -4127,6 +4127,8 @@
     "redesign.routines.onDay",
     "redesign.routines.openRoutines",
     "redesign.routines.optional",
+    "redesign.routines.pauseUnconfirmed",
+    "redesign.routines.pausedTargetChanged",
     "redesign.routines.railAttention",
     "redesign.routines.rememberHint",
     "redesign.routines.rememberLastRun",

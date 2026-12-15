@@ -1,7 +1,9 @@
+import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -14,7 +16,14 @@ import {
   useSheetExitPayload
 } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
-import { type AutomationBlueprint, createCronJob, type CronJob, getAutomationBlueprints, updateCronJob } from '@/hermes'
+import {
+  type AutomationBlueprint,
+  createCronJob,
+  createPausedCronJob,
+  type CronJob,
+  getAutomationBlueprints,
+  updateCronJob
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
 import { captureIaRecorder } from '@/store/ia-metrics'
@@ -45,6 +54,22 @@ import { $routineSheet, closeRoutineSheet, refOf, sameRoutine, selectRoutine, ty
 
 /** Where each draft error sends focus: the field that has to change. */
 const ERROR_FIELD: Record<DraftError, string> = { prompt: 'routine-instruction', schedule: 'routine-frequency' }
+
+function focusInvalidField(invalid: DraftError) {
+  const field = document.getElementById(ERROR_FIELD[invalid])
+  const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
+  control?.focus()
+}
+
+function confirmedPaused(saved: CronJob, profile: string): boolean {
+  return (
+    Boolean(saved?.id) &&
+    saved.profile === profile.trim().toLowerCase() &&
+    saved.state === 'paused' &&
+    saved.enabled === false &&
+    saved.next_run_at === null
+  )
+}
 
 interface RoutineSheetProps {
   source: RoutineSource
@@ -130,6 +155,12 @@ function useTemplates(source: RoutineSource, profile: string, wanted: boolean) {
   })
 }
 
+function firstRoutineRecorder(job: CronJob | null, source: RoutineSource) {
+  const firstRoutine = !job && !source.loading && !source.error && source.jobs.length === 0
+
+  return firstRoutine ? captureIaRecorder('click') : null
+}
+
 function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
@@ -141,6 +172,8 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const [template, setTemplate] = useState<AutomationBlueprint | null>(null)
   const [error, setError] = useState<DraftError | null>(null)
   const [saving, setSaving] = useState(false)
+  // A retry belongs to this draft on this machine, even if its text changes after a lost response.
+  const [staged, setStaged] = useState<null | { id: string; machine: string | undefined }>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const templates = useTemplates(source, draft.profile, !job && start === 'template')
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
@@ -163,13 +196,18 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. */
   async function persist(paused: boolean) {
+    if (saving) {
+      return
+    }
+
+    const machine = source.connectionId ?? ambientOwnerConnectionId()
+    const attempt = staged ?? (paused ? { id: randomUuid(), machine } : null)
+    setStaged(attempt)
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
 
     if (invalid) {
-      const field = document.getElementById(ERROR_FIELD[invalid])
-      const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
-      control?.focus()
+      focusInvalidField(invalid)
 
       return
     }
@@ -177,11 +215,18 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     setSaving(true)
     // Saved where the list had none: the first routine (`sticking`), counted under the consent and
     // profile the save started with.
-    const firstRoutine = !job && !source.loading && !source.error && source.jobs.length === 0
-    const recordFirstRoutine = firstRoutine ? captureIaRecorder('click') : null
+    const recordFirstRoutine = firstRoutineRecorder(job, source)
 
     try {
-      const saved = await save(job, draft, source, !job && paused)
+      if (attempt && attempt.machine !== machine) {
+        throw new Error(copy.pausedTargetChanged)
+      }
+
+      const saved = await save(job, draft, source, attempt?.id)
+
+      if (attempt && saved !== null && !confirmedPaused(saved, draft.profile)) {
+        throw new Error(copy.pauseUnconfirmed)
+      }
 
       if (saved) {
         recordFirstRoutine?.('ia.sticking.first_routine')
@@ -199,7 +244,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         selectRoutine(refOf(saved))
       }
     } catch (err) {
-      notifyError(err, t.cron.failedSave)
+      notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave)
     } finally {
       setSaving(false)
     }
@@ -212,12 +257,17 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           <SheetTitle>{job ? copy.editTitle(routineTitle(job)) : copy.createTitle}</SheetTitle>
           <SheetDescription className="sr-only">{job ? routineTitle(job) : copy.emptyDescription}</SheetDescription>
         </SheetHeader>
-        <form className="routines-form" id={ROUTINE_FORM_ID} noValidate onSubmit={event => {
+        <form
+          className="routines-form"
+          id={ROUTINE_FORM_ID}
+          noValidate
+          onSubmit={event => {
             event.preventDefault()
-            void persist(false)
-          }}>
+            void persist(staged !== null)
+          }}
+        >
           {agentChoice && (
-            <AgentField locked={Boolean(job)} onChange={profile => set({ profile })} profile={draft.profile} />
+            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -264,6 +314,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           }
         }}
         onSavePaused={() => void persist(true)}
+        pausedOnly={staged !== null}
         ready={showFields}
         saving={saving}
         source={source}
@@ -325,12 +376,16 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
   )
 }
 
-/** Create through the ordinary job path, or update only what changed; null when a switch made the
- *  answer stale. */
-function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource, paused: boolean): Promise<CronJob | null> {
-  return source.mutate(() =>
-    job
-      ? updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
-      : createCronJob(createPayload(draft, { paused }), source.createScope(draft.profile))
-  )
+/** A stale answer after a switch is null. A paused attempt never uses the armed create route. */
+function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource, draftId?: string): Promise<CronJob | null> {
+  return source.mutate(() => {
+    if (job) {
+      return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+    }
+
+    const scope = source.createScope(draft.profile)
+    const body = createPayload(draft)
+
+    return draftId ? createPausedCronJob(draftId, body, scope) : createCronJob(body, scope)
+  })
 }

@@ -108,9 +108,7 @@ function modelFields(draft: RoutineDraft): { model: string; provider: string } {
   return { model: choice?.model ?? '', provider: choice?.provider ?? '' }
 }
 
-/** `paused` stages the routine: the create request itself stores it paused, so it can never fire
- *  before the user resumes it (no second pause request a dropped connection could lose). */
-export function createPayload(draft: RoutineDraft, { paused = false }: { paused?: boolean } = {}): CronJobCreatePayload {
+export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
   const { model, provider } = modelFields(draft)
   const limit = limitValue(draft.runLimit)
   const catchUp = catchUpValue(draft.catchUp)
@@ -124,8 +122,7 @@ export function createPayload(draft: RoutineDraft, { paused = false }: { paused?
     ...(model ? { model, provider: provider || undefined } : {}),
     ...(catchUp === null ? {} : { catch_up: catchUp }),
     ...(limit === null ? {} : { repeat: limit }),
-    ...(draft.remember ? { context_from: ['self'] } : {}),
-    ...(paused ? { paused: true } : {})
+    ...(draft.remember ? { context_from: ['self'] } : {})
   }
 }
 

@@ -150,6 +150,8 @@ export interface RoutinesCopy {
   /** Create a new routine already paused, in its one create request. */
   savePaused: string
   savePausedHint: string
+  pauseUnconfirmed: string
+  pausedTargetChanged: string
   /** The created toast's line for a routine saved paused. */
   savedPaused: string
   saveRoutine: string
@@ -300,6 +302,8 @@ const en: RoutinesCopy = {
   createInChat: 'Create in chat',
   savePaused: 'Save paused',
   savePausedHint: 'Create it without arming it, then check it before it runs',
+  pauseUnconfirmed: 'Could not confirm the paused save. Check Routines before making changes.',
+  pausedTargetChanged: 'Switch back to the original machine to retry this save.',
   savedPaused: 'Paused until you resume it',
   saveRoutine: 'Save & update routine',
   agentRoutinesHint: 'Routines are created and changed on the Routines page.',
@@ -447,6 +451,8 @@ const fr: RoutinesCopy = {
   createInChat: 'Créer dans une discussion',
   savePaused: 'Enregistrer en pause',
   savePausedHint: 'La créer sans l’activer, pour la vérifier avant qu’elle ne s’exécute',
+  pauseUnconfirmed: 'Enregistrement en pause non confirmé. Vérifiez les routines avant toute modification.',
+  pausedTargetChanged: 'Revenez à la machine d’origine pour réessayer.',
   savedPaused: 'En pause jusqu’à ce que vous la repreniez',
   saveRoutine: 'Enregistrer la routine',
   agentRoutinesHint: 'Les routines se créent et se modifient sur la page Routines.',
@@ -594,6 +600,8 @@ const de: RoutinesCopy = {
   createInChat: 'Im Chat erstellen',
   savePaused: 'Pausiert speichern',
   savePausedHint: 'Erstellen, ohne sie zu aktivieren, und vor dem ersten Lauf prüfen',
+  pauseUnconfirmed: 'Speichern als pausiert nicht bestätigt. Prüfe vor Änderungen die Routinen.',
+  pausedTargetChanged: 'Wechsle zum ursprünglichen Rechner zurück, um es erneut zu versuchen.',
   savedPaused: 'Pausiert, bis du sie fortsetzt',
   saveRoutine: 'Routine speichern',
   agentRoutinesHint: 'Routinen werden auf der Seite Routinen erstellt und geändert.',
@@ -741,6 +749,8 @@ const es: RoutinesCopy = {
   createInChat: 'Crear en un chat',
   savePaused: 'Guardar en pausa',
   savePausedHint: 'Crearla sin activarla y revisarla antes de que se ejecute',
+  pauseUnconfirmed: 'No se pudo confirmar el guardado en pausa. Revisa las rutinas antes de hacer cambios.',
+  pausedTargetChanged: 'Vuelve al equipo original para volver a intentarlo.',
   savedPaused: 'En pausa hasta que la reanudes',
   saveRoutine: 'Guardar rutina',
   agentRoutinesHint: 'Las rutinas se crean y se cambian en la página Rutinas.',
@@ -888,6 +898,8 @@ const ja: RoutinesCopy = {
   createInChat: 'チャットで作成',
   savePaused: '一時停止で保存',
   savePausedHint: '有効にせずに作成し、実行前に確認します',
+  pauseUnconfirmed: '一時停止での保存を確認できませんでした。変更する前にルーティンを確認してください。',
+  pausedTargetChanged: '元のマシンに戻って保存を再試行してください。',
   savedPaused: '再開するまで一時停止中',
   saveRoutine: 'ルーティンを保存',
   agentRoutinesHint: 'ルーティンの作成と変更はルーティンページで行います。',
@@ -1035,6 +1047,8 @@ const zh: RoutinesCopy = {
   createInChat: '在对话中创建',
   savePaused: '保存为已暂停',
   savePausedHint: '先创建但不启用，运行前可先检查',
+  pauseUnconfirmed: '无法确认是否已暂停保存。修改前请先检查例行任务。',
+  pausedTargetChanged: '请切换回原来的机器再重试保存。',
   savedPaused: '已暂停，恢复后才会运行',
   saveRoutine: '保存例行任务',
   agentRoutinesHint: '例行任务在“例行任务”页面创建和修改。',
@@ -1182,6 +1196,8 @@ const zhHant: RoutinesCopy = {
   createInChat: '在對話中建立',
   savePaused: '儲存為已暫停',
   savePausedHint: '先建立但不啟用，執行前可先檢查',
+  pauseUnconfirmed: '無法確認是否已暫停儲存。修改前請先檢查例行任務。',
+  pausedTargetChanged: '請切換回原來的機器再重試儲存。',
   savedPaused: '已暫停，恢復後才會執行',
   saveRoutine: '儲存例行任務',
   agentRoutinesHint: '例行任務在「例行任務」頁面建立和修改。',
@@ -1346,6 +1362,8 @@ const ru: RoutinesCopy = {
   createInChat: 'Создать в чате',
   savePaused: 'Сохранить на паузе',
   savePausedHint: 'Создать, не включая, и проверить перед первым запуском',
+  pauseUnconfirmed: 'Не удалось подтвердить сохранение на паузе. Проверьте задачи перед изменением.',
+  pausedTargetChanged: 'Чтобы повторить сохранение, вернитесь на исходную машину.',
   savedPaused: 'На паузе, пока вы её не возобновите',
   saveRoutine: 'Сохранить задачу',
   agentRoutinesHint: 'Регулярные задачи создаются и меняются на странице «Регулярные задачи».',
@@ -1493,6 +1511,8 @@ const ar: RoutinesCopy = {
   createInChat: 'الإنشاء في محادثة',
   savePaused: 'حفظ متوقفًا مؤقتًا',
   savePausedHint: 'أنشئها دون تفعيلها، وراجعها قبل أن تعمل',
+  pauseUnconfirmed: 'تعذّر تأكيد الحفظ في وضع الإيقاف المؤقت. راجع المهام الروتينية قبل إجراء تغييرات.',
+  pausedTargetChanged: 'عُد إلى الجهاز الأصلي لإعادة محاولة الحفظ.',
   savedPaused: 'متوقفة مؤقتًا حتى تستأنفها',
   saveRoutine: 'حفظ المهمة الروتينية',
   agentRoutinesHint: 'تُنشأ المهام الروتينية وتُعدَّل في صفحة المهام الروتينية.',

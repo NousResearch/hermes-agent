@@ -31,6 +31,7 @@ interface RoutineSheetFooterProps {
   onDelete: () => void
   /** Create the new routine paused: same checks as Create, one request, nothing armed. */
   onSavePaused: () => void
+  pausedOnly: boolean
 }
 
 /** The sheet's footer, on the sheet's own opaque fill so nothing scrolled under it shows through.
@@ -53,11 +54,11 @@ export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   )
 }
 
-function CreateFooter({ draft, onSavePaused, ready, saving, source }: RoutineSheetFooterProps) {
+function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const now = Date.now()
-  const first = nextFirstRun(draft.pick, now)
+  const first = pausedOnly ? null : nextFirstRun(draft.pick, now)
   const when = first ? firstRunText(first, locale, now) : ''
 
   return (
@@ -87,15 +88,17 @@ function CreateFooter({ draft, onSavePaused, ready, saving, source }: RoutineShe
             <Codicon name="comment-discussion" />
             {copy.createInChat}
           </Button>
-          {/* A plain button, not a second submit: Enter in a field still means Create routine. */}
-          <Tip label={copy.savePausedHint}>
-            <Button disabled={!ready || saving} onClick={onSavePaused} type="button" variant="secondary">
-              <Codicon name="debug-pause" />
-              {copy.savePaused}
-            </Button>
-          </Tip>
+          {/* After a paused attempt, even implicit submission must retry paused, never arm a second copy. */}
+          {!pausedOnly && (
+            <Tip label={copy.savePausedHint}>
+              <Button disabled={!ready || saving} onClick={onSavePaused} type="button" variant="secondary">
+                <Codicon name="debug-pause" />
+                {copy.savePaused}
+              </Button>
+            </Tip>
+          )}
           <Button disabled={!ready} form={ROUTINE_FORM_ID} loading={saving} type="submit">
-            {t.cron.createAction}
+            {pausedOnly ? copy.savePaused : t.cron.createAction}
           </Button>
         </span>
       </div>

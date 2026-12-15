@@ -9,8 +9,9 @@ import { memoArgs } from '@/lib/memo-args'
 import { installHubSkill, notifyHubActionFailed } from '@/store/hub-actions'
 import { notify } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
-import type { SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
+import type { SkillInfo } from '@/types/hermes'
 import type { CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { skillSearchTerms } from '../skills/skills-data'
 

@@ -1,7 +1,7 @@
 import { queryClient } from '@/lib/query-client'
 import { HUB_SOURCES_KEY, OFFICIAL_SKILLS_KEY } from '@/store/hub-actions'
-import type { SkillHubSourcesResponse } from '@/types/hermes'
 import type { CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 export type BootstrapOrigin = 'official' | 'hub'
 

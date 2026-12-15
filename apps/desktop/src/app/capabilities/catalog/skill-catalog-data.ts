@@ -1,6 +1,7 @@
 import type { SkillHubUpdatesResponse } from '@/api/skills'
-import type { OfficialSkillInfo, SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
+import type { OfficialSkillInfo, SkillInfo } from '@/types/hermes'
 import type { CatalogManagedInstallation, CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { usageOf } from '../skills/skills-data'
 

@@ -1,8 +1,8 @@
 import { beforeEach, expect, it } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
-import type { SkillHubSourcesResponse } from '@/types/hermes'
 import type { CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import readyFixture from './provider-fixtures/official-ready.json'
 import stockFixture from './provider-fixtures/official-stock.json'

@@ -157,8 +157,8 @@ async function setColorMode(page: Page, mode: 'dark' | 'light') {
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=config:appearance'
   })
-  await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 15_000 })
-  await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+  await expect(page.getByRole('group', { name: 'Color mode', exact: true })).toBeVisible({ timeout: 15_000 })
+  await page.locator(`label.appearance-thumb:has(input[value="${mode}"])`).click()
 
   if (mode === 'dark') {
     await expect(page.locator('html')).toHaveClass(/\bdark\b/)
@@ -366,16 +366,14 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
   expect(agentOpen!.bottom, 'open sidebar agent-section stays contained in short viewport').toBeLessThanOrEqual(
     openReport.containerBottom + 1
   )
-
-  // Collapse Agents to confirm `.portal-sidebar .portal-section`'s base `min-height: 0` rule still binds.
-  const toggle = page.locator('.portal-sidebar [data-slot="agent-section"] .portal-section-title').first()
-  await toggle.click()
-  await expect(agentSection).toHaveAttribute('data-open', 'false')
-  await expect(agentSection).toHaveCSS('min-height', '0px')
-
-  await toggle.click()
-  await expect(agentSection).toHaveAttribute('data-open', 'true')
-  await expect(agentSection).toHaveCSS('min-height', '96px')
+  // Agents header is a plain caption (no collapse toggle, e032882f8a7), so its section stays open. A toggle
+  // would be the title itself (`button.portal-section-title`), and the child combinators skip the
+  // collapsible Bot Mode section headers nested in the section's body.
+  const agentsTitle = page.locator(
+    '.portal-sidebar [data-slot="agent-section"] > .portal-section-header > .portal-section-title'
+  )
+  await expect(agentsTitle).toHaveCount(1)
+  await expect(agentsTitle).not.toHaveRole('button')
 }
 
 async function measureSiblingPageSections(page: Page): Promise<SiblingPageReport> {

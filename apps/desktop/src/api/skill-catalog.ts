@@ -1,6 +1,6 @@
 import { capabilityScoped, type ProfileScope, profileScopeKey } from '@/api/client'
-import type { SkillHubResult } from '@/types/hermes'
 import type { CatalogAction, CatalogOperation, CatalogPreview, CatalogProvider, CatalogReview } from '@/types/skill-catalog'
+import type { SkillHubResult } from '@/types/skill-hub'
 
 export interface ProviderSearchPage {
   results: (SkillHubResult & { provider?: CatalogProvider })[]

@@ -67,6 +67,18 @@ def _load(document: str | bytes, *, pure: bool) -> Any:
         _release_loader(yaml)
 
 
+def text_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
+    """Read YAML keeping every scalar as the text it was written as (the base schema): ``1.10`` stays
+    ``"1.10"`` where :func:`safe_load` reads the float ``1.1``. For values whose spelling is the meaning,
+    such as a manifest's ``version``."""
+    document = stream if isinstance(stream, (str, bytes)) else stream.read()
+    yaml = YAML(typ="base", pure=True)
+    try:
+        return yaml.load(document)
+    finally:
+        _release_loader(yaml)
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """Read standard YAML data; existing configs use YAML 1.1 booleans.
 

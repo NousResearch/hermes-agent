@@ -319,8 +319,11 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
         return
     from persistence.sqlite.long_read import side_reader
 
-    with side_reader(path, lambda: open_persistence_reader(path, patience_s=patience_s,
-                                                           record_init_error=False)) as reader:
+    with side_reader(
+        path,
+        lambda: open_persistence_reader(path, patience_s=patience_s, record_init_error=False),
+        lambda r: r._bound_store(),
+    ) as reader:
         yield db if reader is None else reader
 
 

@@ -753,3 +753,6 @@ export interface AppOverlaysProps {
 export type ComposerToken =
   | { index: number; kind: 'image'; label: string; path: string; mime?: string; text?: undefined }
   | { index?: undefined; kind: 'paste'; label: string; path?: string; text: string }
+  /** An audio file or video: queued by `media.attach` (standalone gateway), or staged with its `mime` and sent in
+   *  prompt.submit `attachments` like an image (session authority). Like an image, expands to nothing. */
+  | { index?: undefined; kind: 'media'; label: string; media: 'audio' | 'video'; path: string; mime?: string; text?: undefined }

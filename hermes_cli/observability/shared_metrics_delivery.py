@@ -44,12 +44,13 @@ def bound_deferred_writes(
     if len(pending) <= limit:
         return pending, 0
     folded: list[Callable[[Any], None]] = []
-    first: dict[Any, Any] = {}
+    first: dict[Any, CounterWrite] = {}
     for item in pending:
-        key = getattr(item, "coalesce_key", None)
-        if key is None:
+        if not isinstance(item, CounterWrite) or item.coalesce_key is None:
             folded.append(item)
-        elif key in first:
+            continue
+        key = item.coalesce_key
+        if key in first:
             first[key].amount += item.amount
             first[key].operations += item.operations
         else:

@@ -394,8 +394,9 @@ class _Runtime:
         with self._sessions_lock:
             parent = self._sessions.get(parent_id)
         # No parent lock: a read-only snapshot, and the parent's turn may hold it while it delegates.
-        fields = parent and (parent.start_fields or next(
-            (t.start_fields for t in list(parent.tasks.values())), None))
+        if parent is None:
+            return event
+        fields = parent.start_fields or next((t.start_fields for t in list(parent.tasks.values())), None)
         if not fields or fields.get("execution_surface") in (None, "other", "unknown"):
             return event
         surface, platform = fields["execution_surface"], fields.get("platform", "none")

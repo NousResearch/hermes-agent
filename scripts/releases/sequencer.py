@@ -792,6 +792,10 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
         _reconcile_store(env, attempts, read_archive)
         _reconcile_linux(list(final.values()))
+    # Verification can fail after the last channel write. On recovery the plan
+    # is empty, but the published head still warrants an idempotent Canary check.
+    if env.get("GITHUB_OUTPUT") and (steps or final.get(head, {}).get("state") == "published"):
+        stable.emit({"check-canary": True}, env)
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps

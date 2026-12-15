@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 type Row = readonly [title: string, description: string]
@@ -374,8 +375,10 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
   }
 }
 
+export const agentSettingsLayoutCopy = redesignCopy('agentSettingsLayout', COPY)
+
 export function useAgentSettingsLayoutCopy(): AgentSettingsLayoutCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return agentSettingsLayoutCopy(locale)
 }

@@ -1,5 +1,7 @@
-import type { CanonicalClarifyBatch, CanonicalClarifyIdentity, ClarifyLockResult } from './gateway-contract.generated'
-import type { ServerRequest } from './json-rpc-channel'
+import type { CanonicalClarifyBatch, CanonicalClarifyIdentity, ClarifyLockResult } from './gateway-contract.generated.js'
+import type { ServerRequest } from './json-rpc-channel.js'
+
+type Cursor = { epoch: string; sequence: number }
 
 interface Owner {
   sessionId: string
@@ -7,6 +9,7 @@ interface Owner {
   profileId: string
 }
 interface Entry {
+  key: string
   owner: Owner
   batch: CanonicalClarifyBatch
   id: string
@@ -14,7 +17,7 @@ interface Entry {
   pending: boolean
   serial: number
   openedSerial: number
-  cursor?: { epoch: string; sequence: number }
+  cursor?: Cursor
 }
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k))
@@ -71,11 +74,11 @@ function parseBatch(v: unknown, owner: Owner): CanonicalClarifyBatch | null {
 }
 const identityKey = (o: Owner, id: string, i: CanonicalClarifyIdentity) =>
   JSON.stringify([o.profileId, o.sessionId, i.authority_epoch, i.stream_id, i.execution_generation, id])
-let nextAdapterId = 0
+let nextCardId = 0
 
 /** One whole native form per exact authenticated owner/request. No mutation retries. */
 export class CanonicalBatchAdapter {
-  private readonly adapterId = ++nextAdapterId
+
   private generation = 0
   private serial = 0
   // replay_epoch names a SessionEvents stream lifetime, not a profile-wide counter.
@@ -109,24 +112,27 @@ export class CanonicalBatchAdapter {
     this.io = io
   }
 
-  open(owner: Owner, value: unknown, replayed: boolean, cursor?: { epoch: string; sequence: number }): void {
-    const batch = parseBatch(value, owner)
-    if (!batch) {
-      return
-    }
+  open(owner: Owner, value: unknown, replayed: boolean, cursor?: Cursor): void {
     if (cursor && cursor.sequence <= (this.watermarks.get(this.watermarkKey(owner, cursor.epoch)) ?? -1)) {
       return
     }
-    const key = identityKey(owner, batch.request_id, batch.identity)
+    const batch = parseBatch(value, owner)
+    if (batch) {
+      this.deliver(owner, identityKey(owner, batch.request_id, batch.identity), batch, replayed, cursor)
+    }
+  }
+
+  private deliver(owner: Owner, key: string, batch: CanonicalClarifyBatch, replayed: boolean, cursor?: Cursor): void {
     if (this.tombstones.has(key) || this.entries.has(key) || this.declined.has(key)) {
       return
     }
     const entry: Entry = {
+      key,
       owner,
       batch,
       // The native panel retains this ID in its lock callback. Never give a new
       // entry the previous panel's capability, even for identical backend identity.
-      id: `canonical-batch:${this.adapterId}:${this.generation}:${this.serial + 1}:${key}`,
+      id: `canonical-batch:${++nextCardId}`,
       generation: this.generation,
       pending: false,
       serial: ++this.serial,
@@ -167,23 +173,18 @@ export class CanonicalBatchAdapter {
     )
   }
 
-  snapshot(
-    owner: Owner,
-    values: unknown,
-    checkpoint: number,
-    watermark?: { epoch: string; sequence: number }
-  ): boolean {
+  snapshot(owner: Owner, values: unknown, checkpoint: number, watermark?: Cursor): boolean {
     if (!Array.isArray(values)) {
       return false
     }
-    const parsed = values.map(v => parseBatch(v, owner))
-    if (parsed.some(v => !v || !v.replayed)) {
-      return false
-    }
-    const batches = parsed as CanonicalClarifyBatch[]
-    const present = new Set(batches.map(b => identityKey(owner, b.request_id, b.identity)))
-    if (present.size !== batches.length) {
-      return false
+    // Validate the entire registry before withdrawing anything. Index it once for reconciliation.
+    const batches = new Map<string, CanonicalClarifyBatch>()
+    for (const value of values) {
+      const batch = parseBatch(value, owner)
+      if (!batch?.replayed) { return false }
+      const key = identityKey(owner, batch.request_id, batch.identity)
+      if (batches.has(key)) { return false }
+      batches.set(key, batch)
     }
     if (watermark) {
       const key = this.watermarkKey(owner, watermark.epoch)
@@ -200,33 +201,25 @@ export class CanonicalBatchAdapter {
       if (this.snapshotPreserves(entry, owner, checkpoint, watermark)) {
         continue
       }
-      if (!present.has(key)) {
+      const next = batches.get(key)
+      if (!next) {
         this.tombstones.add(key)
-        this.entries.delete(key)
-        this.io.withdraw(entry.id, entry.owner)
-      } else {
-        const next = batches.find(b => identityKey(owner, b.request_id, b.identity) === key)!
-        if (!entry.pending && JSON.stringify(next.answers) !== JSON.stringify(entry.batch.answers)) {
-          this.entries.delete(key)
-          this.io.withdraw(entry.id, entry.owner)
-        }
+      } else if (entry.pending || JSON.stringify(next.answers) === JSON.stringify(entry.batch.answers)) {
+        continue
       }
+      this.entries.delete(key)
+      this.io.withdraw(entry.id, entry.owner)
     }
-    for (const batch of batches) {
+    for (const [key, batch] of batches) {
       if (generation !== this.generation) {
         return false
       }
-      this.open(owner, batch, true)
+      this.deliver(owner, key, batch, true)
     }
     return generation === this.generation
   }
 
-  private snapshotPreserves(
-    entry: Entry,
-    owner: Owner,
-    checkpoint: number,
-    watermark?: { epoch: string; sequence: number }
-  ): boolean {
+  private snapshotPreserves(entry: Entry, owner: Owner, checkpoint: number, watermark?: Cursor): boolean {
     const sameStream = entry.cursor && watermark && entry.cursor.epoch === watermark.epoch
     // A newer opening or accepted local lock wins over an older read. An
     // older queued opening first seen during that read does not win merely
@@ -251,10 +244,7 @@ export class CanonicalBatchAdapter {
   }
 
   private current(entry: Entry): boolean {
-    return (
-      entry.generation === this.generation &&
-      this.entries.get(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity)) === entry
-    )
+    return entry.generation === this.generation && this.entries.get(entry.key) === entry
   }
   private params(entry: Entry): Record<string, unknown> {
     return {
@@ -297,7 +287,7 @@ export class CanonicalBatchAdapter {
     if (
       !keys(terminal, ['answers', 'outcome']) ||
       !object(terminal.answers) ||
-      !['submitted', 'cancelled', 'timed_out'].includes(String(terminal.outcome)) ||
+      !text(terminal.outcome) || !['submitted', 'cancelled', 'timed_out'].includes(terminal.outcome) ||
       !Object.entries(terminal.answers).every(
         ([qid, a]) => entry.batch.questions.some(q => q.qid === qid) && (a === null || typeof a === 'string')
       )
@@ -310,7 +300,7 @@ export class CanonicalBatchAdapter {
     if (
       !object(result) ||
       !keys(result, method === 'clarify.batch.lock' ? ['status', 'remaining'] : ['status']) ||
-      !['ok', 'expired'].includes(String(result.status)) ||
+      (result.status !== 'ok' && result.status !== 'expired') ||
       (method === 'clarify.batch.lock' &&
         (result.status === 'ok' || result.remaining !== undefined) &&
         (!Array.isArray(result.remaining) ||
@@ -330,11 +320,7 @@ export class CanonicalBatchAdapter {
     entry.pending = true
     try {
       const result = await this.io.rpc<Record<string, unknown>>(method, { ...this.params(entry), ...extra })
-      if (
-        entry.generation !== this.generation ||
-        (!this.current(entry) &&
-          !this.tombstones.has(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity)))
-      ) {
+      if (entry.generation !== this.generation || (!this.current(entry) && !this.tombstones.has(entry.key))) {
         throw new Error('Clarification connection changed')
       }
       this.validateAcknowledgement(entry, method, extra, result)
@@ -344,11 +330,8 @@ export class CanonicalBatchAdapter {
         method === 'clarify.batch.respond' ||
         (Array.isArray(result.remaining) && result.remaining.length === 0)
       ) {
-        if (declining) {
-          this.entries.delete(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity))
-        } else {
-          this.cancel(entry.owner, entry.batch.request_id, entry.batch.identity)
-        }
+        if (!declining) { this.tombstones.add(entry.key) }
+        this.entries.delete(entry.key)
         this.io.withdraw(entry.id, entry.owner)
       } else {
         entry.batch.answers[String(extra.question_id)] = Array.isArray(extra.answer)
@@ -359,7 +342,7 @@ export class CanonicalBatchAdapter {
       return result
     } catch (error) {
       if (this.current(entry)) {
-        this.entries.delete(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity))
+        this.entries.delete(entry.key)
         this.io.withdraw(entry.id, entry.owner)
         if (!declining) {
           try {

@@ -54,7 +54,7 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
         "owner_pid": 4242,
         "package": OLD,
         "gateways": [{"pid": 41, "started": 1041.0, "profile": "default", "home": str(tmp_path / "default"),
-                      "paused": True, "waiting_on": 1}],
+                      "paused": True, "sessions_only": False, "idle_exit": False, "waiting_on": 1}],
     }
 
 
@@ -158,3 +158,104 @@ def test_cancel_does_not_wait_on_a_process_that_reused_the_gateways_pid(tmp_path
 
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "restarted": True}]}
     assert ensured == ["default"]
+
+
+def test_a_failed_update_restarts_each_gateway_in_the_mode_it_ran_in(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    # A dashboard's sessions-only, idle-exit gateway and a full one, each with its own PID record.
+    homes = {41: tmp_path / "default", 42: tmp_path / "work"}
+    argvs = {41: ["hermes", "gateway", "run", "--sessions-only", "--idle-exit"], 42: ["hermes", "gateway", "run"]}
+    for pid, home in homes.items():
+        home.mkdir()
+        (home / "gateway.pid").write_text(json.dumps({"pid": pid, "argv": argvs[pid]}), encoding="utf-8")
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: None)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", homes[41]), _gateway(42, "work", homes[42])])
+
+    def pause(home):  # both were idle: each exits at once and takes its PID record with it
+        (Path(home) / "gateway.pid").unlink()
+        return {"pausing": True, "waiting_on": []}
+
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", pause)
+    record = tmp_path / "pause.json"
+    release.pause(4242, record)
+
+    saved = json.loads(record.read_text(encoding="utf-8"))["gateways"]
+    assert [(g["pid"], g["sessions_only"], g["idle_exit"]) for g in saved] == [(41, True, True), (42, False, False)]
+
+    def exited(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    ensured = []
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause", lambda home, **_: {"cancelled": False})
+    monkeypatch.setattr(psutil, "Process", exited)
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **kw: ensured.append((Path(home).name, kw.get("sessions_only", False),
+                                                           kw.get("idle_exit", False))) or SimpleNamespace(state="ready"))
+
+    release.cancel(record)
+
+    assert ensured == [("default", True, True), ("work", False, False)]
+
+
+def test_cancel_asks_every_paused_gateway_before_waiting_on_or_starting_any(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "home": str(tmp_path / "default"), "paused": True},
+        {"pid": 42, "home": str(tmp_path / "work"), "paused": True},
+    ]}), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
+                        lambda home, **_: calls.append(("cancel", Path(home).name))
+                        or {"cancelled": Path(home).name == "work"})
+
+    class Stopping:  # default's stop had begun: it is waited on until it exits
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 0.0
+
+        def wait(self, timeout=None):
+            calls.append(("wait", self.pid))
+
+    monkeypatch.setattr(psutil, "Process", Stopping)
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **_: calls.append(("ensure", Path(home).name)) or SimpleNamespace(state="ready"))
+
+    assert release.cancel(record) == {"gateways": [
+        {"pid": 41, "cancelled": False, "restarted": True},
+        {"pid": 42, "cancelled": True},
+    ]}
+    assert calls == [("cancel", "default"), ("cancel", "work"), ("wait", 41), ("ensure", "default")]
+
+
+def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "home": str(tmp_path / "default"), "paused": True},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
+                        lambda home, **_: {"cancelled": False, "plan_restored": True})
+    touched = []
+    monkeypatch.setattr(psutil, "Process", lambda pid: touched.append(("process", pid)))
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **_: touched.append(("ensure", Path(home).name)))
+
+    assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "plan_restored": True}]}
+    assert touched == []
+    assert not record.exists()

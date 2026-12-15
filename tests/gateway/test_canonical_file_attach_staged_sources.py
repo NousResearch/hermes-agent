@@ -87,7 +87,7 @@ async def owner(tmp_path, monkeypatch):
         return reply.get('result') or reply.get('error', {}).get('message')
 
     return SimpleNamespace(home=tmp_path, worker=worker, attachments=tmp_path / 'attachments', upload=upload,
-                           attach=attach, authority=authority, install_identity=install_identity)
+                           attach=attach, authority=authority, host=host, install_identity=install_identity)
 
 
 @pytest.mark.asyncio
@@ -224,3 +224,42 @@ async def test_a_pick_in_a_workspace_holding_the_profile_home_outlives_upload_pr
 
     assert not Path(receipt['path']).exists()
     assert stored.read_bytes() == b'what the user picked'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('in_workspace', [False, True])
+async def test_unreadable_source_path_returns_permission_denied_on_path_not_storage_unavailable(
+    owner, tmp_path, monkeypatch, in_workspace,
+):
+    """Regression for #149139: source-file PermissionError (macOS TCC EPERM) maps to
+    permission_denied (field='path') instead of storage_unavailable—both outside workspace and
+    inside an ancestor workspace (e.g. cwd=~ containing ~/Downloads)."""
+    import errno
+    import sys
+    import types
+
+    source = (owner.home / 'workspace' / 'downloads' / 'recording.mov') if in_workspace else (tmp_path / 'downloads' / 'recording.mov')
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b'video-bytes')
+    fake_cli = types.ModuleType('cli')
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, '')
+    fake_cli._resolve_attachment_path = lambda raw: source
+    monkeypatch.setitem(sys.modules, 'cli', fake_cli)
+
+    original_open = Path.open
+
+    def tcc_eperm_open(path, mode='r', *args, **kwargs):
+        if Path(path).resolve() == source.resolve() and 'r' in mode:
+            raise PermissionError(errno.EPERM, 'Operation not permitted', str(path))
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', tcc_eperm_open)
+
+    reply = await owner.host.dispatch({'id': 'tcc-attach', 'method': 'file.attach', 'params': {
+        'session_id': 'old-desktop', 'name': source.name, 'path': str(source)}})
+    assert 'error' in reply, reply
+    assert reply['error']['message'] == 'permission_denied'
+    assert reply['error']['data']['reason'] == 'permission_denied'
+    assert reply['error']['data']['field'] == 'path'
+    assert not owner.attachments.exists()

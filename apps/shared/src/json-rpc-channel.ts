@@ -1,6 +1,13 @@
-import type { CanonicalClientIdentity, ClientCapabilitiesResult } from './gateway-contract.generated.js'
+import type {
+  CanonicalClientIdentity,
+  ClientCapabilitiesResult
+} from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS, probeGatewayLiveness } from './gateway-liveness-policy.js'
+import {
+  decideLivenessForceClose,
+  LIVENESS_REPROBE_DELAY_MS,
+  probeGatewayLiveness
+} from './gateway-liveness-policy.js'
 import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
 
 export type GatewayRequestId = number | string
@@ -310,7 +317,7 @@ export class JsonRpcRequestChannel {
   private backendClarifyBatch = false
   private projectionSelected = false
   private usedUnnegotiatedProjection = false
-  private firstFrame: { received: Promise<void>; resolve: () => void } | null = null
+  private firstFrame: ReturnType<typeof frameArrival> | null = null
 
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
   private announcedTo: JsonRpcTransport | null = null
@@ -459,45 +466,27 @@ export class JsonRpcRequestChannel {
     const transport = this.transport
     // Native Desktop can issue a request at transport-open, before protocol-ready. A peer that
     // actually talks without a ready frame stays in the legacy representation until the next dial.
-    const ready = this.firstFrame
-      ? this.firstFrame.received.then(() => {
-          if (this.transport === transport && !this.capabilitiesReady) {
-            this.usedUnnegotiatedProjection = true
-          }
-
-          return this.transport === transport ? this.capabilitiesReady : undefined
-        })
-      : (this.capabilitiesReady ?? Promise.resolve())
-
     signal?.throwIfAborted()
-    await new Promise<void>((resolve, reject) => {
-      const timer =
-        timeoutMs !== undefined && timeoutMs > 0
-          ? setTimeout(() => finish(new Error('Capability negotiation timed out')), timeoutMs)
-          : undefined
-      const abort = () => finish(new DOMException('Aborted', 'AbortError'))
-      const finish = (error?: Error) => {
-        if (timer !== undefined) {
-          clearTimeout(timer)
-        }
-        signal?.removeEventListener('abort', abort)
-
-        if (error) {
-          reject(error)
-        } else {
-          resolve()
-        }
-      }
-
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let abort: () => void
+    const stopped = new Promise<never>((_, reject) => {
+      abort = () => reject(signal?.reason)
       signal?.addEventListener('abort', abort, { once: true })
-      void ready.then(
-        () => finish(),
-        error => finish(error)
-      )
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => reject(new Error('Capability negotiation timed out')), timeoutMs)
+      }
     })
-
-    if (this.transport !== transport) {
-      throw new Error('Capability connection changed')
+    try {
+      if (this.firstFrame && !this.capabilitiesReady) {
+        await Promise.race([this.firstFrame.received, stopped])
+        if (this.transport !== transport) { throw new Error('Capability connection changed') }
+        if (!this.capabilitiesReady) { this.usedUnnegotiatedProjection = true }
+      }
+      await Promise.race([this.capabilitiesReady, stopped])
+      if (this.transport !== transport) { throw new Error('Capability connection changed') }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort!)
     }
   }
 
@@ -752,9 +741,7 @@ export class JsonRpcRequestChannel {
 
     const call = this.pending.get(id)
 
-    if (!call) {
-      return
-    }
+    if (!call) { return }
     this.recordLiveness()
     this.clearPending(id)
 
@@ -859,14 +846,10 @@ export class JsonRpcRequestChannel {
     const params = hello.params()
     const selectsProjection = this.options.canonicalClarifyProjection()
 
-    this.capabilitiesReady = this.request<HelloHandshakeResult | null>(
-      'client.hello',
-      params,
-      hello.timeoutMs,
-      undefined,
-      undefined,
-      selectsProjection
+    const fold = () => this.request<HelloHandshakeResult | null>(
+      'client.hello', params, hello.timeoutMs, undefined, undefined, selectsProjection
     )
+    this.capabilitiesReady = fold()
       .then(
         async result => {
           if (this.transport !== transport) {
@@ -887,14 +870,7 @@ export class JsonRpcRequestChannel {
               // even if no raw clarification handle was visible. Re-read on the selected socket
               // and never deliver pre-selection handles.
               try {
-                result = await this.request<HelloHandshakeResult | null>(
-                  'client.hello',
-                  params,
-                  hello.timeoutMs,
-                  undefined,
-                  undefined,
-                  true
-                )
+                result = await fold()
               } catch {
                 if (this.transport === transport) {
                   hello.onUnsupported()
@@ -965,8 +941,20 @@ export class JsonRpcRequestChannel {
       canonical_clarify_projection_v1: true
     }).catch(() => null)
 
-    if (this.transport === transport && selected?.canonical_clarify_projection_v1 === true) {
+    if (this.transport !== transport) {
+      return
+    }
+    if (selected?.canonical_clarify_projection_v1 === true) {
       this.projectionSelected = true
+      return
+    }
+
+    // The peer may have switched before its ACK was lost. Only a fresh socket
+    // can safely start in legacy mode. Never invalidate a replacement dial.
+    const error = new Error('Clarification delivery selection was not confirmed')
+    this.failHeartbeat(error)
+    if (this.transport === transport) {
+      this.detach(error)
     }
   }
 
@@ -1039,9 +1027,7 @@ export class JsonRpcRequestChannel {
 
     this.announcedTo = transport
     void Promise.resolve(this.options.clientIdentity())
-      .then(client =>
-        client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined
-      )
+      .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
       .catch(() => undefined)
   }
 

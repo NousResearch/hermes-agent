@@ -1,7 +1,5 @@
-import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 import { atom, batch } from 'nanostores'
 
-import type { HermesGateway } from '@/api/client'
 import { type ReplayGapEvent, replayGapRecovery } from '@/lib/replay-gap-owner'
 import type { SessionResumeResult } from '@/types/hermes'
 
@@ -9,272 +7,188 @@ import { gatewayState } from './gateway-registry-state'
 import { isOpen, type Secondary } from './gateway-socket-entry'
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 import { isSessionRemovalPending } from './session-removal'
-import type { SessionOwnerRoute } from './session-request-router'
 import type * as SessionStates from './session-states'
 
-const mounted = new Map<string, { count: number }>()
-export const $tileReconnectGeneration = atom<ReadonlyMap<string, symbol>>(new Map())
+// A parked tile is still in $sessionTiles. Only a mounted pane can promise
+// to send a resume. Each new dial replaces the flight, even on a failed dial.
+const mounted = new Map<string, number>()
+export const $tileRebinds = atom<ReadonlyMap<string, TileRebind>>(new Map())
 
-export class TileReconnectSuperseded extends Error {
-  constructor() {
-    super('Tile reconnect socket was replaced')
-  }
-}
+export class TileReconnectSuperseded extends Error {}
 
-export function registerMountedSessionTile(storedSessionId: string): () => void {
-  const viewer = mounted.get(storedSessionId) ?? { count: 0 }
-  viewer.count++
-  mounted.set(storedSessionId, viewer)
-
+export function registerMountedSessionTile(id: string) {
+  mounted.set(id, (mounted.get(id) ?? 0) + 1)
   return () => {
-    if (--viewer.count === 0) {
-      mounted.delete(storedSessionId)
-      for (const entry of gatewayState().secondaries.values()) {
-        entry.tileRebinds?.get(storedSessionId)?.abandonClaim?.()
-      }
-      const generations = new Map($tileReconnectGeneration.get())
-      if (generations.delete(storedSessionId)) {
-        $tileReconnectGeneration.set(generations)
-      }
+    const count = mounted.get(id)!
+    if (count > 1) {
+      mounted.set(id, count - 1)
+      return
     }
+    mounted.delete(id)
+    $tileRebinds.get().get(id)?.finish(true)
   }
 }
 
-export interface SecondaryTileRebind {
-  generation: symbol
-  profile: string
-  // The previous binding only relates a replay cursor to this stored id.
-  cursorId: string
-  snapshotRequired: boolean
-  sent?: boolean
-  abandonClaim?: () => void
-  ownsRoute(): boolean
-  eligible(): boolean
-  flight?: Promise<{ resumed: SessionResumeResult; authoritativeSnapshot: boolean }>
+function ownsTile(entry: Secondary, tile?: SessionStates.SessionTile) {
+  const route = tile?.ownerRoute
+  return (
+    route &&
+    route.connectionId === entry.connectionId &&
+    route.profile === entry.profile &&
+    (!route.targetProfile || route.targetProfile === entry.profile) &&
+    !tile.error &&
+    !isSessionRemovalPending(tile.storedSessionId)
+  )
 }
 
-/** Capture durable identities before the background secondary clears its bindings. */
-export function secondaryTileRebinds(
-  connectionId: string,
-  profile: string,
-  gateway: HermesGateway,
-  getTiles: () => readonly SessionStates.SessionTile[],
-  previous?: Map<string, SecondaryTileRebind>
-): Map<string, SecondaryTileRebind> {
-  const rebinds = new Map<string, SecondaryTileRebind>()
-  if (!mounted.size) {
-    return rebinds
-  }
-  const cursors = gateway.getSeqWatermarks()
+export function resetSecondaryTiles(entry: Secondary, states: typeof SessionStates, ambient: boolean) {
+  const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
+  batch(() => {
+    if (mounted.size) {
+      captureTileRebinds(entry, states.$sessionTiles, ambient)
+    }
+    if (ambient) {
+      states.resetTileRuntimeBindings(scope)
+    } else {
+      states.resetRouteOwnedTileRuntimeBindings(scope)
+    }
+  })
+}
 
-  for (const { storedSessionId, runtimeId } of getTiles()) {
-    const viewer = mounted.get(storedSessionId)
-    const unfinished = !runtimeId ? previous?.get(storedSessionId) : undefined
-    const cursorId = runtimeId && Object.hasOwn(cursors, runtimeId) ? runtimeId : unfinished?.cursorId
-
-    if (!viewer || !cursorId || (unfinished && !unfinished.eligible())) {
+/** Capture before the route reset. A gap may consume the replay cursor before
+ * the snapshot arrives: carry that obligation, not the old socket's promise. */
+function captureTileRebinds(entry: Secondary, tiles: typeof SessionStates.$sessionTiles, ambient: boolean) {
+  const current = $tileRebinds.get()
+  const next = new Map(current)
+  const cursors = entry.gateway.getSeqWatermarks()
+  for (const id of mounted.keys()) {
+    const previous = next.get(id)
+    const tile = tiles.get().find(candidate => candidate.storedSessionId === id)
+    const unfinished = previous?.entry.scope === entry.scope && !tile?.runtimeId ? previous : undefined
+    if (previous?.entry.scope === entry.scope) {
+      next.delete(id)
+    }
+    if (ambient || !ownsTile(entry, tile)) {
       continue
     }
-
-    const ownsRoute = () => {
-      const tile = getTiles().find(candidate => candidate.storedSessionId === storedSessionId)
-      const owner = tile?.ownerRoute
-      return (
-        !isSessionRemovalPending(storedSessionId) &&
-        !tile?.error &&
-        owner?.connectionId === connectionId &&
-        owner.profile === profile &&
-        (owner.targetProfile || owner.profile) === profile
-      )
-    }
-
-    const eligible = () => mounted.get(storedSessionId) === viewer && ownsRoute()
-    if (eligible()) {
-      rebinds.set(storedSessionId, {
-        generation: Symbol(),
-        profile,
-        cursorId,
-        // A gap can consume its cursor before the snapshot arrives. Carry the
-        // need for a snapshot, never the discarded socket's flight.
-        snapshotRequired: unfinished?.snapshotRequired ?? false,
-        eligible,
-        ownsRoute
-      })
+    const cursor = tile?.runtimeId ?? unfinished?.cursor
+    if (cursor && (unfinished || Object.hasOwn(cursors, cursor))) {
+      next.set(id, new TileRebind(entry, id, cursor, tiles, unfinished?.snapshot ?? false))
     }
   }
-
-  return rebinds
-}
-
-export function publishTileReconnectGeneration(rebinds: Map<string, SecondaryTileRebind>): void {
-  if (rebinds.size) {
-    const generations = new Map($tileReconnectGeneration.get())
-    for (const [id, rebind] of rebinds) {
-      generations.set(id, rebind.generation)
-    }
-    $tileReconnectGeneration.set(generations)
+  if (current.size !== next.size || [...next].some(([id, tile]) => current.get(id) !== tile)) {
+    $tileRebinds.set(next)
   }
 }
 
-export function matchSecondaryTileReplay(
-  rebinds: Map<string, SecondaryTileRebind> | undefined,
-  cursorId: string,
-  profile: string
-): SecondaryTileRebind | undefined {
-  if (rebinds) {
-    for (const rebind of rebinds.values()) {
-      if (rebind.cursorId === cursorId && rebind.profile === profile && rebind.eligible()) {
-        return rebind
-      }
+function matchTileReplay(entry: Secondary, cursor: string, profile: string) {
+  for (const tile of $tileRebinds.get().values()) {
+    if (tile.entry === entry && entry.profile === profile && tile.cursor === cursor && tile.ownsRoute()) {
+      return tile
     }
   }
   return undefined
 }
 
-// A secondary can reopen on a routed user action as well as on the reconnect
-// ladder. Clear its previous socket's bindings before the replacement opens.
-export function resetSecondaryTileBindings(
-  entry: Secondary,
-  ambient: boolean,
-  sessionStates: Pick<
-    typeof SessionStates,
-    '$sessionTiles' | 'resetRouteOwnedTileRuntimeBindings' | 'resetTileRuntimeBindings'
-  >
-): void {
-  const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
-
-  // Only the ambient gateway carries un-owned tiles and the main thread. A
-  // background route can only mint runtimes for tiles that name it as owner.
-  if (ambient) {
-    entry.tileRebinds = undefined
-    sessionStates.resetTileRuntimeBindings(scope)
-  } else {
-    if (entry.connectionId) {
-      entry.tileRebinds = secondaryTileRebinds(
-        entry.connectionId,
-        entry.profile,
-        entry.gateway,
-        () => sessionStates.$sessionTiles.get(),
-        entry.tileRebinds
-      )
-    }
-    batch(() => {
-      sessionStates.resetRouteOwnedTileRuntimeBindings(scope)
-      if (entry.tileRebinds) {
-        publishTileReconnectGeneration(entry.tileRebinds)
-      }
-    })
+export function resumeReplayedTile(entry: Secondary, cursor: string, profile: string): boolean {
+  const tile = matchTileReplay(entry, cursor, profile)
+  if (!tile) {
+    return false
   }
+  // Successful replay still needs attachment. Start or join the pane's
+  // flight even if ambient readiness delays its effect. The pane consumes
+  // the same result (including errors) when ready.
+  void tile.resume().catch(() => undefined)
+  return true
 }
 
-export function markSecondaryTileReplayGap(entry: Secondary, event: GatewayEvent): void {
-  const gap = event as ReplayGapEvent
-  const recovery = gap[replayGapRecovery]
-  const rebinds = entry.tileRebinds
-  const tile = recovery && matchSecondaryTileReplay(rebinds, event.session_id ?? '', recovery.profile)
-  if (tile && recovery) {
-    gap[replayGapRecovery] = {
-      ...recovery,
-      claimTileRebind: () => {
-        if (entry.tileRebinds !== rebinds || !tile.eligible()) {
+export function markSecondaryTileReplayGap(entry: Secondary, event: ReplayGapEvent) {
+  const recovery = event[replayGapRecovery]
+  if (recovery) {
+    const tile = matchTileReplay(entry, event.session_id ?? '', recovery.profile)
+    if (tile) {
+      recovery.claimTileRebind = () => {
+        if (!tile.current()) {
           return false
         }
-        tile.snapshotRequired = true
-        tile.abandonClaim = () => {
-          tile.abandonClaim = undefined
-          // Return the mounted pane's unsent claim to prompt recovery on this exact socket.
-          const barrier = entry.gateway.sessionReplayBarrier(tile.cursorId)
-          void Promise.resolve(barrier).then(proceed => {
-            if (
-              proceed !== false &&
-              !tile.sent &&
-              tile.ownsRoute() &&
-              entry.tileRebinds === rebinds &&
-              gatewayState().secondaries.get(entry.scope) === entry &&
-              isOpen(entry.gateway)
-            ) {
-              recovery.recoverAttachment?.()
-            }
-          })
-        }
+        tile.snapshot = true
+        tile.release = recovery.recoverAttachment
         return true
       }
     }
   }
 }
 
-/** Join the already-needed mounted rebind on the socket whose cursor armed it.
- *  Never route this through the generic pool again after awaiting replay. */
-export function secondaryTileReconnect(owner: SessionOwnerRoute, storedSessionId: string) {
-  const scope = registryBackendScopeKey(owner.connectionId, owner.profile)
-  const registry = gatewayState()
-  const entry = registry.secondaries.get(scope)
-  const rebind = entry?.tileRebinds?.get(storedSessionId)
+class TileRebind {
+  flight?: Promise<SessionResumeResult>
+  release?: () => void
 
-  if (!entry || !rebind?.eligible()) {
-    return undefined
+  constructor(
+    readonly entry: Secondary,
+    readonly id: string,
+    readonly cursor: string,
+    readonly tiles: typeof SessionStates.$sessionTiles,
+    public snapshot: boolean
+  ) {}
+
+  ownsRoute() {
+    return (
+      gatewayState().secondaries.get(this.entry.scope) === this.entry &&
+      ownsTile(
+        this.entry,
+        this.tiles.get().find(tile => tile.storedSessionId === this.id)
+      )
+    )
   }
 
-  const assertCurrent = () => {
-    if (
-      registry.secondaries.get(scope) !== entry ||
-      entry.tileRebinds?.get(storedSessionId) !== rebind ||
-      !isOpen(entry.gateway) ||
-      !rebind.eligible()
-    ) {
+  current() {
+    return $tileRebinds.get().get(this.id) === this && this.ownsRoute() && isOpen(this.entry.gateway)
+  }
+
+  assertCurrent() {
+    if (!this.current()) {
       throw new TileReconnectSuperseded()
     }
   }
 
-  return {
-    assertCurrent,
-    resume: () =>
-      (rebind.flight ??= (async () => {
-        await entry.connectPromise?.catch(() => {
-          // A failed dial retires this flight, not the pending snapshot. The
-          // next dial publishes a fresh generation even if ambient stays open.
-          throw new TileReconnectSuperseded()
-        })
-        assertCurrent()
-
-        const barrier = entry.gateway.sessionReplayBarrier(rebind.cursorId)
-        if (barrier && !(await barrier)) {
-          throw new TileReconnectSuperseded()
+  finish(parked = false) {
+    if ($tileRebinds.get().get(this.id) !== this) {
+      return
+    }
+    const next = new Map($tileRebinds.get())
+    next.delete(this.id)
+    $tileRebinds.set(next)
+    if (parked && this.release && this.ownsRoute() && isOpen(this.entry.gateway)) {
+      // The socket's own replay barrier rejects a discarded generation.
+      const barrier = this.entry.gateway.sessionReplayBarrier(this.cursor)
+      void Promise.resolve(barrier).then(proceed => {
+        if (proceed !== false && this.ownsRoute() && isOpen(this.entry.gateway)) {
+          this.release?.()
         }
-        assertCurrent()
-
-        const authoritativeSnapshot = rebind.snapshotRequired
-        const params = {
-          session_id: storedSessionId,
-          profile: rebind.profile,
-          cols: 96,
-          omit_messages: !authoritativeSnapshot
-        }
-        rebind.sent = true
-        const resumed = await entry.gateway
-          .request<SessionResumeResult>('session.resume', params)
-          .catch((error: unknown) => {
-            assertCurrent()
-            throw error
-          })
-        assertCurrent()
-        resetBackgroundPollingGuardAfterRebind('session.resume', params, resumed)
-
-        return { authoritativeSnapshot, resumed }
-      })())
+      })
+    }
   }
-}
 
-/** Don't hand a settled snapshot to a later reclaim/reopen on this socket. */
-export function finishSecondaryTileReconnect(
-  owner: SessionOwnerRoute,
-  storedSessionId: string,
-  generation: symbol
-): void {
-  const rebinds = gatewayState().secondaries.get(
-    registryBackendScopeKey(owner.connectionId, owner.profile)
-  )?.tileRebinds
-  if (rebinds?.get(storedSessionId)?.generation === generation) {
-    rebinds.delete(storedSessionId)
+  resume() {
+    return (this.flight ??= this.send())
+  }
+
+  private async send() {
+    const { gateway, profile } = this.entry
+    await this.entry.connectPromise?.catch(() => {
+      throw new TileReconnectSuperseded()
+    })
+    this.assertCurrent()
+    if ((await gateway.sessionReplayBarrier(this.cursor)) === false) {
+      throw new TileReconnectSuperseded()
+    }
+    this.assertCurrent()
+    const params = { session_id: this.id, profile, cols: 96, omit_messages: !this.snapshot }
+    this.release = undefined
+    const resumed = await gateway
+      .request<SessionResumeResult>('session.resume', params)
+      .finally(() => this.assertCurrent())
+    resetBackgroundPollingGuardAfterRebind('session.resume', params, resumed)
+    return resumed
   }
 }

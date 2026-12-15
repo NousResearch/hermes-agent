@@ -10,6 +10,37 @@ const spyTransport = () => {
 }
 
 describe('JsonRpcRequestChannel', () => {
+  it('retires an ambiguously selected connection and ignores its late projection ACK', async () => {
+    vi.useFakeTimers()
+    const failed = vi.fn()
+    const channel = new JsonRpcRequestChannel({
+      canonicalClarifyProjection: () => true,
+      onHeartbeatFailure: failed,
+      requestTimeoutMs: 100
+    })
+    const { transport, last } = spyTransport()
+    const result = { canonical_clarify_batch: true, canonical_clarify_projection_v1: true }
+    try {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, jsonrpc: '2.0', result }))
+      await vi.advanceTimersByTimeAsync(0)
+      const selection = last()
+      expect(selection).toMatchObject({ params: { canonical_clarify_projection_v1: true } })
+      await vi.advanceTimersByTimeAsync(101)
+      expect(failed).toHaveBeenCalledOnce()
+      expect(channel.owns(transport)).toBe(false)
+      const next = spyTransport().transport
+      channel.attach(next)
+      channel.handleFrame(JSON.stringify({ id: selection.id, jsonrpc: '2.0', result }))
+      expect(channel.owns(next)).toBe(true)
+      expect(channel.canonicalClarifyProjection).toBe(false)
+    } finally {
+      channel.detach(new Error('test complete'))
+      vi.useRealTimers()
+    }
+  })
+
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
     const events: string[] = []
     const channel = new JsonRpcRequestChannel({ onEvent: ev => void events.push(ev.type), requestIdPrefix: 'x' })

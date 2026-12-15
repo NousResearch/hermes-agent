@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .server_requests import CanonicalClarifyBatch
@@ -277,6 +277,7 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    voice_aside: VoiceAside | None = None
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -291,7 +292,6 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
-    clarify_projection: Literal['canonical_batch_v1'] | None = None
 
 
 class CanonicalVoiceStopped(Result):
@@ -334,6 +334,7 @@ class CanonicalInterruptParams(CanonicalControlParams):
 
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
+    voice_aside: VoiceAside | None = None
 
 
 class CanonicalCorrectionAck(Result):

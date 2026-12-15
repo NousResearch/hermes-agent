@@ -31,25 +31,8 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = (
-        "batch_owner",
-        "declined",
-        "error",
-        "event",
-        "events",
-        "identity",
-        "locked",
-        "method",
-        "params",
-        "qids",
-        "recipients",
-        "replay",
-        "representations",
-        "result",
-        "session_id",
-        "target",
-        "value",
-    )
+    __slots__ = ("batch_owner", "declined", "error", "event", "events", "identity", "locked", "method",
+                 "params", "qids", "replay", "representations", "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, *,
                  target=None, batch_owner=None):
@@ -80,9 +63,8 @@ class _Pending:
         # that transport receives it and only that transport may settle it.
         self.target = target
         self.error = None
-        # Unprojected requests keep their original recipient accounting. An identified batch also
-        # pins the representation for each transport, including a fresh transport given a snapshot.
-        self.recipients = ()
+        # id -> (transport, projected): pin each recipient's encoding until settlement.
+        # Hold the transport itself too: peers can be unhashable and ids can be reused.
         self.representations = {}
         self.declined = set()
 
@@ -106,27 +88,36 @@ def _current(pending):
             and authority.executing.get(pending.session_id) == generation)
 
 
+def _stream_lock(events):
+    # Standalone native requests can run on a fanout without a SessionEvents stream.
+    return getattr(events, 'lock', contextlib.nullcontext())
+
+
 @contextlib.contextmanager
-def _locked_request(request_id):
+def _locked_request(request_id, transport, identity, session_ok):
     # Discover the stream without retaining the registry lock, then take the universal
     # stream -> registry order and recheck membership. Never wait for a stream under _lock.
     with _lock:
         captured = _open.get(request_id)
-    stream_lock = captured.events.lock if captured is not None and captured.events is not None else contextlib.nullcontext()
-    with stream_lock, _lock:
-        yield captured if captured is not None and _open.get(request_id) is captured else None
+    stream = captured.events if captured and captured.identity else None
+    with _stream_lock(stream), _lock:
+        if (captured is None or _open.get(request_id) is not captured or not _current(captured)
+                or not _matching_recipient(captured, transport, identity)
+                or not session_ok(captured.session_id, captured.events)):
+            yield None
+        else:
+            yield captured
 
 
-def _projection(request_id, pending):
+def _projection(request_id, pending, *, replayed=False):
     from copy import deepcopy
     return {'request_id': request_id, 'identity': dict(pending.identity),
-            'questions': deepcopy(pending.params['questions']), 'answers': dict(pending.locked), 'replayed': False}
+            'questions': deepcopy(pending.params['questions']), 'answers': dict(pending.locked), 'replayed': replayed}
 
 
 def canonical_batches(events, session_id):
     with events.lock, _lock:
-        return [_projection(rid, p) for rid, p in _open.items()
-                if p.events is events and p.session_id == session_id and p.identity is not None and _current(p)]
+        return [_projection(rid, p) for rid, p in _replayable(events, session_id) if p.identity is not None]
 
 
 def owned_by(authority, session_id, events) -> bool:
@@ -162,16 +153,15 @@ def _all_declined(pending) -> bool:
     """Every viewer the request was written to has declined it, or disconnected (call under
     ``_lock``). A disconnect counts only for a request no reconnecting viewer gets again: a replayable
     prompt (sudo, secret, clarify) survives a reload of its only window, whose replay answers it."""
-    recipients = (pending.recipients if pending.identity is None else
-                  (peer for peer, _ in pending.representations.values()))
-    return all(id(t) in pending.declined or (not pending.replay and getattr(t, "closed", False)) for t in recipients)
+    return all(key in pending.declined or (not pending.replay and getattr(peer, "closed", False))
+               for key, (peer, _) in pending.representations.items())
 
 
 def _matching_recipient(pending, transport, identity) -> bool:
     if pending.identity != identity and identity is not None:
         return False
     if pending.identity is None:
-        return True  # existing raw requests keep their historical behavior
+        return pending.target is None or transport is pending.target
     selected = pending.representations.get(id(transport))
     return selected is not None and selected[0] is transport and selected[1] is (identity is not None)
 
@@ -201,13 +191,11 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     if projected_decline and (transport is None or result.get('answers') != {}):
         return False
     decline = _is_decline(frame) or projected_decline
-    with _locked_request(frame["id"]) as pending:
-        if (pending is None or (pending.target is not None and transport is not pending.target)
-                or not _current(pending) or not _matching_recipient(pending, transport, identity)
-                or not session_ok(pending.session_id, pending.events)):
+    with _locked_request(frame["id"], transport, identity, session_ok) as pending:
+        if pending is None:
             return False
         if pending.target is None and decline:
-            if pending.identity is None and not any(transport is peer for peer in pending.recipients):
+            if id(transport) not in pending.representations:
                 return True  # not an original recipient: the wait goes on
             pending.declined.add(id(transport))
             if not _all_declined(pending):
@@ -270,15 +258,19 @@ def waiting(events, session_id, method) -> bool:
         return any(p.session_id == session_id and p.events is events and p.method == method for p in _open.values())
 
 
+def _replayable(events, session_id):
+    # Caller holds stream -> registry, so the execution fence and locked answers agree.
+    return ((rid, p) for rid, p in _open.items()
+            if p.events is events and p.session_id == session_id and p.replay and _current(p))
+
+
 def open_requests(events, session_id, *, canonical=False) -> list[dict]:
     """The requests still waiting on this live session's stream, oldest first, as their frames
     carried them (plus a batch's answers locked so far): what ``session.resume`` and
     ``session.events.since`` hand a reconnecting viewer to re-render (``OpenRequestEntry``)."""
-    with events.lock, _lock:
-        waiting_now = [(rid, p) for rid, p in _open.items()
-                       if p.session_id == session_id and p.events is events and p.replay
-                       and not (canonical and p.identity is not None) and _current(p)]
-        return [_raw_replay(rid, p) for rid, p in waiting_now]
+    with _stream_lock(events), _lock:
+        return [_raw_replay(rid, p) for rid, p in _replayable(events, session_id)
+                if not canonical or p.identity is None]
 
 
 def _raw_replay(rid, pending):
@@ -294,19 +286,15 @@ def replay_batch_requests(events, session_id, transport, *, entitled):
     """
     raw, projected = [], []
     with events.lock, _lock:
-        for rid, pending in _open.items():
-            if pending.events is not events or pending.session_id != session_id or not pending.replay or not _current(pending):
-                continue
-            if pending.identity is None:
-                raw.append(_raw_replay(rid, pending))
-            elif entitled and id(transport) not in pending.declined:
-                recipient = pending.representations.get(id(transport))
-                if recipient is None:
-                    recipient = pending.representations[id(transport)] = (transport, canonical_peer(transport))
+        for rid, pending in _replayable(events, session_id):
+            if pending.identity is not None:
+                if not entitled or id(transport) in pending.declined:
+                    continue
+                recipient = pending.representations.setdefault(id(transport), (transport, canonical_peer(transport)))
                 if recipient[1]:
-                    projected.append({**_projection(rid, pending), 'replayed': True})
-                else:
-                    raw.append(_raw_replay(rid, pending))
+                    projected.append(_projection(rid, pending, replayed=True))
+                    continue
+            raw.append(_raw_replay(rid, pending))
     return raw, projected
 
 
@@ -314,7 +302,7 @@ def withdraw(events, session_id, method) -> int:
     """Settle every open *method* request on this live session's stream with no answer, the way a
     viewer that answered would: the asker reads None and every renderer gets ``request.cancel
     reason: resolved``."""
-    with events.lock, _lock:
+    with _stream_lock(events), _lock:
         settled = [_open.pop(rid) for rid, p in list(_open.items())
                    if p.session_id == session_id and p.events is events and p.method == method]
         for pending in settled:
@@ -331,10 +319,8 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     the request with ``{answers, outcome: submitted}``. ``None`` when no open batch has that id or the
     caller may not answer its session (expired, or another profile's / session's request: see
     :func:`resolve`); ``ValueError`` for an unknown question id."""
-    with _locked_request(request_id) as pending:
-        if (pending is None or pending.qids is None or not _current(pending)
-                or not _matching_recipient(pending, transport, identity)
-                or not session_ok(pending.session_id, pending.events)):
+    with _locked_request(request_id, transport, identity, session_ok) as pending:
+        if pending is None or pending.qids is None:
             return None
         if question_id not in pending.qids:
             raise ValueError(question_id)
@@ -372,13 +358,13 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
                        target=target, batch_owner=batch_owner)
     # Stream -> registry is the publication/snapshot lock order. Never call publication,
     # observers or overflow handlers with the registry lock held: they may snapshot or settle.
-    with events.lock:
+    stream_lock = events.lock if batch_owner else contextlib.nullcontext()
+    with stream_lock:
         if target is None:
-            pending.recipients = _request_recipients(pending)
-            if not pending.recipients:
+            pending.representations = {id(peer): (peer, batch_owner is not None and canonical_peer(peer))
+                                       for peer in _request_recipients(pending)}
+            if not pending.representations:
                 return None
-            if pending.identity is not None:
-                pending.representations = {id(peer): (peer, canonical_peer(peer)) for peer in pending.recipients}
         elif getattr(target, "closed", False):
             return None
         with _lock:
@@ -397,10 +383,12 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             # Publication and settlement use the same frozen selection, even if the peer
             # changes its declaration between enqueuing the projected and raw frames.
             modes = {key: selected for key, (_, selected) in pending.representations.items()}
-            events.publish(session_id, _projection(request_id, pending), event_type='clarify.batch.request',
-                           execution={'execution_generation': pending.identity['execution_generation']},
-                           select=lambda peer: modes.get(id(peer)) is True)
-            events.fanout.write(raw, select=lambda peer: modes.get(id(peer)) is False)
+            if True in modes.values():
+                events.publish(session_id, _projection(request_id, pending), event_type='clarify.batch.request',
+                               execution={'execution_generation': pending.identity['execution_generation']},
+                               select=lambda peer: modes.get(id(peer)) is True)
+            if False in modes.values():
+                events.fanout.write(raw, select=lambda peer: modes.get(id(peer)) is False)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
@@ -415,41 +403,27 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         if target is not None and getattr(target, "closed", False):
             reason = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
-        if target is None and pending.recipients:
+        if target is None and not replay:
             with _lock:
                 gone = _all_declined(pending)
             if gone:
                 reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
                 break
-    with events.lock, _lock:
+    with stream_lock, _lock:
         still_open = _open.pop(request_id, None) is pending
         if still_open and pending.qids is not None:
             # A batch keeps every answer locked before the wait ended (main's sidecar: "locked
             # answers survive a timeout"); sudo/secret have no question ids and stay unanswered.
             pending.result = settle_batch(pending.locked,
                                           ended="cancelled" if reason == "interrupted" else "timed_out")
-    if still_open:
-        # The same teardown main's renderers key on (``request.cancel``): the card closes and a
-        # timed-out password prompt says so.
-        _publish_cancel(events, session_id, request_id, pending, reason)
-        session_prompt_hooks.request_settled(hooked, reason)
-        return pending if pending.qids is not None else None
-    # Settled by a viewer (a response frame or the last ``clarify.lock``): every OTHER viewer still
-    # shows the card, and a classic CLI is parked inside its modal callback. Withdraw it everywhere
-    # with ``reason: resolved`` (``RequestCancelReason``) so each renderer closes the matching card and
-    # the CLI's connection thread releases its modal (``hermes_cli.gateway_agent``). No answer rides it.
-    # A targeted request (the user's device) was never shown to anyone else: nothing to withdraw, and a
-    # frame per device.exec would crowd real events out of the replay ring.
-    _publish_cancel(events, session_id, request_id, pending, "resolved")
-    session_prompt_hooks.request_settled(hooked, "resolved")
-    return pending
-
-
-def _publish_cancel(events, session_id, request_id, pending, reason):
-    if pending.target is not None:
-        return
-    payload = {"id": request_id, "method": pending.method, "reason": reason}
-    if pending.identity is not None:
-        payload["identity"] = dict(pending.identity)
-    with contextlib.suppress(Exception):
-        events.publish(session_id, payload, event_type="request.cancel")
+    if not still_open:
+        reason = "resolved"
+    # Release every other viewer's modal, never publishing answers or targeted device calls.
+    if target is None:
+        payload = {"id": request_id, "method": method, "reason": reason}
+        if pending.identity is not None:
+            payload["identity"] = dict(pending.identity)
+        with contextlib.suppress(Exception):
+            events.publish(session_id, payload, event_type="request.cancel")
+    session_prompt_hooks.request_settled(hooked, reason)
+    return pending if not still_open or pending.qids is not None else None

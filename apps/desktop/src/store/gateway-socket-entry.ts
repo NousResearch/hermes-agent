@@ -15,7 +15,6 @@ import {
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
-import type { SecondaryTileRebind } from '@/store/gateway-tile-reconnect'
 import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -55,7 +54,6 @@ export interface Secondary {
   connectionId: null | string
   connection: HermesConnection | null
   gateway: HermesGateway
-  tileRebinds?: Map<string, SecondaryTileRebind>
   /**
    * Date.now() of the most recent socket 'open'. The live-work pruner's
    * min-lifetime grace reads this: an idle prune can race an on-demand dial
@@ -89,6 +87,10 @@ export interface Secondary {
   /** Consecutive automatic dials that stalled (slot wait / dial timeout)
    *  rather than failing fast; see SECONDARY_STALLED_DIAL_BUDGET. */
   stalledDials: number
+  /** Consecutive stall parkings since the last open; paces the keeper's slow retry. */
+  stallParks: number
+  /** When the keeper may retry a stall-parked scope; null when not stall-parked. */
+  stallRetryAt: null | number
   reconnecting: boolean
   /** A material connection edit is waiting for live owners to drain. */
   pendingConnectionRedial: boolean

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from contextlib import suppress
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
+import shlex
 import subprocess
 import sys
 
@@ -186,6 +187,99 @@ def _candidate_shim_paths(hermes_home: Path, platform: str) -> list[Path]:
             ]
         )
     return paths
+
+
+def _posix_wrapper_launches(text: str, managed: Path, name: str) -> bool:
+    """Match the complete user-bin forwarder, not a path elsewhere in the shell script."""
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    # The venv installer cleared these before exec; _publish_conveniences no longer does.
+    if lines[:2] == ["unset PYTHONPATH", "unset PYTHONHOME"]:
+        lines = lines[2:]
+    if len(lines) != 1:
+        return False
+    try:
+        argv = shlex.split(lines[0])
+    except ValueError:
+        return False
+    local = managed / ".hermes" / "bin"
+    if name == "hermes-agent":
+        return argv == ["exec", str(local / "hermes"), "--run-module", "run_agent", "$@"]
+    if argv == ["exec", str(local / name), "$@"]:
+        return True
+    venv = managed / "venv" / "bin"
+    return name == "hermes" and (
+        argv == ["exec", str(venv / "hermes"), "$@"]
+        or any(argv == ["exec", str(venv / py), str(managed / "hermes"), "$@"] for py in ("python", "python3"))
+    )
+
+
+def _windows_wrapper_launches(text: str, managed: Path, shim: Path) -> bool:
+    """Only a direct forwarder or mint_launcher's Python invocation proves ownership."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if shim.suffix.lower() == ".ps1":
+        if lines and lines[-1].lower() == "exit $lastexitcode":
+            lines.pop()
+        if len(lines) != 1:
+            return False
+        forward = re.fullmatch(r"""&\s+(["'])(?P<target>.+)\1\s+@args""", lines[0], re.IGNORECASE)
+    else:
+        if len(lines) != 2 or lines[0].lower() != "@echo off":
+            return False
+        # _launcher_checkout decodes the payload even in comments. Require the
+        # whole command to run that payload, not echo it or pass it as data.
+        bootstrap = re.fullmatch(r'"([^"]+)" -I -c "([^"]+)" %\*', lines[1])
+        if bootstrap and PureWindowsPath(bootstrap[1]).name.lower() == "python.exe":
+            code = bootstrap[2]
+            return code == f"sys.path.insert(0, '{managed}')" or bool(
+                re.fullmatch(r"import base64;\s*exec\(base64\.b64decode\('[A-Za-z0-9+/=]+'\)\)", code)
+            )
+        forward = re.fullmatch(r'"(?P<target>[^"]+)" %\*', lines[1])
+    if not forward:
+        return False
+    root = PureWindowsPath(managed)
+    return PureWindowsPath(forward["target"]) in {
+        root / ".hermes" / "bin" / f"{shim.stem}.exe",
+        root / ".hermes" / "bin" / f"{shim.stem}.cmd",
+        root / "venv" / "Scripts" / f"{shim.stem}.exe",
+        root / ".venv" / "Scripts" / f"{shim.stem}.exe",
+    }
+
+
+def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> bool:
+    """True only for a dangling launcher in this user's own CLI folder that targets the missing managed checkout.
+
+    This is the single ownership test for the automatic stale-launcher repair: the launcher must sit
+    in the fixed per-user folder (``<home>/bin`` on Windows, ``~/.local/bin`` elsewhere; never a
+    system folder), that folder must not resolve into another home, and the checkout it points at
+    must be exactly ``<home>/hermes-agent`` and be gone. Custom, foreign, or retained checkouts and
+    unrelated links are never authorized.
+    """
+    owner = hermes_home if platform == "win32" else Path.home()
+    bin_dir = owner / "bin" if platform == "win32" else owner / ".local" / "bin"
+    if _lexical_path_key(shim.parent) != _lexical_path_key(bin_dir):
+        return False
+    try:
+        if not shim.parent.resolve().is_relative_to(owner.resolve()):
+            return False
+    except OSError:
+        return False
+    managed = hermes_home / "hermes-agent"
+    if managed.exists() or managed.is_symlink():
+        return False
+    root, dangling = _source_root_from_shim(shim, hermes_home)
+    if not (dangling and root is not None and _norm_path_key(root) == _norm_path_key(managed)):
+        return False
+    if shim.is_symlink() or (platform == "win32" and shim.suffix.lower() == ".exe"):
+        return True
+    # Discovery also accepts references in comments and arguments. Automatic
+    # repair needs the actual launch command, including on the locked recheck.
+    try:
+        text = shim.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return False
+    if platform == "win32":
+        return _windows_wrapper_launches(text, managed, shim)
+    return _posix_wrapper_launches(text, managed, shim.name)
 
 
 try:

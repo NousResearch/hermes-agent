@@ -56,6 +56,10 @@ export function registerFsIpc({
     // App windows only: preview guests and webviews never hear about grants.
     broadcastChange: change => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:pluginFiles:changed', change)
       }
     },

@@ -265,9 +265,8 @@ def release_superseded_bot_chat(persistence, store, route, session_id):
     if (row is None or row.title != 'Bot Chat' or row.created_source not in LEGACY_LOCAL_SOURCES
             or _messaging_platform(row.source) is None):
         return
-    with store._lock:
-        entry = store._entry_locked(route)
-    if entry is None or (persistence.lineage.lineage(entry.session_id) or [entry.session_id])[0] == root:
+    current = store.peek_session_id(route)
+    if current is None or (persistence.lineage.lineage(current) or [current])[0] == root:
         return  # the lane still holds it
     if _displace_bot_chat(persistence, root):
         logger.info("Bot Chat %s was handed off to %s and that lane moved on: moved it aside", root, route)

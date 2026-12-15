@@ -19,6 +19,7 @@ from hermes_cli.bundle_migration.launchers import (
     find_source_gui_leftovers,
     find_stale_install_keys,
     find_surviving_dangling_gateway_targets,
+    is_repairable_managed_shim,
     is_valid_source_checkout,
 )
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
@@ -110,6 +111,7 @@ def inspect_source_install(
         explicit_source_root=explicit_source_root,
         platform=plat,
     )
+    repairable = tuple(str(p) for p in dangling_shims if is_repairable_managed_shim(p, home, plat))
 
     if source_root is None:
         raw_dangling: list[SourceServiceRef] = []
@@ -173,6 +175,7 @@ def inspect_source_install(
             services=dangling_services,
             cli_shims=(),
             dangling_shims=tuple(str(p) for p in dangling_shims),
+            repairable_shims=repairable,
             gui_leftovers=(),
             stale_install_keys=(),
             can_delete_checkout=False,
@@ -239,6 +242,7 @@ def inspect_source_install(
         services=services,
         cli_shims=cli_shims,
         dangling_shims=tuple(str(p) for p in dangling_shims),
+        repairable_shims=repairable,
         gui_leftovers=gui_leftovers,
         stale_install_keys=stale_keys,
         can_delete_checkout=git_state.safe_to_delete,

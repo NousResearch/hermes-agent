@@ -32,7 +32,7 @@ async def test_selected_batch_native_outcomes_and_legacy_settlers(tmp_path, monk
         await rpc(canonical, 'session.resume', session_id='s')
         await rpc(legacy, 'session.resume', session_id='s')
         admitted = await rpc(canonical, 'prompt.submit', session_id='s', submission_id='modes', text='ask',
-                             clarify_batch=True, clarify_projection='canonical_batch_v1')
+                             clarify_batch=True)
         assert 'result' in admitted, admitted
         batch = await opening(canonical.transport)
         params = {'session_id': 's', 'request_id': batch['request_id'], 'identity': batch['identity']}

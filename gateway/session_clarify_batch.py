@@ -10,7 +10,7 @@ answers it unchanged, and blocks until it answers, the turn is interrupted, or t
 """
 from __future__ import annotations
 
-from gateway.session_clarify_lock import clarify_lock
+from gateway.session_clarify_lock import clarify_lock, lock_result
 
 _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 
@@ -18,9 +18,7 @@ _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 def ask_clarify_batch(turn, questions) -> dict:
     from gateway.session_server_requests import ask_viewer_result
     from approval.clarify_gateway import get_clarify_timeout
-    from gateway.session_cli_turn import cli_turn
     authority, session_id, generation = turn._approval_owner
-    selected = cli_turn(getattr(turn._ctx, 'inbound_message_id', None)).get('clarify_projection') == 'canonical_batch_v1'
     live = authority.sessions.get(session_id)
     agent = (getattr(turn._ctx, "agent_holder", None) or [None])[0]
     interrupted = (lambda: bool(getattr(agent, "_interrupt_requested", False))) if agent is not None else (
@@ -29,11 +27,13 @@ def ask_clarify_batch(turn, questions) -> dict:
         return {"answers": {}, "outcome": "cancelled"}
     wire = [{key: entry.get(key) for key in _QUESTION_KEYS if entry.get(key) is not None} for entry in questions]
     timeout = get_clarify_timeout()
-    # ``qids``: the viewer's batch panel locks each answer with ``clarify.lock`` (#140400).
+    # Only standalone native calls (no admission or execution) lack a live identity.
+    # A stale admitted turn must fail the execution fence, not fall back to raw.
+    owned = session_id in getattr(authority, 'executing', {}) or getattr(turn._ctx, 'inbound_message_id', None)
+    owner = (authority, generation) if owned else None
     result = ask_viewer_result(live.event_stream, session_id, "clarify", {"questions": wire},
                                cancelled=interrupted, timeout=timeout if timeout > 0 else None,
-                               qids=[entry["qid"] for entry in questions],
-                               batch_owner=(authority, generation) if selected else None)
+                               qids=[entry["qid"] for entry in questions], batch_owner=owner)
     if result is None:
         return {"answers": {}, "outcome": "cancelled" if interrupted() else "timed_out"}
     answers = result.get("answers")
@@ -69,21 +69,10 @@ def _batch_entitled(connection, ref):
 
 
 async def batch_lock(connection, ref, params):
-    import json
-    from gateway.session_server_requests import lock_answer
-    from persistence.core.errors import AuthorityRefusal
     from tui_gateway.contracts.canonical import CanonicalBatchLockParams
     parsed = _parse(CanonicalBatchLockParams, params)
-    entitled = _batch_entitled(connection, ref)
-    answer = parsed.answer
-    if isinstance(answer, list):
-        answer = json.dumps(answer, ensure_ascii=False)
-    try:
-        remaining = lock_answer(parsed.request_id, parsed.question_id, answer, session_ok=entitled,
-                                identity=parsed.identity.model_dump(), transport=connection.transport)
-    except ValueError:
-        raise AuthorityRefusal('invalid_params') from None
-    return {'status': 'expired'} if remaining is None else {'status': 'ok', 'remaining': remaining}
+    return lock_result(connection, parsed.request_id, parsed.question_id, parsed.answer,
+                       _batch_entitled(connection, ref), identity=parsed.identity.model_dump())
 
 
 async def batch_respond(connection, ref, params):

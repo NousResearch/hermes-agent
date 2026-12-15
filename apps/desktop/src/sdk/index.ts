@@ -43,8 +43,10 @@ import {
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
+import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -60,7 +62,6 @@ import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
   $hydrationSyncProfile,
-  $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
   freshSessionServed,
@@ -112,6 +113,7 @@ import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
 import {
   type PluginProfileRequestOptions,
   type PluginProfileRoute,
+  pluginProfileRoutes,
   pluginRouteGoneMessage,
   pluginRouteStillRegistered,
   requestPluginProfile
@@ -159,7 +161,10 @@ const $focusedAwaitingResponse = focusedTurnFlag(
  *  (`@/store/focused-agent`, ENGINEERING.md § Plugin scoping). */
 export type PluginFocusedSessionOwner = FocusedAgentOwner
 
-/** Runtime session id → mid-turn. Not gateway socket state. */
+/** Runtime session id → mid-turn. Not gateway socket state. `$sessionStates` republishes per
+ *  streamed delta, so keep the reference until a flag flips. */
+let busyBySession: Readonly<Record<string, boolean>> = {}
+
 const $busyBySession = computed($sessionStates, states => {
   const map: Record<string, boolean> = {}
 
@@ -167,7 +172,7 @@ const $busyBySession = computed($sessionStates, states => {
     map[id] = Boolean(state.busy)
   }
 
-  return map
+  return (busyBySession = stableRecord(busyBySession, map))
 })
 
 /** Live usage of the FOCUSED session, projected out of the streamed session
@@ -692,6 +697,11 @@ export const host = {
    *  active gateway is a registered remote. Re-read per use — it changes on
    *  profile/agent swaps. */
   activeConnectionId: (): null | string => activeGatewayConnectionId(),
+
+  /** True when this is a browser-hosted Webapp tab served BY a Hermes Cloud agent: its own
+   *  (`local`) agents are then Hermes Cloud machines the platform manages, even though the
+   *  roster tags them `local`. False in native Desktop and on a self-hosted Webapp. */
+  servedByHermesCloud: (): boolean => servedByHermesCloud(),
 
   /** The registered connection list (labels, kinds, primary) — token bytes
    *  never included. Rejects on Desktop builds without the registry. */
@@ -1239,27 +1249,9 @@ export const host = {
   /** One-shot system status snapshot (platforms, versions, …). */
   status: async () => getStatus(),
 
-  /** Credential-free routes across every current registry source. Identity is
-   *  the (connectionId, profile) pair; endpoint/auth details stay in Electron. */
-  profileRoutes: async () => {
-    const desktop = window.hermesDesktop
-    const getProfileRoutes = desktop?.getProfileRoutes
-
-    if (!getProfileRoutes) {
-      throw new Error('Hermes Desktop connection routing unavailable')
-    }
-
-    let profiles = $profiles.get()
-
-    try {
-      profiles = await refreshProfiles()
-    } catch {
-      // Route inventory is a read: a transient backend failure falls back to
-      // the last cache. Electron always adds the primary Desktop profile.
-    }
-
-    return getProfileRoutes(profiles.map(profile => profile.name))
-  },
+  /** Credential-free routes, optionally limited to one captured connection.
+   *  Identity is (connectionId, profile); endpoint/auth details stay in Electron. */
+  profileRoutes: pluginProfileRoutes,
 
   /** Gateway JSON-RPC through a credential-free route descriptor without
    *  foregrounding it. Passing a bare profile is the v1/local compatibility
@@ -1475,6 +1467,22 @@ export {
 /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
 export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
+/** The features a claim can cover, and how an insert places its text (`block`, `inline`, `prefix`). */
+export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/focus'
+/** The app's active-composer routing key, for a plugin surface that is not a
+ *  chat but takes typing (a group room). `useActiveComposerClaim(ref, claim)`
+ *  holds the key while the user clicks or focuses inside `ref`; requests aimed
+ *  at the active composer reach the handlers `claim` passes (focus, insert,
+ *  draft, image paste, dictation, Escape), and every feature it does not pass
+ *  goes on to the chat beside it. */
+export {
+  type ActiveComposerClaim,
+  useActiveComposerClaim
+} from '@/app/chat/composer/hooks/use-active-composer-claim'
+/** Dictation for a plugin text field: the composer's recorder and transcription;
+ *  render `DictationStrip` with its `activity` while `status` is not `idle`. */
+export { type SurfaceDictation, useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'
+export { PortalDictationStrip as DictationStrip } from '@/app/chat/composer/portal/portal-dictation-strip'
 /** THE session status dot — the one primitive the sidebar row, the pane tabs
  *  and the session switcher render, so a session's status can never disagree
  *  between surfaces. Pass the STORED session id and it resolves the rest
@@ -1706,10 +1714,16 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  and is why plugin pane titles otherwise strand as hardcoded English. It
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
- *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`. */
+ *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
+ *  `useI18n` also carries `isLoadingConfig` / `configLoadError`;
+ *  `useI18nConfigStatus` reads just those, for a component that only needs the
+ *  status (the app's own `useI18n` omits them so a profile switch does not
+ *  re-render every component that only reads strings). */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  type I18nConfigStatus,
+  type I18nContextWithConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1720,7 +1734,8 @@ export {
   type PluginShellWording,
   type PluginTranslate,
   translateNow,
-  useI18n,
+  useI18nWithConfigStatus as useI18n,
+  useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
@@ -1767,9 +1782,14 @@ export * as icons from '@/lib/icons'
 /** IME-aware Enter: true only for a real submit Enter, never a CJK composition
  *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
  *  text field whose bare Enter performs an action. */
-export { isSubmitEnter } from '@/lib/ime'
+export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
-export { formatModifierToken } from '@/lib/keybinds/combo'
+export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
+/** CSS selector matching every open overlay that owns the keyboard (dialogs,
+ *  alert dialogs, menus, listboxes, Radix popper layers, overlay shells). A
+ *  plugin key handler stands down while `document.querySelector` finds one, so
+ *  Escape closes the overlay instead of also acting on the surface behind it. */
+export { OVERLAY_SURFACE as OVERLAY_SURFACE_SELECTOR } from '@/lib/keybinds/combo'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */

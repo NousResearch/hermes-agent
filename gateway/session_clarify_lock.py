@@ -13,24 +13,28 @@ from persistence.core.errors import AuthorityRefusal
 
 
 async def clarify_lock(connection, ref, params):
-    from gateway.session_server_requests import lock_answer, may_settle
+    from gateway.session_server_requests import may_settle
     # The dispatcher already refused unknown keys and mistyped fields against the declared
     # ``ClarifyLockParams`` (``tui_gateway/contracts/canonical.py``); a missing or empty id is ours to refuse.
     # ``profile`` naming another served profile was routed to its owner by ``dispatch``.
     request_id, question_id = params.get('request_id'), params.get('question_id')
     if not isinstance(request_id, str) or not request_id or not isinstance(question_id, str) or not question_id:
         raise AuthorityRefusal('invalid_params')
-    answer = params.get('answer', '')
-    if answer is not None and not isinstance(answer, str):
-        answer = json.dumps(answer, ensure_ascii=False)
     authority, actor = connection.authority, connection.actor
 
     def entitled(session_id, events):
         # The same rule the closing response frame for this request id goes through.
         return may_settle(authority, actor, session_id, events)
+    return lock_result(connection, request_id, question_id, params.get('answer', ''), entitled)
+
+
+def lock_result(connection, request_id, question_id, answer, entitled, *, identity=None):
+    from gateway.session_server_requests import lock_answer
+    if answer is not None and not isinstance(answer, str):
+        answer = json.dumps(answer, ensure_ascii=False)
     try:
         remaining = lock_answer(request_id, question_id, answer, session_ok=entitled,
-                                transport=connection.transport)
+                                transport=connection.transport, identity=identity)
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
     if remaining is None:

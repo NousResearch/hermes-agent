@@ -109,6 +109,7 @@ def fetch_log(repository: str, job_id: int, *, sleep=time.sleep) -> str:
 
 # Display text of each verdict; the report JSON carries the same strings (schema 1).
 LABELS = {
+    waiver.Verdict.ADVISORY: "best effort (continue-on-error): fails nothing",
     waiver.Verdict.MANUAL: "waived (manual)",
     waiver.Verdict.AUTO_LEG: "auto-waived test leg",
     waiver.Verdict.AGGREGATOR: "aggregator of auto-waived legs",

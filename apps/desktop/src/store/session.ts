@@ -1678,6 +1678,7 @@ export const requestSessionResume = (
   options?: { authoritativeSnapshot?: boolean }
 ): boolean => {
   const id = sessionId.trim()
+
   if (!id) {
     return false
   }

@@ -131,6 +131,19 @@ def _kind(job: str, listing: frozenset[str]) -> workflow_jobs.Kind | None:
     return None if caller is None else workflow_jobs.kind(caller, job, listing)
 
 
+def advisory(job: str, listing: frozenset[str]) -> bool:
+    """Whether ``job`` is a best-effort job under a test caller (workflow_jobs.Kind.ADVISORY):
+    its red fails nothing, so it is neither a test red nor a reason to block."""
+    return _kind(job, listing) is workflow_jobs.Kind.ADVISORY
+
+
+def _reds(jobs: dict[str, str | None]) -> dict[str, str | None]:
+    """``jobs`` with every advisory red read as passed."""
+    listing = frozenset(jobs)
+    return {name: ("success" if result in FAILED and advisory(name, listing) else result)
+            for name, result in jobs.items()}
+
+
 def leg_of(job: str, listing: frozenset[str]) -> str | None:
     """The waivable gate job whose executed test leg ``job`` is in the run listing ``listing``,
     or None (not waivable)."""
@@ -146,6 +159,7 @@ def excuse(caller: str, jobs: dict[str, str | None], waived: set[str], *, covera
     when an aggregator is red, each coverage group still has a leg that passed.
     """
     listing = frozenset(jobs)
+    jobs = _reds(jobs)
     mine = {name: result for name, result in jobs.items() if workflow_jobs.owns(caller, name)}
     unknown = sorted(name for name, result in mine.items() if result not in FAILED | _PASSED)
     if unknown:
@@ -230,8 +244,9 @@ def auto_waive(jobs: dict[str, str | None]) -> tuple[dict[str, Auto], dict[str, 
     never ran, not that one failed. So does a platform whose every update leg failed (``emptied``).
     """
     excused, blocking = {}, {}
+    reds = _reds(jobs)
     for caller, shape in WAIVABLE.items():
-        if not any(result in FAILED and workflow_jobs.owns(caller, name) for name, result in jobs.items()):
+        if not any(result in FAILED and workflow_jobs.owns(caller, name) for name, result in reds.items()):
             continue
         legs = failed_legs(caller, jobs)
         reason = excuse(caller, jobs, set(legs), coverage=False)
@@ -259,6 +274,7 @@ def auto_waived(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -
 class Verdict(Enum):
     """How the release policy treats one red job; failure_report owns the display text."""
 
+    ADVISORY = "advisory"        # a best-effort job under a test caller (``advisory``): fails nothing
     MANUAL = "manual"            # a manual waiver of this run names it
     AUTO_LEG = "auto_leg"        # an executed test leg, auto-waived
     AGGREGATOR = "aggregator"    # an aggregator whose caller's reds are all auto-waived legs
@@ -281,11 +297,14 @@ def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> d
     manual = set().union(*named(waivers, run_id).values())
     auto = {leg for found in automatic.values() for leg in found.legs}
     out = {}
+    listing = frozenset(jobs)
     for name, result in jobs.items():
         if result not in FAILED or name in GATES:
             continue
         caller = caller_of(name)
-        if name in manual:
+        if caller is not None and advisory(name, listing):
+            out[name] = Ruling(Verdict.ADVISORY)
+        elif name in manual:
             out[name] = Ruling(Verdict.MANUAL)
         elif name in auto:
             out[name] = Ruling(Verdict.AUTO_LEG)
@@ -299,7 +318,9 @@ def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> d
 def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, Ruling]:
     """``{red job: Ruling}`` for a run still in progress, gates excluded: a caller still
     running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
-    return {name: Ruling(Verdict.PENDING_TEST if caller_of(name) else Verdict.PENDING_OTHER)
+    listing = frozenset(jobs)
+    return {name: Ruling((Verdict.ADVISORY if advisory(name, listing) else Verdict.PENDING_TEST)
+                         if caller_of(name) else Verdict.PENDING_OTHER)
             for name, result in jobs.items() if result in FAILED and name not in GATES}
 
 
@@ -308,7 +329,7 @@ def failed_tests(jobs: dict[str, str | None]) -> list[str]:
 
     While a caller still runs nothing can show its red is only test legs (``excuse`` needs
     every conclusion), so each red job under one is listed for the human to accept."""
-    return sorted(name for name, result in jobs.items()
+    return sorted(name for name, result in _reds(jobs).items()
                   if result in FAILED and name not in GATES and caller_of(name) is not None)
 
 

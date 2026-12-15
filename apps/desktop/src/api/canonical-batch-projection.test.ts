@@ -143,6 +143,7 @@ test.each([{ status: 'ok', remaining: [] }, { status: 'expired' }])(
 )
 
 test.each([
+  { status: ['ok'], remaining: ['q1'] },
   { status: 'ok', remaining: ['q1'], unknown: true },
   { status: 'expired', remaining: 42 },
   { status: 'ok', remaining: ['q1', 'q1'] },

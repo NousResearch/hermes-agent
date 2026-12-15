@@ -270,6 +270,24 @@ summary. Any other failure fails at once, its log saying why it was not retried:
 a retry of a deterministic red only doubles the time to it. A known failure
 (`tests/install/KNOWN_FAILURES.md`) is never retried.
 
+To rerun install/update legs against the same candidate after fixing only a test,
+outside a release retry, make the same test overlay `release.py retry --test-ref`
+uses and pass it as `tested-commit`:
+
+```bash
+python scripts/release.py test-overlay --commit <candidate sha> --test-ref <branch with the fix> --remote origin
+gh workflow run install-e2e.yml --ref main -f commit=<candidate sha> \
+  -f tested-commit=<overlay sha it printed> -f route=<leg name fragment>
+```
+
+The overlay is the candidate's tree with `tests/` (or each `--test-path`) taken
+from the fix, pushed as the tag `retest-<sha12>-<k>`. `Pick release tags` refuses a
+`tested-commit` whose only parent is not `commit` or that changes anything outside
+`tests/`. The legs check out the overlay's test code; the product and
+`HERMES_TESTED_COMMIT` stay the candidate's. A fix outside `tests/` (the matrix
+generator in `scripts/sandbox/`, say) changes the product commit and needs a new
+candidate.
+
 ### Auto-waived tests and the failure report
 
 A red test leg never blocks or slows a stable release. The acceptance and final
@@ -284,7 +302,10 @@ desktop install-and-chat smokes and the summary gates stay hard gates. A red
 planner or setup job a leg needs (`Install and update E2E / Expand
 combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
 `termux-checks / Detect R2 credentials`) keeps its caller blocking: the tests
-never ran. Auto-waiving never empties a platform's update coverage
+never ran. A job with job-level `continue-on-error: true` (install-e2e's
+`Prepare <os> leg inputs`, which every step of keeps green anyway) is best
+effort: the jobs that need it still run, so its red neither blocks nor needs a
+waiver. Auto-waiving never empties a platform's update coverage
 (`waiver.emptied`): when every leg of one platform's update path failed (both
 `Windows signed-package acceptance` legs, or every Windows leg of `Install and
 update E2E`), the caller is BLOCKING however green the rest is. A person's
@@ -485,7 +506,11 @@ commit: the release commit's tree with `tests/` (or each `--test-path` under
 it) taken from REF. Its only parent is the release commit, and it is pushed as
 `retest-<claim>-<k>`. REF must be on the default branch (merged, reviewed
 test code); a maintainer who reviewed an unmerged fix can pass
-`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it).
+`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it). A hand
+dispatch of `install-e2e.yml` with `commit` is refused in `Pick release tags`,
+before any job runs code from that checkout or saves a cache from it, unless the
+commit is on the default branch or a release or claim tag names it: only
+reviewed code can feed a release run.
 Admission accepts it only when it has that one parent and changes nothing
 outside `tests/`. The source test callers (`ci`, `nix`,
 `pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay.
@@ -674,8 +699,26 @@ Publication still waits for the selected suites to finish. The candidate must
 build and pass its smoke tests, but unrelated suite failures do not block it.
 A manual dispatch starts one at any time and requires every selected suite to
 pass unless its `require_green` input is off. Runs queue with
-`cancel-in-progress: false`. If `main` has no new commits, the run resumes an
-unpublished canary or does nothing. The retired `v<stable>+canary.<stamp>` and
+`cancel-in-progress: false`. If `main` still points at the last Canary commit,
+the nightly rebuilds it when Stable has a newer version. Otherwise it resumes
+an unpublished claim or skips an already published build.
+
+After the sequencer verifies a stable advance, either publication workflow
+requests one Canary catch-up with the nightly build and smoke policy.
+If verification failed after the channels moved, a successful recovery requests
+the same check even when there's nothing left to publish. The check waits
+for any running Canary build, then compares the published stable version with
+the stable core of the live Canary. If Stable is ahead, the catch-up run
+tags whichever published commit contains the other. That can mean
+rebuilding the same Canary commit with a new version. It never takes extra
+commits from `main`, and refuses divergent histories or a target outside `main`.
+The result uses the Canary package identity and feeds, so existing installs
+keep receiving nightlies. The stable release does not wait for the rebuild.
+To preview the decision without creating a tag, run
+`python scripts/release.py --canary --catch-up --remote origin` in a full checkout
+with current tags and `origin/main`.
+
+The retired `v<stable>+canary.<stamp>` and
 `-canary.` identities are no longer produced; old ones age out through
 `--prune-canaries`.
 If a process stops after pushing the canary tag, rerunning the command verifies

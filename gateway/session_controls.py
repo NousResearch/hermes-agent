@@ -6,7 +6,6 @@ import re
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 import sqlite3
 import uuid
 
@@ -18,25 +17,15 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
-
-if TYPE_CHECKING:
-    from tui_gateway.contracts.registry import MethodContract
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
 
 
-async def _dispatch_live_batch(connection, handler, contract: 'MethodContract | None', ref, params, original_params,
-                               rid, method):
-    from tui_gateway.contracts.registry import check_params_accepted, check_result, unknown_method_message
-
-    if contract is None:
-        return {'jsonrpc': '2.0', 'id': rid, 'error': {
-            'code': -32601, 'message': unknown_method_message(method), 'data': {'reason': 'unknown_method'}}}
-    # The socket reader handles answers inline. Never enter owner-scope preparation or restore here.
-    result = await handler(connection, ref, params)
-    check_params_accepted(contract, original_params)
-    check_result(contract, result)
-    return {'jsonrpc': '2.0', 'id': rid, 'result': result}
+def _storage_failure_data(exc: BaseException | None) -> dict:
+    """The ``error.data`` for a store failure. The reason stays ``storage_unavailable`` (clients retry on
+    it); a full disk adds ``cause`` so the client can say so instead of blaming the model connection."""
+    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
@@ -44,7 +33,7 @@ async def _dispatch_live_batch(connection, handler, contract: 'MethodContract | 
 def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
-    data = {'reason': exc.reason}
+    data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
     for key in ('field', 'detail'):
         value = getattr(exc, key, None)
         if value:
@@ -280,6 +269,17 @@ class AuthorityConnection:
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
         raise AuthorityRefusal('profile_mismatch')
 
+    def serving_connection(self, params):
+        """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
+        served ``profile`` names (``_sibling_for``); None when dispatch would refuse the profile."""
+        profile = params.get('profile') if isinstance(params, dict) else None
+        if not (isinstance(profile, str) and profile):
+            return self
+        try:
+            return self._sibling_for(profile) or self
+        except AuthorityRefusal:
+            return None
+
     def awaits_profile_start(self, request, held=()):
         """Whether a shared socket holds *request* off its serial lane: ``(key, started)`` when a
         host-scoped frame names a profile hot-serve is still building (``started`` is set once the
@@ -343,10 +343,13 @@ class AuthorityConnection:
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
+        handlers['media.attach_bytes'] = partial(attach_bytes, self, media=True)
         from gateway.session_complete_path import complete_path
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune
         handlers['session.prune'] = partial(prune, self)
+        from gateway.session_prompt_history import handlers as prompt_history_handlers
+        handlers.update(prompt_history_handlers(self))
         from gateway.session_usage import account_usage, stats
         handlers['session.stats'] = partial(stats, self)
         handlers['session.account_usage'] = partial(account_usage, self)
@@ -449,10 +452,11 @@ class AuthorityConnection:
             # commits in a worker here, so the handler's synchronous restore only reads.
             from gateway.session_local_adoption import adopt_before_restore
             await adopt_before_restore(authority, ref.session_id)
+        if live_batch is not None and contract is None:
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': -32601, 'message': unknown_method_message(method), 'data': {'reason': 'unknown_method'}}}
+        handlers = {method: partial(live_batch, self)} if live_batch is not None else self.handlers()
         try:
-            if live_batch is not None:
-                return await _dispatch_live_batch(self, live_batch, contract, ref, params, original_params, rid, method)
-            handlers = self.handlers()
             from gateway.session_group_controls import GROUP_METHODS, dispatch_group_control
             # Every handler reads config/jobs/policy for the OWNING profile: enter its home so
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
@@ -461,7 +465,8 @@ class AuthorityConnection:
             from gateway.session_authorities import async_owner_scope
             from gateway.session_connections import METHODS as CONNECTION_METHODS, session_owned
             from gateway.session_plugin_rpc import call_plugin_rpc, resolve_plugin_rpc
-            async with async_owner_scope(self.authority):
+            # Inline answers only touch live waiters. The serial handler waiting on one may hold the scope.
+            async with (contextlib.nullcontext() if live_batch is not None else async_owner_scope(self.authority)):
                 if getattr(self.authority, 'retired', False):
                     raise AuthorityRefusal('runtime_retired')
                 if method in GROUP_METHODS or method == 'profiles.list':
@@ -493,7 +498,7 @@ class AuthorityConnection:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}
+                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward
@@ -1035,11 +1040,10 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'clarify_projection'}
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'display_kind', 'title_preview',
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
         if forbidden:
-            raise AuthorityRefusal('invalid_params')
-        if params.get('clarify_projection') is not None and not getattr(self.transport, 'canonical_clarify_projection', False):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:

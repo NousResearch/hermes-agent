@@ -74,6 +74,17 @@ def _process_started(pid: int) -> float | None:
         return None
 
 
+def _gateway_mode(home: Path, pid: int) -> tuple[bool, bool]:
+    """Whether gateway ``pid`` runs ``--sessions-only`` and ``--idle-exit`` (its PID record's argv), so
+    a restart brings it back as it was, not as a full gateway with messaging and cron."""
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    from gateway.status import _read_pid_record
+
+    record = _read_pid_record(home / "gateway.pid")
+    argv = record.get("argv") if isinstance(record, dict) and record.get("pid") == pid else None
+    return running_gateway_is_sessions_only(home, pid), isinstance(argv, list) and "--idle-exit" in argv
+
+
 def pause(owner_pid: int, record: Path) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter."""
     from gateway.control_socket import pause_gateway_for_update
@@ -87,11 +98,14 @@ def pause(owner_pid: int, record: Path) -> dict:
     entries = []
     result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
     for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
+        # Read before the pause: a gateway that then exits takes its PID record with it.
+        sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
         ack = pause_gateway_for_update(gateway.home)
         accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
         entries.append({
             "pid": gateway.pid, "started": _process_started(gateway.pid),
             "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
+            "sessions_only": sessions_only, "idle_exit": idle_exit,
             # Units are named by count only: their goals and commands are user content.
             "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
         })
@@ -108,7 +122,8 @@ _EXIT_WAIT_SECONDS = 15.0
 _RESTART_TIMEOUT_SECONDS = 30.0
 
 
-def _restart_exited(pid: int, started: float | None, home: Path) -> bool:
+def _restart_exited(pid: int, started: float | None, home: Path, *, idle_exit: bool = False,
+                    sessions_only: bool = False) -> bool:
     """Start a gateway the failed update already stopped again, once it has gone (``gateway ensure``).
 
     The pid counts as the recorded gateway only while its start time still matches: a reused pid
@@ -125,7 +140,8 @@ def _restart_exited(pid: int, started: float | None, home: Path) -> bool:
         pass
     except psutil.TimeoutExpired:
         return False
-    return ensure_gateway_runtime(home, timeout=_RESTART_TIMEOUT_SECONDS).state == "ready"
+    return ensure_gateway_runtime(home, timeout=_RESTART_TIMEOUT_SECONDS, idle_exit=idle_exit,
+                                  sessions_only=sessions_only).state == "ready"
 
 
 def cancel(record: Path) -> dict:
@@ -137,15 +153,20 @@ def cancel(record: Path) -> dict:
         recorded = json.loads(record.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {"gateways": []}
+    # Every paused gateway hears the cancel before any wait or restart: one still draining could
+    # otherwise finish and exit while an earlier one's stop is waited on.
+    paused = [entry for entry in recorded.get("gateways") or [] if entry.get("paused")]
+    acks = [cancel_gateway_update_pause(Path(entry["home"])) for entry in paused]
     outcomes = []
-    for entry in recorded.get("gateways") or []:
-        if entry.get("paused"):
-            home = Path(entry["home"])
-            ack = cancel_gateway_update_pause(home)
-            outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
-            if not outcome["cancelled"]:
-                outcome["restarted"] = _restart_exited(int(entry["pid"]), entry.get("started"), home)
-            outcomes.append(outcome)
+    for entry, ack in zip(paused, acks):
+        outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
+        if ack and ack.get("plan_restored"):
+            outcome["plan_restored"] = True  # back on a restart it had planned; it handles that itself
+        elif not outcome["cancelled"]:
+            outcome["restarted"] = _restart_exited(
+                int(entry["pid"]), entry.get("started"), Path(entry["home"]),
+                idle_exit=bool(entry.get("idle_exit")), sessions_only=bool(entry.get("sessions_only")))
+        outcomes.append(outcome)
     record.unlink(missing_ok=True)
     return {"gateways": outcomes}
 

@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog } from 'electron'
+import type { App, Dialog, Shell } from 'electron'
 
 import {
   gatewayUnitDirs,
@@ -26,11 +26,13 @@ import {
 } from './appimage-payload'
 import {
   refreshLinuxBundledGatewayService,
+  repairLinuxBundledGatewayService,
   runBundledSourceMigrationCli,
   stopInstalledLinuxApp,
   stopInstalledMacApp
 } from './bundle-process-handoff'
 import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
+import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
   detectInstalledLinuxStableBundle,
@@ -49,7 +51,9 @@ import {
   readBundleShortVersion
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
+import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
+import { hasClosePreviewFlag } from './preview-guest-escape'
 import { ownAppImage } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -60,6 +64,11 @@ import {
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import {
+  type PackageActivation,
+  repairSourceDesktopShortcuts,
+  RESOLVE_PACKAGE_ACTIVATION_PS
+} from './windows-source-shortcuts'
 
 const SOURCE_MIGRATION_INSPECT_TIMEOUT_MS = 15_000
 const SOURCE_MIGRATION_RUN_TIMEOUT_MS = 45_000
@@ -141,11 +150,8 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
 }
 
 /**
- * Synchronous pre-exit check called ONLY when `acquireSingleInstanceLock()` returned false.
- *
- * Returns true ONLY when a Stable bundled macOS app (outside /Applications) or Linux AppImage
- * was launched with a DIFFERENT version from the installed/running copy (so we can handle a
- * direct-download upgrade or show a downgrade warning instead of silently exiting!).
+ * Check Stable bundle eligibility before requesting the lock on macOS (different installed
+ * version) or after losing it on Linux (different AppImage from the lock owner).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -190,10 +196,51 @@ function resolveLinuxPayloadCopyPlan(
   }
 }
 
+type LockApp = Pick<App, 'requestSingleInstanceLock' | 'getPath'>
+
+function requestLockClearingStale(app: LockApp): boolean {
+  if (app.requestSingleInstanceLock()) {
+    return true
+  }
+
+  const stalePid = removeStaleSingletonLock(app.getPath('userData'))
+
+  if (stalePid !== null) {
+    console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
+
+    return app.requestSingleInstanceLock()
+  }
+
+  return false
+}
+
+export interface PrimaryOrSecondaryLock {
+  isPrimaryInstance: boolean
+  secondaryBundleHandoff: boolean
+}
+
+// Both URL schemes main.ts accepts (dev adds `hermes-dev`); a launch carrying either is a delivery.
+const LAUNCH_DEEP_LINK_SCHEMES = ['hermes', 'hermes-dev'] as const
+
+/** A launch whose argv carries something the running app must receive (deep link or summon flag). */
+function carriesLaunchDelivery(argv: readonly string[]): boolean {
+  return extractDeepLink(argv, LAUNCH_DEEP_LINK_SCHEMES) !== null || hasClosePreviewFlag(argv)
+}
+
+type HandoffCheckOverrides = Pick<SecondaryBundleHandoffCheck, 'homeDir' | 'access' | 'exists' | 'readBundleVersion'>
+
 /**
  * Acquire Electron's single-instance lock (clearing stale Linux/X11 locks from #78101)
  * and, when another instance holds the lock, decide whether this Stable bundle should
  * stay alive briefly for a secondary upgrade/downgrade handoff instead of exiting silently.
+ *
+ * macOS: a lock request that LOSES before `ready` suppresses `ready` for good, and one that
+ * loses after `ready` sends the holder `second-instance`, whose handler activates its window
+ * over this process's prompt. So a different-version Stable bundle facing a live GUI from
+ * another `.app` never requests the lock: it is a handoff-only process that always exits or
+ * relaunches from /Applications, so it never boots as primary and never needs the lock.
+ * A launch that carries a deep link or summon flag keeps the ordinary request, which
+ * delivers it to the running app, and then exits instead of prompting.
  */
 export function acquirePrimaryOrSecondaryLock(opts: {
   app: Pick<App, 'requestSingleInstanceLock' | 'getPath' | 'getVersion' | 'isPackaged' | 'exit'>
@@ -202,51 +249,52 @@ export function acquirePrimaryOrSecondaryLock(opts: {
   execPath?: string
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
-}): { isPrimaryInstance: boolean; secondaryBundleHandoff: boolean } {
-  const acquire = (): boolean => {
-    if (opts.app.requestSingleInstanceLock()) {
-      return true
+  handoffCheck?: HandoffCheckOverrides
+  readMacLockOwnerBundle?: (userDataDir: string) => string | null
+}): PrimaryOrSecondaryLock {
+  const env = opts.env ?? process.env
+  const argv = opts.argv ?? process.argv
+  const platform = opts.platform ?? process.platform
+  const execPath = opts.execPath ?? process.execPath
+  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
+  const isStable = (): boolean => isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })
+
+  const handoffEligible = (): boolean =>
+    shouldAttemptSecondaryBundleHandoff({
+      ...opts.handoffCheck,
+      isPackaged,
+      installStamp: opts.installStamp,
+      platform,
+      execPath,
+      userDataDir: opts.app.getPath('userData'),
+      appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
+      env,
+      argv
+    })
+
+  const macDelivery = platform === 'darwin' && carriesLaunchDelivery(argv)
+
+  if (platform === 'darwin' && !macDelivery && isStable() && handoffEligible()) {
+    const ownBundle = resolveMacAppBundle(execPath, 'darwin')
+    const userDataDir = opts.app.getPath('userData')
+    const ownerBundle = (opts.readMacLockOwnerBundle ?? (dir => readMacLiveLockOwnerBundle({ userDataDir: dir })))(
+      userDataDir
+    )
+
+    if (ownBundle && ownerBundle && path.posix.resolve(ownerBundle) !== path.posix.resolve(ownBundle)) {
+      console.error(`[hermes] ${ownerBundle} is running; handing off without the single-instance lock`)
+
+      return { isPrimaryInstance: false, secondaryBundleHandoff: true }
     }
-
-    const stalePid = removeStaleSingletonLock(opts.app.getPath('userData'))
-
-    if (stalePid !== null) {
-      console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
-
-      return opts.app.requestSingleInstanceLock()
-    }
-
-    return false
   }
 
-  const isPrimaryInstance = acquire()
-
-  if (isPrimaryInstance) {
+  if (requestLockClearingStale(opts.app)) {
     return { isPrimaryInstance: true, secondaryBundleHandoff: false }
   }
 
-  const env = opts.env ?? process.env
-  const argv = opts.argv ?? process.argv
-  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
-
-  // Fast-path non-Stable / dev / test stubs without touching optional Electron app getters.
-  if (!isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })) {
-    console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
-    opts.app.exit(0)
-
-    return { isPrimaryInstance: false, secondaryBundleHandoff: false }
-  }
-
-  const secondaryBundleHandoff = shouldAttemptSecondaryBundleHandoff({
-    isPackaged,
-    installStamp: opts.installStamp,
-    platform: opts.platform ?? process.platform,
-    execPath: opts.execPath ?? process.execPath,
-    userDataDir: opts.app.getPath('userData'),
-    appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
-    env,
-    argv
-  })
+  // On macOS a pre-ready loss suppresses `ready`, even if the owner probe missed.
+  // Only the lockless path above can hand off there.
+  const secondaryBundleHandoff = platform !== 'darwin' && isStable() && handoffEligible()
 
   if (!secondaryBundleHandoff) {
     console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
@@ -431,6 +479,7 @@ function createLinuxGuardOptions(
     },
     refreshGatewayService: (payloadRoot, previousPayloadDir) =>
       refreshLinuxBundledGatewayService(payloadRoot, { homeDir, previousPayloadDir, log: deps.log }),
+    repairGatewayService: payloadRoot => repairLinuxBundledGatewayService(payloadRoot, { homeDir, log: deps.log }),
     pruneStalePayloads: async (_bundlesRoot, _currentBuildDir, supersededBuildKey) => {
       if (plan && supersededBuildKey) {
         await removeSupersededPayloadCopy(
@@ -459,11 +508,14 @@ export function buildBundleMigrationCliArgs(
     bundleCommitDate?: number | null
     keepCheckout?: boolean
     forceStop?: boolean
+    repairDanglingShims?: boolean
   }
 ): string[] {
   const args = mode === 'inspect' ? ['inspect', '--json'] : ['migrate', '--yes', '--json']
+  // Limited launcher repair never names a source root or force-stops anything, and always keeps the checkout.
+  const repair = mode === 'migrate' && Boolean(opts.repairDanglingShims)
 
-  if (mode === 'migrate' && opts.sourceRoot) {
+  if (mode === 'migrate' && opts.sourceRoot && !repair) {
     args.push('--source-root', opts.sourceRoot)
   }
 
@@ -483,12 +535,16 @@ export function buildBundleMigrationCliArgs(
     args.push('--bundle-commit-date', String(opts.bundleCommitDate))
   }
 
-  if (mode === 'migrate' && opts.keepCheckout) {
+  if (mode === 'migrate' && (opts.keepCheckout || repair)) {
     args.push('--keep-checkout')
   }
 
-  if (mode === 'migrate' && opts.forceStop) {
+  if (mode === 'migrate' && opts.forceStop && !repair) {
     args.push('--force-stop')
+  }
+
+  if (repair) {
+    args.push('--repair-dangling-shims')
   }
 
   return args
@@ -545,8 +601,78 @@ export interface BundleLaunchGuardsDeps {
   installStamp: Readonly<InstallStamp> | null
   hermesHome: string
   resourcesPath: string
+  /** Windows: per-user shortcut access for handing off installer-created source shortcuts. */
+  shortcuts?: Pick<Shell, 'readShortcutLink' | 'writeShortcutLink'>
   onMacGuardResult?: (result: MacApplicationsGuardResult) => void
   log: (message: string) => void
+}
+
+/** Only an affirmative, successful migration of a source checkout on this launch authorizes shortcut changes. */
+const SHORTCUT_REPAIR_REASONS = new Set<SourceMigrationGuardResult['reason']>([
+  'migrated-switched-over',
+  'migrated-deleted',
+  'migrated-partial'
+])
+
+/**
+ * Windows only: right after this launch's accepted source switch, hand off the installer-created
+ * `Hermes.lnk` for that checkout: remove the Start Menu one (the package has its own entry) and
+ * point the Desktop one at the registered package. Never blocks startup.
+ */
+export function scheduleSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceMigrationResult: SourceMigrationGuardResult | null,
+  userDataDir: string
+): Promise<unknown> | null {
+  const sourceRoot = sourceMigrationResult?.sourceRoot
+
+  if (process.platform !== 'win32' || !sourceMigrationResult || !sourceRoot || !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)) {
+    return null
+  }
+
+  return runSourceShortcutRepair(deps, sourceRoot, userDataDir).catch(error => {
+    deps.log(`[migration] source shortcut repair failed: ${error instanceof Error ? error.message : String(error)}`)
+  })
+}
+
+async function runSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceRoot: string,
+  userDataDir: string
+): Promise<unknown> {
+  const shortcuts = deps.shortcuts ?? (await import('electron')).shell
+
+  return repairSourceDesktopShortcuts({
+    platform: process.platform,
+    env: process.env,
+    sourceRoot,
+    desktopFolders: [deps.app.getPath('desktop')],
+    startMenuFolders: [path.win32.join(deps.app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')],
+    prepareIcon: () => {
+      const source = path.join(deps.resourcesPath, 'icon.ico')
+
+      if (!fs.existsSync(source)) {
+        return null
+      }
+
+      const target = path.join(userDataDir, 'Hermes.ico')
+      fs.copyFileSync(source, target)
+
+      return target
+    },
+    readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
+    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    resolveActivation: async (): Promise<PackageActivation> => {
+      const { runChannelPowerShell } = await import('./updater/channel-native')
+      const result = await runChannelPowerShell(
+        RESOLVE_PACKAGE_ACTIVATION_PS,
+        JSON.stringify({ executable: process.execPath })
+      )
+
+      return JSON.parse(result.stdout) as PackageActivation
+    },
+    log: deps.log
+  })
 }
 
 /**
@@ -639,6 +765,22 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
         return shouldProvisionBundledCliLinks(inspectPayload.root, deps.log)
       },
+      // POSIX launcher repair replaces the CLI command, so it must honor suppressed provisioning
+      // (Linux downgrade "keep links"); Windows relies on the package alias instead.
+      canRepairLaunchers: () => process.platform === 'win32' || !suppressCliProvision,
+      launcherWorks: launcher => {
+        if (process.platform === 'win32') {
+          return true
+        }
+
+        try {
+          fs.accessSync(launcher, fs.constants.X_OK)
+
+          return fs.statSync(launcher).isFile()
+        } catch {
+          return false
+        }
+      },
       inspectSource: async ({ hermesHome, runningAppPath: appPath, bundleVersion, bundleCommit, bundleCommitDate }) => {
         const args = buildBundleMigrationCliArgs('inspect', {
           runningAppPath: appPath,
@@ -662,7 +804,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         bundleCommit,
         bundleCommitDate,
         keepCheckout,
-        forceStop
+        forceStop,
+        repairDanglingShims
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
         // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
@@ -686,7 +829,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           bundleCommit,
           bundleCommitDate,
           keepCheckout,
-          forceStop
+          forceStop,
+          repairDanglingShims
         })
         const parsed = await runBundledSourceMigrationCli(durablePayload, args, {
           hermesHome,
@@ -719,6 +863,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       log: deps.log
     })
   }
+
+  void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)
 
   return {
     macGuardResult,

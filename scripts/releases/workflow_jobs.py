@@ -41,6 +41,9 @@ class Kind(enum.Enum):
     AGGREGATOR = "an aggregator that runs whatever upstream did"
     NEEDED = "a job other jobs wait on"
     CALL = "a reusable-workflow call"
+    # Job-level ``continue-on-error: true``: its red never fails its workflow, and jobs that
+    # need it see it succeed and run, so a red here hides no test (best-effort preparation).
+    ADVISORY = "a best-effort job (continue-on-error) whose red fails nothing"
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,8 @@ def _kind(workflow: str, job_id: str) -> Kind:
     jobs = jobs_of(workflow)
     if "uses" in jobs[job_id]:
         return Kind.CALL
+    if jobs[job_id].get("continue-on-error") is True:
+        return Kind.ADVISORY
     if aggregator(jobs[job_id]):
         return Kind.AGGREGATOR
     waiting = [other for other, job in jobs.items() if job_id in needs(job) and not aggregator(job)]

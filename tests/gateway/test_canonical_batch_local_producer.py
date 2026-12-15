@@ -44,7 +44,7 @@ async def test_native_local_gui_admission_invokes_batch_producer(tmp_path, monke
         resume = await rpc(connection, 'session.resume', session_id=ref.session_id)
         assert 'result' in resume, resume
         submitted = await rpc(connection, 'prompt.submit', session_id=ref.session_id, submission_id='local-gui',
-                              text='inert batch producer', clarify_batch=True, clarify_projection='canonical_batch_v1')
+                              text='inert batch producer', clarify_batch=True)
         assert submitted['result']['status'] == 'queued', submitted
         batch = await opening(peer)
         assert batch['identity']['profile_id'] == str(tmp_path)

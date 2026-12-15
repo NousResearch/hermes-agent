@@ -149,7 +149,7 @@ async def test_real_admission_producer_negotiation_snapshot_and_exact_terminal(t
         assert (await rpc(legacy_connection, 'session.resume', session_id='s')).get('result')
         stream = authority.sessions['s'].event_stream
         submitted = await rpc(connection, 'prompt.submit', session_id='s', submission_id='batch-turn', text='ask',
-                              clarify_batch=True, clarify_projection='canonical_batch_v1')
+                              clarify_batch=True)
         assert submitted['result']['status'] == 'queued', submitted
         projection = await opening(peer)
         rid, identity = projection['request_id'], projection['identity']
@@ -219,16 +219,18 @@ async def test_real_admission_producer_negotiation_snapshot_and_exact_terminal(t
         assert replay['result']['clarify_batches'] == []
         assert not any(f['type'] == 'clarify.batch.request' for f in replay['result']['events'])
         row = next(r for r in authority.persistence.admissions.list(session_id='s', pending_only=False) if r.request_id == 'batch-turn')
-        assert row.payload['cli_turn_v1'] == {'clarify_batch': True, 'clarify_projection': 'canonical_batch_v1'}
-        # Capability is not turn selection. A later legacy admission stays raw, and one
-        # viewer declining it must not prevent the other viewer from answering.
-        legacy_submit = await rpc(connection, 'prompt.submit', session_id='s', submission_id='legacy-turn', text='legacy',
-                                  clarify_batch=True)
+        assert row.payload['cli_turn_v1'] == {'clarify_batch': True}
+        # A native producer need not know how another viewer receives the same batch.
+        peer.frames.clear()
+        legacy.frames.clear()
+        legacy_submit = await rpc(legacy_connection, 'prompt.submit', session_id='s', submission_id='legacy-turn',
+                                  text='legacy', clarify_batch=True)
         assert legacy_submit['result']['status'] == 'queued'
-        await async_wait_until(lambda: any(f.get('method') == 'clarify' for f in peer.frames))
-        raw = next(f for f in peer.frames if f.get('method') == 'clarify')
-        await async_wait_until(lambda: any(f.get('id') == raw['id'] for f in legacy.frames))
-        await connection.dispatch({'id': raw['id'], 'error': {'code': -32601, 'message': 'unsupported'}})
+        projected = await opening(peer)
+        await async_wait_until(lambda: any(f.get('method') == 'clarify' for f in legacy.frames))
+        raw = next(f for f in legacy.frames if f.get('method') == 'clarify')
+        assert raw['id'] == projected['request_id'] != rid
+        assert not any(f.get('method') == 'clarify' for f in peer.frames)
         result = {'answers': {'q0': 'legacy answer'}, 'outcome': 'submitted'}
         assert requests.resolve({'id': raw['id'], 'result': result}, transport=legacy)
         await authority.sessions['s'].task

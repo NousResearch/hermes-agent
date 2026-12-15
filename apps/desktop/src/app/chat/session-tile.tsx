@@ -22,7 +22,6 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
-import { blobToDataUrl } from '@/app/session/hooks/use-prompt-actions/utils'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
@@ -41,19 +40,12 @@ import {
 import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { runtimeTranslations, useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
-import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
-import { finishSecondaryTileReconnect } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import {
-  $tileReconnectGeneration,
-  registerMountedSessionTile,
-  TileReconnectSuperseded
-} from '@/store/gateway-tile-reconnect'
+import { $tileRebinds, registerMountedSessionTile, TileReconnectSuperseded } from '@/store/gateway-tile-reconnect'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
@@ -89,6 +81,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
 import { type ComposerScope, ComposerScopeProvider } from './composer/scope'
+import { transcribeVoiceClip } from './composer/transcribe-voice-clip'
 import { useComposerActions } from './hooks/use-composer-actions'
 import { paneMirror } from './pane-mirror'
 import { SessionDraftTitle } from './session-draft-title'
@@ -241,20 +234,6 @@ function buildTileView(storedSessionId: string): SessionView {
 // Module-level constants so these ChatView props are referentially stable —
 // transcription needs no per-tile state.
 const noop = () => undefined
-
-const tileTranscribeAudio = async (audio: Blob, owner?: ResolvedOwner) => {
-  // Client-direct first (profile's own STT provider, no gateway audio hop);
-  // relay when the provider is not client-callable. Same ladder as the main
-  // composer's transcribeVoiceAudio. `owner` is the recording's owner — the
-  // tile's (connection, profile), resolved when its mic opened.
-  const direct = await transcribeAudioClientDirect(audio, owner)
-
-  if (direct !== null) {
-    return direct
-  }
-
-  return (await transcribeAudio(await blobToDataUrl(audio), audio.type, owner)).transcript
-}
 
 /** Toggle pin for a tile's session, keyed on the durable lineage-root id —
  *  the same identity rule as the tab menu (`useTileMenuRow`) and the primary
@@ -466,7 +445,7 @@ function TileChat({
           onSubmit={actions.submitText}
           onThreadMessagesChange={actions.handleThreadMessagesChange}
           onToggleSelectedPin={onToggleTilePin}
-          onTranscribeAudio={tileTranscribeAudio}
+          onTranscribeAudio={transcribeVoiceClip}
           reasoningMenuContent={reasoningMenuContent}
           requestModelOptionsForOwner={requestTileGateway}
         />
@@ -484,18 +463,19 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const runtimeId = tile?.runtimeId ?? null
   const gatewayOpen = useStore($gatewayState) === 'open'
   const delegateRevision = useStore($sessionTileDelegateRevision)
-  const $reconnectGeneration = useMemo(
-    () => computed($tileReconnectGeneration, generations => generations.get(storedSessionId)),
-    [storedSessionId]
-  )
-  const reconnectGeneration = useStore($reconnectGeneration)
-  const resumingRef = useRef<{ generation: symbol | undefined } | null>(null)
+  const rebind = useStore($tileRebinds).get(storedSessionId)
+  const resumingRef = useRef<typeof rebind | null>(null)
   const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
   // Same quiet window as the primary thread: a warm tile resume usually lands
   // before the timer, so it never flashes the loader (HADESK-620).
   const showSessionSpinner = useDelayedLoading(!runtimeId)
 
-  useLayoutEffect(() => registerMountedSessionTile(storedSessionId), [storedSessionId])
+  useLayoutEffect(() => registerMountedSessionTile(storedSessionId), [
+    storedSessionId,
+    ownerRoute?.connectionId,
+    ownerRoute?.profile,
+    ownerRoute?.targetProfile
+  ])
 
   const storedSessionStillExists = useCallback(
     () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
@@ -556,7 +536,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       !shouldResumeSessionTile({
         gatewayOpen,
         removalPending: isSessionRemovalPending(storedSessionId),
-        resuming: resumingRef.current !== null && resumingRef.current.generation === reconnectGeneration,
+        resuming: resumingRef.current === rebind,
         runtimeId,
         tileError: tile?.error
       })
@@ -570,32 +550,26 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       return
     }
 
-    const attempt = { generation: reconnectGeneration }
-    resumingRef.current = attempt
-    const current = () => resumingRef.current === attempt && $reconnectGeneration.get() === reconnectGeneration
-    const finishReconnect = () => {
-      if (ownerRoute && reconnectGeneration) {
-        finishSecondaryTileReconnect(ownerRoute, storedSessionId, reconnectGeneration)
-      }
-    }
+    resumingRef.current = rebind
+    const isCurrent = () => (rebind ? rebind.current() : !$tileRebinds.get().has(storedSessionId))
 
     delegate
       .resumeTile(storedSessionId)
       .then(id => {
-        if (current()) {
+        if (isCurrent()) {
           patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
-          finishReconnect()
+          rebind?.finish()
         }
       })
       .catch(async (err: unknown) => {
-        if (!current() || err instanceof TileReconnectSuperseded) {
+        if (!isCurrent() || err instanceof TileReconnectSuperseded) {
           return
         }
-        finishReconnect()
         const message = err instanceof Error ? err.message : String(err)
 
         if (!/session not found|\b404\b/i.test(message)) {
           patchSessionTile(storedSessionId, { error: message })
+          rebind?.finish()
 
           return
         }
@@ -606,35 +580,27 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // retried by the user, but must never be deleted on an inconclusive
         // reconnect-time lookup.
         const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
-        const currentTile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+        const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
         const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
         const error = sessionTileResumeFailure(
           message,
           Boolean(durableSession),
-          Boolean(currentTile && !currentTile.runtimeId),
+          Boolean(current && !current.runtimeId),
           identityChanged
         )
 
-        if (error && current()) {
+        if (error && isCurrent()) {
           patchSessionTile(storedSessionId, { error })
+          rebind?.finish()
         }
       })
       .finally(() => {
-        if (resumingRef.current === attempt) {
+        if (resumingRef.current === rebind) {
           resumingRef.current = null
         }
       })
-  }, [
-    $reconnectGeneration,
-    delegateRevision,
-    gatewayOpen,
-    ownerRoute,
-    reconnectGeneration,
-    runtimeId,
-    storedSessionId,
-    tile?.error
-  ])
+  }, [delegateRevision, gatewayOpen, ownerRoute, rebind, runtimeId, storedSessionId, tile?.error])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

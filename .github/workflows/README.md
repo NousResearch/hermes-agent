@@ -54,6 +54,7 @@ release.py release       → stable-release.yml ─┬─ ci.yaml (release: true
                                                ├─ desktop-bundled-release.yml (candidate / publish)
                                                └─ install-e2e-{windows,macos}-run.yml (signed upgrade)
 Stable Release completed (failed) → stable-release-publication.yml (rerun failed jobs / publish)
+Verified stable advance (either publisher) → canary-release.yml (catch_up=true)
 ```
 
 ---
@@ -101,8 +102,8 @@ The pattern repeats across files:
   (shared with `stable-release-publication`), `pages` (deploy),
   `docs-search-monitor`, `install-e2e-red-tracker`. All of them queue
   (`cancel-in-progress: false`).
-  GitHub keeps only one *pending* run per group, so a newer queued run
-  replaces an older queued one. `install-e2e-red-tracker-auto` serializes
+  GitHub keeps only one *pending* run per group unless the workflow sets
+  `queue: max`, as `canary-release` does. `install-e2e-red-tracker-auto` serializes
   automatic canary tracking (`stable-release.yml`'s `track-canary-red` job)
   together with live manual replays (`install-e2e-red.yml`, `dry-run=false`)
   so both cannot open a duplicate issue; dry-run previews get a group of
@@ -155,10 +156,14 @@ starts no `workflow_run` workflow when it completes. This is why:
 CI jobs measured when right-sizing, a halving of the cores was kept only where the job got
 less than 15% slower (a second halving, 16 → 8, was tried only for jobs under 10% at the
 first); `catalog-tests` and `docs-site-checks` moved anyway (each added under a minute).
-The only GitHub-hosted
-labels are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
+GitHub-hosted labels
+are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
 `windows-latest-16-core-arm`, `windows-latest-32-arm-core`): Blacksmith has no Windows arm64
-runners. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
+runners. Jobs that launch the installed MSIX exe (the x64 MSIX smoke in
+`desktop-bundle-smoke.yml` and the x64 packaged-bundle leg in `install-e2e-windows-bundled.yml`,
+which runs the Windows signed-package acceptance) run on the standard `windows-2025`: a
+Blacksmith Windows runner can deny `CreateProcess` on `C:\Program Files\WindowsApps\...\*.exe`
+(`Access is denied.`). `tests/ci/test_msix_launch_runners.py` keeps them there. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
 is setup or a native build that does not scale with cores.
 No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 (manifest lists, alias promotion) set up buildx with `docker/setup-buildx-action`
@@ -345,6 +350,7 @@ branch protection.
 | `docker.yml`, **Docker Build, Test, and Publish** | `pull_request`, `push: main`, `workflow_call` (stable) | **PR:** `mode` (phase + classification, one job) → `build` only when the `docker` slow lane is on (Docker meta, dependency manifests, `pm/`, `tests/docker/`, webapp build recipe, or the `run-e2e` label). Builds slim+desktop × amd64+arm64 and runs the docker integration tests. Never pushes. **Push to `main` on the upstream repo:** always builds, then `publish` (env `container-publish`) and `merge` push `:main` / `:main-desktop` only (never `:latest`). **Stable `release-phase: test`:** builds the claim commit, tests it (unless the claim has no `docker-tests` lane), and archives the exact image. **`release-phase: publish`:** pushes the archived bytes under the attempt ref and returns the manifest digest. No `release: published` trigger, on purpose. | none (`gh run rerun`) |
 | `nix.yml`, **Nix flake check** | `pull_request`, `push: main`, `workflow_call` | `flake-check` runs when the `nix` lane is on (`nix/`, `flake.*`, dependency/npm manifests, `.github/`, `run-e2e` label). Every push to `main` turns it on. `release: true` forces it. | none |
 | `pm-bundle.yml`, **PM Bundle** | `pull_request` on `pm/**` (not `*.md`), `scripts/bundles/**`, the Windows build deps, `uv.lock`, `pyproject.toml`, itself; `workflow_dispatch`; `workflow_call` (stable) | Stages and smoke-tests `hermes pm bundle` on linux-x64, linux-arm64, darwin-arm64, win32-x64, win32-arm64. There is no Intel macOS leg. | `gh workflow run pm-bundle.yml [-f ref=<sha>]` |
+| `desktop-deps-warm.yml`, **Desktop dependency cache warm** | every 6 h `schedule`; `push: main` on the dependency locks, the Windows build deps, `scripts/bundles/desktop_toolchain.py`, the desktop cache transport, itself; `workflow_dispatch` | Upstream `main` only. Prepares win32-arm64 dependencies for the `desktop` producer (release runner label) and `payload-test` (pm-bundle's) and saves the exact keys those legs restore, so a release never compiles native sdists (obstore, cryptography) or re-uploads the snapshot. | `gh workflow run desktop-deps-warm.yml` |
 | `termux-verify.yml`, **Termux verification** | `push: main` / `pull_request` on `scripts/termux/**`, `pm/**` (not `*.md`), `tests/scripts/test_termux*`, itself; `workflow_dispatch`; `workflow_call` (stable) | `contracts` and `tui` always run. `r2-provisioned` is skipped on PRs. `native-runtime` (arm64) runs only when R2 secrets exist or `release: true`. A release run fails loudly without R2. | `gh workflow run termux-verify.yml` |
 | `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
 | `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; `workflow_run` of a successful Stable Release; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`, plus `:v<version>-desktop` after a stable release) on those three, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
@@ -548,6 +554,7 @@ merge:
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
 | `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Builds `apps/docs` with full history and uploads it as the `hermes-docs` production deployment (`hermesagent.com/docs`), signed in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 
 ---
@@ -559,7 +566,7 @@ merge:
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
-| `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
+| `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
 | `osv-scanner.yml` | Mondays 09:00 | dispatch | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab. Advisory (does not fail on vulnerabilities). Intentionally not per-PR. |
@@ -584,20 +591,24 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 
 `canary-release.yml`, **Canary Release**
 
-- **Runs:** daily at 06:41 UTC, or on `workflow_dispatch` from the default branch.
+- **Runs:** daily at 06:41 UTC, after stable advances, or by manual dispatch from the default branch.
+- **Stable catch-up:** both stable publishers dispatch with `catch_up=true` and
+  `require_green=false` after a verified advance or a successful recovery that
+  finds the published head already in place. The tag job waits for any
+  running Canary build, then compares the published versions. If Stable is
+  ahead, it builds the later of the two published commits as a Canary, not
+  the current tip of `main`. A catch-up skips pruning.
 - **Skipped:** the `tag` job skips when dispatched from any branch other than
   the default branch (it would tag unmerged code). `prune` skips when `tag`
   was skipped or cancelled.
-- **No new commits:** `release.py --canary` resumes an unpublished canary
-  until its protected head is live, or does nothing.
+- **No new commits:** a nightly rebuilds the last claim's commit if Stable's version
+  has increased. Otherwise it resumes an unpublished claim or does nothing.
 - **Flow:** `tag` runs `release.py --canary --publish`, which pushes the
   `canary.<UTC>-v<stable>` claim tag, drafts the prerelease, and **dispatches
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
-- A queued dispatch that a newer one superseded ends as `cancelled`. Only
-  `failure` signals a canary failure.
 
 ### Canary E2E
 
@@ -777,12 +788,14 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
 | `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
 | `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
+| `deploy-docs-vercel.yml` | Deploy Docs (Vercel) | main (paths), dispatch | none |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
+| `desktop-deps-warm.yml` | Desktop dependency cache warm | cron 6 h, main (paths), dispatch | none |
 | `docker-preview.yml` | Docker preview image | issue_comment (created) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
-| `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
+| `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site, Deploy Docs (Vercel)), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |

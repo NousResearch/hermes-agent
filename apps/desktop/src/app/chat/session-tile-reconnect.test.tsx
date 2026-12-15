@@ -323,15 +323,23 @@ test.each(['tile first', 'gap first'])('retained secondary reconnect recovers th
   expect(resumes(peer)).toHaveLength(1)
 })
 
-test('an exact default secondary whose replay succeeds still rebinds without messages', async () => {
+test.each(['open', 'closed'] as const)('a successful default replay rebinds once with ambient %s', async ambient => {
   const route = { ...owner, profile: 'default' }
   const { first, gapBindings } = await setup(route)
   let peer!: Peer
   await act(async () => {
+    setGatewayState(ambient)
     peer = await replace(first, route, next => sendGap(next, false))
   })
   await expect.poll(() => peer.snapshot).toBeTypeOf('function')
-  expect(resumes(peer)).toEqual([expect.objectContaining({ profile: 'default', omit_messages: true })])
+  if (ambient === 'closed') {
+    await act(async () => {
+      setGatewayState('open')
+    })
+  }
+  expect(resumes(peer)).toEqual([
+    expect.objectContaining({ session_id: storedId, profile: 'default', omit_messages: true })
+  ])
   await act(async () => {
     peer.snapshot!()
   })

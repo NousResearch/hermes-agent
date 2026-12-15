@@ -394,23 +394,26 @@ Closing text.
 
 
 @pytest.mark.parametrize('fmt', ['docx', 'pdf'])
-def test_table_ends_before_heading_with_pipe(tmp_path, fmt):
+@pytest.mark.parametrize('separator', ['', '---\n'])
+def test_table_ends_before_heading_with_pipe(tmp_path, fmt, separator):
     if fmt == 'pdf' and not shutil.which('soffice'):
         pytest.skip('LibreOffice not installed')
-    text = '| Phase | Time |\n| --- | --- |\nPilot | 2d\n## Pilot | production\nNext step.\n'
+    text = f'| Phase | Time |\n| --- | --- |\nPilot | 2d\n## Pilot | production\n{separator}Next step.\n'
     code, result = run(tmp_path, text, '--formats', fmt)
     assert code == 0, result
     path = result['outputs'][fmt]['path']
     if fmt == 'docx':
         from docx import Document
         doc = Document(path)
-        assert len(doc.tables[0].rows) == 2
+        assert len(doc.tables) == 1 and len(doc.tables[0].rows) == 2
         assert [(p.style.name, p.text) for p in doc.paragraphs if p.style.name.startswith('Heading')] == [
             ('Heading 2', 'Pilot | production')]
+        assert [p.text for p in doc.paragraphs if 'Next step.' in p.text] == ['Next step.']
+        assert len(doc.element.body.xpath('.//w:pBdr/w:bottom')) == int(bool(separator))
     else:
         from pypdf import PdfReader
         rendered = ' '.join(p.extract_text() for p in PdfReader(path).pages)
-        assert 'Pilot | production' in rendered and '## Pilot' not in rendered
+        assert 'Pilot | production' in rendered and '## Pilot' not in rendered and '---' not in rendered
 
 
 def test_table_does_not_swallow_piped_list_quote_or_fenced_example():
@@ -466,3 +469,13 @@ def test_only_ledger_evidence_suppresses_literal_citations():
                           '[2] https://example.org/costs\n')
     assert report.sources[1]['quotes'] == ['"Verbatim [7]."']
     assert report.cited_ids() == [2]
+
+
+def test_table_header_cannot_override_a_markdown_block_start():
+    from report_md import parse_report
+    for line, kind in (('## X | Y', 'heading'), ('- X | Y', 'bullet'), ('1. X | Y', 'numbered'),
+                       ('> X | Y', 'quote')):
+        report = parse_report(line + '\n--- | ---\n')
+        assert report.blocks[0].kind == kind, line
+    assert parse_report('X | Y\n--- | ---\n').blocks[0].kind == 'table'
+    assert parse_report('X | Y\n---\n').blocks[0].kind != 'table'

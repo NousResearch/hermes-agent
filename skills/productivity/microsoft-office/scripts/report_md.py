@@ -3,7 +3,7 @@
 """Parse a cited Markdown report into blocks the Office writers share.
 
 Understands the subset research reports use: ATX headings, paragraphs,
-bullet and numbered lists, pipe tables, **bold**, *italic*, [text](url)
+bullet and numbered lists, thematic breaks, pipe tables, **bold**, *italic*, [text](url)
 links, ![alt](path) images, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
 Sources block the grounded-citations ledger renders (``[n] URL — title``)
 or footnote definitions (``[^n]: URL — title``), with the indented ``> "quote"``
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 _HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
 _NUMBERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 _SOURCES_HEAD = re.compile(r"^(?:#{1,6}\s+)?(sources|references)\s*:?\s*$", re.IGNORECASE)
 _SOURCE_LINE = re.compile(
@@ -49,7 +50,7 @@ class Run:
 
 @dataclass
 class Block:
-    kind: str  # heading | paragraph | bullet | numbered | table | source | quote
+    kind: str  # heading | paragraph | bullet | numbered | table | source | quote | rule
     runs: list = field(default_factory=list)
     level: int = 0
     rows: list = field(default_factory=list)  # table: list of rows of run-lists
@@ -135,10 +136,14 @@ def parse_inline(text: str, *, citations=True) -> list:
 _CELL_SEP = re.compile(r"(?<!\\)\|")
 
 
-def _split_row(line: str) -> list:
+def _cells(line: str) -> list:
     row = line.strip().removeprefix("|")
     row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
-    return [parse_inline(c.strip().replace("\\|", "|")) for c in _CELL_SEP.split(row)]
+    return _CELL_SEP.split(row)
+
+
+def _split_row(line: str) -> list:
+    return [parse_inline(c.strip().replace("\\|", "|")) for c in _cells(line)]
 
 
 def _source_entry(line: str):
@@ -155,17 +160,26 @@ def _flush(blocks, para):
         para.clear()
 
 
+def _table_candidate(line):
+    # Markdown block openers take precedence over table syntax, both when
+    # looking for a header and when deciding where an existing table ends.
+    if not _CELL_SEP.search(line) or line.lstrip().startswith(">"):
+        return False
+    return not any(pattern.match(line) for pattern in (_HEADING, _BULLET, _NUMBERED, _FENCE, _SOURCE_LINE))
+
+
+def _starts_table(lines, i):
+    if i + 1 == len(lines) or not _table_candidate(lines[i]):
+        return False
+    rule = lines[i + 1]
+    return _TABLE_RULE.match(rule) is not None and len(_cells(lines[i])) == len(_cells(rule))
+
+
 def _take_table(lines, i, blocks):
     rows = [_split_row(lines[i])]
     i += 2  # header + rule
-    while i < len(lines) and "|" in lines[i]:
-        # A pipe is ordinary text inside a new Markdown block; neither leading
-        # nor trailing pipes are required for a genuine table row.
-        line = lines[i]
-        if line.lstrip().startswith(">") or any(pattern.match(line) for pattern in (
-                _HEADING, _BULLET, _NUMBERED, _FENCE, _SOURCE_LINE)):
-            break
-        rows.append(_split_row(line))
+    while i < len(lines) and _table_candidate(lines[i]):
+        rows.append(_split_row(lines[i]))
         i += 1
     blocks.append(Block("table", rows=rows))
     return i
@@ -277,7 +291,10 @@ def parse_report(text: str) -> Report:
             in_sources, evidence_source = True, None
         elif not line.strip():
             _flush(blocks, para)
-        elif "|" in line and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
+        elif _THEMATIC_BREAK.match(line):
+            _flush(blocks, para)
+            blocks.append(Block("rule"))
+        elif _starts_table(lines, i):
             _flush(blocks, para)
             i = _take_table(lines, i, blocks)
             continue

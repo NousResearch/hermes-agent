@@ -174,12 +174,25 @@ def _write_table(doc, rows, base_dir):
 _STYLES = {"bullet": "List Bullet", "numbered": "List Number", "quote": "Quote"}
 
 
+def _write_rule(doc):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    borders = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "6")
+    borders.append(bottom)
+    doc.add_paragraph()._p.get_or_add_pPr().append(borders)
+
+
 def write_docx(report, path, base_dir=""):
     from docx import Document
     doc = Document()
     for n, block in enumerate(report.blocks, start=1):
         if block.kind == "heading":
             _write_runs(doc.add_heading("", level=min(block.level, 9)), block.runs, base_dir)
+        elif block.kind == "rule":
+            _write_rule(doc)
         elif block.kind == "table":
             _write_table(doc, block.rows, base_dir)
         else:

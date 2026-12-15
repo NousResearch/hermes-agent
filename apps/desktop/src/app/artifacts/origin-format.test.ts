@@ -48,7 +48,8 @@ describe('artifact origin and format facets', () => {
   it('keeps the file the agent wrote where the user uploaded one, across pages and a stored snapshot', async () => {
     const shared = [
       { role: 'user', content: '@file:/work/chart.png\n\nRedraw this', timestamp: 1 },
-      { role: 'assistant', content: 'Overwrote it: MEDIA:/work/chart.png', timestamp: 2 }
+      { role: 'assistant', content: 'Overwrote it: MEDIA:/work/chart.png', timestamp: 2 },
+      { role: 'user', content: '@file:/work/chart.png', timestamp: 3 }
     ] as unknown as SessionMessage[]
 
     const origins = (records: ArtifactRecord[]) => records.map(record => `${record.origin}:${record.value}`).sort()
@@ -66,6 +67,11 @@ describe('artifact origin and format facets', () => {
     }))
 
     expect(origins(paged.artifacts)).toEqual(expected)
+    for (const items of [records, paged.artifacts]) {
+      const uploaded = items.find(item => item.origin === 'uploaded')!
+      const generated = items.find(item => item.origin === 'generated')!
+      expect(uploaded.timestamp).toBeGreaterThan(generated.timestamp)
+    }
 
     const chat = {
       key: chatKey('local', 'default', 's1'),
@@ -101,7 +107,9 @@ describe('artifact origin and format facets', () => {
       },
       // Never: traversal, home-relative, a folder, a ref typed mid-prose, a bare path in prose.
       { role: 'user', content: '@file:../secrets/key.pdf\n@file:~/x.pdf\n@folder:docs\n\nhi', timestamp: 4 },
-      { role: 'user', content: 'see\n@file:docs/typed.csv and /home/me/proj/mentioned.pdf', timestamp: 5 }
+      { role: 'user', content: 'see\n@file:docs/typed.csv and /home/me/proj/mentioned.pdf', timestamp: 5 },
+      { role: 'user', content: '@file:https://example.org/doc.pdf', timestamp: 6 },
+      { role: 'user', content: '```\n@image:/work/example.png\n[Audio attached at: /work/demo.wav]\n```', timestamp: 7 }
     ] as unknown as SessionMessage[]
 
     const values = collectArtifactsForSession(owned, turns).map(record => [record.value, record.origin])

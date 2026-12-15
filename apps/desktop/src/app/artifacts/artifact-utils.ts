@@ -2,6 +2,7 @@ import { fileUrlToNativePath } from '@hermes/shared'
 
 import { userTurnAttachmentRefs } from '@/lib/chat-messages/hydration'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { splitFencedCode } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
@@ -604,6 +605,10 @@ function workspaceAttachmentPath(value: string, workspace: null | string | undef
     return value
   }
 
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    return null
+  }
+
   const relative = segments.filter(segment => segment && segment !== '.')
 
   return workspace && ABSOLUTE_WORKSPACE_RE.test(workspace) && relative.length
@@ -612,7 +617,12 @@ function workspaceAttachmentPath(value: string, workspace: null | string | undef
 }
 
 function collectUserAttachments(message: SessionMessage, pushValue: PushValue, workspace?: null | string): void {
-  for (const ref of userTurnAttachmentRefs(messageText(message)).refs ?? []) {
+  // Keep a non-directive line in place of examples so a later file block cannot become the header.
+  const text = splitFencedCode(messageText(message))
+    .map(segment => (segment.code ? '\n…\n' : segment.text))
+    .join('')
+
+  for (const ref of userTurnAttachmentRefs(text).refs ?? []) {
     const path = workspaceAttachmentPath(unquoteMediaValue(ATTACHMENT_REF_RE.exec(ref)?.[1] || ''), workspace)
 
     if (path) {
@@ -782,7 +792,10 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
 
       const key = artifactRecordId(session.id, value, origin)
 
-      if (found.has(key)) {
+      const timestamp = artifactTimestamp(message, session)
+      const previous = found.get(key)
+
+      if (previous && previous.timestamp >= timestamp) {
         return
       }
 
@@ -795,7 +808,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session),
+        timestamp,
         origin
       })
     })
@@ -836,7 +849,8 @@ export async function loadArtifactsForSessions(
         }
 
         for (const artifact of collectArtifactsForSession(session, page.messages)) {
-          if (!sessionArtifacts.has(artifact.id)) {
+          const previous = sessionArtifacts.get(artifact.id)
+          if (!previous || artifact.timestamp > previous.timestamp) {
             sessionArtifacts.set(artifact.id, artifact)
           }
         }

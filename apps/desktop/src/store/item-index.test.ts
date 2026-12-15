@@ -92,6 +92,20 @@ describe('item index', () => {
     expect(values()).not.toContain('/work/private.xlsx')
   })
 
+  it('expires a recently checked machine when uploads are enabled elsewhere', async () => {
+    serveList([row('a')])
+    await refreshItemIndex()
+    expect(ownerIndex('local').snapshot.checkedAt).not.toBeNull()
+    $connection.set(machine('other'))
+    try {
+      setIndexUploads(true)
+      $connection.set(null)
+      expect(ownerIndex('local').snapshot.checkedAt).toBeNull()
+    } finally {
+      setIndexUploads(false)
+    }
+  })
+
   it('revisits cold chats skipped before consent changed during an ongoing refresh', async () => {
     serveList([row('a')])
     await refreshItemIndex()

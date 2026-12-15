@@ -376,6 +376,7 @@ $indexUploads.listen(on => {
   for (const owner of Object.keys($itemIndex.get())) {
     setSnapshot(owner, current => ({
       ...current,
+      checkedAt: null,
       chats: Object.fromEntries(Object.entries(current.chats).map(([key, chat]) => [key, { ...chat, marker: null }]))
     }))
     if (!on) {

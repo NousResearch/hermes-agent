@@ -10,6 +10,8 @@
  */
 import { atom } from 'nanostores'
 
+import { SESSION_SWITCHING_ATTRIBUTE } from '@/components/assistant-ui/thread/session-switching'
+
 import { $activeConnectionId } from './connections'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, lineageAliases, onStoredSessionSelected } from './session'
@@ -135,6 +137,63 @@ function listenWindowViewed(onChange: () => void): () => void {
   }
 }
 
+/** The chat surface (`[data-chat-surface]`) painting the focused pane: the main pane's is anchored
+ *  `workspace`, a tile's `session-tile:<stored id>`. Null with no DOM or no such surface mounted, where
+ *  the runtime binding is the only display signal there is. */
+function focusedChatSurface(): HTMLElement | null {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    return null
+  }
+
+  const anchor = $focusedSessionIsTile.get() ? `session-tile:${$focusedStoredSessionId.get() ?? ''}` : 'workspace'
+
+  for (const surface of document.querySelectorAll<HTMLElement>('[data-chat-surface]')) {
+    if (surface.dataset.sessionAnchor === anchor) {
+      return surface
+    }
+  }
+
+  return null
+}
+
+/** Call `done` once `surface` has painted a frame with its transcript unmasked: the switch marker
+ *  (`data-session-switching`, which hides the viewport while a landed transcript settles) is off, and
+ *  a frame has been produced since (the rAF runs before that frame's paint, the task after it). A
+ *  re-mask meanwhile waits for the next unmask. Returns its cancel. */
+function afterUnmaskedPaint(surface: HTMLElement, done: () => void): () => void {
+  let frame = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const masked = () => surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)
+
+  const arm = () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+
+    if (masked()) {
+      return
+    }
+
+    frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        if (!masked() && surface.isConnected) {
+          observer.disconnect()
+          done()
+        }
+      }, 0)
+    })
+  }
+
+  const observer = new MutationObserver(arm)
+  observer.observe(surface, { attributeFilter: [SESSION_SWITCHING_ATTRIBUTE] })
+  arm()
+
+  return () => {
+    observer.disconnect()
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+  }
+}
+
 function ownerProfile(owner: SessionOwnerScope): null | string {
   if (!owner) {
     return null
@@ -197,8 +256,9 @@ function shownAsOwner(boundOwner: SessionOwnerScope, tile: null | SessionTile | 
 
 /** Run `then` once `storedId` is on screen (`isSessionDisplayed`); a warm cache or an already-open
  *  chat counts at once, but only in a window someone is viewing (a minimised or background window
- *  holds it, untimed, until viewed). An open that fails, is abandoned for another chat, or times out
- *  before its transcript loads never runs it,
+ *  holds it, untimed, until viewed), and only once the chat surface showing it has painted a frame
+ *  without its switch mask (`afterUnmaskedPaint`). An open that fails, is abandoned for another
+ *  chat, or times out before its transcript loads never runs it,
  *  so a read receipt waits for the transcript instead of the click. One waiter per (purpose, id): the
  *  sidebar's own clear and the Inbox receipt wait side by side; returns its cancel. */
 export function whenSessionDisplayed(
@@ -229,6 +289,40 @@ export function whenSessionDisplayed(
     reopeners.set(storedId, reopenWaiting)
   }
 
+  // The surface showing the bound transcript, once it has painted it unmasked; and the wait for that.
+  let painted: HTMLElement | null = null
+  let painting: { stop: () => void; surface: HTMLElement } | null = null
+
+  const stopPainting = () => {
+    painting?.stop()
+    painting = null
+    painted = null
+  }
+
+  // Bound and viewed is not yet seen: the surface still places the landed transcript behind its switch
+  // mask, and the receipt waits for the first frame that shows it.
+  const firstPaintShown = (): boolean => {
+    const surface = focusedChatSurface()
+
+    if (!surface || (painted === surface && !surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE))) {
+      return true
+    }
+
+    if (painting?.surface !== surface) {
+      stopPainting()
+      painting = {
+        stop: afterUnmaskedPaint(surface, () => {
+          painting = null
+          painted = surface
+          check()
+        }),
+        surface
+      }
+    }
+
+    return false
+  }
+
   // Judged a microtask later: a resume selects the chat a beat before it drops the previous
   // chat's runtime, and that beat must not read as this chat being on screen.
   const check = () =>
@@ -242,14 +336,20 @@ export function whenSessionDisplayed(
 
       if (isSessionDisplayed(storedId, owner)) {
         if (windowViewed()) {
-          cancel(true)
-          then()
+          if (firstPaintShown()) {
+            cancel(true)
+            then()
+          } else {
+            armed = true
+          }
         } else {
           // Loaded in a minimised or background window: wait for the user, not the load timeout.
+          stopPainting()
           clearTimeout(timer)
           armed = true
         }
       } else if (focused && aliases.includes(focused)) {
+        stopPainting()
         armed = true
       } else if (armed && focused) {
         // Left for another chat before this one loaded.
@@ -272,6 +372,7 @@ export function whenSessionDisplayed(
     done = true
     unsubscribers.forEach(unsubscribe => unsubscribe())
     clearTimeout(timer)
+    stopPainting()
 
     if (displayWaiters.get(key) === cancel) {
       displayWaiters.delete(key)

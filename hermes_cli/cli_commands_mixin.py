@@ -1039,11 +1039,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     # ---- delegating handlers: /suggestions, /blueprint, /curator, /kanban, /skills, /memory --
     def _handle_suggestions_command(self, cmd: str):
         """Handle /suggestions — review/accept/dismiss suggested automations via the shared handler.
-        CLI origin is the local platform so an accepted job's "origin" delivery resolves to a home channel."""
+        CLI origin is the local platform so an accepted job's "origin" delivery resolves to a home channel.
+        An accepted one-off step lands in the input line as an editable, unsent draft."""
         args = " ".join(_shlex_args(cmd))
         try:
             from hermes_cli.suggestions_cmd import handle_suggestions_command
-            output = handle_suggestions_command(args)
+            output = handle_suggestions_command(args, on_draft=self._prefill_input_buffer)
         except Exception as e:
             output = _t("suggestions.failed", error=e)
         self._console_print(output)

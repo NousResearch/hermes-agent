@@ -46,6 +46,7 @@ _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "h
 _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_cron")
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
+_cron_store_scope = late("_cron_store_scope", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 
@@ -1076,3 +1077,69 @@ async def instantiate_blueprint(body: AutomationBlueprintInstantiate, profile: s
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/blueprints/instantiate failed")
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---- Suggestions (cron/suggestions.py): the profile's pending offers, read and decided per profile.
+# A step opens an editable draft and never reaches create_job; a job goes through the same prompt and
+# delivery guards as a blueprint created from the dashboard.
+
+
+def _suggestion_not_pending() -> HTTPException:
+    return HTTPException(status_code=404, detail="No pending suggestion with that id")
+
+
+def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = ""):
+    from cron import suggestions as store
+
+    name, home = _cron_profile_home(profile)
+    with _cron_store_scope(home):
+        if action == "list":
+            return {"profile": name, **store.pending_snapshot()}
+        record = next((s for s in store.load_suggestions() if s.get("id") == suggestion_id), None)
+        if record is None:
+            raise _suggestion_not_pending()
+        if action == "dismiss":
+            store.dismiss_suggestion(suggestion_id)
+            return {"ok": True, "id": suggestion_id}
+        if store.suggestion_kind(record) == store.KIND_STEP:
+            opened = store.open_step_draft(suggestion_id)
+            if opened is None:
+                raise _suggestion_not_pending()
+            return {"kind": "step", "id": suggestion_id, "draft": opened["draft"],
+                    "opened": opened["opened"], "goal": record.get("goal")}
+        if record.get("status") != "pending":
+            raise _suggestion_not_pending()
+        spec = {k: v for k, v in (record.get("job_spec") or {}).items() if k != "origin"}
+        _validate_dashboard_cron_security(name, spec)
+        job = store.accept_suggestion(suggestion_id)
+        if job is None:
+            raise _suggestion_not_pending()
+        return {"kind": "job", "id": suggestion_id, "job": job}
+
+
+@router.get("/api/cron/suggestions")
+async def list_cron_suggestions(profile: Optional[str] = None):
+    """The profile's pending suggestions (every one, oldest first) and the store revision."""
+    return await _run_cron_dashboard_io(_suggestions_sync, profile, "list")
+
+
+@router.post("/api/cron/suggestions/{suggestion_id}/accept")
+async def accept_cron_suggestion(suggestion_id: str, profile: Optional[str] = None):
+    """Accept one suggestion: a step returns its draft (``opened`` is true once), a job is created."""
+    try:
+        result = await _run_cron_dashboard_io(_suggestions_sync, profile, "accept", suggestion_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        _raise_if_cron_registration_error(e)
+        _log.exception("POST /api/cron/suggestions/accept failed")
+        raise HTTPException(status_code=400, detail=str(e))
+    if result.get("kind") == "job":
+        await _run_cron_dashboard_io(_notify_cron_provider_for_profile, profile)
+    return result
+
+
+@router.post("/api/cron/suggestions/{suggestion_id}/dismiss")
+async def dismiss_cron_suggestion(suggestion_id: str, profile: Optional[str] = None):
+    """Dismiss one suggestion in this profile only; it is never offered again."""
+    return await _run_cron_dashboard_io(_suggestions_sync, profile, "dismiss", suggestion_id)

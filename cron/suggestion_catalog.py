@@ -1,8 +1,9 @@
-"""Curated catalog of starter cron-job suggestions.
+"""Curated catalog of starter suggestions.
 
-These are the built-in automations Hermes can offer a new user out of the box — the ``catalog``
-source of the unified suggestion surface. Each entry is a ready-to-run ``cron.jobs.create_job`` spec
-wrapped as a suggestion; the user accepts via ``/suggestions``. Nothing here auto-schedules.
+These are the built-in automations and one-off next steps Hermes can offer a new user out of the
+box — the ``catalog`` source of the unified suggestion surface. An automation entry is a ready-to-run
+``cron.jobs.create_job`` spec; a step entry is a draft message the user edits and sends. The user
+accepts via ``/suggestions`` (or Desktop's suggestion cards). Nothing here auto-schedules or runs.
 
 The "important-mail monitor" entry (``classify_items.py``: poll -> LLM-score urgency -> surface
 above-threshold) is ONE catalog automation, not a standalone feature. New entries: append a
@@ -11,7 +12,7 @@ CatalogEntry with a self-contained prompt (cron jobs run with no chat context).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -25,12 +26,14 @@ def classify_items_script_path() -> str:
 
 @dataclass(frozen=True)
 class CatalogEntry:
-    """A curated starter automation offered as a suggestion."""
+    """A curated starter offered as a suggestion: an automation (``job_spec``) or, when ``draft`` is
+    set, a one-off next step whose draft the user edits and sends (never a job)."""
 
     key: str                 # stable dedup key (never re-offered once dismissed)
     title: str
     description: str
-    job_spec: dict[str, Any]  # kwargs for cron.jobs.create_job
+    job_spec: dict[str, Any] = field(default_factory=dict)  # kwargs for cron.jobs.create_job
+    draft: str = ""
 
 
 # The curated set. Schedules use the cron/interval syntax create_job accepts.
@@ -112,32 +115,52 @@ CATALOG: list[CatalogEntry] = [
             "deliver": "origin",
         },
     ),
+    CatalogEntry(
+        key="catalog:packing-list",
+        title="Plan what to pack",
+        description="A one-off packing list for your next trip. Opens as a draft you finish and "
+        "send yourself; nothing is scheduled.",
+        draft=(
+            "Make me a packing list for my trip to [where] from [dates]. Account for the weather "
+            "there, how long I'm away, and anything I need for [plans]."
+        ),
+    ),
 ]
 
 
 def seed_catalog_suggestions(
     *, add_fn: Optional[Callable[..., Optional[dict[str, Any]]]] = None,
+    add_step_fn: Optional[Callable[..., Optional[dict[str, Any]]]] = None,
     keys: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Register catalog entries as pending suggestions.
 
-    ``add_fn`` defaults to ``cron.suggestions.add_suggestion`` (injectable for tests). ``keys``
+    ``add_fn`` / ``add_step_fn`` default to ``cron.suggestions.add_suggestion`` /
+    ``add_step_suggestion`` (injectable for tests). ``keys``
     restricts to specific catalog entries; omit to seed all. Entries already dismissed/accepted (by
     dedup key) or beyond the pending cap are skipped by the store, so re-seeding is safe and
     idempotent. Returns the list of suggestion records actually created.
     """
     if add_fn is None:
         from cron.suggestions import add_suggestion as add_fn  # type: ignore[assignment]
+    if add_step_fn is None:
+        from cron.suggestions import add_step_suggestion as add_step_fn  # type: ignore[assignment]
 
     wanted = set(keys) if keys else None
     created: list[dict[str, Any]] = []
     for entry in CATALOG:
         if wanted is not None and entry.key not in wanted:
             continue
-        rec = add_fn(
-            title=entry.title, description=entry.description, source="catalog",
-            job_spec=dict(entry.job_spec), dedup_key=entry.key,
-        )
+        if entry.draft:
+            rec = add_step_fn(
+                title=entry.title, description=entry.description, source="catalog",
+                draft=entry.draft, dedup_key=entry.key,
+            )
+        else:
+            rec = add_fn(
+                title=entry.title, description=entry.description, source="catalog",
+                job_spec=dict(entry.job_spec), dedup_key=entry.key,
+            )
         if rec is not None:
             created.append(rec)
     return created

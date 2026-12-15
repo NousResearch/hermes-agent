@@ -606,7 +606,9 @@ def _probe_tables(monkeypatch):
             raise ConnectionRefusedError(111, "refused")
         return contextlib.nullcontext()
     monkeypatch.setattr(socket, "create_connection", _connect)
-    return ar, state
+    yield ar, state
+    state.up.set()  # a failed assertion must not leave probe or turn threads parked on these events
+    state.hold.set()
 
 
 def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_turn(_probe_tables, monkeypatch):
@@ -686,21 +688,33 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     for agent, key in zip(agents, ("sk-a", "sk-b")):
         agent.base_url = f"https://u:{key}@api.example.test/v1"
     retries = [TurnRetryState(), TurnRetryState(offline_waited_s=57.0)]  # B has 3 s of budget left
+    released = []  # (turn index, stagger slot) in release order
+    real_delay = ar.reconnect_delay
+
+    def _delay(hop):
+        slot = real_delay(hop)
+        released.append((int(threading.current_thread().name), slot))
+        return slot
+    monkeypatch.setattr(ar, "reconnect_delay", _delay)
     out = {}
-    runs = [threading.Thread(target=_wait, args=(a, r, out), daemon=True) for a, r in zip(agents, retries)]
+    runs = [threading.Thread(target=_wait, args=(a, r, out), name=str(i), daemon=True)
+            for i, (a, r) in enumerate(zip(agents, retries))]
     for run in runs:
         run.start()
     wait_until(lambda: sum(1 for _, kind, _ in sleeps if kind == "down") == 2, timeout=5)
     net.up.set()
     for run in runs:
         run.join(10)
+    assert set(out) == set(agents)  # both turns finished
     assert all(verdict == {"action": "continue"} and kept for verdict, kept in out.values())
     assert [up for _, up in net.connects].count(True) == 1  # one probe saw the reconnect for both
-    staggered = [(a, s) for a, kind, s in sleeps if kind == "stagger"]
-    assert len(staggered) == 1  # one resumes at once, the other waits its slot
-    turn, seconds = staggered[0]
-    assert 0 < seconds <= (3.0 if turn is agents[1] else 10.0)
-    assert retries[agents.index(turn)].offline_waited_s <= 60.0
+    assert len(released) == 2 and released[0][1] == 0
+    second, slot = released[1]
+    assert 4.0 < slot <= 10.0
+    staggered = [(agents.index(a), s) for a, kind, s in sleeps if kind == "stagger"]
+    # A slot past B's 3 s budget is dropped, not slept to the deadline; A (budget left) sleeps it.
+    assert staggered == ([] if second == 1 else [(0, slot)])
+    assert all(r.offline_waited_s < 60.0 for r in retries)
     assert all(sum("Waiting for network" in s for s in a.statuses) == 1 for a in agents)
 
     # Stop during the stagger: the interrupted result, no "Network back", the budget untouched.
@@ -710,10 +724,21 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     monkeypatch.setattr(ar, "_PROBES", {})  # a new outage: the reconnect probe above is not reused
     monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (__import__("time").monotonic(), 1)})
     net.up.clear()
-    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), daemon=True)
+    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), name="2", daemon=True)
     t.start()
     wait_until(lambda: any(a is late for a, *_ in sleeps), timeout=5)
     net.up.set()
     t.join(10)
     assert out[late] == ({"action": "return", "result": {"interrupted": True}}, True)
     assert not any("Network back" in s for s in late.statuses)
+
+
+def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(monkeypatch):
+    """Sixty turns released by one hop at once resume spread over the stagger window, not piled at its
+    cap; a turn on another hop is first in its own queue."""
+    from agent import turn_recovery_autorecover as ar
+    monkeypatch.setattr(ar, "_RELEASES", {})
+    delays = [ar.reconnect_delay(("api.example.test", 443)) for _ in range(60)]
+    assert delays[0] == 0 and max(delays) <= ar._RECONNECT_STAGGER_CAP_S
+    assert sum(d >= ar._RECONNECT_STAGGER_CAP_S - ar._RECONNECT_SPACING_S for d in delays) <= 3
+    assert ar.reconnect_delay(("other.example.test", 443)) == 0

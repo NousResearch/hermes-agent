@@ -189,23 +189,12 @@ class SubdirectoryHintTracker:
             self._loaded_digests.add(_digest(found[1]))
 
     def reset_session(self) -> None:
-        """A new chat on the same agent (``/new``, ``/resume``): its transcript holds none of the hints the old
-        one was given, so they re-arm and /context stops listing them (``/branch`` then re-adopts them)."""
+        """A new chat on the same agent (``/new``, ``/resume``, ``/branch``): its transcript holds none of the
+        hints the old one was given, so they re-arm and /context stops listing them."""
         from tools.context import host_feature_enabled
         self.loaded_sources = []
         if host_feature_enabled("subdirectory_hints"):
             self._seed()
-
-    def loaded_state(self) -> tuple:
-        """Copy of what this chat was given (``/branch`` hands it to the branch; see ``adopt_loaded_state``)."""
-        return [dict(src) for src in self.loaded_sources], set(self._loaded_dirs), set(self._loaded_digests)
-
-    def adopt_loaded_state(self, state: tuple) -> None:
-        """A branch of a chat whose transcript already carries these hints: list them, don't inject them again."""
-        sources, dirs, digests = state
-        self.loaded_sources = [dict(src) for src in sources]
-        self._loaded_dirs |= dirs
-        self._loaded_digests |= digests
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""

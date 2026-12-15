@@ -109,8 +109,7 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
         history = _branch_source_history(db, session, old_key)
         if not history:
             return _err(rid, 4008, "nothing to branch — send a message first")
-        truncated = isinstance(count := params.get("count"), int) and 0 < count < len(history)
-        if truncated:
+        if isinstance(count := params.get("count"), int) and count > 0:
             history = history[:count]
         new_key, new_sid, source = _new_session_key(), uuid.uuid4().hex[:8], _session_source(session)
         try:
@@ -128,10 +127,6 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
         agent = _build_branch_agent(session, new_sid, new_key, history, source)
     except Exception as e:
         return _err(rid, 5000, f"agent init failed on branch: {e}")
-    if not truncated and (parent_agent := session.get("agent")) is not None:
-        # The whole transcript and its prompt were copied: the branch keeps the rules they loaded.
-        from agent.context_file_sources import carry_loaded_context_sources
-        carry_loaded_context_sources(parent_agent)(agent)
     if idem_key is not None:
         with _sessions_lock:
             _idempotency_keys[idem_key] = (new_sid, time.time())

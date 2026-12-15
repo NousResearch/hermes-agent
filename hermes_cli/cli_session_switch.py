@@ -29,13 +29,8 @@ def _sync_agent_to_session(cli, session_id: str, *, parent_session_id: str, reas
     # the compressor is still bound to the chat being left (reset_session_state rebinds it).
     from agent.prepared_compaction import save_for_agent
     save_for_agent(cli.agent)
-    # A branch copies the transcript and prompt, so it keeps the rules they loaded (/context, nested hints).
-    from agent.context_file_sources import carry_loaded_context_sources
-    keep_loaded_rules = carry_loaded_context_sources(cli.agent) if reason == "branch" else None
     cli.agent.session_id = session_id
     cli.agent.reset_session_state()
-    if keep_loaded_rules is not None:
-        keep_loaded_rules(cli.agent)
     if hasattr(cli.agent, "_last_flushed_db_idx"):
         cli.agent._last_flushed_db_idx = len(cli.conversation_history)
     if hasattr(cli.agent, "_todo_store"):

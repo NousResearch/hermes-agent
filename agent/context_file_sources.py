@@ -25,7 +25,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from agent import prompt_builder as _pb
 from agent.model_metadata import estimate_tokens_rough
@@ -176,29 +176,12 @@ def record_loaded_context_sources(agent: Any, built: Optional[dict[str, str]] = 
 
 
 def forget_loaded_context_sources(agent: Any) -> None:
-    """Session boundary (``/new``, ``/resume`` on the same agent): the next chat reports only what
+    """Session boundary (``/new``, ``/resume``, ``/branch`` on the same agent): the next chat reports only what
     it loads itself. Its prompt is rebuilt (and re-recorded) at its first turn; nested hints re-arm."""
     agent._context_sources_at_load = None
     tracker = getattr(agent, "_subdirectory_hints", None)
     if hasattr(tracker, "reset_session"):
         tracker.reset_session()
-
-
-def carry_loaded_context_sources(agent: Any) -> Callable[[Any], None]:
-    """``/branch``: the branch copies this chat's transcript and prompt, so it keeps what they loaded. Returns
-    ``apply(target)``, which puts the record (startup and nested) on *target* after its session reset; nested
-    rules already injected are not offered again. Nothing is shared with the source agent."""
-    recorded = getattr(agent, "_context_sources_at_load", None)
-    recorded = [dict(src) for src in recorded] if isinstance(recorded, list) else None
-    tracker = getattr(agent, "_subdirectory_hints", None)
-    state = tracker.loaded_state() if hasattr(tracker, "loaded_state") else None
-
-    def apply(target: Any) -> None:
-        target._context_sources_at_load = recorded
-        target_tracker = getattr(target, "_subdirectory_hints", None)
-        if state is not None and hasattr(target_tracker, "adopt_loaded_state"):
-            target_tracker.adopt_loaded_state(state)
-    return apply
 
 
 def _digest_now(path: Path) -> str:

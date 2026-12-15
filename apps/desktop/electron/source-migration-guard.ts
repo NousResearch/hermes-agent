@@ -51,6 +51,7 @@ export interface SourceGitState {
   version: string | null
   is_default_managed_path: boolean
   safe_to_delete: boolean
+  safe_to_switch?: boolean
   keep_reasons: string[]
 }
 
@@ -692,7 +693,7 @@ export async function guardSourceToBundleMigration(
 
     // Don't repair or redirect custom installations, even after a previous switch.
     if (
-      (report.found && !report.git?.safe_to_delete) ||
+      (report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete)) ||
       report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
     ) {
       return { action: 'continue', reason: 'migration-deferred' }

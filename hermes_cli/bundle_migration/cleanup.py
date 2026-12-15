@@ -635,7 +635,7 @@ def _migrate_from_source_locked(
     risk = inspection.downgrade_risk
     desktop_switch = require_compatible or confirmed_downgrade
     if desktop_switch and (
-        (inspection.found and (source_root is None or not inspection.can_delete_checkout))
+        (inspection.found and (source_root is None or not inspection.git or not inspection.git.safe_to_switch))
         or "state_db_schema_unavailable" in risk.reasons
     ):
         return MigrationResult(

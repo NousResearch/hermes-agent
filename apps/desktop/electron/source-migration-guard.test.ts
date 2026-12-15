@@ -222,6 +222,23 @@ describe('guardSourceToBundleMigration', () => {
     expect(readSourceMigrationPreference(userDataDir)).toBeNull()
   })
 
+  it('allows a switch when only generated launchers block deletion', async () => {
+    const { deps, inspectSource, dialog } = makeDeps()
+    inspectSource.mockResolvedValueOnce(makeInspection({
+      can_delete_checkout: false,
+      git: {
+        ...makeInspection().git!,
+        is_clean: false,
+        safe_to_delete: false,
+        safe_to_switch: true,
+        keep_reasons: ['ignored_local_files']
+      }
+    }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
   it.each(['uncommitted_changes', 'non_official_remote'])('leaves a custom checkout alone: %s', async reason => {
     const report = makeInspection({
       can_delete_checkout: false,

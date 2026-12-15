@@ -6,6 +6,7 @@ from contextlib import closing, suppress
 import os
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 import subprocess
 import tomllib
@@ -336,6 +337,48 @@ def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: P
     return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
 
 
+def _generated_launcher(path: Path, root: Path) -> bool:
+    from hermes_cli import _launchers
+
+    if _is_link_or_junction(path) or not path.is_file() or path.stem not in _launchers.WINDOWS_BIN_LAUNCHERS:
+        return False
+    if path.suffix in {".exe", ".cmd"}:
+        if path.suffix == ".cmd":
+            lines = [s for s in path.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
+            if len(lines) != 2 or lines[0] != "@echo off" or not lines[1].endswith('" %*'):
+                return False
+        return _launchers._launcher_checkout(path) == root
+    if path.suffix:
+        return False
+    # Allow older bootstrap versions, but not shell customizations around them.
+    args = shlex.split(path.read_text(encoding="utf-8-sig"), comments=True)
+    module, func = _launchers.ENTRY_POINTS[path.name]
+    return (
+        len(args) == 6 and args[0] == "exec" and args[2:4] == ["-I", "-c"] and args[5] == "$@"
+        and f"sys.path.insert(0, {str(root)!r})" in args[4]
+        and f"from {module} import {func}" in args[4] and args[4].rstrip().endswith(f"sys.exit({func}())")
+    )
+
+
+def _only_generated_launchers(root: Path, status: str) -> bool:
+    """The installer publishes inside the ignored .hermes/ directory. Never waive deletion safety."""
+    ignored = {
+        _unquote_git_path(line[3:]).rstrip("/") for line in status.splitlines()
+        if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
+    }
+    if ignored != {".hermes"}:
+        return False
+    local = root / ".hermes"
+    commands = local / "bin"
+    try:
+        if _is_link_or_junction(local) or _is_link_or_junction(commands) or set(local.iterdir()) != {commands}:
+            return False
+        files = list(commands.iterdir())
+        return bool(files) and all(_generated_launcher(path, root) for path in files)
+    except (OSError, ValueError):
+        return False
+
+
 def inspect_git_state(
     source_root: Path,
     *,
@@ -449,6 +492,9 @@ def inspect_git_state(
         version=version,
         is_default_managed_path=default_managed,
         safe_to_delete=safe_to_delete,
+        safe_to_switch=safe_to_delete or (
+            deduped_reasons == ("ignored_local_files",) and _only_generated_launchers(source_root, status_out)
+        ),
         keep_reasons=deduped_reasons,
     )
 

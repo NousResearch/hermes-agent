@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- live compression progress: the summarizer's output target is recorded beside the one call that streams it (set, then cleared in the finally); the percentage itself lives in conversation_compression_progress.py
 """Automatic context window compression: a cheap auxiliary model summarizes middle turns while head and
 tail are protected (iterative summaries, token-budget tail, tool-output pruning first, scaled budgets)."""
 
@@ -30,6 +31,7 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
+from agent.conversation_compression_progress import summary_output_target
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
@@ -2215,6 +2217,7 @@ class ContextCompressor(
         self._verify_compaction_cleared_threshold = False
         # Lets the boundary wrapper tell a completed rewrite from a no-op without inferring from length.
         self._last_compression_made_progress = False
+        self._summary_progress_target_tokens = 0
         # Transient summary errors must not block a fresh session.
         self._summary_failure_cooldown_until = 0.0
         # True while the local cooldown failed to persist: an empty durable row then means unknown, not cleared.
@@ -3588,7 +3591,13 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
-            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            self._summary_progress_target_tokens = summary_output_target(
+                getattr(self, "tail_mode", "lean"), summary_budget, _LEAN_SESSION_LOG_BUDGET_TOKENS
+            )
+            try:
+                content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            finally:
+                self._summary_progress_target_tokens = 0
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content

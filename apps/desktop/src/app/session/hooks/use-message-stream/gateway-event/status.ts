@@ -17,7 +17,12 @@ import {
   showAgentNotice
 } from '@/store/agent-notices'
 import { clearSettledClarifyRequest } from '@/store/clarify'
-import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
+import {
+  reconcileSessionCompacting,
+  setSessionCompacting,
+  setSessionCompactionProgress,
+  takeCompressDeferred
+} from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { applyGoalStatusText } from '@/store/goals'
 import { dispatchNativeNotification } from '@/store/native-notifications'
@@ -196,6 +201,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // without `compressing` the desktop showed no progress for /compress.
     if (sessionId && (payload?.kind === 'compacting' || payload?.kind === 'compressing')) {
       setSessionCompacting(sessionId, true)
+      // The same frame carries the gateway's narration for this phase — start
+      // line, heartbeat, and the per-second percent once the summary streams.
+      // Keeping only the boolean is what left the row on a fixed label with no
+      // way to tell a working compression from a hung one.
+      setSessionCompactionProgress(sessionId, coerceGatewayText(payload?.text))
       compactedTurnRef.current.add(sessionId)
     } else if (sessionId && (payload?.kind === 'compacted' || payload?.kind === 'ready')) {
       reconcileSessionCompacting(sessionId, 'terminal')

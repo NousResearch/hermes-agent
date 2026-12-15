@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- live compression progress: the narration hook needs the compaction phase's visibility flag the lease already computes; the projector lives in conversation_compression_progress.py
 """Context compression: feasibility probe, warning replay, compress, image fix.
 
 Thread-safety contract for extension points: with ``compression.context_timeout_seconds > 0`` (default) the
@@ -30,6 +31,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
+from agent.conversation_compression_progress import CompressionProgressNarration
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
@@ -2836,7 +2838,8 @@ def _resolve_compress_call(
 
 def _run_summary_dispatch(
     agent: Any, messages: list, compress_fn: Callable[..., Any], compress_kwargs: dict[str, Any], *,
-    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any,
+    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any,
+    hard_cancel_event: Any, emit_progress_status: bool = False,
 ) -> list:
     """Run the compressor under the fence's progress hook, deadline and interrupt guard."""
     # Publish progress to the commit fence so hosts extend deadlines while tokens
@@ -2844,7 +2847,8 @@ def _run_summary_dispatch(
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
     from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
     from agent.conversation_compression_deadline import compression_deadline_scope
-    _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
+    # The hook keeps the fence alive and, when the phase is visible, narrates the percent.
+    _progress_hook = CompressionProgressNarration(agent, commit_fence, enabled=emit_progress_status).tick
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
     # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
     # A LATE successful summary must not undo the host's timeout cooldown: the
@@ -3723,7 +3727,8 @@ def _run_summary_phase(
                 setattr(agent.context_compressor, _name, _value)
         compressed = _run_summary_dispatch(
             agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
-            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event,
+            emit_progress_status=lease.status_emitted)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)

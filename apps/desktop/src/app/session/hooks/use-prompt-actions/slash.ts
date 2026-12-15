@@ -9,6 +9,7 @@ import type { Translations } from '@/i18n'
 import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { parseCompactionProgress } from '@/lib/compaction-progress'
 import { mergeCompressedTranscript } from '@/lib/compressed-transcript'
 import {
   type CommandsCatalogLike,
@@ -28,7 +29,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
-import { markCompressDeferred } from '@/store/compaction'
+import { markCompressDeferred, sessionCompactionProgress } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
@@ -888,7 +889,26 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             durationMs: 0,
             id: noticeId,
             kind: 'info',
-            message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...'
+            message: focusTopic ? `Compression Context — ${focusTopic}` : 'Compression Context'
+          })
+
+          // The gateway narrates the running summary on the compacting status
+          // frame. Without this the sticky toast is the only surface a manual
+          // /compress has, and it says the same thing from start to finish — a
+          // four-minute compression reads exactly like a hung one (#147491).
+          const stopProgress = sessionCompactionProgress(sessionId).subscribe(progress => {
+            const parsed = parseCompactionProgress(progress?.text)
+
+            if (!parsed) {
+              return
+            }
+
+            notify({
+              durationMs: 0,
+              id: noticeId,
+              kind: 'info',
+              message: `Compression Context — ${parsed.percent.toFixed(2)}%`
+            })
           })
 
           try {
@@ -1045,6 +1065,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
           } finally {
+            stopProgress()
             compressInFlightRef.current.delete(sessionId)
           }
         },

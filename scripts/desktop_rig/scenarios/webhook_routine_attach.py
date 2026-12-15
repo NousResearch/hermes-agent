@@ -1,14 +1,14 @@
 """Attach webhooks to an existing routine, then read them back on the routine's page.
 
 Creates two routines through the app's own cron API, opens Webhooks → New subscription and, when
-the form offers it, picks "Run an existing routine" + the first routine; a second webhook is created
-through the app's own webhooks API with the same routine id (a backend that drops ``cron_job``
-stores an unbound agent route instead). Then opens the routine's page, pauses it, and records what
+the form offers it, picks "Run an existing routine" + the first routine, twice (github-push and
+sentry-alert). A build without the picker sends the same routine id through the app's own webhooks
+API instead (a backend that drops ``cron_job`` stores an unbound agent route). Then opens the routine's page, pauses it, and records what
 each leg shows. The legs need the webhook platform enabled in their home's config.yaml first.
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/webhook_routine_attach.py \\
         --expect "head.bound_routes=github-push,sentry-alert" --expect "head.incoming=github-push,sentry-alert" \\
-        --expect "head.paused_note=true" --expect "head.form_hides_delivery=true"
+        --expect "head.paused_note=True" --expect "head.form_hides_delivery=True"
 
 ``RIG_RECORD_LEGS=<leg>[,<leg>]`` also captures a continuous take of that leg (CDP screenshots on a
 second socket, ~6 fps, real timing) into ``<run>/shots/<leg>-take/``.
@@ -120,19 +120,12 @@ def names(leg, selector: str) -> str:
         .filter(e => e.getBoundingClientRect().width > 0).map(e => e.innerText.trim())""") or [])
 
 
-def flow(leg, tok: str) -> None:
-    routine_id, profile, _other = leg.eval(ROUTINES % {"tok": tok})
-    leg.record("routine_profile", profile)
-    leg.eval(CURSOR)
-
-    leg.goto("/webhooks")
-    leg.wait_text("Webhooks", 30)
-    time.sleep(1.5)
+def create_in_form(leg, tok: str, name: str, event: str, prompt: str, shot: str = "") -> bool:
+    """Webhooks -> New subscription; picks the routine when the form offers it. Returns that offer."""
     leg.click("New subscription")
     leg.wait_for("!!document.querySelector('#webhook-name')", 20, "the create form")
-    type_into(leg, "#webhook-name", "github-push")
+    type_into(leg, "#webhook-name", name)
     offers_routine = visible(leg, "#webhook-destination")
-    leg.record("offers_routine", offers_routine)
     if offers_routine:
         leg.click(selector="#webhook-destination")
         leg.click("Run an existing routine")
@@ -141,24 +134,43 @@ def flow(leg, tok: str) -> None:
         leg.click(f"PR triage {tok}")
         time.sleep(0.5)
         leg.record("form_hides_delivery", not visible(leg, "#webhook-deliver") and not visible(leg, "#webhook-skills"))
-    type_into(leg, "#webhook-events", "pull_request")
-    type_into(leg, "#webhook-prompt", "PR #{number} was {action}")
+    type_into(leg, "#webhook-events", event)
+    type_into(leg, "#webhook-prompt", prompt)
     time.sleep(0.6)
-    leg.shot("create-form")
+    if shot:
+        leg.shot(shot)
     leg.click("Create")
     leg.wait_for("document.body.innerText.includes('Subscription created')", 30, "the created confirmation")
     time.sleep(1.0)
     leg.click("Done")
+    time.sleep(1.0)
+    return offers_routine
 
-    # The second webhook goes through the app's own API with the same routine id.
-    leg.eval(f"""(async () => (await import('/src/api/messaging.ts')).createWebhook(
-        {{ name: 'sentry-alert', events: ['issue'], cron_job: {json.dumps(routine_id)} }}))()""")
+
+def flow(leg, tok: str) -> None:
+    routine_id, profile, _other = leg.eval(ROUTINES % {"tok": tok})
+    leg.record("routine_profile", profile)
+    leg.eval(CURSOR)
+
+    leg.goto("/webhooks")
+    leg.wait_text("Webhooks", 30)
+    time.sleep(1.5)
+    offers_routine = create_in_form(leg, tok, "github-push", "pull_request", "PR #{number} was {action}", "create-form")
+    leg.record("offers_routine", offers_routine)
+    if offers_routine:
+        # Both webhooks go through the form: no reload, the list refreshes itself.
+        create_in_form(leg, tok, "sentry-alert", "issue", "Sentry issue {data.issue.title}")
+    else:
+        # A build without the picker: send the same routine id through the app's own API to show what
+        # that backend stores, then reload so the page reads it back (scripted; this leg is not recorded).
+        leg.eval(f"""(async () => (await import('/src/api/messaging.ts')).createWebhook(
+            {{ name: 'sentry-alert', events: ['issue'], cron_job: {json.dumps(routine_id)} }}))()""")
+        reload(leg)
     stored = leg.eval("""(async () => (await (await import('/src/api/messaging.ts')).getWebhooks())
         .subscriptions.map(s => [s.name, s.cron_job || null]))()""")
     leg.record("stored", stored)
     leg.record("bound_routes", ",".join(sorted(n for n, job in stored if job == routine_id)))
 
-    reload(leg)  # the page reads the API-made route back from the backend, not from its own cache
     leg.goto("/webhooks")
     leg.wait_text("sentry-alert", 30)
     leg.click("github-push")

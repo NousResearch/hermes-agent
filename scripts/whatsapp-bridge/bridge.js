@@ -448,6 +448,29 @@ function decryptHealthEvent() {
 }
 
 let sock = null;
+
+// Cache of group JID -> human-readable subject. WhatsApp group messages
+// otherwise expose only the numeric JID, so the Python gateway (and the
+// agent) can't tell which group a message came from. Resolve the subject
+// lazily via groupMetadata, and prewarm every group on connect; fall back
+// to the JID until it resolves.
+const groupSubjects = new Map();
+const resolvingGroups = new Set();
+function resolveGroupSubject(chatId) {
+  if (!chatId || !chatId.endsWith('@g.us')) return;
+  if (groupSubjects.has(chatId) || resolvingGroups.has(chatId)) return;
+  resolvingGroups.add(chatId);
+  Promise.resolve().then(async () => {
+    try {
+      const md = await sock.groupMetadata(chatId);
+      if (md?.subject) groupSubjects.set(chatId, md.subject);
+    } catch {
+      // leave un-cached so a later message retries
+    } finally {
+      resolvingGroups.delete(chatId);
+    }
+  });
+}
 let connectionState = 'disconnected';
 
 function emitPairEvent(event) {
@@ -585,6 +608,20 @@ async function startSocket() {
     } else if (connection === 'open') {
       connectionState = 'connected';
       closeBackoff.onOpen();
+      // Prewarm group subjects so the first message after connecting already
+      // carries the readable group name instead of the numeric JID.
+      Promise.resolve().then(async () => {
+        try {
+          const all = await sock.groupFetchAllParticipating();
+          let n = 0;
+          for (const [jid, md] of Object.entries(all || {})) {
+            if (md?.subject) { groupSubjects.set(jid, md.subject); n++; }
+          }
+          console.log(`✅ Resolved ${n} group name(s)`);
+        } catch (e) {
+          console.log('group name prewarm failed:', e?.message || e);
+        }
+      });
       versionRefusals = 0;
       const connectedUser = sock?.user
         ? {
@@ -686,6 +723,8 @@ async function startSocket() {
       const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
       const isGroup = chatId.endsWith('@g.us');
       const senderNumber = resolvedSenderId.replace(/@.*/, '');
+      // Resolve (and cache) the readable group subject for chatName below.
+      if (isGroup) resolveGroupSubject(chatId);
       emitDebugEvent({
         stage: 'upsert',
         type,
@@ -878,6 +917,7 @@ async function startSocket() {
         senderNumber,
         botIds,
         isGroup,
+        groupSubject: groupSubjects.get(chatId) || '',
         downloadMedia: async (mediaMsg) => downloadMediaMessage(mediaMsg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }),
         cacheDirs: {
           image: IMAGE_CACHE_DIR,

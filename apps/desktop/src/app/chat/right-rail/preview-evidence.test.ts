@@ -196,6 +196,24 @@ describe('preview evidence recorder', () => {
     expect(recorder.snapshot()).toMatchObject({ endReason: 'guest-gone', frames: { length: 4 }, status: 'stopped' })
   })
 
+  it('discards the frame if the tab hides during the post-capture account check', async () => {
+    let probes = 0
+    const fake = fakeGuest({
+      presence: () => (probes >= 2 ? 'hidden' : 'shown'),
+      probe: () => {
+        probes++
+
+        return { opaqueFrames: 0, sensitive: false, url: PAGE }
+      },
+      url: PAGE
+    })
+    const recorder = createEvidenceRecorder({ guest: fake.guest })
+    recorder.start(null)
+    await recorder.tick()
+    expect(fake.captures()).toBe(1)
+    expect(recorder.snapshot()).toMatchObject({ frames: [], heldBack: 1, status: 'paused' })
+  })
+
   it('pins presence to the webview mounted at start', () => {
     const element = (connected: boolean, width = 400) =>
       ({ getBoundingClientRect: () => ({ height: 300, width }), isConnected: connected }) as unknown as Element

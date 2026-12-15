@@ -257,6 +257,29 @@ export function createEvidenceRecorder(options: {
     changed()
   }
 
+  const captureVisibleFrame = async (ticket: number, url: string): Promise<string | null> => {
+    let dataUrl: string | null
+
+    try {
+      dataUrl = await options.guest.capture()
+    } catch {
+      if (ticket === generation) {
+        stop('guest-gone')
+      }
+
+      return null
+    }
+
+    // Navigation, tab switches and cancellation can race both asynchronous reads.
+    const stillVisible = () => ticket === generation && options.guest.url() === url && presence() === 'shown'
+
+    if (!dataUrl || !stillVisible() || !(await clearForAccountEntry(url))) {
+      return null
+    }
+
+    return stillVisible() ? dataUrl : null
+  }
+
   const tick = async () => {
     if (!live() || inFlight) {
       return
@@ -293,25 +316,7 @@ export function createEvidenceRecorder(options: {
           return
         }
 
-        try {
-          dataUrl = await options.guest.capture()
-        } catch {
-          if (ticket === generation) {
-            return stop('guest-gone')
-          }
-        }
-
-        // The page could have shown a sign-in form, navigated, or gone off
-        // screen while the bitmap was taken.
-        if (
-          dataUrl &&
-          (ticket !== generation ||
-            options.guest.url() !== url ||
-            presence() !== 'shown' ||
-            !(await clearForAccountEntry(url)))
-        ) {
-          dataUrl = null
-        }
+        dataUrl = await captureVisibleFrame(ticket, url)
       }
 
       if (ticket !== generation) {

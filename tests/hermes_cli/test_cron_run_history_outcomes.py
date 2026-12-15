@@ -58,6 +58,10 @@ async def test_an_interrupted_attempt_opens_only_a_real_transcript_and_never_rer
     blank = executions.create_execution(job, source='test')['id']
     executions.mark_execution_running(blank)
     _owner_died(blank)
+    # The ledger discovers the interruption on a later startup, not at run time.
+    claimed = '2025-04-01T23:30:00+00:00'
+    with executions._transaction() as conn:
+        conn.execute('UPDATE executions SET claimed_at=? WHERE id=?', (claimed, blank))
 
     assert executions.recover_interrupted_executions() == 2
 
@@ -68,6 +72,7 @@ async def test_an_interrupted_attempt_opens_only_a_real_transcript_and_never_rer
     [orphan] = [row for key, row in rows.items() if key != written]
     # No chat behind it: a non-session row that says why, never a session id to open.
     assert orphan['source'] == 'cron_output'
+    assert orphan['started_at'] == cron_routes._iso_to_epoch(claimed)
     assert orphan['title'].startswith('UNKNOWN · ')
     assert 'whether side effects ran is unknown' in orphan['preview']
     # Neither attempt is re-executed: no new attempt, and the job is not due again.

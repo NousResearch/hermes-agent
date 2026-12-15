@@ -635,7 +635,10 @@ def _reconcile_cron_runs(
     for index, attempt in terminal:
         if index in represented:
             continue
+        # For an interrupted run, finished_at records recovery, possibly days later.
         when = attempt["finished_at"] or attempt["claimed_at"]
+        if attempt["status"] == "unknown" and attempt["claimed_at"]:
+            when = attempt["claimed_at"]
         if matches(when, legacy):
             continue
         error = attempt["error"]

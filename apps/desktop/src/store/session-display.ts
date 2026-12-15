@@ -8,10 +8,13 @@
  * evaluation, so `session.ts` only announces a selection (`onStoredSessionSelected`) and the
  * sidebar's clear is wired at boot (`watchOpenedSessionReads`).
  */
+import { atom } from 'nanostores'
+
+import { $activeConnectionId } from './connections'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, lineageAliases, onStoredSessionSelected } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
-import type { SessionOwnerScope } from './session-request-router'
+import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
 import { $sessionStates, $sessionTiles } from './session-states'
 import { clearUnreadOnOpen } from './session-unread-remote'
 
@@ -20,9 +23,47 @@ const DISPLAY_WAIT_MS = 60_000
 const displayWaiters = new Map<string, () => void>()
 
 /** Who a session was opened as: a display only counts when the runtime showing it reports that
- *  profile (a same-id session of another profile is a different result). */
+ *  connection and profile (a same-id session of another profile, or of the same profile name served by
+ *  another connection, is a different result). `connectionId` undefined skips the connection check. */
 export interface DisplayOwner {
+  connectionId?: null | string
   profile: string
+}
+
+/** What covers the chat views now: `overlay` (Settings and the other modal views) hides every pane,
+ *  `page` (a full workspace page) hides the main pane but not a tile beside it. Published by
+ *  `syncWorkspaceRoute` from the router location; a covered chat is not on screen. */
+export const $chatViewCover = atom<'none' | 'overlay' | 'page'>('none')
+
+const connectionKey = (id: null | string | undefined) => (id ?? '').trim() || 'local'
+
+// Stored ids whose read receipt is versioned (the Inbox's `inbox.read` with the read revision the user
+// opened): the sidebar's unversioned clear stands down for them, or it would clear a newer mark-unread
+// the versioned receipt was refused for.
+const versionedReceipts = new Map<string, number>()
+
+function holdVersionedReceipt(storedId: string): () => void {
+  versionedReceipts.set(storedId, (versionedReceipts.get(storedId) ?? 0) + 1)
+  let held = true
+
+  return () => {
+    if (!held) {
+      return
+    }
+
+    held = false
+    const left = (versionedReceipts.get(storedId) ?? 1) - 1
+
+    if (left > 0) {
+      versionedReceipts.set(storedId, left)
+    } else {
+      versionedReceipts.delete(storedId)
+    }
+  }
+}
+
+function hasVersionedReceipt(storedId: string): boolean {
+  return lineageAliases(storedId, $sessions.get()).some(alias => versionedReceipts.has(alias))
 }
 
 function ownerProfile(owner: SessionOwnerScope): null | string {
@@ -48,6 +89,11 @@ export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): bool
   }
 
   const onTile = $focusedSessionIsTile.get()
+  const cover = $chatViewCover.get()
+
+  if (cover === 'overlay' || (cover === 'page' && !onTile)) {
+    return false
+  }
   const tile = onTile ? $sessionTiles.get().find(t => t.storedSessionId === focused) : undefined
   const runtime = onTile ? tile?.runtimeId : $activeSessionId.get()
 
@@ -65,11 +111,22 @@ export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): bool
     return true
   }
 
-  const shownAs =
-    ownerProfile(bound.owner) ??
-    (onTile ? (tile?.ownerRoute?.profile ?? tile?.ownerProfile ?? null) : $activeGatewayProfile.get())
+  // The exact route the runtime was bound through wins; a bare profile owner (or none) is shown through
+  // the window's connection.
+  const route = isSessionOwnerRoute(bound.owner) ? bound.owner : onTile ? tile?.ownerRoute : undefined
 
-  return shownAs !== null && normalizeProfileKey(shownAs) === normalizeProfileKey(owner.profile)
+  const shownAs =
+    route?.profile ??
+    ownerProfile(bound.owner) ??
+    (onTile ? (tile?.ownerProfile ?? null) : $activeGatewayProfile.get())
+
+  const shownOn = connectionKey(route ? route.connectionId : $activeConnectionId.get())
+
+  return (
+    shownAs !== null &&
+    normalizeProfileKey(shownAs) === normalizeProfileKey(owner.profile) &&
+    (owner.connectionId === undefined || shownOn === connectionKey(owner.connectionId))
+  )
 }
 
 /** Run `then` once `storedId` is on screen (`isSessionDisplayed`); a warm cache or an already-open
@@ -79,12 +136,15 @@ export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): bool
 export function whenSessionDisplayed(
   storedId: string,
   then: () => void,
-  { owner, purpose = 'open' }: { owner?: DisplayOwner; purpose?: string } = {}
+  { owner, purpose = 'open', versioned = false }: { owner?: DisplayOwner; purpose?: string; versioned?: boolean } = {}
 ): () => void {
   const key = `${purpose}\u0000${storedId}`
   displayWaiters.get(key)?.()
   let armed = false
   let done = false
+  // A versioned receipt holds the sidebar's clear off while it waits and, once written, while the chat
+  // stays focused (a selection announced after it fired must not clear unversioned either).
+  const release = versioned ? holdVersionedReceipt(storedId) : null
 
   // Judged a microtask later: a resume selects the chat a beat before it drops the previous
   // chat's runtime, and that beat must not read as this chat being on screen.
@@ -98,7 +158,7 @@ export function whenSessionDisplayed(
       const aliases = lineageAliases(storedId, $sessions.get())
 
       if (isSessionDisplayed(storedId, owner)) {
-        cancel()
+        cancel(true)
         then()
       } else if (focused && aliases.includes(focused)) {
         armed = true
@@ -112,18 +172,33 @@ export function whenSessionDisplayed(
     $focusedStoredSessionId.listen(check),
     $activeSessionId.listen(check),
     $sessionStates.listen(check),
-    $sessionTiles.listen(check)
+    $sessionTiles.listen(check),
+    $chatViewCover.listen(check)
   ]
 
   const timer = setTimeout(() => cancel(), DISPLAY_WAIT_MS)
 
-  function cancel() {
+  function cancel(fired = false) {
     done = true
     unsubscribers.forEach(unsubscribe => unsubscribe())
     clearTimeout(timer)
 
     if (displayWaiters.get(key) === cancel) {
       displayWaiters.delete(key)
+    }
+
+    if (release && fired) {
+      const aliases = lineageAliases(storedId, $sessions.get())
+
+      const stop = $focusedStoredSessionId.listen(id => {
+        if (!id || !aliases.includes(id)) {
+          stop()
+          release()
+        }
+      })
+    } else if (release) {
+      // A same-tick sidebar check still sees the hold.
+      setTimeout(release, 0)
     }
   }
 
@@ -133,21 +208,30 @@ export function whenSessionDisplayed(
   return cancel
 }
 
-/** Clear a selected session's persisted unread flag once it is on screen, as the profile it was
- *  selected in: a profile switch meanwhile (whose list may hold a same-id row) drops it. Call once at
- *  boot. */
+/** Clear a selected session's persisted unread flag once it is on screen, as the connection and
+ *  profile it was selected in: a switch meanwhile (whose list may hold a same-id row) drops it. A chat
+ *  with a versioned receipt (an Inbox result) is left to that receipt. Call once at boot. */
 export function watchOpenedSessionReads(): () => void {
   return onStoredSessionSelected(id => {
     const profile = $activeGatewayProfile.get()
+    const connectionId = $activeConnectionId.get() ?? null
+
+    if (hasVersionedReceipt(id)) {
+      return
+    }
 
     whenSessionDisplayed(
       id,
       () => {
-        if (normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(profile)) {
+        if (
+          !hasVersionedReceipt(id) &&
+          normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(profile) &&
+          connectionKey($activeConnectionId.get()) === connectionKey(connectionId)
+        ) {
           void clearUnreadOnOpen(id)
         }
       },
-      { owner: { profile } }
+      { owner: { connectionId, profile } }
     )
   })
 }

@@ -19,7 +19,7 @@ vi.mock('@/hermes', () => ({ setApiRequestProfile: () => {}, setSessionUnreadRem
 
 import { $activeGatewayProfile } from './profile'
 import { $activeSessionId, $sessions, setSelectedStoredSessionId } from './session'
-import { watchOpenedSessionReads, whenSessionDisplayed } from './session-display'
+import { $chatViewCover, watchOpenedSessionReads, whenSessionDisplayed } from './session-display'
 import { $sessionStates, $sessionTiles, publishSessionState } from './session-states'
 
 const focused = () => focus.storedId as WritableAtom<null | string>
@@ -33,6 +33,7 @@ function showInMain(storedId: string, runtimeId: string, profile?: string) {
 }
 
 beforeEach(() => {
+  $chatViewCover.set('none')
   $sessions.set([])
   $sessionTiles.set([])
   $sessionStates.set({})
@@ -163,6 +164,53 @@ describe('whenSessionDisplayed', () => {
     await flush()
     await flush()
     expect(remote.setUnread).toHaveBeenCalledTimes(1)
+    stop()
+    setSelectedStoredSessionId(null)
+  })
+})
+
+describe('whenSessionDisplayed: owner, cover and the versioned receipt (PR #170300 review)', () => {
+  it('does not take the same profile name served by another connection for the one opened', async () => {
+    const then = vi.fn()
+    whenSessionDisplayed('a', then, { owner: { connectionId: 'laptop', profile: 'default' } })
+    focused().set('a')
+    publishSessionState('rt-a', { ...createClientSessionState('a'), owner: { connectionId: 'server', profile: 'default' } })
+    $activeSessionId.set('rt-a')
+    await flush()
+    expect(then).not.toHaveBeenCalled()
+
+    publishSessionState('rt-a', { ...createClientSessionState('a'), owner: { connectionId: 'laptop', profile: 'default' } })
+    await flush()
+    expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a transcript that loads under an overlay as seen', async () => {
+    const then = vi.fn()
+    whenSessionDisplayed('a', then)
+    focused().set('a')
+    $chatViewCover.set('overlay') // the user left the loading chat for Settings
+    showInMain('a', 'rt-a')
+    await flush()
+    expect(then).not.toHaveBeenCalled()
+
+    $chatViewCover.set('none')
+    await flush()
+    expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves an Inbox result to its versioned receipt: the sidebar never clears it unversioned', async () => {
+    remote.setUnread.mockClear()
+    $sessions.set([{ id: 'a', unread: true } as never])
+    const stop = watchOpenedSessionReads()
+    const inbox = vi.fn()
+    whenSessionDisplayed('a', inbox, { purpose: 'inbox', versioned: true })
+    setSelectedStoredSessionId('a')
+    focused().set('a')
+    showInMain('a', 'rt-a')
+    await flush()
+    await flush()
+    expect(inbox).toHaveBeenCalledTimes(1)
+    expect(remote.setUnread).not.toHaveBeenCalled()
     stop()
     setSelectedStoredSessionId(null)
   })

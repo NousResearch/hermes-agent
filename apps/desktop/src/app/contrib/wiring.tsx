@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $chatViewCover } from '@/store/session-display'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -126,6 +127,7 @@ import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
+  chatViewCoverForPath,
   CRON_ROUTE,
   routeSessionId,
   sessionRoute,
@@ -497,6 +499,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // a focused session tile.
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
+    // A read receipt counts a chat as displayed only while no overlay or page covers it.
+    $chatViewCover.set(chatViewCoverForPath(location.pathname))
   }, [location.pathname])
   useSessionHistoryReplay(navigate)
 

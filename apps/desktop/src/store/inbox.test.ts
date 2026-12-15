@@ -416,3 +416,63 @@ describe('inbox store', () => {
     expect(dispatchNativeNotification).not.toHaveBeenCalled()
   })
 })
+
+describe('inbox store: stale replies and paging (PR #170300 review)', () => {
+  it('shows a newer mark-unread from another client once a list passes the accepted read revision', async () => {
+    serveList([item('a', { read_revision: 1 })])
+    await refreshInbox()
+
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ applied: true, read_revision: 2, session_id: 'a', unread: false }))
+    await markInboxItemRead('a')
+    expect($inboxItems.get()[0].unread).toBe(false)
+
+    // Another client marked it unread again (revision 3) before any list confirmed our read.
+    serveList([item('a', { read_revision: 3, unread: true })])
+    await refreshInbox()
+    expect($inboxItems.get()[0].unread).toBe(true)
+    expect($inboxUnreadCount.get()).toBe(1)
+  })
+
+  it('keeps the needs-review count with the row when an older list lands after Mark reviewed', async () => {
+    requestGatewayForAgent.mockImplementationOnce(async () => ({
+      items: [item('a', { needs_review: true, review_revision: 0, reviewed: false })],
+      needs_review_count: 1,
+      unread_count: 1
+    }))
+    await refreshInbox()
+
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ applied: true, revision: 1, reviewed: true, session_id: 'a' }))
+    await reviewInboxItem('a', true)
+    expect($inboxNeedsReviewCount.get()).toBe(0)
+
+    // A list read before the decision landed.
+    requestGatewayForAgent.mockImplementationOnce(async () => ({
+      items: [item('a', { needs_review: true, review_revision: 0, reviewed: false })],
+      needs_review_count: 1,
+      unread_count: 1
+    }))
+    await refreshInbox()
+    expect($inboxItems.get()[0].reviewed).toBe(true)
+    expect($inboxNeedsReviewCount.get()).toBe(0)
+  })
+
+  it('never drops an older page that landed while a refresh was reading', async () => {
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ items: [item('a')], next_cursor: 'c1', unread_count: 2 }))
+    await refreshInbox()
+
+    let release!: (value: unknown) => void
+    requestGatewayForAgent.mockImplementationOnce(() => new Promise(resolve => (release = resolve)))
+    const refreshing = refreshInbox()
+
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ items: [item('b')], next_cursor: null, unread_count: 2 }))
+    await loadOlderInbox()
+    expect($inboxItems.get().map(row => row.session_id)).toEqual(['a', 'b'])
+
+    // The refresh that started with one loaded row answers late; the rerun reads both pages.
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ items: [item('a')], next_cursor: 'c1', unread_count: 2 }))
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ items: [item('b')], next_cursor: null, unread_count: 2 }))
+    release({ items: [item('a')], next_cursor: 'c1', unread_count: 2 })
+    await refreshing
+    expect($inboxItems.get().map(row => row.session_id)).toEqual(['a', 'b'])
+  })
+})

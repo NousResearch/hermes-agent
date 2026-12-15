@@ -106,12 +106,15 @@ interface ScopeState {
   scope: string
   /** Runs already seen FINISHED in this scope. Null = no baseline yet. */
   settled: null | Set<string>
-  /** session_id -> unread value we wrote and have not seen confirmed. */
-  pendingWrites: Map<string, boolean>
+  /** session_id -> the unread value we wrote and, once the backend accepted it, its read revision: a
+   *  list page at or past that revision retires it (a newer mark-unread elsewhere then shows). */
+  pendingWrites: Map<string, { revision?: number; unread: boolean }>
   /** session_id -> the review the backend answered and no list page has shown yet. */
   pendingReviews: Map<string, Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>>
   /** Where Older continues: the `next_cursor` after the last loaded row (null = nothing older). */
   cursor: null | string
+  /** Bumped by every older page appended: a refresh read with fewer loaded rows is rerun, not committed. */
+  pages: number
 }
 
 const emptyState = (scope: string): ScopeState => ({
@@ -119,7 +122,8 @@ const emptyState = (scope: string): ScopeState => ({
   settled: null,
   pendingWrites: new Map(),
   pendingReviews: new Map(),
-  cursor: null
+  cursor: null,
+  pages: 0
 })
 
 let state: ScopeState = emptyState('')
@@ -205,30 +209,40 @@ function withPendingReview(item: InboxItem): InboxItem {
 
 /** `commit` takes the loaded span as one response: every page from the newest down, the counts of the
  *  newest read, and the cursor after the last page. */
-function commit(response: InboxListResponse): void {
-  const items = (response.items ?? []).map(withPendingReview).map(item => {
-    const written = state.pendingWrites.get(item.session_id)
+function withPendingRead(item: InboxItem): InboxItem {
+  const written = state.pendingWrites.get(item.session_id)
 
-    if (written === undefined) {
-      return item
-    }
-
-    if (written === item.unread) {
-      state.pendingWrites.delete(item.session_id)
-    }
-
-    return { ...item, unread: written }
-  })
-
-  let unreadCount = response.unread_count ?? items.filter(item => item.unread).length
-
-  for (const [id, written] of state.pendingWrites) {
-    const listed = response.items.find(item => item.session_id === id)
-
-    if (listed && listed.unread !== written) {
-      unreadCount += written ? 1 : -1
-    }
+  if (written === undefined) {
+    return item
   }
+
+  const reached = written.revision !== undefined && (item.read_revision ?? 0) >= written.revision
+
+  if (reached || written.unread === item.unread) {
+    state.pendingWrites.delete(item.session_id)
+
+    return item
+  }
+
+  return { ...item, unread: written.unread }
+}
+
+function commit(response: InboxListResponse): void {
+  const listed = response.items ?? []
+  const items = listed.map(withPendingReview).map(withPendingRead)
+  let unreadCount = response.unread_count ?? items.filter(item => item.unread).length
+  let needsReviewCount = response.needs_review_count ?? 0
+
+  // The counts move with the rows: a pending write the page did not show yet adjusts its own count.
+  listed.forEach((raw, index) => {
+    if (raw.unread !== items[index].unread) {
+      unreadCount += items[index].unread ? 1 : -1
+    }
+
+    if (Boolean(raw.needs_review) !== Boolean(items[index].needs_review)) {
+      needsReviewCount += items[index].needs_review ? 1 : -1
+    }
+  })
 
   const finished = items.filter(item => !item.running)
 
@@ -248,7 +262,7 @@ function commit(response: InboxListResponse): void {
   $inboxItems.set(items)
   $inboxHasOlder.set(Boolean(state.cursor))
   $inboxUnreadCount.set(Math.max(0, unreadCount))
-  $inboxNeedsReviewCount.set(response.needs_review_count ?? 0)
+  $inboxNeedsReviewCount.set(Math.max(0, needsReviewCount))
   $inboxRetainedCount.set(response.retained_count ?? null)
   $inboxAvailable.set(true)
   $inboxLoaded.set(true)
@@ -285,11 +299,15 @@ async function fetchOnce(): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
 
   enterScope(scope)
+  const pages = state.pages
 
   try {
     const response = await readLoaded(connectionId, profile, $inboxItems.get().length)
 
-    if (isLive(scope)) {
+    if (isLive(scope) && state.pages !== pages) {
+      // An older page landed while this read ran: committing would drop it. Read the span again.
+      rerunRequested = true
+    } else if (isLive(scope)) {
       commit(response)
     }
   } catch (error) {
@@ -358,7 +376,7 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
     return
   }
 
-  state.pendingWrites.set(sessionId, !read)
+  state.pendingWrites.set(sessionId, { unread: !read })
 
   try {
     const response = await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
@@ -367,7 +385,17 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
       ...(revision === undefined ? {} : { read_revision: revision })
     })
 
-    if (!isLive(scope) || response?.applied !== false) {
+    if (!isLive(scope)) {
+      return
+    }
+
+    if (response?.applied !== false) {
+      const pending = state.pendingWrites.get(sessionId)
+
+      if (pending && pending.unread === !read && typeof response?.read_revision === 'number') {
+        state.pendingWrites.set(sessionId, { ...pending, revision: response.read_revision })
+      }
+
       return
     }
 
@@ -413,6 +441,7 @@ export async function loadOlderInbox(): Promise<void> {
     ...fresh.filter(item => !item.running).map(item => item.session_id)
   ])
   state.cursor = response.next_cursor ?? null
+  state.pages += 1
   $inboxItems.set([...$inboxItems.get(), ...fresh])
   $inboxHasOlder.set(Boolean(state.cursor))
 }
@@ -478,11 +507,11 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
   }
 }
 
-/** The Inbox's read receipt: written once the run's transcript is on screen as this profile's session,
- *  never at the click, and only in the profile and connection it was opened from (a switch meanwhile
- *  drops it). It waits beside the sidebar's own clear for the same chat, never replacing it. */
+/** The Inbox's read receipt: written once the run's transcript is on screen as this connection's and
+ *  profile's session, never at the click, and only in the scope it was opened from (a switch meanwhile
+ *  drops it). It is the chat's only receipt: the sidebar's unversioned clear stands down for it. */
 export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
-  const { profile, scope: opened } = currentScope()
+  const { connectionId, profile, scope: opened } = currentScope()
   // The read state the user opened, not the one current when the transcript finally shows.
   const seen = $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
 
@@ -493,7 +522,7 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
         markInboxItemRead(sessionId, true, seen).catch(onError)
       }
     },
-    { owner: { profile }, purpose: 'inbox' }
+    { owner: { connectionId, profile }, purpose: 'inbox', versioned: true }
   )
 }
 

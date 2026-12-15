@@ -212,8 +212,7 @@ type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; time
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
   const messageId = useAuiState(s => s.message.id)
-  // What the agent said between steps is part of the work a finished turn folds away.
-  const folded = useTextPartFolded(messageId)
+  const folded = useTextPartFolded(messageId, text)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.

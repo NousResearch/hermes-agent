@@ -10,8 +10,8 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * A finished turn's work folds into one line.
  *
  * While the agent works, every thought and tool call is its own one-line row,
- * with whatever it said between them. Once the turn settles, all of that folds
- * into a single "Worked for 1m 3s" line above the answer; opening it brings the
+ * with whatever it said between them. Once the turn settles, work and short
+ * updates fold into one "Worked for 1m 3s" line; opening it brings the
  * rows back, and each row still opens onto its command and output.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
@@ -267,6 +267,14 @@ export function useWorkFolded(messageId: string, index: number): boolean {
   return fold?.folded ? workFolded(fold, messageId, index) : false
 }
 
+// Public commentary can be the actual answer when a later call leaves only a
+// notice as the final reply. Only treat short, single-line prose as progress.
+function keepWorkText(text: string): boolean {
+  const prose = text.trim()
+
+  return prose.length > 280 || prose.includes('\n')
+}
+
 /**
  * Marks a bubble that holds nothing but folded work, so it leaves no gap,
  * timestamp or notice behind (styles.css hides a root carrying the mark). A card
@@ -280,7 +288,11 @@ export function FoldedMessageMark(): ReactNode {
   const keepsSomething = useAuiState(
     s =>
       s.message.status?.type === 'incomplete' ||
-      s.message.content.some(part => part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName))
+      s.message.content.some(part =>
+        part.type === 'text'
+          ? keepWorkText(part.text)
+          : part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName)
+      )
   )
 
   return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
@@ -291,12 +303,12 @@ export function FoldedMessageMark(): ReactNode {
  * part rendered outside an indexed provider (a quote, a standalone text) has
  * none and is never work.
  */
-export function useTextPartFolded(messageId: string): boolean {
+export function useTextPartFolded(messageId: string, text: string): boolean {
   const part = useAui().part
   const query = part.source ? (part.query as { index?: unknown } | null) : null
   const index = typeof query?.index === 'number' ? query.index : Number.POSITIVE_INFINITY
 
-  return useWorkFolded(messageId, index)
+  return useWorkFolded(messageId, index) && !keepWorkText(text)
 }
 
 /** The single line a finished turn's work folds into. */

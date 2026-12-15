@@ -1,5 +1,5 @@
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
-import { QueryClient, type QueryKey, replaceEqualDeep } from '@tanstack/react-query'
+import { focusManager, type Query, QueryClient, type QueryKey, replaceEqualDeep } from '@tanstack/react-query'
 
 // Shared React Query client. Lives in its own module (not main.tsx) so non-React
 // code — e.g. the profile store on a gateway swap — can invalidate cached,
@@ -12,6 +12,80 @@ export const queryClient = new QueryClient({
     }
   }
 })
+
+// Pause timed polling while this window isn't the one the user is using.
+// React Query skips a `refetchInterval` tick only when focusManager reports the
+// app unfocused, and its default listener watches `visibilitychange` alone. On
+// macOS a window that is merely behind another app (or another Hermes window)
+// stays `visible`, so every poll (Kanban, plugins, contrib panes) kept hitting
+// the backend from background windows. A window now counts as focused only
+// while it is visible and has not been blurred. Focus is tracked from
+// blur/focus events and starts true, so a window that never reports focus
+// (tests, an odd launch path) fails open and keeps polling as before. Queries
+// that opt into `refetchIntervalInBackground` (local-runtime jobs) keep
+// polling by design.
+export function isWindowActive(visibility: DocumentVisibilityState, windowFocused: boolean): boolean {
+  return visibility === 'visible' && windowFocused
+}
+
+function hasPolling(query: Query): boolean {
+  return query.observers.some(observer => {
+    const interval = observer.options.refetchInterval
+
+    return typeof interval === 'function' || (typeof interval === 'number' && interval > 0)
+  })
+}
+
+// Polled data was frozen while the window was in the background; refresh it
+// as soon as the user comes back instead of waiting up to a full interval
+// (Kanban polls every 60 s). Non-polling queries keep refetchOnWindowFocus=false.
+export function refreshPolledQueries(client: QueryClient = queryClient): Promise<void> {
+  return client.refetchQueries({ type: 'active', predicate: query => hasPolling(query) && query.isStale() })
+}
+
+export function installWindowFocusPolling(client: QueryClient = queryClient): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return
+  }
+
+  let windowFocused = true
+  let active = isWindowActive(document.visibilityState, windowFocused)
+
+  focusManager.setEventListener(handleFocus => {
+    const update = (event: Event) => {
+      if (event.type === 'blur') {
+        // Moving focus into an embedded iframe (e.g. a plugin's embedded page)
+        // blurs the top window too, but the user is still in this window.
+        windowFocused = document.activeElement?.tagName === 'IFRAME' && document.hasFocus()
+      } else if (event.type === 'focus') {
+        windowFocused = true
+      }
+
+      const next = isWindowActive(document.visibilityState, windowFocused)
+      const regained = next && !active
+
+      active = next
+      handleFocus(next)
+
+      if (regained) {
+        void refreshPolledQueries(client)
+      }
+    }
+
+    window.addEventListener('focus', update)
+    window.addEventListener('blur', update)
+    document.addEventListener('visibilitychange', update)
+    handleFocus(active)
+
+    return () => {
+      window.removeEventListener('focus', update)
+      window.removeEventListener('blur', update)
+      document.removeEventListener('visibilitychange', update)
+    }
+  })
+}
+
+installWindowFocusPolling()
 
 // A cache-only `model.options` read can answer for Nous before the backend has re-warmed its catalog /
 // entitlement caches (`pricing_pending` / `free_tier_pending`): no multiplier / Free chips and, while the

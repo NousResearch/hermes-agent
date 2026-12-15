@@ -1,0 +1,200 @@
+import DOMPurify from 'dompurify'
+import { useMemo } from 'react'
+
+import { DOCUMENT_PREVIEW_CLASS } from '@/lib/document-preview'
+
+/**
+ * Renders the HTML fragment produced by `renderDocumentPreview`. The fragment is
+ * generated locally from the document's own XML with every text node escaped,
+ * and it passes through DOMPurify anyway: a preview pane must never be the
+ * place where a hostile .docx gets to run markup in the app's renderer.
+ */
+
+const ALLOWED_TAGS = [
+  'br',
+  'caption',
+  'div',
+  'em',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'img',
+  'li',
+  'ol',
+  'p',
+  's',
+  'section',
+  'span',
+  'strong',
+  'table',
+  'tbody',
+  'td',
+  'th',
+  'thead',
+  'tr',
+  'u',
+  'ul'
+]
+
+const ALLOWED_ATTR = ['alt', 'class', 'colspan', 'rowspan', 'src', 'style']
+
+const DOCUMENT_CSS = `
+.${DOCUMENT_PREVIEW_CLASS} {
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.65;
+  padding: 1.25rem 1.5rem 4rem;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-page {
+  margin: 0 auto;
+  max-width: 52rem;
+}
+.${DOCUMENT_PREVIEW_CLASS} h1,
+.${DOCUMENT_PREVIEW_CLASS} h2,
+.${DOCUMENT_PREVIEW_CLASS} h3,
+.${DOCUMENT_PREVIEW_CLASS} h4,
+.${DOCUMENT_PREVIEW_CLASS} h5,
+.${DOCUMENT_PREVIEW_CLASS} h6 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  margin: 1.4em 0 0.5em;
+}
+.${DOCUMENT_PREVIEW_CLASS} h1 { font-size: 1.5rem }
+.${DOCUMENT_PREVIEW_CLASS} h2 { font-size: 1.2rem }
+.${DOCUMENT_PREVIEW_CLASS} h3 { font-size: 1.05rem }
+.${DOCUMENT_PREVIEW_CLASS} h4 { font-size: 0.975rem }
+.${DOCUMENT_PREVIEW_CLASS} h5,
+.${DOCUMENT_PREVIEW_CLASS} h6 { font-size: 0.9rem }
+.${DOCUMENT_PREVIEW_CLASS} p { margin: 0 0 0.7em; white-space: pre-wrap; overflow-wrap: anywhere }
+.${DOCUMENT_PREVIEW_CLASS} p:last-child { margin-bottom: 0 }
+.${DOCUMENT_PREVIEW_CLASS} .doc-empty { margin: 0; height: 0.7em }
+.${DOCUMENT_PREVIEW_CLASS} .doc-center { text-align: center }
+.${DOCUMENT_PREVIEW_CLASS} .doc-right { text-align: right }
+.${DOCUMENT_PREVIEW_CLASS} .doc-justify { text-align: justify }
+.${DOCUMENT_PREVIEW_CLASS} .doc-tab { display: inline-block; width: 2.4em }
+.${DOCUMENT_PREVIEW_CLASS} ul,
+.${DOCUMENT_PREVIEW_CLASS} ol { margin: 0.3em 0 0.9em; padding-left: 1.35rem }
+.${DOCUMENT_PREVIEW_CLASS} ul { list-style: disc }
+.${DOCUMENT_PREVIEW_CLASS} ol { list-style: decimal }
+.${DOCUMENT_PREVIEW_CLASS} li { margin: 0.15em 0 }
+.${DOCUMENT_PREVIEW_CLASS} li > p:only-child { display: inline; margin: 0 }
+.${DOCUMENT_PREVIEW_CLASS} ul.doc-list-1 { margin-left: 1.1rem }
+.${DOCUMENT_PREVIEW_CLASS} ul.doc-list-2 { margin-left: 2.2rem }
+.${DOCUMENT_PREVIEW_CLASS} ul.doc-list-3 { margin-left: 3.3rem }
+.${DOCUMENT_PREVIEW_CLASS} .doc-image {
+  border-radius: 0.375rem;
+  display: block;
+  height: auto;
+  margin: 0.6rem 0;
+  max-width: 100%;
+}
+.${DOCUMENT_PREVIEW_CLASS} table.doc-table {
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  margin: 0.6rem 0 1.1rem;
+  width: 100%;
+}
+.${DOCUMENT_PREVIEW_CLASS} table.doc-table th,
+.${DOCUMENT_PREVIEW_CLASS} table.doc-table td {
+  border: 1px solid var(--color-border);
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.${DOCUMENT_PREVIEW_CLASS} table.doc-table thead th {
+  background: var(--color-muted);
+  font-weight: 600;
+}
+.${DOCUMENT_PREVIEW_CLASS} table.doc-table caption {
+  caption-side: top;
+  color: var(--color-muted-foreground);
+  font-size: 0.75rem;
+  padding-bottom: 0.3rem;
+  text-align: left;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-number {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-rownum {
+  background: var(--color-muted);
+  color: var(--color-muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  text-align: right;
+  width: 2.75rem;
+}
+.${DOCUMENT_PREVIEW_CLASS} table.doc-spreadsheet td {
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-sheet { margin-bottom: 2.25rem }
+.${DOCUMENT_PREVIEW_CLASS} .doc-sheet > h2 {
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.9375rem;
+  margin: 0 0 0.5rem;
+  padding-bottom: 0.25rem;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-slide {
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0.9rem 1rem;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-slide-label {
+  color: var(--color-muted-foreground);
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+  margin-bottom: 0.35rem;
+  text-transform: uppercase;
+}
+.${DOCUMENT_PREVIEW_CLASS} .doc-bullet { position: relative }
+.${DOCUMENT_PREVIEW_CLASS} .doc-bullet::before {
+  color: var(--color-muted-foreground);
+  content: '•';
+  left: -0.85rem;
+  position: absolute;
+}
+`
+
+export function DocumentPreviewBody({
+  html,
+  truncated,
+  truncatedLabel
+}: {
+  html: string
+  truncated?: boolean
+  truncatedLabel?: string
+}) {
+  const clean = useMemo(
+    () =>
+      DOMPurify.sanitize(html, {
+        ALLOWED_ATTR,
+        ALLOWED_TAGS,
+        ALLOW_DATA_ATTR: false,
+        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link']
+      }),
+    [html]
+  )
+
+  return (
+    <div className="h-full w-full overflow-auto">
+      <style>{DOCUMENT_CSS}</style>
+      {truncated && truncatedLabel && (
+        <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
+          {truncatedLabel}
+        </div>
+      )}
+      <div className={DOCUMENT_PREVIEW_CLASS}>
+        <div className="doc-page" dangerouslySetInnerHTML={{ __html: clean }} />
+      </div>
+    </div>
+  )
+}

@@ -83,6 +83,20 @@ def test_advanced_settings_show_current_defaults():
             assert type(value) is type(defaults[key]) and value == defaults[key], (page, key, defaults[key])
 
 
+def test_reference_lists_advertised_tool_actions():
+    """Use the stock tool schemas, not the plugins installed on the developer's machine."""
+    reference = (CONTENT / "en/reference/tools-reference.md").read_text(encoding="utf-8")
+    rows = dict(re.findall(r"^\| `([a-z_]+)` \| (.*)$", reference, re.MULTILINE))
+    for path in (ROOT / "tests/fixtures/prompt_surface/tools").glob("*.json"):
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        actions = schema["parameters"].get("properties", {}).get("action", {}).get("enum", [])
+        if actions:
+            name = schema["name"]
+            documented = re.findall(r"[`'\"]([a-z_]+)[`'\"]", rows[name])
+            missing = set(actions).difference(documented)
+            assert not missing, f"{name} actions missing from tools-reference.md: {sorted(missing)}"
+
+
 def test_automation_cli_examples_parse_without_dispatch():
     parser, _ = _build_cli_parser()
     for lang in ("en", "zh-Hans"):

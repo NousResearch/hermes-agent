@@ -17,6 +17,9 @@ Skills 是 agent 在需要时可以加载的按需知识文档。它们遵循**�
 - [捆绑 Skills 目录](../../reference/skills-catalog.md)
 - [官方可选 Skills 目录](../../reference/optional-skills-catalog.md)
 
+
+`skills.index_desc_limit` 控制模型索引中每个技能描述的字符数（默认 60，范围 60–1024）。调用技能时加载的指令不会因此截断。
+
 ## 使用 Skills
 
 每个已安装的 skill 都会自动作为斜杠命令可用：

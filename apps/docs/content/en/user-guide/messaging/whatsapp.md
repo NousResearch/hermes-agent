@@ -246,7 +246,7 @@ addresses by LID matches through the phone number Baileys supplies alongside it,
 `allowlist` trusts the group-JID list alone and admits every participant of a listed group, while `open` still
 needs the participant paired or `WHATSAPP_ALLOW_ALL_USERS=true`. By default the bot answers every admitted group
 message; set `require_mention: true` / `WHATSAPP_REQUIRE_MENTION=true` to answer only @mentions, replies to the
-bot, or `/commands` (groups in `free_response_chats` are exempt). Regex wake words go in `mention_patterns`.
+bot, or slash commands such as `/help` (groups in `free_response_chats` are exempt). Regex wake words go in `mention_patterns`.
 A captionless voice note can only match them with `voice_mention_patterns: true`, which transcribes the group
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
@@ -274,7 +274,7 @@ Set these in the agent's `.env`. Most also have a `config.yaml` key under `whats
 | `WHATSAPP_DM_POLICY` | `pairing` | DM admission policy |
 | `WHATSAPP_GROUP_POLICY` | `pairing` | Group admission policy: `pairing`, `allowlist` or `open` |
 | `WHATSAPP_GROUP_ALLOWED_USERS` | — | Comma-separated group JIDs admitted by `allowlist` (`WHATSAPP_GROUP_ALLOW_FROM` is accepted too) |
-| `WHATSAPP_REQUIRE_MENTION` | `false` | In groups, answer only @mentions, replies to the bot, or `/commands` |
+| `WHATSAPP_REQUIRE_MENTION` | `false` | In groups, answer only @mentions, replies to the bot, or slash commands such as `/help` |
 | `WHATSAPP_MENTION_PATTERNS` | — | JSON array of regex wake words for groups |
 | `WHATSAPP_FREE_RESPONSE_CHATS` | — | Comma-separated group JIDs exempt from the mention requirement |
 | `WHATSAPP_REPLY_PREFIX` | `☤ **Hermes Agent**` header | Prefix on every reply; empty disables it |

@@ -293,7 +293,7 @@ Hermes sends an empty `LLMRequest` into the metrics-owned lifecycle. This does
 not describe the separate managed-execution call through the native runtime
 documented above. The terminal metrics event contains the model identifier and
 provider route that Hermes used for the logical call, such as
-`nvidia/nemotron-3-ultra` through `openrouter`. These identifiers are
+`nvidia/nemotron-3-ultra-550b-a55b` through `openrouter`. These identifiers are
 lowercased and structurally bounded, but they are not normalized through a
 checked-in model catalog. Pricing and model-family classification belong to
 the metrics backend. Prompts, responses, endpoints, error text, session IDs,

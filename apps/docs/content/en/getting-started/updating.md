@@ -258,7 +258,7 @@ older release on the upgraded database:
 
 1. `hermes gateway stop`
 2. Check out the older release.
-3. Restore the newest pre-update snapshot (`/snapshot restore <id>`), or a full backup
+3. Restore the newest pre-update snapshot (`/backup snapshot restore <id>`), or a full backup
    taken with `hermes update --backup` (`hermes import <backup.zip>`). Quick snapshots
    skip a `state.db` larger than 1 GiB; large stores need the full backup.
 

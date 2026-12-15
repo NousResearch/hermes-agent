@@ -26,6 +26,8 @@ hermes skills list
 
 This shows a compact list with names and descriptions:
 
+This example includes optional skills. Install `ascii-art` and `excalidraw` before trying those commands.
+
 ```
 ascii-art         Generate ASCII art using pyfiglet, cowsay, boxes...
 arxiv             Search and retrieve academic papers from arXiv...

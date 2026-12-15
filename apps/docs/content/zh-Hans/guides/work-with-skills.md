@@ -26,6 +26,8 @@ hermes skills list
 
 输出包含名称和描述的紧凑列表：
 
+此示例包含可选技能。使用相关命令前请先安装 `ascii-art` 和 `excalidraw`。
+
 ```
 ascii-art         Generate ASCII art using pyfiglet, cowsay, boxes...
 arxiv             Search and retrieve academic papers from arXiv...

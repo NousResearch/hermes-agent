@@ -77,9 +77,8 @@ def _kernel_note(payload: dict, status: str) -> str:
         and (kernel.get("mode") == "session" or kernel.get("remote") is True)
     ):
         return "kernel state lost"
-    if kernel.get("state_reset") is True:
-        return "kernel state reset"
-    return "kernel ended" if kernel.get("ended") is True else ""
+    return "; ".join(note for key, note in (("state_reset", "kernel state reset"), ("ended", "kernel ended"))
+                     if kernel.get(key) is True)
 
 
 def _code_result_suffix(payload: dict) -> str:
@@ -120,13 +119,26 @@ def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
     return None, _code_result_suffix(payload)
 
 
+def fallback_tool_action(name: str, args: str, content: Any, text: str) -> str:
+    cc = _cc()
+    if name == "execute_code" and isinstance(content, str):
+        # Elision breaks JSON and can discard the only refusal or kernel status.
+        stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
+        return cc._compact_fallback_turn(stub)
+    return cc._summarize_tool_result(name, args, text or "")
+
+
 def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     """Keep the execution outcome when deterministic compaction drops the output."""
     from tools.results import has_archive_pointer
 
     cc = _cc()
     limit = cc._PRUNE_MIN_CHARS - 1
-    # The fallback summary can receive a stub written by an earlier prune.
+    # A second prune can receive an unread excerpt, or fallback can receive a lean stub.
+    if content.startswith("[execute_code] ") and "\n--- begin excerpt ---\n" in content:
+        content = content.split(" — the full output was demoted unread;", 1)[0]
+    if "\n" not in content and content.startswith(("[execute_code output demoted ", "[tool output demoted ")) and cc.is_demoted_stub(content):
+        return content
     if content.startswith("[execute_code] ") and "\n" not in content:
         if len(content) <= limit or has_archive_pointer(content):
             return content

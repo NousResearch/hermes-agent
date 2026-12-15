@@ -35,6 +35,7 @@ from tools.results import ARCHIVE_POINTER_SEP
      "FAILED; inner tool failed; kernel state lost"),
     ({"status": "success", "kernel": {"state_reset": True}}, "kernel state reset"),
     ({"status": "success", "kernel": {"ended": True}}, "kernel ended"),
+    ({"status": "success", "kernel": {"state_reset": True, "ended": True}}, "kernel state reset; kernel ended"),
     ({"status": "blocked", "error": "BLOCKED: not approved"}, "BLOCKED, not run"),
     ({"status": "pending_approval"}, "awaiting the user's approval, not run"),
     ({"status": "success", "exit_code": 0, "output": '{"error":"ordinary output data"}',
@@ -58,6 +59,36 @@ def test_execute_code_stub_preserves_outcome_without_reclassifying_output(payloa
         long_stub = _summarize_tool_result("execute_code", json.dumps({"code": "x" * 100}), content)
         assert expected in long_stub and len(long_stub) < 200
         assert _summarize_tool_result("execute_code", '{"code":"run_validation()"}', long_stub) == long_stub
+
+
+def test_fallback_preserves_cell_refusal_before_and_after_lean_demotion(tmp_path, monkeypatch):
+    from agent.context_compressor_tail import demote_stale_tail_tools
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cc = ContextCompressor(model="test", config_context_length=100000, quiet_mode=True)
+    refusal = _error_result("BLOCKED: " + "details " * 1000 + "NOT consented")
+    messages = []
+    for i in range(10):
+        messages.extend([
+            {"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function",
+             "function": {"name": "execute_code", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": str(i), "content": refusal if not i else "ok"},
+        ])
+    lean, count = demote_stale_tail_tools(messages, 0, "test")
+    assert count == 1
+    for rows in (messages, lean):
+        summary = cc._build_static_fallback_summary(rows)
+        assert "BLOCKED, not run" in summary and "do not retry" in summary
+
+
+def test_unread_cell_keeps_failure_on_second_prune():
+    from agent.context_compressor_prune import unread_excerpt_stub
+
+    payload = json.dumps({"status": "success", "output": "payload" * 5000,
+                          "tool_errors": [{"tool": "patch", "error": "not found"}]})
+    excerpt = unread_excerpt_stub("execute_code", "{}", payload)
+    stub = _summarize_tool_result("execute_code", "{}", excerpt)
+    assert "inner tool failed: patch: not found" in stub and len(stub) < 200
 
 
 @pytest.mark.parametrize("path", ["prune", "compress", "reopen"])

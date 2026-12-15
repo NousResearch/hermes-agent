@@ -194,6 +194,15 @@ function KindBadge({ kind }: { kind: PackageKind }) {
 // Official in the accent, verified green with a check, community stays neutral.
 const TIER_TONE: Record<string, 'muted' | 'primary' | 'success'> = { official: 'primary', verified: 'success' }
 
+/** A package is on only when every half controlled by this switch is on. */
+function packageEnabled({ agent, desktop }: PluginPackage, perAgent: boolean) {
+  if (perAgent) {
+    return agent ? agent.status === 'enabled' : desktop?.status !== 'disabled'
+  }
+
+  return (!agent || agent.status === 'enabled') && (!desktop || desktop.status !== 'disabled')
+}
+
 /** Provenance pill: where the package came from. */
 function ProvenancePill({ pkg }: { pkg: PluginPackage }) {
   const { t } = useI18n()
@@ -1102,13 +1111,7 @@ export const PluginsTab = memo(function PluginsTab({
         }
       }
 
-      // On only when every half it actuates is on: a package whose desktop half
-      // is off (pane missing) must not read On just because its agent half is.
-      const on = perAgent
-        ? agent
-          ? agent.status === 'enabled'
-          : desktop?.status !== 'disabled'
-        : (!agent || agent.status === 'enabled') && (!desktop || desktop.status !== 'disabled')
+      const on = packageEnabled(pkg, perAgent)
 
       if (perAgent && !agent && !desktopOnly) {
         return null
@@ -1137,7 +1140,12 @@ export const PluginsTab = memo(function PluginsTab({
       )
 
       const unused = agent && pluginMayBeUnused(agent) && (
-        <PluginUnusedControl agent={agent} disabled={switchDisabled} onDisable={() => setEnabled(false)} />
+        <PluginUnusedControl
+          agent={agent}
+          disabled={switchDisabled}
+          key={JSON.stringify([requestGateway.ownerKey, scope, agent.key])}
+          onDisable={() => setEnabled(false)}
+        />
       )
 
       return needsRestart || unused ? (

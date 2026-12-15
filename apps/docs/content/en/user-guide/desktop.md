@@ -850,6 +850,13 @@ you can add your own. A plugin is a single ESM file dropped in
 `$HERMES_HOME/desktop-plugins/<id>/plugin.js`; the app loads it within seconds and
 hot-reloads every save. Manage installed plugins live in **Capabilities → Plugins**.
 
+For enabled agent plugins, an **Unused for 30 days** label means Hermes hasn't observed a hook,
+command or tool run during that window. Background hooks count. Hermes stores component names
+and timestamps locally in the profile’s `plugin_activity.json`, not arguments or results.
+Newly observed and required plugins don't get this suggestion. Select the label to review the
+plugin’s listed tools, servers and settings. Cancel to keep it on, or confirm **Turn off**.
+Hermes never turns a plugin off automatically.
+
 See [Desktop Plugin SDK](../developer-guide/desktop-plugin-sdk.md) for the full
 reference. (This is separate from the [web dashboard plugin system](./features/extending-the-dashboard.md).)
 

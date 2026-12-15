@@ -463,11 +463,8 @@ class SubagentLifecycleService:
             raise SubagentLifecycleError("metadata exceeds 8192 bytes.")
         if not request.allowed_toolsets:
             return
-        # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
-        from tools.toolsets import validate_toolset
-        unknown = {name for name in request.allowed_toolsets if not validate_toolset(name)}
-        if unknown:
-            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(sorted(unknown))}.")
-        enabled = getattr(parent, "enabled_toolsets", None)
-        if enabled is not None and not set(request.allowed_toolsets).issubset(set(enabled)):
-            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions.")
+        # Plugin and registry-alias toolsets count as known, as they do for delegate_task; a composite the parent
+        # runs on (hermes-cli) holds its parts, and a list leaving the child no tool of its own is refused.
+        from agent.subagents.toolsets import explicit_toolsets_error
+        if error := explicit_toolsets_error(parent, list(request.allowed_toolsets), request.role):
+            raise SubagentLifecycleError(error)

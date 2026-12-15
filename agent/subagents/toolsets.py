@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 from typing import List, Optional
 
-from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
+from tools.toolsets import (
+    RETIRED_CORE_BUNDLES, TOOLSETS, _select_tool_names, get_all_toolsets, get_toolset, resolve_toolset, validate_toolset,
+)
 from agent.subagents.config import _get_inherit_mcp_toolsets
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -129,3 +132,31 @@ def _resolve_child_toolsets(
         dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )
     return child_toolsets, child_disabled_toolsets
+
+
+def explicit_toolsets_error(parent_agent, requested: list[str], effective_role: str = "leaf") -> Optional[str]:
+    """Why an explicit child tool list cannot run as written (None when it can), checked before any child is
+    built so a mistake costs no model call. Unknown names get the closest real name; names the parent does not
+    hold (after composite expansion) are broadening; and when the parent's tool list is frozen
+    (``valid_tool_names``), a list whose own toolsets leave the child none of those tools is refused, because the
+    child would otherwise run on inherited MCP toolsets alone."""
+    unknown = [name for name in requested if not validate_toolset(name)]
+    if unknown:
+        known = sorted({*get_all_toolsets(), *(getattr(parent_agent, "enabled_toolsets", None) or ())})
+        hints = [name + (f" (did you mean '{close[0]}'?)" if (close := difflib.get_close_matches(name, known, 1))
+                         else "") for name in unknown]
+        return f"Unknown toolsets: {', '.join(hints)}. Nothing was started."
+    enabled, disabled = _resolve_child_toolsets(parent_agent, requested, effective_role)
+    if missing := [name for name in requested if name not in enabled]:
+        if never := [name for name in missing if not _strip_blocked_tools([name])]:
+            return f"Subagents are never given toolsets: {', '.join(never)}. Nothing was started."
+        return (f"Requested toolsets would broaden parent permissions: this session lacks {', '.join(missing)}. "
+                "Nothing was started.")
+    frozen = getattr(parent_agent, "valid_tool_names", None)
+    if not isinstance(frozen, (set, frozenset, list, tuple)):
+        return None
+    # Judge the request's own toolsets: MCP toolsets appended by inherit_mcp_toolsets are not what was asked for.
+    if _select_tool_names(list(requested), disabled, quiet_mode=True) & set(frozen):
+        return None
+    return (f"Toolsets {', '.join(requested)} give a subagent no tool in this session (it disables or lacks every "
+            "tool in them). Nothing was started.")

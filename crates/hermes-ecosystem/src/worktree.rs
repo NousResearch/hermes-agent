@@ -1,7 +1,8 @@
 //! Isolated Git worktree lifecycle management via strict argv-only `git worktree` commands.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -34,6 +35,264 @@ const GIT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Minimal safe environment variable allowlist forwarded into `git` subprocesses.
 const SAFE_GIT_ENV_KEYS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
+
+const MAX_GIT_METADATA_BYTES: usize = 64 * 1024;
+const MAX_SYMLINK_HOPS: usize = 40;
+
+#[derive(Debug)]
+enum PathStep {
+    Prefix(OsString),
+    RootDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+fn path_steps(path: &Path) -> Vec<PathStep> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Prefix(prefix) => Some(PathStep::Prefix(prefix.as_os_str().to_os_string())),
+            Component::RootDir => Some(PathStep::RootDir),
+            Component::CurDir => None,
+            Component::ParentDir => Some(PathStep::ParentDir),
+            Component::Normal(segment) => Some(PathStep::Normal(segment.to_os_string())),
+        })
+        .collect()
+}
+
+fn is_filesystem_root(path: &Path) -> bool {
+    matches!(
+        path.components().next_back(),
+        None | Some(Component::RootDir | Component::Prefix(_))
+    )
+}
+
+fn resolved_path(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if let Ok(resolved) = std::fs::canonicalize(&absolute) {
+        return Some(resolved);
+    }
+
+    let mut resolved = PathBuf::new();
+    let mut pending: VecDeque<PathStep> = path_steps(&absolute).into();
+    let mut missing_depth = 0_usize;
+    let mut symlink_hops = 0_usize;
+
+    while let Some(step) = pending.pop_front() {
+        match step {
+            PathStep::Prefix(prefix) => {
+                resolved.push(prefix);
+                missing_depth = 0;
+            }
+            PathStep::RootDir => {
+                resolved.push(Component::RootDir.as_os_str());
+                missing_depth = 0;
+            }
+            PathStep::ParentDir => {
+                if missing_depth > 0 {
+                    resolved.pop();
+                    missing_depth -= 1;
+                    if missing_depth == 0
+                        && let Ok(canonical) = std::fs::canonicalize(&resolved)
+                    {
+                        resolved = canonical;
+                    }
+                } else if !is_filesystem_root(&resolved) {
+                    resolved.pop();
+                    if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                        resolved = canonical;
+                    }
+                }
+            }
+            PathStep::Normal(segment) => {
+                resolved.push(segment);
+                if missing_depth > 0 {
+                    missing_depth = missing_depth.saturating_add(1);
+                    continue;
+                }
+                if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                    resolved = canonical;
+                    continue;
+                }
+                if let Ok(metadata) = std::fs::symlink_metadata(&resolved)
+                    && metadata.file_type().is_symlink()
+                {
+                    symlink_hops = symlink_hops.saturating_add(1);
+                    if symlink_hops > MAX_SYMLINK_HOPS {
+                        return None;
+                    }
+                    let target = std::fs::read_link(&resolved).ok()?;
+                    if target.as_os_str().is_empty() {
+                        return None;
+                    }
+                    if target.is_absolute() {
+                        resolved.clear();
+                    } else {
+                        resolved.pop();
+                    }
+                    for next_step in path_steps(&target).into_iter().rev() {
+                        pending.push_front(next_step);
+                    }
+                    continue;
+                }
+                missing_depth = 1;
+            }
+        }
+    }
+
+    (!resolved.as_os_str().is_empty()).then_some(resolved)
+}
+
+/// Find the nearest canonical checkout root containing `path`, without spawning Git.
+///
+/// Existing paths are canonicalized directly. For a missing path, its nearest existing ancestor is
+/// canonicalized and the missing suffix is retained. A checkout is recognized by a `.git` directory
+/// or regular file, including the marker used by a linked worktree.
+pub fn git_toplevel(path: &Path) -> Option<PathBuf> {
+    let mut current = resolved_path(path)?;
+    if !current.is_dir() {
+        current = current.parent()?.to_path_buf();
+    }
+    loop {
+        if std::fs::symlink_metadata(current.join(".git"))
+            .is_ok_and(|metadata| metadata.is_dir() || metadata.is_file())
+        {
+            return Some(current);
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn checkout_git_dir(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    let metadata = std::fs::symlink_metadata(&marker).ok()?;
+    if metadata.is_dir() {
+        return std::fs::canonicalize(marker).ok();
+    }
+    if !metadata.is_file() {
+        return None;
+    }
+
+    let pointer = read_to_string_bounded(&marker, MAX_GIT_METADATA_BYTES, "gitdir pointer").ok()?;
+    let pointer = pointer.strip_prefix('\u{feff}').unwrap_or(&pointer).trim();
+    let raw_git_dir = pointer.strip_prefix("gitdir:")?.trim();
+    if raw_git_dir.is_empty() {
+        return None;
+    }
+    let git_dir = Path::new(raw_git_dir);
+    let git_dir = if git_dir.is_absolute() {
+        git_dir.to_path_buf()
+    } else {
+        root.join(git_dir)
+    };
+    std::fs::canonicalize(git_dir).ok()
+}
+
+fn common_git_dir(root: &Path) -> Option<PathBuf> {
+    let git_dir = checkout_git_dir(root)?;
+    let raw_common = read_to_string_bounded(
+        &git_dir.join("commondir"),
+        MAX_GIT_METADATA_BYTES,
+        "git common directory pointer",
+    )
+    .ok()?;
+    let raw_common = raw_common
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&raw_common)
+        .trim();
+    if raw_common.is_empty() {
+        return None;
+    }
+    std::fs::canonicalize(git_dir.join(raw_common)).ok()
+}
+
+/// Resolve `root` to its main checkout using only bounded reads of local Git metadata.
+///
+/// For separate Git directories, a registered checkout whose own `.git` file points directly to
+/// the canonical common directory takes precedence over inferring a checkout from storage paths.
+/// Invalid, non-regular, non-UTF-8, or oversized metadata falls back to the canonical/original root.
+pub fn resolve_main_checkout(root: &Path, registered_folders: &[PathBuf]) -> PathBuf {
+    if root.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    let resolved_root = resolved_path(root).unwrap_or_else(|| root.to_path_buf());
+    let Some(common_dir) = common_git_dir(&resolved_root) else {
+        return resolved_root;
+    };
+
+    for folder in registered_folders {
+        let Some(top) = git_toplevel(folder) else {
+            continue;
+        };
+        let marker = top.join(".git");
+        if !std::fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
+        if checkout_git_dir(&top).as_deref() == Some(common_dir.as_path()) {
+            return top;
+        }
+    }
+
+    if common_dir.file_name() == Some(std::ffi::OsStr::new(".git"))
+        && let Some(parent) = common_dir.parent()
+    {
+        return parent.to_path_buf();
+    }
+    resolved_root
+}
+
+fn deepest_owner<'a, T>(target: &Path, folders: &[(PathBuf, &'a T)]) -> Option<&'a T> {
+    let mut best: Option<(usize, &'a T)> = None;
+    for (folder, owner) in folders {
+        if !target.starts_with(folder) {
+            continue;
+        }
+        let depth = folder.components().count();
+        if best.is_none_or(|(best_depth, _)| depth > best_depth) {
+            best = Some((depth, *owner));
+        }
+    }
+    best.map(|(_, owner)| owner)
+}
+
+/// Return the registered folder value owning `target`, without spawning Git.
+///
+/// Both containment and ranking use canonical paths. The deepest matching folder wins, and exact
+/// depth ties retain the earliest registration. Direct matches take precedence. Otherwise, a linked
+/// worktree is translated through its common Git directory into the main checkout and matched again
+/// with the same canonical-path rules.
+pub fn resolve_folder_owner<'a, T>(target: &Path, folders: &'a [(PathBuf, T)]) -> Option<&'a T> {
+    if target.as_os_str().is_empty() || folders.is_empty() {
+        return None;
+    }
+    let resolved_target = resolved_path(target)?;
+    let resolved_folders: Vec<(PathBuf, &T)> = folders
+        .iter()
+        .filter_map(|(folder, owner)| Some((resolved_path(folder)?, owner)))
+        .collect();
+    if let Some(owner) = deepest_owner(&resolved_target, &resolved_folders) {
+        return Some(owner);
+    }
+
+    let top = git_toplevel(&resolved_target)?;
+    let registered_folders: Vec<PathBuf> =
+        folders.iter().map(|(folder, _)| folder.clone()).collect();
+    let main_checkout = resolve_main_checkout(&top, &registered_folders);
+    if main_checkout == top {
+        return None;
+    }
+    let relative = resolved_target.strip_prefix(&top).ok()?;
+    let translated = resolved_path(&main_checkout.join(relative))?;
+    deepest_owner(&translated, &resolved_folders)
+}
 
 /// Metadata describing an active Git worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,4 +837,537 @@ fn parse_porcelain_worktrees(
     );
 
     results
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+mod ownership_tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use tempfile::{TempDir, tempdir};
+
+    use super::{git_toplevel, resolve_folder_owner, resolve_main_checkout, resolved_path};
+
+    fn write(path: &Path, contents: impl AsRef<[u8]>) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap()
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn init_repo(parent: &Path, main: &Path, separate_git_dir: Option<&Path>) {
+        std::fs::create_dir_all(main.join("pkg")).unwrap();
+        if let Some(storage_parent) = separate_git_dir.and_then(Path::parent) {
+            std::fs::create_dir_all(storage_parent).unwrap();
+        }
+        let main_arg = main.to_str().unwrap();
+        let separate_arg = separate_git_dir.map(|path| path.to_str().unwrap());
+        let mut init = vec!["init", "-q", "-b", "main"];
+        if let Some(storage) = separate_arg {
+            init.extend(["--separate-git-dir", storage]);
+        }
+        init.push(main_arg);
+        git(parent, &init);
+        git(
+            main,
+            &[
+                "-c",
+                "user.name=Hermes Test",
+                "-c",
+                "user.email=hermes-test@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn direct_ownership_uses_resolved_depth_and_deterministic_ties() {
+        let temp = tempdir().unwrap();
+        let parent = temp.path().join("parent");
+        let child = parent.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir(parent.join(".git")).unwrap();
+        write(&child.join("file.txt"), "contents");
+        let alias = temp.path().join("a-much-longer-alias-to-the-parent");
+        std::os::unix::fs::symlink(&parent, &alias).unwrap();
+
+        assert_eq!(
+            git_toplevel(&child.join("file.txt")),
+            Some(canonical(&parent))
+        );
+        assert_eq!(
+            git_toplevel(&alias.join("child/missing/deep")),
+            Some(canonical(&parent))
+        );
+
+        let folders = vec![
+            (alias.clone(), "parent"),
+            (child.clone(), "child"),
+            (parent.clone(), "first tied parent"),
+            (parent.clone(), "second tied parent"),
+        ];
+        assert_eq!(
+            resolve_folder_owner(&alias.join("child/missing/deep"), &folders).copied(),
+            Some("child")
+        );
+        assert_eq!(
+            resolve_folder_owner(&parent.join("other"), &folders).copied(),
+            Some("parent")
+        );
+
+        let tied = vec![(parent.clone(), "first"), (parent, "second")];
+        assert_eq!(resolve_folder_owner(&child, &tied).copied(), Some("first"));
+        assert_eq!(resolve_folder_owner(temp.path(), &folders), None);
+        assert_eq!(resolve_folder_owner(Path::new(""), &folders), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn external_linked_worktree_maps_to_main_checkout_but_a_clone_does_not() {
+        let temp = tempdir().unwrap();
+        let main = temp.path().join("app");
+        let feature = temp.path().join("app-feature");
+        let fork = temp.path().join("app-fork");
+        init_repo(temp.path(), &main, None);
+        git(
+            &main,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/team/app.git",
+            ],
+        );
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                feature.to_str().unwrap(),
+            ],
+        );
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-q",
+                main.to_str().unwrap(),
+                fork.to_str().unwrap(),
+            ],
+        );
+        let alias = temp.path().join("a-much-longer-path-to-app");
+        std::os::unix::fs::symlink(&main, &alias).unwrap();
+        let folders = vec![(alias, "app"), (main.join("pkg"), "pkg")];
+
+        let top = git_toplevel(&feature).unwrap();
+        assert_eq!(top, canonical(&feature));
+        assert_eq!(
+            resolve_main_checkout(&top, std::slice::from_ref(&main)),
+            canonical(&main)
+        );
+        assert_eq!(
+            resolve_folder_owner(&feature, &folders).copied(),
+            Some("app")
+        );
+        assert_eq!(
+            resolve_folder_owner(&feature.join("pkg/deep"), &folders).copied(),
+            Some("pkg")
+        );
+        assert_eq!(resolve_folder_owner(&fork, &folders), None);
+        assert_eq!(resolve_folder_owner(&fork.join("pkg"), &folders), None);
+
+        let mut direct_folders = vec![(feature.clone(), "feature")];
+        direct_folders.extend(folders.clone());
+        assert_eq!(
+            resolve_folder_owner(&feature.join("pkg"), &direct_folders).copied(),
+            Some("feature")
+        );
+
+        git(&main, &["worktree", "remove", feature.to_str().unwrap()]);
+        assert_eq!(resolve_folder_owner(&feature, &folders), None);
+        assert_eq!(resolve_folder_owner(&main, &folders).copied(), Some("app"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn separate_git_dirs_prefer_the_registered_checkout_over_storage_inference() {
+        for storage_name in ["metadata", "nested/.git"] {
+            let temp = tempdir().unwrap();
+            let main = temp.path().join("app");
+            let feature = temp.path().join("feature");
+            let storage = temp.path().join(storage_name);
+            init_repo(temp.path(), &main, Some(&storage));
+            git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    feature.to_str().unwrap(),
+                ],
+            );
+            let alias = temp.path().join("a-much-longer-path-to-app");
+            std::os::unix::fs::symlink(&main, &alias).unwrap();
+            let storage_decoy = if storage_name.ends_with("/.git") {
+                storage.parent().unwrap().to_path_buf()
+            } else {
+                storage.clone()
+            };
+            let folders = vec![
+                (storage_decoy, "storage"),
+                (alias, "app"),
+                (main.join("pkg"), "pkg"),
+            ];
+            let registered: Vec<PathBuf> =
+                folders.iter().map(|(folder, _)| folder.clone()).collect();
+            let top = git_toplevel(&feature).unwrap();
+
+            assert_eq!(resolve_main_checkout(&top, &registered), canonical(&main));
+            assert_eq!(
+                resolve_folder_owner(&feature, &folders).copied(),
+                Some("app")
+            );
+            assert_eq!(
+                resolve_folder_owner(&feature.join("pkg/deep"), &folders).copied(),
+                Some("pkg")
+            );
+
+            let without_registration = resolve_main_checkout(&top, &[]);
+            if storage_name.ends_with("/.git") {
+                assert_eq!(
+                    without_registration,
+                    storage.parent().map(canonical).unwrap()
+                );
+            } else {
+                assert_eq!(without_registration, canonical(&feature));
+            }
+        }
+    }
+
+    #[test]
+    fn bom_and_relative_git_metadata_pointers_resolve_without_git() {
+        let temp = tempdir().unwrap();
+        let main = temp.path().join("main");
+        let feature = temp.path().join("feature");
+        let storage = temp.path().join("storage");
+        let feature_git_dir = storage.join("worktrees/feature");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&feature).unwrap();
+        std::fs::create_dir_all(&feature_git_dir).unwrap();
+        write(&main.join(".git"), "\u{feff}gitdir: ../storage\n");
+        write(
+            &feature.join(".git"),
+            "\u{feff}gitdir: ../storage/worktrees/feature\n",
+        );
+        write(&feature_git_dir.join("commondir"), "\u{feff}../..\n");
+
+        let top = git_toplevel(&feature.join("docs/missing")).unwrap();
+        assert_eq!(top, canonical(&feature));
+        assert_eq!(
+            resolve_main_checkout(&top, std::slice::from_ref(&main)),
+            canonical(&main)
+        );
+        assert_eq!(
+            resolve_folder_owner(&feature.join("docs/missing"), &[(main.clone(), "main")],)
+                .copied(),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn malformed_and_oversized_git_metadata_fails_safely() {
+        let malformed_cases: Vec<(&str, Vec<u8>)> = vec![
+            ("not-a-pointer", b"ref: refs/heads/main\n".to_vec()),
+            ("empty-pointer", b"gitdir:  \n".to_vec()),
+            ("not-utf8", vec![0xff, 0xfe, 0xfd]),
+            ("nothing", Vec::new()),
+        ];
+        for (name, marker) in malformed_cases {
+            let temp = tempdir().unwrap();
+            let root = temp.path().join(name);
+            let unrelated = temp.path().join("unrelated");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&unrelated).unwrap();
+            write(&root.join(".git"), marker);
+            assert_eq!(git_toplevel(&root), Some(canonical(&root)));
+            assert_eq!(
+                resolve_main_checkout(&root, std::slice::from_ref(&root)),
+                canonical(&root)
+            );
+            assert_eq!(
+                resolve_folder_owner(&root, &[(unrelated, "unrelated")]),
+                None
+            );
+        }
+
+        let temp = tempdir().unwrap();
+        let oversized = temp.path().join("oversized");
+        let unrelated = temp.path().join("unrelated");
+        std::fs::create_dir(&oversized).unwrap();
+        std::fs::create_dir(&unrelated).unwrap();
+        write(&oversized.join(".git"), vec![b'x'; 64 * 1024 + 1]);
+        assert_eq!(
+            resolve_main_checkout(&oversized, std::slice::from_ref(&oversized)),
+            canonical(&oversized)
+        );
+        assert_eq!(
+            resolve_folder_owner(&oversized, &[(unrelated, "unrelated")]),
+            None
+        );
+
+        let common_dir_overflow = temp.path().join("common-overflow");
+        let git_dir = temp.path().join("git-dir");
+        std::fs::create_dir(&common_dir_overflow).unwrap();
+        std::fs::create_dir(&git_dir).unwrap();
+        write(&common_dir_overflow.join(".git"), "gitdir: ../git-dir\n");
+        write(&git_dir.join("commondir"), vec![b'x'; 64 * 1024 + 1]);
+        assert_eq!(
+            resolve_main_checkout(&common_dir_overflow, &[]),
+            canonical(&common_dir_overflow)
+        );
+
+        write(&git_dir.join("commondir"), "../missing\n");
+        assert_eq!(
+            resolve_main_checkout(&common_dir_overflow, &[]),
+            canonical(&common_dir_overflow)
+        );
+    }
+
+    #[test]
+    fn temporary_directory_can_be_removed_while_paths_are_unresolvable() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        write(&root.join(".git"), "gitdir: ../gone\n");
+        let missing = temp.path().join("missing");
+        assert_eq!(git_toplevel(&missing), None);
+        assert_eq!(resolve_main_checkout(&missing, &[]), missing);
+    }
+
+    #[test]
+    fn empty_paths_never_claim_current_directory_and_parent_clamps_at_root() {
+        assert_eq!(resolved_path(Path::new("")), None);
+        assert_eq!(git_toplevel(Path::new("")), None);
+        assert_eq!(resolve_main_checkout(Path::new(""), &[]), PathBuf::new());
+
+        let cwd = std::env::current_dir().unwrap();
+        let blank_folders = vec![(PathBuf::from(""), "blank")];
+        assert_eq!(resolve_folder_owner(&cwd, &blank_folders), None);
+        assert_eq!(
+            resolve_folder_owner(&cwd.join("nonexistent-child"), &blank_folders),
+            None
+        );
+
+        let temp = tempdir().unwrap();
+        let app = temp.path().join("app");
+        let app2 = temp.path().join("app2");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&app2).unwrap();
+
+        // Sibling prefix (`/repo/app2` vs `/repo/app`) must never match.
+        let folders = vec![(app.clone(), "app")];
+        assert_eq!(resolve_folder_owner(&app2, &folders), None);
+        assert_eq!(resolve_folder_owner(&app2.join("file.rs"), &folders), None);
+
+        // `..` traversing above filesystem root clamps cleanly at `/`.
+        let root_clamped = resolved_path(&app.join("../../../../../../../../../../../../../.."));
+        assert!(root_clamped.is_some());
+        #[cfg(unix)]
+        {
+            assert_eq!(root_clamped, Some(PathBuf::from("/")));
+            let canonical_app = canonical(&app);
+            let stripped = canonical_app.strip_prefix("/").unwrap();
+            let over_root = PathBuf::from("/../../../").join(stripped).join("new.rs");
+            assert_eq!(
+                resolved_path(&over_root),
+                Some(canonical_app.join("new.rs"))
+            );
+            assert_eq!(
+                resolve_folder_owner(&over_root, &folders).copied(),
+                Some("app")
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn progressive_resolution_follows_missing_parent_symlinks_dangling_links_and_translated_links()
+    {
+        let temp = tempdir().unwrap();
+        let app = temp.path().join("app");
+        let other = temp.path().join("other");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // `missing/../link/new.rs` must re-canonicalize through `link -> other`.
+        std::os::unix::fs::symlink(&other, app.join("link")).unwrap();
+        let folders = vec![(app.clone(), "app"), (other.clone(), "other")];
+        let through_missing = app.join("missing/../link/new.rs");
+        assert_eq!(
+            resolved_path(&through_missing),
+            Some(canonical(&other).join("new.rs"))
+        );
+        assert_eq!(
+            resolve_folder_owner(&through_missing, &folders).copied(),
+            Some("other")
+        );
+
+        // Dangling absolute and relative symlinks must NOT attribute ownership to `"app"`.
+        let abs_missing = outside.join("nonexistent");
+        std::os::unix::fs::symlink(&abs_missing, app.join("escape")).unwrap();
+        std::os::unix::fs::symlink("../outside/nonexistent", app.join("rel_escape")).unwrap();
+        for escaped in [
+            app.join("escape"),
+            app.join("escape/../x"),
+            app.join("rel_escape"),
+            app.join("rel_escape/../x"),
+        ] {
+            let resolved = resolved_path(&escaped).unwrap();
+            assert!(
+                resolved.starts_with(canonical(&outside)),
+                "dangling symlink did not resolve outside app: {resolved:?}"
+            );
+            assert_eq!(
+                resolve_folder_owner(&escaped, &[(app.clone(), "app")]),
+                None
+            );
+        }
+
+        // Symlink loop must fail closed (`None`) instead of looping or claiming `"app"`.
+        std::os::unix::fs::symlink("loop_b", app.join("loop_a")).unwrap();
+        std::os::unix::fs::symlink("loop_a", app.join("loop_b")).unwrap();
+        assert_eq!(resolved_path(&app.join("loop_a")), None);
+        assert_eq!(
+            resolve_folder_owner(&app.join("loop_a"), &[(app.clone(), "app")]),
+            None
+        );
+
+        // Translated `main_checkout/<symlink>/new.rs` resolves through the symlink in `main`.
+        let repo_temp = tempdir().unwrap();
+        let main = repo_temp.path().join("main");
+        let feature = repo_temp.path().join("feature");
+        let real_pkg = repo_temp.path().join("real_pkg");
+        std::fs::create_dir_all(&real_pkg).unwrap();
+        init_repo(repo_temp.path(), &main, None);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                feature.to_str().unwrap(),
+            ],
+        );
+        std::os::unix::fs::symlink(&real_pkg, main.join("linked_pkg")).unwrap();
+        let wt_folders = vec![(main.clone(), "main"), (real_pkg.clone(), "real_pkg")];
+        assert_eq!(
+            resolve_folder_owner(&feature.join("linked_pkg/new.rs"), &wt_folders).copied(),
+            Some("real_pkg")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn symlink_and_fifo_git_metadata_are_refused_without_blocking() {
+        let temp = tempdir().unwrap();
+
+        // Symlink `.git` pointing to a real gitdir file is refused.
+        let main = temp.path().join("main");
+        let real_git_dir = temp.path().join("real-git");
+        let wt_git_dir = real_git_dir.join("worktrees/sym");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&wt_git_dir).unwrap();
+        write(&main.join(".git"), "gitdir: ../real-git\n");
+        write(&wt_git_dir.join("commondir"), "../..\n");
+
+        let real_pointer = temp.path().join("real-pointer");
+        write(&real_pointer, "gitdir: ../real-git/worktrees/sym\n");
+        let sym_wt = temp.path().join("sym-wt");
+        std::fs::create_dir_all(&sym_wt).unwrap();
+        std::os::unix::fs::symlink(&real_pointer, sym_wt.join(".git")).unwrap();
+        assert_eq!(git_toplevel(&sym_wt), None);
+        assert_eq!(
+            resolve_main_checkout(&sym_wt, std::slice::from_ref(&main)),
+            canonical(&sym_wt)
+        );
+        assert_eq!(
+            resolve_folder_owner(&sym_wt, &[(main.clone(), "main")]),
+            None
+        );
+
+        // Symlink `commondir` is refused.
+        let sym_common_wt = temp.path().join("sym-common-wt");
+        let sym_common_git = temp.path().join("sym-common-git");
+        std::fs::create_dir_all(&sym_common_wt).unwrap();
+        std::fs::create_dir_all(&sym_common_git).unwrap();
+        write(&sym_common_wt.join(".git"), "gitdir: ../sym-common-git\n");
+        let real_commondir = temp.path().join("real-commondir");
+        write(&real_commondir, "../real-git\n");
+        std::os::unix::fs::symlink(&real_commondir, sym_common_git.join("commondir")).unwrap();
+        assert_eq!(
+            resolve_main_checkout(&sym_common_wt, std::slice::from_ref(&main)),
+            canonical(&sym_common_wt)
+        );
+
+        // FIFO `.git` is refused immediately without blocking.
+        let fifo_wt = temp.path().join("fifo-wt");
+        std::fs::create_dir_all(&fifo_wt).unwrap();
+        let status = Command::new("mkfifo")
+            .arg(fifo_wt.join(".git"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo .git failed");
+        assert_eq!(git_toplevel(&fifo_wt), None);
+        assert_eq!(
+            resolve_main_checkout(&fifo_wt, std::slice::from_ref(&main)),
+            canonical(&fifo_wt)
+        );
+
+        // FIFO `commondir` is refused immediately without blocking.
+        let fifo_common_wt = temp.path().join("fifo-common-wt");
+        let fifo_common_git = temp.path().join("fifo-common-git");
+        std::fs::create_dir_all(&fifo_common_wt).unwrap();
+        std::fs::create_dir_all(&fifo_common_git).unwrap();
+        write(&fifo_common_wt.join(".git"), "gitdir: ../fifo-common-git\n");
+        let status = Command::new("mkfifo")
+            .arg(fifo_common_git.join("commondir"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo commondir failed");
+        assert_eq!(
+            resolve_main_checkout(&fifo_common_wt, std::slice::from_ref(&main)),
+            canonical(&fifo_common_wt)
+        );
+    }
 }

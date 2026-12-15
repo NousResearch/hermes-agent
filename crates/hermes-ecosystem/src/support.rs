@@ -68,8 +68,10 @@ pub(crate) fn reject_symlink(path: &Path) -> HermesResult<()> {
 
 /// Read a regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
 ///
-/// Refuses symlinks and non-regular files, verifies metadata size prior to allocating,
-/// and enforces the limit again with [`std::io::Read::take`] to defeat concurrent file growth.
+/// Refuses symlinks and non-regular files, opens with `O_NOFOLLOW | O_NONBLOCK` on Unix,
+/// verifies `dev`/`ino` continuity between `lstat` and `fstat` to defeat TOCTOU swaps,
+/// checks metadata size prior to reading, and enforces the limit again with
+/// [`std::io::Read::take`] to defeat concurrent file growth.
 pub(crate) fn read_file_bounded(
     path: &Path,
     max_bytes: usize,
@@ -99,8 +101,18 @@ pub(crate) fn read_file_bounded(
         )));
     }
 
-    let file = std::fs::File::open(path)?;
+    let file = open_regular_file_readonly(path)?;
     let fmeta = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
+            return Err(HermesError::Security(format!(
+                "{kind} '{}' changed between stat and open",
+                path.display()
+            )));
+        }
+    }
     if !fmeta.is_file() {
         return Err(HermesError::Validation(format!(
             "{kind} '{}' is not a regular file",
@@ -125,6 +137,126 @@ pub(crate) fn read_file_bounded(
         )));
     }
     Ok(bytes)
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAGS: i32 = 0x8000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0080; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "x86", target_arch = "x86_64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(target_os = "android", target_arch = "riscv64"))]
+    const FLAGS: i32 = 0x0040_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+        all(
+            target_os = "android",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv64",
+            )
+        ),
+    )))]
+    const FLAGS: i32 = 0;
+
+    FLAGS
+}
+
+#[cfg(unix)]
+fn open_regular_file_readonly(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    let flags = unix_nofollow_nonblock_flags();
+    if flags != 0 {
+        options.custom_flags(flags);
+    }
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn open_regular_file_readonly(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Read a UTF-8 regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
@@ -375,4 +507,47 @@ pub(crate) fn validate_safe_relative_path(raw: &str, kind: &str) -> HermesResult
         )));
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::process::Command;
+
+    use hermes_core::HermesError;
+    use tempfile::tempdir;
+
+    use super::{open_regular_file_readonly, read_file_bounded};
+
+    #[test]
+    fn read_file_bounded_refuses_symlinks_and_fifos_without_blocking() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("target.txt");
+        std::fs::write(&target, b"hello").unwrap();
+
+        let symlink = temp.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &symlink).unwrap();
+        assert!(
+            open_regular_file_readonly(&symlink).is_err(),
+            "O_NOFOLLOW must reject opening a symlink directly"
+        );
+        assert!(matches!(
+            read_file_bounded(&symlink, 1024, "test file"),
+            Err(HermesError::Security(_))
+        ));
+
+        let fifo = temp.path().join("pipe.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        // O_NONBLOCK ensures even direct open never blocks waiting for a writer,
+        // and metadata proves it is not a regular file.
+        if let Ok(file) = open_regular_file_readonly(&fifo) {
+            assert!(!file.metadata().unwrap().is_file());
+        }
+        assert!(matches!(
+            read_file_bounded(&fifo, 1024, "test fifo"),
+            Err(HermesError::Validation(_))
+        ));
+    }
 }

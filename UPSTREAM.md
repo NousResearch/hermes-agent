@@ -2,9 +2,35 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `afad72d12a0f2fd5cf6fb710d55ec1180fb05e31`
+Pinned commit: `db29502e96a658144b2498550114ad5843bd6c4a`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `db29502e96`
+
+The table accounts for all 17 non-merge commits in `afad72d12a0f2fd5cf6fb710d55ec1180fb05e31..db29502e96a658144b2498550114ad5843bd6c4a`: two worktree-ownership fixes are ported, eight `parallel-cli` skill commits are synced at the new pin, and seven Python/Desktop/local-runtime/release/documentation commits have no corresponding change in this workspace.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `412e91e55daa9337ce141264c9a76c0c3624ee74` | N/A | Restricts the Desktop Cloud-machine ticket-mint retry exemption to confirmed Cloud targets and hardens URL handling in its Electron registry. The pure-Rust workspace has neither that Desktop ticket authority nor its Cloud machine registry. |
+| `9023b9ea765c5dfdaa62ab97124fe73d9fe65103` | N/A | Changes the upstream Python `config_env` remote-backend PUT response for locked personality removals. There is no Python `config_env` router or equivalent locked-personality document backend here. |
+| `927a7abcc54c9fb5fd86a884cf1ca33b591b6896` | N/A | Corrects Python local-runtime CPU-engine memory and speed budgeting on NVIDIA hosts. This workspace has no Python local-model hardware probe or runtime recommendation planner. |
+| `ec5b0ee21990a16eadb20628ebef12e3b2135997` | N/A | Repairs upstream's GitHub stable-release sequencer and CDN77 purge dependencies after partial Docker-only publication. That Python/Desktop bundle publication graph is not part of this pure-Rust workspace. |
+| `b731ef538a8c2197aaa719674277b488a9661e99` | N/A | Pins the CUDA engine in upstream Python local-runtime budget tests to make them host-independent. The corresponding Python planner and tests do not exist here. |
+| `f0561fc0305c99ddbff360f420807736367b9f50` | N/A | Limits Desktop composer placeholder rotation to fresh chats and updates Electron/React tests. No Desktop composer or message-state renderer exists here. |
+| `a2ee117aee232adc48cf3ee222e3e036ce417b04` | Synced | Adds the wide-study reconciliation workflow to `optional-skills/research/parallel-cli/SKILL.md` and the stdlib-only `scripts/cohort_table.py`: fixed cohort entities, alias folding, evidence floors, explicit unresolved states, and targeted retry cohorts. |
+| `b8877a1a83afee90ea2107909b3ede661b72da56` | Synced | The final script retains retry maturity upgrades, Unicode-sensitive matching, duplicate-ID refusal, conflict-safe comparisons, escaped Markdown cells, complete off-cohort JSON reporting, and list-validated HTTP(S) sources. |
+| `09e7df340c602e7f5944c6f58cbfbe386f820a44` | Synced | Blank required values are missing while `0` and `false` remain answers; padded sources are trimmed before deduplication, and hostless or whitespace-containing URLs are rejected. |
+| `3f491828caacd07bbd5ca4e40acdb7af5223732d` | Synced | Source validation rejects malformed host labels, numeric addresses, and ports before they can contribute to the evidence floor. |
+| `fb23bd1d932b5974ed59eba3dbdee7db85a469e6` | Synced | URL resource keys count aliases, case differences, trailing host dots, and explicit default ports once rather than inflating evidence totals. |
+| `f1b68aa77ce2413017be7305786bbd72932fe9ab` | Synced | Unicode combining marks, stable entity identities, exact JSONL boundaries, IPv6 normalization, literal dot segments, and repeated slashes retain their intended semantics. |
+| `04eb1a14eda44a06a6b7daa1d7ac38d2c86919e5` | Synced | Escape normalization deduplicates unreserved spellings without decoding reserved delimiters; malformed percent escapes, numeric hosts, evidence floors, and worker-record shapes fail with concise errors. |
+| `287b35990519e21362574226143b737ad05ac9f2` | Synced | The original URL port is validated before any escaped component is normalized, preventing encoded digits from legitimizing an invalid port. |
+| `74dc361b0ae35c1eed81077c080dda280d77b106` | Ported | `hermes-ecosystem::worktree` adds subprocess-free `git_toplevel`, `resolve_main_checkout`, and `resolve_folder_owner`. Missing paths, files, symlinks, linked worktrees, relative Git metadata, and UTF-8 BOMs resolve locally through bounded regular-file reads; a separate clone never maps through repository identity. |
+| `5f9d3e0322255bbe40d76e1ca8b02a08d3e4a00e` | N/A | Documentation-only update to upstream's Python CLI project-membership reference. The corresponding behavior is documented on the new Rust helper APIs and exercised by their tests rather than by copying that CLI documentation page. |
+| `db29502e96a658144b2498550114ad5843bd6c4a` | Ported | Direct containment takes precedence, with canonical paths used for both matching and deepest-folder specificity and registration order resolving exact ties. Linked-worktree fallback uses the same resolved-path ranking and prefers a registered checkout whose own `.git` file points directly to the common Git directory over storage-location guesses. |
+
+The two skill files match their upstream blobs at the pinned commit. Rust unit and real-Git integration tests cover nested/symlinked specificity, external linked worktrees, both ordinary and `.git`-suffixed separate storage, clones, direct-folder precedence, worktree removal, malformed pointers, non-UTF-8 data, oversized metadata, and missing common directories. No Cargo manifest or lockfile change was needed.
 
 ## Synchronization through `afad72d12a`
 

@@ -38,7 +38,10 @@ pub use skills_hub::{
 pub use updater::{
     ReleaseManifest, SemVer, StageOutcome, StagedUpdate, UpdateChecker, UpdateDecision,
 };
-pub use worktree::{WorktreeInfo, WorktreeManager, validate_git_identifier};
+pub use worktree::{
+    WorktreeInfo, WorktreeManager, git_toplevel, resolve_folder_owner, resolve_main_checkout,
+    validate_git_identifier,
+};
 
 /// Crate semantic version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 pytest.importorskip("mcp.client.auth.oauth2")
+httpx2 = pytest.importorskip("httpx2")
 from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
 
 from tools.mcp.auth import HermesTokenStorage, MCPOAuthManager, OAuthNonInteractiveError, suppress_interactive_oauth
@@ -104,3 +105,32 @@ def test_403_does_not_spend_the_refresh_token(tmp_path, monkeypatch):
         seen = None
     # whatever the 403 path does, it never went to the token endpoint ahead of discovery
     assert seen is None or not any(u.endswith("/token") and i == 1 for i, (_, u, _) in enumerate(seen))
+
+
+def test_concurrent_401s_share_one_refresh_and_all_replay(tmp_path, monkeypatch):
+    """Requests in flight on the same rejected token must all recover, not just the first to see its 401."""
+    async def go():
+        provider = await _provider(tmp_path, monkeypatch)
+        refreshes, in_flight, all_sent = [], [], asyncio.Event()
+
+        async def server(req):
+            if str(req.url).endswith("/token"):
+                refreshes.append(req)
+                return httpx2.Response(200, json={
+                    "access_token": "at-new", "token_type": "Bearer", "expires_in": 900, "refresh_token": "rt-2"})
+            if str(req.url) != MCP_URL:
+                return httpx2.Response(404)
+            if req.headers.get("authorization") == "Bearer at-new":
+                return httpx2.Response(200)
+            in_flight.append(req)
+            if len(in_flight) == 2:
+                all_sent.set()
+            await all_sent.wait()
+            return httpx2.Response(401, headers=CHALLENGE)
+
+        async with httpx2.AsyncClient(auth=provider, transport=httpx2.MockTransport(server)) as client:
+            responses = await asyncio.wait_for(
+                asyncio.gather(client.post(MCP_URL, json={}), client.post(MCP_URL, json={})), 20)
+        return [r.status_code for r in responses], len(refreshes)
+
+    assert asyncio.run(go()) == ([200, 200], 1)

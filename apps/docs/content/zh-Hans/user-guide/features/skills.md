@@ -23,13 +23,13 @@ Skills 是 agent 在需要时可以加载的按需知识文档。它们遵循**�
 
 ```bash
 # 在 CLI 或任何消息平台中：
-/gif-search funny cats
-/axolotl help me fine-tune Llama 3 on my dataset
-/github-pr-workflow create a PR for the auth refactor
-/songsee analyze the frequency spread of this mix
+/architecture-diagram sketch the request flow for our API
+/arxiv find recent papers on speculative decoding
+/github create a PR for the auth refactor
+/youtube-content summarize https://youtu.be/dQw4w9WgXcQ
 
 # 只输入 skill 名称即可加载它，并让 agent 询问你的需求：
-/excalidraw
+/architecture-diagram
 ```
 
 （计划模式的工作方式相同，但现在是内置命令：`/plan [request]` 告知 Hermes 在需要时检查上下文、编写 markdown 实现计划而非直接执行任务，并将结果保存在相对于当前工作区/后端工作目录的 `.hermes/plans/` 下。）
@@ -272,9 +272,9 @@ Skill 捆绑包是将多个 skills 归组在单个斜杠命令下的小型 YAML 
 ```bash
 # 为后端功能开发创建一个捆绑包
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill github \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill requesting-code-review \
   -d "Backend feature work — review, test, PR workflow"
 ```
 
@@ -294,9 +294,9 @@ agent 接收到所有三个 skills 加载到一条用户消息中，斜杠命令
 name: backend-dev
 description: Backend feature work — review, test, PR workflow.
 skills:
-  - github-code-review
+  - github
   - test-driven-development
-  - github-pr-workflow
+  - requesting-code-review
 instruction: |
   Always start by writing failing tests, then implement.
   Open the PR through the standard workflow with co-author tags.

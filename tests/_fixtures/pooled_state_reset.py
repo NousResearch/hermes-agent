@@ -43,12 +43,15 @@ _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
-# Production modules that bind a ``hermes_cli.config`` function at import and that the setup
-# wizard tests patch at the source: (importer, name, source). A file that first imports the
-# importer under the patch leaves it holding the double after undo.
+# Production modules that bind a function at import that tests patch at the source:
+# (importer, name, source). A file that first imports the importer under the patch leaves it
+# holding the double after undo (``default_entries`` first-imports ``plugins_cmd_catalog`` while
+# a test fakes ``load_catalog_live``, and the Desktop plugin rows later list the fake catalog).
 _SOURCE_BOUND_REEXPORTS = (
     ("hermes_cli.setup", "get_env_value", "hermes_cli.config"),
     ("hermes_cli.gateway", "get_env_value", "hermes_cli.config"),
+    ("hermes_cli.plugins_cmd_catalog", "load_catalog_live", "hermes_cli.plugin_catalog"),
+    ("hermes_cli.plugins_cmd_catalog", "resolved_removed_entries", "hermes_cli.plugin_catalog"),
 )
 # agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
 # context probe, Bedrock probe failure, endpoint catalog memo): each answers the next file.

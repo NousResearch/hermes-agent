@@ -4,13 +4,29 @@
 
 export type CategoryChartType = 'area' | 'bar' | 'line'
 
-interface CategorySeries {
+// What the fence says about how its numbers were made. Shown as stated, never
+// filled in: a key the model left out stays out.
+export const NOTE_KEYS = ['source', 'aggregation', 'filters', 'missing', 'denominator'] as const
+
+export type ChartNoteKey = (typeof NOTE_KEYS)[number]
+
+export type ChartNotes = Partial<Record<ChartNoteKey, string>>
+
+// `color` is the series' place in the fence, so a series keeps its hue when
+// another one is hidden.
+interface SeriesBase {
+  color: number
   name: string
+  unit: string
+}
+
+interface CategorySeries extends SeriesBase {
   values: readonly (number | null)[]
 }
 
 export interface CategoryChartSpec {
   kind: 'category'
+  notes: ChartNotes
   series: readonly CategorySeries[]
   title: string
   type: CategoryChartType
@@ -19,13 +35,13 @@ export interface CategoryChartSpec {
 
 export type ChartPoint = readonly [x: number, y: number]
 
-interface PointSeries {
-  name: string
+interface PointSeries extends SeriesBase {
   points: readonly ChartPoint[]
 }
 
 export interface PointChartSpec {
   kind: 'points'
+  notes: ChartNotes
   series: readonly PointSeries[]
   title: string
   type: 'scatter'
@@ -43,6 +59,7 @@ type Json = Record<string, unknown>
 const MAX_SERIES = 7
 const MAX_POINTS = 500
 const MAX_SOURCE_CHARS = 64 * 1024
+const MAX_NOTE_CHARS = 500
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -69,23 +86,65 @@ function readName(raw: Json): string | null {
   return typeof raw.name === 'string' ? raw.name : null
 }
 
-// Every entry must read, or the whole chart fails: a chart that silently drops
-// a series would show the user a different answer than the model gave.
-function readAll<T>(entries: readonly unknown[], read: (entry: unknown) => T | null): T[] | null {
-  if (entries.length > MAX_SERIES) {
+// Optional text field: absent reads as '', any other type fails the spec.
+function readText(raw: Json, key: string): string | null {
+  const value = raw[key]
+
+  if (value === undefined) {
+    return ''
+  }
+
+  return typeof value === 'string' && value.length <= MAX_NOTE_CHARS ? value : null
+}
+
+function readNotes(raw: Json): ChartNotes | null {
+  if (raw.notes === undefined) {
+    return {}
+  }
+
+  if (!isObject(raw.notes)) {
     return null
   }
 
-  const out: T[] = []
+  const notes: ChartNotes = {}
 
-  for (const entry of entries) {
-    const value = read(entry)
+  for (const key of NOTE_KEYS) {
+    const value = readText(raw.notes, key)
 
     if (value === null) {
       return null
     }
 
-    out.push(value)
+    if (value.trim()) {
+      notes[key] = value.trim()
+    }
+  }
+
+  return notes
+}
+
+// Every entry must read, or the whole chart fails: a chart that silently drops
+// a series would show the user a different answer than the model gave.
+function readAll<T>(
+  entries: readonly unknown[],
+  read: (entry: Json) => Omit<T, keyof SeriesBase> | null
+): (SeriesBase & Omit<T, keyof SeriesBase>)[] | null {
+  if (entries.length > MAX_SERIES) {
+    return null
+  }
+
+  const out: (SeriesBase & Omit<T, keyof SeriesBase>)[] = []
+
+  for (const [color, entry] of entries.entries()) {
+    const value = isObject(entry) ? read(entry) : null
+    const name = isObject(entry) ? readName(entry) : null
+    const unit = isObject(entry) ? readText(entry, 'unit') : null
+
+    if (value === null || name === null || unit === null) {
+      return null
+    }
+
+    out.push({ ...value, color, name, unit })
   }
 
   return out.length > 0 ? out : null
@@ -98,23 +157,17 @@ function readCategoryChart(raw: Json, type: CategoryChartType): CategoryChartSpe
     return null
   }
 
-  const parsed = readAll<CategorySeries>(series, entry => {
-    const values = isObject(entry) ? entry.values : undefined
+  const parsed = readAll<CategorySeries>(series, ({ values }) =>
+    Array.isArray(values) && values.length === x.length && values.every(isValue) ? { values } : null
+  )
 
-    if (!isObject(entry) || !Array.isArray(values) || values.length !== x.length || !values.every(isValue)) {
-      return null
-    }
+  const notes = readNotes(raw)
 
-    const name = readName(entry)
-
-    return name === null ? null : { name, values }
-  })
-
-  if (!parsed?.some(entry => entry.values.some(value => value !== null))) {
+  if (!notes || !parsed?.some(entry => entry.values.some(value => value !== null))) {
     return null
   }
 
-  return { kind: 'category', series: parsed, title: readTitle(raw), type, x: x.map(String) }
+  return { kind: 'category', notes, series: parsed, title: readTitle(raw), type, x: x.map(String) }
 }
 
 function readPointChart(raw: Json): PointChartSpec | null {
@@ -122,25 +175,15 @@ function readPointChart(raw: Json): PointChartSpec | null {
     return null
   }
 
-  const parsed = readAll<PointSeries>(raw.series, entry => {
-    const points = isObject(entry) ? entry.points : undefined
+  const parsed = readAll<PointSeries>(raw.series, ({ points }) =>
+    Array.isArray(points) && points.length > 0 && points.length <= MAX_POINTS && points.every(isPoint)
+      ? { points }
+      : null
+  )
 
-    if (
-      !isObject(entry) ||
-      !Array.isArray(points) ||
-      points.length === 0 ||
-      points.length > MAX_POINTS ||
-      !points.every(isPoint)
-    ) {
-      return null
-    }
+  const notes = readNotes(raw)
 
-    const name = readName(entry)
-
-    return name === null ? null : { name, points }
-  })
-
-  return parsed && { kind: 'points', series: parsed, title: readTitle(raw), type: 'scatter' }
+  return parsed && notes && { kind: 'points', notes, series: parsed, title: readTitle(raw), type: 'scatter' }
 }
 
 const readTitle = (raw: Json) => (typeof raw.title === 'string' ? raw.title : '')

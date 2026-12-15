@@ -6,7 +6,8 @@ describe('parseChartSpec', () => {
   it('reads a bar chart over categories', () => {
     expect(parseChartSpec('{"type":"bar","x":["Mon","Tue"],"series":[{"name":"Tasks","values":[4,7]}]}')).toEqual({
       kind: 'category',
-      series: [{ name: 'Tasks', values: [4, 7] }],
+      notes: {},
+      series: [{ color: 0, name: 'Tasks', unit: '', values: [4, 7] }],
       title: '',
       type: 'bar',
       x: ['Mon', 'Tue']
@@ -40,6 +41,22 @@ describe('parseChartSpec', () => {
     expect(parseChartSpec(JSON.stringify({ type: 'bar', ...body }))).toBeNull()
   })
 
+  it('reads units and stated notes, and rejects them when they are not text', () => {
+    const spec = parseChartSpec(
+      JSON.stringify({
+        notes: { aggregation: ' monthly sum ', extra: 'ignored', filters: '' },
+        series: [{ name: 'Rev', unit: 'USD', values: [1] }],
+        type: 'bar',
+        x: ['a']
+      })
+    )
+
+    expect(spec).toMatchObject({ notes: { aggregation: 'monthly sum' }, series: [{ unit: 'USD' }] })
+    expect(Object.keys(spec?.notes ?? {})).toEqual(['aggregation'])
+    expect(parseChartSpec('{"type":"bar","x":["a"],"series":[{"unit":5,"values":[1]}]}')).toBeNull()
+    expect(parseChartSpec('{"type":"bar","x":["a"],"notes":{"source":1},"series":[{"values":[1]}]}')).toBeNull()
+  })
+
   it('rejects text that is not JSON, such as a half-streamed block', () => {
     expect(parseChartSpec('{"type":"bar","x":["Mon"')).toBeNull()
   })
@@ -48,7 +65,8 @@ describe('parseChartSpec', () => {
     expect(parseChartSpec('{"type":"bar","colors":["red"],"x":["a"],"series":[{"values":[1],"color":"red"}]}')).toEqual(
       {
         kind: 'category',
-        series: [{ name: '', values: [1] }],
+        notes: {},
+        series: [{ color: 0, name: '', unit: '', values: [1] }],
         title: '',
         type: 'bar',
         x: ['a']
@@ -58,9 +76,12 @@ describe('parseChartSpec', () => {
   it('reads a scatter chart from x/y points, with no categories needed', () => {
     expect(parseChartSpec('{"type":"scatter","series":[{"name":"Runs","points":[[1,2.5],[3,-4]]}]}')).toEqual({
       kind: 'points',
+      notes: {},
       series: [
         {
+          color: 0,
           name: 'Runs',
+          unit: '',
           points: [
             [1, 2.5],
             [3, -4]

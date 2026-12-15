@@ -5,8 +5,11 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import { downloadTextFile } from '@/lib/download-text'
 
+import { chartCsv, chartFileName, visibleSpec } from './chart-data'
 import { formatValue } from './chart-format'
+import { ChartNotes } from './chart-notes'
 import {
   CATEGORY_MARKS,
   categoryGeometry,
@@ -29,27 +32,53 @@ import { SourcePreview } from './source-preview'
 import type { RichFenceProps } from './types'
 
 interface ChartHeaderProps {
+  hidden: ReadonlySet<number>
+  onExport: () => void
   onToggle: () => void
+  onToggleSeries: (color: number) => void
   spec: ChartSpec
   toggleLabel: string
 }
 
-function ChartHeader({ onToggle, spec, toggleLabel }: ChartHeaderProps) {
+// The legend doubles as the series filter when there is more than one series:
+// the chart, the table and the export all follow it.
+function ChartHeader({ hidden, onExport, onToggle, onToggleSeries, spec, toggleLabel }: ChartHeaderProps) {
+  const { t } = useI18n()
   const named = spec.series.some(entry => entry.name)
+  const filterable = spec.series.length > 1
 
   return (
     <figcaption className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       {spec.title && <span className="font-medium text-foreground">{spec.title}</span>}
       {named &&
-        spec.series.map((entry, s) => (
-          <span className="flex items-center gap-1 text-muted-foreground" key={s}>
-            <SeriesSwatch series={s} />
-            <span>{entry.name}</span>
-          </span>
-        ))}
-      <Button className="ms-auto" onClick={onToggle} size="micro" type="button" variant="text">
-        {toggleLabel}
-      </Button>
+        spec.series.map(entry =>
+          filterable ? (
+            <button
+              aria-pressed={!hidden.has(entry.color)}
+              className="flex items-center gap-1 text-muted-foreground aria-[pressed=false]:line-through aria-[pressed=false]:opacity-50"
+              data-slot="chart-series-toggle"
+              key={entry.color}
+              onClick={() => onToggleSeries(entry.color)}
+              type="button"
+            >
+              <SeriesSwatch series={entry.color} />
+              <span>{entry.unit ? `${entry.name} (${entry.unit})` : entry.name}</span>
+            </button>
+          ) : (
+            <span className="flex items-center gap-1 text-muted-foreground" key={entry.color}>
+              <SeriesSwatch series={entry.color} />
+              <span>{entry.unit ? `${entry.name} (${entry.unit})` : entry.name}</span>
+            </span>
+          )
+        )}
+      <span className="ms-auto flex items-center gap-1">
+        <Button onClick={onToggle} size="micro" type="button" variant="text">
+          {toggleLabel}
+        </Button>
+        <Button onClick={onExport} size="micro" type="button" variant="text">
+          {t.desktop.chartExportCsv}
+        </Button>
+      </span>
     </figcaption>
   )
 }
@@ -101,7 +130,7 @@ function CategoryChart({ label, spec, width }: ChartProps<CategoryChartSpec>) {
     >
       <span className="font-medium">{spec.x[active]}</span>
       {spec.series.map((entry, s) => {
-        return <TooltipRow key={s} label={entry.name} series={s} value={formatValue(entry.values[active])} />
+        return <TooltipRow key={s} label={entry.name} series={entry.color} value={formatValue(entry.values[active])} />
       })}
     </ChartTooltip>
   )
@@ -120,14 +149,15 @@ function CategoryChart({ label, spec, width }: ChartProps<CategoryChartSpec>) {
 function PointChart({ label, spec, width }: ChartProps<PointChartSpec>) {
   const geometry = useMemo(() => pointGeometry(spec, width), [spec, width])
   const [active, setActive] = useState<{ index: number; series: number } | null>(null)
-  const point = active && spec.series[active.series]?.points[active.index]
+  const activeSeries = active && spec.series[active.series]
+  const point = active && activeSeries?.points[active.index]
   const anchor = point && { x: geometry.x.at(point[0]), y: geometry.y.at(point[1]) }
 
   const tooltip = active && point && anchor && (
     <ChartTooltip anchor={anchor} width={width}>
       <TooltipRow
-        label={spec.series[active.series]?.name ?? ''}
-        series={active.series}
+        label={activeSeries?.name ?? ''}
+        series={activeSeries?.color ?? 0}
         value={`x ${formatValue(point[0])} · y ${formatValue(point[1])}`}
       />
     </ChartTooltip>
@@ -138,7 +168,7 @@ function PointChart({ label, spec, width }: ChartProps<PointChartSpec>) {
       <YAxis plot={geometry.plot} scale={geometry.y} />
       <ValueXAxis plot={geometry.plot} scale={geometry.x} />
       <ScatterMarks geometry={geometry} spec={spec} />
-      {active && anchor && <PointRing anchor={anchor} series={active.series} />}
+      {activeSeries && anchor && <PointRing anchor={anchor} series={activeSeries.color} />}
       <PointHits geometry={geometry} onHover={(series, index) => setActive({ index, series })} spec={spec} />
     </ChartFrame>
   )
@@ -156,6 +186,23 @@ function ChartView({ spec }: ChartViewProps) {
   const figure = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(DEFAULT_WIDTH)
   const [showData, setShowData] = useState(false)
+  const [hidden, setHidden] = useState<ReadonlySet<number>>(() => new Set())
+  const shown = useMemo(() => visibleSpec(spec, hidden), [spec, hidden])
+
+  // At least one series stays visible: an empty chart answers nothing.
+  const toggleSeries = useCallback(
+    (color: number) =>
+      setHidden(current => {
+        const next = new Set(current)
+
+        if (!next.delete(color) && next.size + 1 < spec.series.length) {
+          next.add(color)
+        }
+
+        return next
+      }),
+    [spec.series.length]
+  )
 
   const onResize = useCallback((entries: readonly ResizeObserverEntry[]) => {
     const measured = Math.round(entries[0]?.contentRect.width ?? 0)
@@ -170,21 +217,25 @@ function ChartView({ spec }: ChartViewProps) {
   const label = spec.title || t.desktop.chartLabel
 
   const body = showData ? (
-    <ChartTable spec={spec} />
-  ) : spec.kind === 'points' ? (
-    <PointChart label={label} spec={spec} width={width} />
+    <ChartTable spec={shown} />
+  ) : shown.kind === 'points' ? (
+    <PointChart label={label} spec={shown} width={width} />
   ) : (
-    <CategoryChart label={label} spec={spec} width={width} />
+    <CategoryChart label={label} spec={shown} width={width} />
   )
 
   return (
     <figure className="my-2 flex flex-col gap-2" ref={figure}>
       <ChartHeader
-        onToggle={() => setShowData(shown => !shown)}
+        hidden={hidden}
+        onExport={() => downloadTextFile(chartFileName(shown), chartCsv(shown), 'text/csv')}
+        onToggle={() => setShowData(current => !current)}
+        onToggleSeries={toggleSeries}
         spec={spec}
         toggleLabel={showData ? t.desktop.chartShowChart : t.desktop.chartShowData}
       />
       {body}
+      <ChartNotes spec={shown} />
     </figure>
   )
 }

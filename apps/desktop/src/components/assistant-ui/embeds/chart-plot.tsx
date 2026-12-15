@@ -182,7 +182,7 @@ export function ScatterMarks({ geometry: { x, y }, spec }: { geometry: PointGeom
         cx={x.at(px)}
         cy={y.at(py)}
         data-slot="chart-mark"
-        fill={SERIES_COLORS[s]}
+        fill={SERIES_COLORS[entry.color]}
         fillOpacity={0.8}
         key={`${s}:${i}`}
         r={4}
@@ -204,7 +204,7 @@ function BarMarks({ geometry: { band, plot, y }, spec }: MarksProps) {
       value === null ? null : (
         <rect
           data-slot="chart-mark"
-          fill={SERIES_COLORS[s]}
+          fill={SERIES_COLORS[entry.color]}
           height={Math.abs(y.at(value) - y.at(0))}
           key={`${s}:${i}`}
           width={width}
@@ -223,7 +223,7 @@ function LineMarks({ geometry, spec }: MarksProps) {
       data-slot="chart-mark"
       fill="none"
       key={s}
-      stroke={SERIES_COLORS[s]}
+      stroke={SERIES_COLORS[entry.color]}
       strokeLinecap="round"
       strokeLinejoin="round"
       strokeWidth={2}
@@ -234,11 +234,16 @@ function LineMarks({ geometry, spec }: MarksProps) {
 function AreaMarks({ geometry, spec }: MarksProps) {
   return spec.series.map((entry, s) => (
     <g key={s}>
-      <path d={areaPath(entry.values, geometry)} data-slot="chart-mark" fill={SERIES_COLORS[s]} fillOpacity={0.2} />
+      <path
+        d={areaPath(entry.values, geometry)}
+        data-slot="chart-mark"
+        fill={SERIES_COLORS[entry.color]}
+        fillOpacity={0.2}
+      />
       <path
         d={linePath(entry.values, geometry)}
         fill="none"
-        stroke={SERIES_COLORS[s]}
+        stroke={SERIES_COLORS[entry.color]}
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeWidth={2}

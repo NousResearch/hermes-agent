@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { chartRows } from './chart-data'
 import { formatValue } from './chart-format'
 import type { ChartSpec } from './chart-spec'
 import { EMBED_MAX_H } from './embed-size'
@@ -20,22 +21,13 @@ function Cell({ children, header }: CellProps) {
 }
 
 // Every value the chart draws, as a plain table: the exact numbers, and the
-// way a screen reader reads the chart.
+// way a screen reader reads the chart. Same rows and units as the CSV export.
 interface ChartTableProps {
   spec: ChartSpec
 }
 
 export function ChartTable({ spec }: ChartTableProps) {
-  const [head, rows] =
-    spec.kind === 'points'
-      ? [
-          ['', 'x', 'y'],
-          spec.series.flatMap(entry => entry.points.map(([x, y]) => [entry.name, formatValue(x), formatValue(y)]))
-        ]
-      : [
-          ['', ...spec.series.map(entry => entry.name)],
-          spec.x.map((label, i) => [label, ...spec.series.map(entry => formatValue(entry.values[i]))])
-        ]
+  const { head, rows } = chartRows(spec)
 
   return (
     <div className="overflow-auto" style={{ maxHeight: EMBED_MAX_H }}>
@@ -53,7 +45,7 @@ export function ChartTable({ spec }: ChartTableProps) {
           {rows.map((row, r) => (
             <tr key={r}>
               {row.map((cell, i) => (
-                <Cell key={i}>{cell}</Cell>
+                <Cell key={i}>{typeof cell === 'string' ? cell : formatValue(cell)}</Cell>
               ))}
             </tr>
           ))}

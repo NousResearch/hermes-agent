@@ -4702,6 +4702,17 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     chartLabel: string
     chartShowChart: string
     chartShowData: string
+    chartExportCsv: string
+    chartAssumptions: string
+    chartNoteSource: string
+    chartNoteAggregation: string
+    chartNoteFilters: string
+    chartNoteMissing: string
+    chartNoteDenominator: string
+    chartNoteCounted: string
+    chartMissingCount: (name: string, missing: number, total: number) => string
+    chartDatesUnordered: string
+    chartStatedNote: string
     imageAttach: string
     imageWriteFailed: string
     imageAttachFailed: string

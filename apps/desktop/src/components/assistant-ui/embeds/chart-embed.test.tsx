@@ -1,9 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { downloadTextFile } from '@/lib/download-text'
 
 import ChartRenderer from './chart-embed'
 
-afterEach(cleanup)
+vi.mock('@/lib/download-text', () => ({ downloadTextFile: vi.fn() }))
+
+afterEach(() => {
+  cleanup()
+  vi.mocked(downloadTextFile).mockClear()
+})
 
 const TASKS = '{"type":"bar","title":"Weekly tasks","x":["Mon","Tue"],"series":[{"name":"Tasks","values":[4,7]}]}'
 
@@ -281,5 +288,88 @@ describe('ChartRenderer', () => {
       .find(t => t.includes('📈'))
 
     expect(drawn).toBe(`${'📈'.repeat(11)}…`)
+  })
+
+  describe('one series set for chart, table and export', () => {
+    const REVENUE = JSON.stringify({
+      series: [
+        { name: 'Revenue', unit: 'USD', values: [1200, null] },
+        { name: 'Refunds', unit: 'USD', values: [30, 45] },
+        { name: 'Orders', values: [12, 15] }
+      ],
+      title: 'Q1 sales',
+      type: 'bar',
+      x: ['=SUM(A1)', 'Feb']
+    })
+
+    const rows = () => screen.getAllByRole('row').map(row => [...row.children].map(cell => cell.textContent))
+
+    it('a hidden series leaves the chart, the table and the CSV alike, with units kept', () => {
+      const { container } = render(<ChartRenderer code={REVENUE} />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Refunds (USD)' }))
+
+      expect(screen.getByRole('button', { name: 'Refunds (USD)' }).getAttribute('aria-pressed')).toBe('false')
+      expect(marks(container).map(mark => mark.getAttribute('fill'))).toEqual([
+        'var(--ui-blue)',
+        'var(--ui-orange)',
+        'var(--ui-orange)'
+      ])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show data' }))
+      expect(rows()).toEqual([
+        ['', 'Revenue (USD)', 'Orders'],
+        ['=SUM(A1)', (1200).toLocaleString(), '12'],
+        ['Feb', '—', '15']
+      ])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+      expect(downloadTextFile).toHaveBeenCalledWith(
+        'Q1-sales.csv',
+        "x,Revenue (USD),Orders\r\n'=SUM(A1),1200,12\r\nFeb,,15\r\n",
+        'text/csv'
+      )
+    })
+
+    it('keeps the last visible series from being hidden', () => {
+      render(<ChartRenderer code={REVENUE} />)
+
+      for (const name of ['Revenue (USD)', 'Refunds (USD)', 'Orders']) {
+        fireEvent.click(screen.getByRole('button', { name }))
+      }
+
+      expect(screen.getByRole('button', { name: 'Orders' }).getAttribute('aria-pressed')).toBe('true')
+    })
+  })
+
+  describe('assumptions', () => {
+    it('shows stated choices verbatim, counts gaps from the values and flags unordered dates', () => {
+      const { container } = render(
+        <ChartRenderer
+          code={JSON.stringify({
+            notes: { denominator: 'all active accounts', missing: 'rows without a region dropped' },
+            series: [{ name: 'Churn', unit: '%', values: [2.1, null, 1.8] }],
+            type: 'line',
+            x: ['2026-03', '2026-01', '2026-02']
+          })}
+        />
+      )
+
+      const notes = container.querySelector('[data-slot="chart-notes"]')
+
+      expect(notes?.textContent).toContain('Denominator')
+      expect(notes?.textContent).toContain('all active accounts')
+      expect(notes?.textContent).toContain('rows without a region dropped')
+      expect(notes?.textContent).toContain('Churn: 1 of 3 values missing, drawn as gaps')
+      expect(notes?.textContent).toContain('Dates on the x axis are out of order')
+      // Keys the fence left out are not filled in.
+      expect(notes?.textContent).not.toContain('Aggregation')
+    })
+
+    it('has no assumptions panel when the fence states nothing and has no gaps', () => {
+      const { container } = render(<ChartRenderer code={TASKS} />)
+
+      expect(container.querySelector('[data-slot="chart-notes"]')).toBeNull()
+    })
   })
 })

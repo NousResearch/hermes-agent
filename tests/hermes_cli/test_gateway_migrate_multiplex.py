@@ -512,6 +512,21 @@ def test_update_defers_multiplex_migration_for_a_gateway_the_pause_left_pending(
     assert ("coder", "uninstall") in fleet.ops
 
 
+@pytest.mark.parametrize("source", ["outcome", "pause"])
+def test_update_stays_silent_on_a_pending_restart_when_auto_migration_is_off(fleet, monkeypatch, capsys, source):
+    """The opt-out promises no migration output, so a pending restart must not suggest the command."""
+    fleet.services["default"] = ("systemd", False)
+    (fleet.root / "config.yaml").write_text(
+        "model:\n  default: x\ngateway:\n  auto_multiplex_migration: false\n", encoding="utf-8")
+    restart = SimpleNamespace(self_restart_pending_pids={fleet.pids["coder"]} if source == "outcome" else set())
+    if source == "pause":
+        monkeypatch.setitem(update_cmd_posix_pause._LEFT_PENDING, os.getpid(), get_process_start_time(os.getpid()))
+
+    fleet_verify._migrate_gateways_after_update(None, restart)
+    assert capsys.readouterr().out == ""
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
+
+
 def test_update_hook_migrates_when_unblocked_and_only_warns_when_blocked(fleet, capsys):
     fleet.services["default"] = ("systemd", False)  # same service domain as the secondaries
     gm.maybe_auto_migrate_after_update()

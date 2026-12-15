@@ -544,19 +544,16 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
 def _migrate_gateways_after_update(update_id: str | None, restart) -> None:
     """Fold the verified fleet or keep its migration warning on the completed update receipt."""
     try:
-        from hermes_cli.gateway_migrate import MIGRATE_COMMAND, maybe_auto_migrate_after_update
+        from hermes_cli.gateway_migrate import maybe_auto_migrate_after_update
         from hermes_cli.update_cmd_posix_pause import is_left_pending, left_pending
         from hermes_cli.update_receipt import amend_terminal_followup
 
         # A pending restart counts as accounted for, but migration would stop live secondaries.
         # The pause's own record also counts: a gateway the fleet restart did not rediscover is
         # absent from the outcome set.
-        pending = getattr(restart, "self_restart_pending_pids", None)
-        if pending or any(map(is_left_pending, list(left_pending()))):
-            print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
-                  f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
-            return
-        warning = maybe_auto_migrate_after_update()
+        pending = bool(getattr(restart, "self_restart_pending_pids", None)
+                       or any(map(is_left_pending, list(left_pending()))))
+        warning = maybe_auto_migrate_after_update(restart_pending=pending)
         if isinstance(warning, str) and warning.strip() and update_id:
             amend_terminal_followup(update_id, "gateway_migration", warning)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a SystemExit here must not fail a committed update

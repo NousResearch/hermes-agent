@@ -1350,11 +1350,13 @@ def cmd_migrate(args) -> None:
     sys.exit(0 if apply_migration(plan) else 1)
 
 
-def maybe_auto_migrate_after_update() -> str | None:
+def maybe_auto_migrate_after_update(*, restart_pending: bool = False) -> str | None:
     """``hermes update`` hook: with >= 2 profiles, per-profile gateways present and multiplex off,
     migrate automatically when unblocked (deterministic, never prompts) or print and return the blocker warning.
     ``gateway.auto_multiplex_migration: false`` on the default profile opts out; a secondary behind a
-    service-domain / UNIX-user / HERMES_HOME boundary blocks this path only (the explicit command decides)."""
+    service-domain / UNIX-user / HERMES_HOME boundary blocks this path only (the explicit command decides).
+    *restart_pending* (a gateway still waiting for idle) defers a migration that would otherwise run,
+    because folding the fleet stops the secondaries' live work."""
     from hermes_cli.gateway_migrate_guards import auto_migration_blockers, auto_migration_opted_out
     if _host_supports_migration() is not None or auto_migration_opted_out(_default_home()):
         return None
@@ -1366,6 +1368,10 @@ def maybe_auto_migrate_after_update() -> str | None:
     # most. A manifest makes the update hook a RESUME, and a resume is not gated on blockers.
     resuming = plan.manifest is not None
     if not plan.standalone_secondaries and not resuming:
+        return None
+    if restart_pending:
+        print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
+              f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
         return None
     from hermes_cli.gateway_migrate_guards import masked_default_unit
     masked = None if resuming else masked_default_unit(plan.default_home)

@@ -244,6 +244,16 @@ describe('guardSourceToBundleMigration', () => {
     expect(readSourceMigrationPreference(userDataDir)).toBeNull()
   })
 
+  it('defers without a dialog when a profile database cannot be checked', async () => {
+    const report = makeInspection()
+    report.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const { deps, dialog, migrateSource } = makeDeps({ inspectSource: vi.fn(async () => report) })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migration-deferred' })
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).not.toHaveBeenCalled()
+  })
+
   it('warns prominently and defaults to Not now when downgrade or newer DB schema risk is detected', async () => {
     const riskyReport = makeInspection({
       downgrade_risk: {

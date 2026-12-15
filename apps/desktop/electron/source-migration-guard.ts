@@ -672,7 +672,10 @@ export async function guardSourceToBundleMigration(
     }
 
     // Don't repair or redirect custom installations, even after a previous switch.
-    if (report.found && !report.git?.safe_to_delete) {
+    if (
+      (report.found && !report.git?.safe_to_delete) ||
+      report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
+    ) {
       return { action: 'continue', reason: 'migration-deferred' }
     }
 

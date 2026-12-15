@@ -454,14 +454,17 @@ def inspect_git_state(
 
 
 def _read_state_db_schema_version(db_path: Path) -> int | None:
-    if not db_path.is_file():
-        return None
+    # Only a missing file is safe to skip. A locked, broken or unreadable database
+    # may belong to a newer release, including in a non-default profile.
     try:
-        with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
-            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-            return int(row[0]) if row and row[0] is not None else None
-    except (sqlite3.Error, OSError, TypeError, ValueError):
+        db_path.lstat()
+    except FileNotFoundError:
         return None
+    with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        if not row or not isinstance(row[0], int):
+            raise ValueError("Missing or invalid schema version")
+        return row[0]
 
 
 def _bundle_schema_version() -> int | None:
@@ -522,10 +525,16 @@ def assess_downgrade_risk(
     bundle_schema = _bundle_schema_version()
     max_db_schema: int | None = None
     for _, home in _profile_homes(hermes_home):
-        ver = _read_state_db_schema_version(home / "state.db")
+        try:
+            ver = _read_state_db_schema_version(home / "state.db")
+        except (sqlite3.Error, OSError, ValueError):
+            reasons.append("state_db_schema_unavailable")
+            continue
         if ver is not None and (max_db_schema is None or ver > max_db_schema):
             max_db_schema = ver
 
+    if max_db_schema is not None and bundle_schema is None:
+        reasons.append("state_db_schema_unavailable")
     schema_newer = bundle_schema is not None and max_db_schema is not None and max_db_schema > bundle_schema
     if schema_newer:
         reasons.append("state_db_schema_newer")

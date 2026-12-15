@@ -157,6 +157,8 @@ def _mutate_offline_store(profile, actor, params):
                     and not store.runtime.has_mutation_receipt(actor.subject, params['session_id'], params['request_id'])):
                 from persistence.authority.runtime import parse_project_membership
                 membership = parse_project_membership(params['payload']['project_membership'])
+                from agent.project_recall import refuse_refile_across_boundary
+                refuse_refile_across_boundary(store, params['session_id'], membership)
                 if membership.state == 'assigned':
                     from hermes_cli.projects_db import is_active_project_id
                     if not is_active_project_id(store.scope.profile_dir, membership.project_id):

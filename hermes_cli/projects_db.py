@@ -76,6 +76,9 @@ _INITIALIZED_PATHS: set[str] = set()
 # TEXT columns added to `projects` after v1; re-applied idempotently on every open so a legacy DB
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
+# Epoch second a project opted into project-only recall (NULL: shared recall). Sessions filed in the
+# project that started at or after it form the recall boundary (``agent/project_recall.py``).
+_RECALL_ONLY_COLUMN = "recall_only_since"
 # Nullable TEXT columns that may be absent from a legacy row.
 _OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path")
 _ACTIVE_META_KEY = "active_id"
@@ -129,6 +132,8 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in _OPTIONAL_PROJECT_COLUMNS:
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        if _RECALL_ONLY_COLUMN not in cols:
+            _add_column_if_missing(conn, "projects", _RECALL_ONLY_COLUMN, f"{_RECALL_ONLY_COLUMN} INTEGER")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -170,10 +175,12 @@ class Project:
     primary_path: Optional[str] = None
     archived: bool = False
     folders: list[ProjectFolder] = field(default_factory=list)
+    recall_only_since: Optional[int] = None
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
-        return {**d, "archived": bool(self.archived), "created_at": self.created_at, "folders": [f.to_dict() for f in self.folders]}
+        return {**d, "archived": bool(self.archived), "created_at": self.created_at,
+                "recall_only_since": self.recall_only_since, "folders": [f.to_dict() for f in self.folders]}
 
 
 def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
@@ -187,6 +194,7 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
+        recall_only_since=row[_RECALL_ONLY_COLUMN] if _RECALL_ONLY_COLUMN in keys else None,
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
     )
 
@@ -282,6 +290,43 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
         return row is not None and not bool(row[0])
     except sqlite3.Error:
         return False
+    finally:
+        conn.close()
+
+
+def set_recall_only(conn: sqlite3.Connection, project_id: str, enabled: bool) -> Optional[int]:
+    """Turn project-only recall on (stamping now; a project already on keeps its stamp) or off.
+
+    Returns the stamp in effect, ``None`` when off. Only sessions that start at or after the stamp
+    are inside the boundary: an earlier chat was built with the profile's shared memory and history."""
+    if get_project(conn, project_id) is None:
+        raise ValueError(f"no such project: {project_id}")
+    with write_txn(conn):
+        if enabled:
+            conn.execute(f"UPDATE projects SET {_RECALL_ONLY_COLUMN} = COALESCE({_RECALL_ONLY_COLUMN}, ?) WHERE id = ?",
+                         (_now(), project_id))
+        else:
+            conn.execute(f"UPDATE projects SET {_RECALL_ONLY_COLUMN} = NULL WHERE id = ?", (project_id,))
+        row = conn.execute(f"SELECT {_RECALL_ONLY_COLUMN} FROM projects WHERE id = ?", (project_id,)).fetchone()
+    return row[0]
+
+
+def recall_only_projects(home: Path | str) -> dict[str, int]:
+    """``{project_id: recall_only_since}`` for every project of ``<home>`` (archived ones too) in project-only recall.
+
+    Read-only and never creates ``projects.db``: an absent store or a store older than the column has no such
+    project. A store that exists but cannot be read raises ``sqlite3.Error``, so a caller fails closed instead of
+    reading protected history as if nothing were protected."""
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return {}
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+        if _RECALL_ONLY_COLUMN not in cols:
+            return {}
+        rows = conn.execute(f"SELECT id, {_RECALL_ONLY_COLUMN} FROM projects WHERE {_RECALL_ONLY_COLUMN} IS NOT NULL")
+        return {pid: int(since) for pid, since in rows}
     finally:
         conn.close()
 

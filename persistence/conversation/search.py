@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Collection, Optional, Protocol, Sequence, runtime_checkable
+from typing import Collection, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.identity import MessageId, SessionId
 
@@ -30,6 +30,7 @@ __all__ = [
     "FTS_TOOL_CONTENT_PREFIX_CHARS",
     "MAX_SEARCH_QUERY_CHARS",
     "SEARCH_RESULT_FIELDS",
+    "ProjectRecallScope",
     "SearchContext",
     "SearchHit",
     "SearchIndexRebuildStatus",
@@ -94,6 +95,28 @@ class SearchIndexRebuildStatus:
         return min(100, int(100 * self.indexed / self.total))
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectRecallScope:
+    """Which sessions one reader may recall, under project-only recall.
+
+    ``protected`` maps every project in project-only recall to the epoch second it opted in; a session filed in such
+    a project (``project_id``) that started at or after that second is *inside* it. ``inside`` is the project the
+    reader itself is inside, ``None`` for a reader outside every one. A reader recalls exactly the sessions on its
+    own side: inside the same project, or outside every protected one.
+    """
+
+    protected: Mapping[str, int]
+    inside: Optional[str] = None
+
+    def side_of(self, project_id: Optional[str], started_at: Optional[float]) -> Optional[str]:
+        """The protected project a session with this membership and start is inside, else ``None``."""
+        since = self.protected.get(project_id) if project_id else None
+        return project_id if since is not None and started_at is not None and started_at >= since else None
+
+    def permits(self, project_id: Optional[str], started_at: Optional[float]) -> bool:
+        return self.side_of(project_id, started_at) == self.inside
+
+
 @runtime_checkable
 class SessionSearch(Protocol):
     """Message search over one scope plus the recovery of its index (module docstring: query syntax, routes, filters, order, hit shape)."""
@@ -106,8 +129,8 @@ class SessionSearch(Protocol):
         """One non-blocking attempt to finish the index recovery this handle deferred at open; True only when the index was rebuilt and serves again. False when nothing was deferred, inside the backoff window (restarted when the set of other processes holding the store changes), when admission is denied, on a read-only or quarantined store, or when the attempt fails. Never raises."""
         ...
 
-    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: Optional[str] = None) -> tuple[SearchHit, ...]:
-        """The hits of ``query`` under the filters, ordered by ``sort`` and paged by ``limit`` / ``offset`` (module docstring). ``fields`` given as a string raises ``TypeError`` and naming an unknown field ``ValueError``, both before the query is read; a query matching nothing returns ``()``."""
+    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: Optional[str] = None, project_scope: Optional[ProjectRecallScope] = None) -> tuple[SearchHit, ...]:
+        """The hits of ``query`` under the filters, ordered by ``sort`` and paged by ``limit`` / ``offset`` (module docstring). ``project_scope`` keeps only rows of sessions it ``permits``, on every route. ``fields`` given as a string raises ``TypeError`` and naming an unknown field ``ValueError``, both before the query is read; a query matching nothing returns ``()``."""
         ...
 
     def any_term_query(self, query: str) -> Optional[str]:

@@ -192,6 +192,8 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         if not store.runtime.has_mutation_receipt(actor.subject, ref.session_id, params['request_id']):
             from persistence.authority.runtime import parse_project_membership
             membership = parse_project_membership(payload['project_membership'])
+            from agent.project_recall import refuse_refile_across_boundary
+            refuse_refile_across_boundary(store, ref.session_id, membership)
             if membership.state == 'assigned':
                 from hermes_cli.projects_db import is_active_project_id
                 if not is_active_project_id(store.scope.profile_dir, membership.project_id):

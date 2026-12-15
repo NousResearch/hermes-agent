@@ -21,6 +21,7 @@
  */
 import { atom } from 'nanostores'
 
+import { getApiRequestConnection } from '@/api/client'
 import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
@@ -32,7 +33,7 @@ export const UNREAD_WRITE_GUARD_MS = 10_000
 type UnreadWrite = { at: number; value: boolean; pending?: boolean; owner?: string; savedAt?: number }
 export const $unreadWriteGuard = atom<Map<string, UnreadWrite>>(new Map())
 
-const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || '', row.profile || 'default'])
+const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || getApiRequestConnection(), row.profile || 'default'])
 
 export function guardedUnread(row: SessionInfo, entry?: UnreadWrite): boolean {
   return entry && (!entry.owner || entry.owner === ownerKey(row)) && (entry.pending || Date.now() - entry.at < UNREAD_WRITE_GUARD_MS)
@@ -50,8 +51,7 @@ function rowFor(storedId: string) {
   return ownerLookupSessionRows().find(row => row.id === storedId)
 }
 
-function patchUnread(row: SessionInfo, unread: boolean): void {
-  const owner = ownerKey(row)
+function patchUnread(row: SessionInfo, unread: boolean, owner: string): void {
   const patch = (rows: SessionInfo[]) => {
     const index = rows.findIndex(r => r.id === row.id && ownerKey(r) === owner)
 
@@ -75,17 +75,19 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   }
 
   const storedId = row.id
-  const key = JSON.stringify([ownerKey(row), storedId])
+  const route = ownerKey(row)
+  const key = JSON.stringify([route, storedId])
   const previous = saving.get(key)
   const settled = Promise.withResolvers<boolean>()
   saving.set(key, settled.promise)
   const guard = new Map($unreadWriteGuard.get())
-  let confirmed = guardedUnread(row, guard.get(storedId))
-  const entry: UnreadWrite = { at: Date.now(), value: unread, owner: ownerKey(row), pending: true }
+  const initial = guardedUnread(row, guard.get(storedId))
+  let confirmed = initial
+  const entry: UnreadWrite = { at: Date.now(), value: unread, owner: route, pending: true }
   guard.set(storedId, entry)
   $unreadWriteGuard.set(guard)
 
-  patchUnread(row, unread)
+  patchUnread(row, unread, route)
 
   try {
     // A row listed from another gateway names its owner: the write must go
@@ -94,21 +96,19 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
       ? { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
       : row.profile
 
-    if (previous) {
-      confirmed = await previous
-    }
-
-    await setSessionUnreadRemote(storedId, unread, owner)
+    await setSessionUnreadRemote(storedId, unread, owner, previous)
     confirmed = unread
     // Only a subsequent list page can confirm the write, not our own optimistic patch.
     if ($unreadWriteGuard.get().get(storedId) === entry) {
       // A refresh may have replaced the optimistic row while the request was in flight.
-      patchUnread(row, unread)
+      patchUnread(row, unread, route)
       entry.savedAt = nextDeltaFenceTick()
       entry.pending = false
       entry.at = Date.now()
     }
   } catch (err) {
+    confirmed = previous ? await previous : initial
+
     if ($unreadWriteGuard.get().get(storedId) !== entry) {
       throw err
     }
@@ -117,7 +117,7 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
     const guard2 = new Map($unreadWriteGuard.get())
     guard2.delete(storedId)
     $unreadWriteGuard.set(guard2)
-    patchUnread(row, confirmed)
+    patchUnread(row, confirmed, route)
     throw err
   } finally {
     settled.resolve(confirmed)

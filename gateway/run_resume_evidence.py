@@ -11,11 +11,27 @@ from __future__ import annotations
 import json
 from typing import Any, Sequence
 
-from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
+from session_rules.turns import (
+    coalesce_tool_call_id, message_uid_or_none, tool_call_id_variants, tool_result_id_variants,
+)
 
 # Enough of each call's arguments to identify the action; the note is not a transcript.
 _ARGS_CHARS = 300
 _MAX_CALLS = 8
+
+
+def _last_user_uid(history: Sequence[dict]) -> str | None:
+    return next((message_uid_or_none(m) for m in reversed(history) if m.get('role') == 'user'), None)
+
+
+def resume_evidence_history(store, entry, ctx, agent_history):
+    uid = _last_user_uid(ctx.history or ())
+    if not uid or not ctx.session_id or getattr(entry, 'session_id', None) != ctx.session_id:
+        return agent_history
+    raw = store.load_transcript(ctx.session_id, repair_alternation=False)
+    if _last_user_uid(raw) != uid:
+        return agent_history
+    return [m for m in raw if m.get('role') not in {'system', 'session_meta'}]
 
 
 def _call_line(tc: Any) -> str:

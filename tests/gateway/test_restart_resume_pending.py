@@ -319,6 +319,55 @@ class TestResumePendingSystemNote:
         assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
         assert "outcome UNKNOWN" in seen
 
+    @pytest.mark.parametrize(('answers', 'text', 'cached'), [
+        (0, '', False), (1, '', False), (1, 'continue', False), (2, '', False), (1, '', True),
+    ])
+    def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, cached):
+        from gateway.run_turn_runner import TurnRunner
+        from gateway.turn_context import TurnContext
+
+        source = _make_source()
+        store = _make_store(tmp_path)
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        store.append_to_transcript(sid, {'role': 'user', 'content': 'read then write'})
+        store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}},
+            {'id': 'fc_item', 'call_id': 'call_write', 'type': 'function',
+             'function': {'name': 'write_file', 'arguments': '{"path":"target.txt"}'}},
+        ]})
+        results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
+        for call_id, result in results:
+            store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': call_id, 'content': result})
+        assert store.mark_resume_pending(entry.session_key)
+        store.close_all_db_handles()
+
+        runner, _ = make_restart_runner()
+        runner.session_store = reopened = _make_store(tmp_path)
+        try:
+            assert reopened.get_or_create_session(source).session_id == sid
+            ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message=text,
+                              history=reopened.load_transcript(sid), user_config={})
+            turn = TurnRunner(runner, ctx)
+            agent = None
+            if cached:
+                live = reopened.load_transcript(sid, repair_alternation=False)
+                live.append({'role': 'tool', 'tool_call_id': 'call_write', 'content': 'saved'})
+                agent = MagicMock(session_id=sid, _session_messages=live)
+                results.append(('call_write', 'saved'))
+            history, _, _ = turn._load_turn_history(agent, cached)
+            persist, _ = turn._prepare_turn_message(history)
+            assert ctx.message is not None
+            missing_write = len(results) < 2
+            assert ('call id call_read)' in ctx.message) == (answers == 0)
+            assert ('call id call_write)' in ctx.message) == missing_write
+            assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == missing_write
+            assert ('outcome UNKNOWN' in ctx.message) == missing_write
+            assert [m['content'] for m in history if m['role'] == 'tool'] == [r for _, r in results]
+            assert persist == (text or ctx.message)
+        finally:
+            reopened.close_all_db_handles()
+
     def test_webhook_event_never_selects_ask_the_user(self):
         """A non-interactive adapter's event carries text too; nobody is there to answer."""
         from gateway.platforms.webhook import WebhookAdapter

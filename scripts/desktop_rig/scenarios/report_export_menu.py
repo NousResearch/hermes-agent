@@ -123,13 +123,14 @@ def _drive(leg, report: Path) -> None:
         leg.shot("reopened")
         leg.record("reopened_pdf", True)
 
-    # The export's own reopen check: every format's link targets, read back from the written files.
+    # Markdown is verified byte-for-byte, so only Word and PDF have link_targets.
     check = out / f"{report.stem}.export.json"
-    if check.exists():
-        leg.record("verified", ",".join(f"{k}={v.get('verified')}" for k, v in
-                                        json.loads(check.read_text(encoding="utf-8-sig"))["outputs"].items()))
-        open_in_preview(leg, check)
-        leg.wait_for(f"""document.body.innerText.includes({json.dumps('link_targets')})""", 60, "the export check")
-        leg.hold(3.0)
-        leg.shot("verified")
+    manifest = json.loads(check.read_text(encoding="utf-8-sig"))
+    outputs = manifest["outputs"]
+    leg.record("verified", ",".join(f"{k}={v.get('verified')}" for k, v in outputs.items()))
+    open_in_preview(leg, check)
+    marker = "link_targets" if {"docx", "pdf"}.intersection(outputs) else "snapshot_sha256"
+    leg.wait_for(f"document.body.innerText.includes({json.dumps(marker)})", 60, "the export check")
+    leg.hold(3.0)
+    leg.shot("verified")
     time.sleep(0.2)

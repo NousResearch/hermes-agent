@@ -15,6 +15,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $pendingPortalProjectForNewChat, armPortalProjectNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'
@@ -432,8 +433,14 @@ it('leads the trigger and every agent row with that agent’s orb, never a 3-let
 describe('New chat while main holds a chat (#166424)', () => {
   const research = { profile: 'research', route: { connectionId: 'alpha', profile: 'research' } }
 
-  beforeEach(() => previewInterfaceMode('advanced'))
-  afterEach(() => previewInterfaceMode(null))
+  beforeEach(() => {
+    clearPendingPortalProjectNewChat()
+    previewInterfaceMode('advanced')
+  })
+  afterEach(() => {
+    clearPendingPortalProjectNewChat()
+    previewInterfaceMode(null)
+  })
 
   it('stacks a new tab instead of replacing the main chat', () => {
     $selectedStoredSessionId.set('open-chat')
@@ -488,5 +495,18 @@ describe('New chat while main holds a chat (#166424)', () => {
     })
     expect(onSplit).not.toHaveBeenCalled()
     expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
+  it('clears an armed project draft before opening a generic chat tab via ⌘-click', () => {
+    armPortalProjectNewChat({ connectionId: 'alpha', profile: 'research' }, 'proj-1', [])
+    expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('proj-1')
+
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { metaKey: true })
+
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
   })
 })

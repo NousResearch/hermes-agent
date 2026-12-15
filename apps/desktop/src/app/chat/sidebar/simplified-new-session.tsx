@@ -19,6 +19,7 @@ import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
+import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -200,6 +201,7 @@ export function SimplifiedNewSession({
 
     if (selected) {
       recordIaAction('ia.new_session.specific')
+      clearPendingPortalProjectNewChat()
 
       if (!stackedAsTab(click, newSessionSplitTarget(selected))) {
         startSimplifiedAgentSession(selected)
@@ -211,6 +213,8 @@ export function SimplifiedNewSession({
     if (!onFallback) {
       return false
     }
+
+    clearPendingPortalProjectNewChat()
 
     if (!stackedAsTab(click, {})) {
       onFallback()
@@ -232,6 +236,7 @@ export function SimplifiedNewSession({
     }
 
     const target = agent ?? { connectionId: owner, profile: defaultProfile }
+    clearPendingPortalProjectNewChat()
 
     if (!stackedAsTab({}, newSessionSplitTarget(target))) {
       startSimplifiedAgentSession(target)

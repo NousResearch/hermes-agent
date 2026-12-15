@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
 import { SHARED_METRICS_DOCS_URL } from '@/store/shared-metrics'
 
 import { usageStatsCopy } from './usage-stats-copy'
@@ -29,5 +30,11 @@ describe('UsageStatsDialog', () => {
     fireEvent.click(link)
 
     expect(openExternal).toHaveBeenCalledWith(SHARED_METRICS_DOCS_URL)
+  })
+
+  it('discloses the setup milestones it shares, in the same localized line classic shows', () => {
+    render(<UsageStatsDialog choose={vi.fn()} onClose={vi.fn()} reask={false} saving={false} />)
+
+    expect(screen.getByRole('dialog').textContent).toContain(en.sharedMetrics.collectedMilestones)
   })
 })

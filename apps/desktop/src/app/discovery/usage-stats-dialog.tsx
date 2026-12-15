@@ -69,6 +69,8 @@ export function UsageStatsDialog({ choose, onClose, reask, saving }: UsageStatsD
         <div className="grid gap-3 text-ds-body text-ds-text-2">
           {reask && <p>{t.sharedMetrics.stripReaskBody}</p>}
           <p>{copy.intro}</p>
+          {/* Name the setup milestones it shares, the same localized line the classic dialog lists. */}
+          <p data-slot="usage-stats-setup">{t.sharedMetrics.collectedMilestones}</p>
           <p>{copy.sending}</p>
           <p>
             <Button asChild size="inline" variant="link">

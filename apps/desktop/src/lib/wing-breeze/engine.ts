@@ -327,21 +327,36 @@ const B16 = bayer(16)
 
 /** Exact area-average (box filter) resample of a single-channel float image. */
 function resampleArea(src: Float32Array, sw: number, sh: number, dw: number, dh: number): Float32Array {
-  const pass = (s: Float32Array, len: number, lines: number, dlen: number, stride: number, lineStride: number, dStride: number, dLineStride: number, out: Float32Array) => {
-    const k = len / dlen
-    for (let o = 0; o < dlen; o++) {
-      const a = o * k, b = (o + 1) * k, i0 = Math.floor(a), i1 = Math.min(len, Math.ceil(b))
-      for (let L = 0; L < lines; L++) {
-        let acc = 0
-        for (let i = i0; i < i1; i++) {acc += s[L * lineStride + i * stride] * (Math.min(b, i + 1) - Math.max(a, i))}
-        out[L * dLineStride + o * dStride] = acc / k
-      }
+  // Each span covers the same columns on every row. Only its ends can be fractional.
+  const tmp = new Float32Array(dw * sh)
+  const kx = sw / dw
+  for (let x = 0; x < dw; x++) {
+    const a = x * kx, b = (x + 1) * kx, first = Math.floor(a), last = Math.min(sw, Math.ceil(b)) - 1
+    const left = Math.min(b, first + 1) - a, right = Math.min(b, last + 1) - last
+    for (let y = 0; y < sh; y++) {
+      const row = y * sw
+      let sum = src[row + first] * left
+      for (let i = first + 1; i < last; i++) {sum += src[row + i]}
+      if (last > first) {sum += src[row + last] * right}
+      tmp[y * dw + x] = sum / kx
     }
   }
-  const tmp = new Float32Array(dw * sh)
-  pass(src, sw, sh, dw, 1, sw, 1, dw, tmp)                 // horizontal
+
+  // Keep the original double-precision accumulation order up to the final
+  // Float32 write. Rounding an intermediate can change a dither decision.
   const out = new Float32Array(dw * dh)
-  pass(tmp, sh, dw, dh, dw, 1, dw, 1, out)                 // vertical
+  const sums = new Float64Array(dw)
+  const ky = sh / dh
+  for (let y = 0; y < dh; y++) {
+    const a = y * ky, b = (y + 1) * ky, end = Math.min(sh, Math.ceil(b))
+    sums.fill(0)
+    for (let i = Math.floor(a); i < end; i++) {
+      const weight = Math.min(b, i + 1) - Math.max(a, i)
+      const row = i * dw
+      for (let x = 0; x < dw; x++) {sums[x] += tmp[row + x] * weight}
+    }
+    for (let x = 0; x < dw; x++) {out[y * dw + x] = sums[x] / ky}
+  }
   return out
 }
 
@@ -427,11 +442,24 @@ function prepSource(ws: WingState): Prep {
     return (ws.pre = { lum: new Float32Array(0), bw: iw, bh: ih, alpha, iw, ih })
   }
   let x0 = iw, y0 = ih, x1 = -1, y1 = -1
-  for (let y = 0; y < ih; y++) {for (let x = 0; x < iw; x++) {if (data[(y * iw + x) * 4 + 3] > 8) { if (x < x0) {x0 = x;} if (x > x1) {x1 = x;} if (y < y0) {y0 = y;} if (y > y1) {y1 = y} }}}
+  // Only the outermost visible pixel at each end can expand the crop.
+  for (let y = 0; y < ih; y++) {
+    const row = y * iw * 4
+    let left = 0
+    while (left < iw && data[row + left * 4 + 3] <= 8) {left++}
+    if (left === iw) {continue}
+    let right = iw - 1
+    while (right > left && data[row + right * 4 + 3] <= 8) {right--}
+    x0 = Math.min(x0, left)
+    x1 = Math.max(x1, right)
+    y0 = Math.min(y0, y)
+    y1 = y
+  }
   if (x1 < 0) { x0 = 0; y0 = 0; x1 = iw - 1; y1 = ih - 1 }
   const bw = x1 - x0 + 1, bh = y1 - y0 + 1, lum = new Float32Array(bw * bh)
   for (let y = 0; y < bh; y++) {for (let x = 0; x < bw; x++) {
     const p = ((y + y0) * iw + x + x0) * 4
+    if (data[p + 3] === 0) {continue}
     lum[y * bw + x] = (data[p + 3] / 255) * (data[p] + data[p + 1] + data[p + 2]) / 765   // premultiplied luminance
   }}
   return (ws.pre = { lum, bw, bh, alpha: new Uint8Array(0), iw, ih })

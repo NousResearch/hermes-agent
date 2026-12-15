@@ -1,8 +1,8 @@
 name: hermes-tailscale
 repo: https://github.com/Adolanium/hermes-tailscale
-sha: 778a49b0bc499e7c8457d1f83159d4054fcfdc8e
-version: "0.0.7"
-image: https://raw.githubusercontent.com/Adolanium/hermes-tailscale/778a49b0bc499e7c8457d1f83159d4054fcfdc8e/assets/catalog-banner.png
+sha: 3fa138c8d66fb561249dd4caaaecdc18949c457c
+version: "0.0.11"
+image: https://raw.githubusercontent.com/Adolanium/hermes-tailscale/3fa138c8d66fb561249dd4caaaecdc18949c457c/assets/catalog-banner.png
 description: Browse Tailscale devices and connect to remote Hermes instances in Hermes Desktop.
 maintainer: Adolanium
 tier: community

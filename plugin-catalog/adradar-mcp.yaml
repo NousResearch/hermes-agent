@@ -1,0 +1,19 @@
+name: adradar-mcp
+title: AdRadar
+repo: https://github.com/Egggy1998/adradar
+sha: "a9ea59a4c79bf350adf74107d75bbef857892b04"
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Competitor ad research through AdRadar's hosted MCP server (Streamable HTTP at https://adradarmcp.cloud/mcp): search public Meta (Facebook, Instagram) ads by keyword and country, list a domain's Google ads, and score ad copy, with each ad rated by run time, hook, angle and a 0-100 Winning Score. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to adradarmcp.cloud, which reads the public Meta Ad Library and Google Ads Transparency Center at request time and sends ad copy to an LLM provider to tag hook and angle. All tools are read-only (no ad-account access, no ad creation); three of the four tools deduct 1 AdRadar credit ($0.05) per call from the connected account, so the package marks the server untrusted and declares per-tool costs with a 20-credit spend limit per chat. Calls work on a small anonymous free trial; `hermes mcp login adradar` signs in with OAuth (dynamic client registration, PKCE), and Hermes stores the token. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Egggy1998
+tier: community
+category: tools
+docs_url: https://github.com/Egggy1998/adradar/blob/a9ea59a4c79bf350adf74107d75bbef857892b04/hermes-plugin/README.md
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

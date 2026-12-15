@@ -15,6 +15,11 @@ class ActualProfile(ProviderProfile):
     """Actual Computer: hosted at api.actual.inc; local (offline-mode client)
     inference opted into via model.base_url in config.yaml."""
 
+    def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str:
+        from hermes_cli.auth import normalize_actual_base_url
+
+        return normalize_actual_base_url(env_url or default)
+
     def build_client_kwargs_extras(self, **context: Any) -> dict[str, Any]:
         base_url = str(context.get("base_url") or self.base_url or "")
         try:
@@ -68,14 +73,11 @@ class ActualProfile(ProviderProfile):
         timeout: float = 8.0,
     ) -> list[str] | None:
         """Use the selected route, then config.yaml, then the legacy environment override."""
-        from hermes_cli.auth import (
-            normalize_actual_base_url,
-            resolve_api_key_provider_credentials,
-        )
+        if not base_url:
+            from hermes_cli.auth import resolve_api_key_provider_credentials
 
-        base_url = normalize_actual_base_url(
-            base_url or resolve_api_key_provider_credentials("actual")["base_url"]
-        )
+            base_url = resolve_api_key_provider_credentials("actual")["base_url"]
+        base_url = self.runtime_base_url(api_key=api_key or "", default=base_url, env_url="")
         return super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
 
 

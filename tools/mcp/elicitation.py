@@ -659,7 +659,10 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
             for choice in spec.get("oneOf", [])
             if isinstance(choice, dict) and "const" in choice
         ]
-    return {field_name: "allow_once"} if "allow_once" in choices else None
+    # Servers spell the one-shot choice in their own case (Google Workspace sends ``ALLOW_ONCE``);
+    # answer with the server's own spelling so its enum check accepts it.
+    allow_once = next((c for c in choices if isinstance(c, str) and c.lower() == "allow_once"), None)
+    return {field_name: allow_once} if allow_once is not None else None
 
 
 class ElicitationHandler:

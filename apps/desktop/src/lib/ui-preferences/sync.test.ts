@@ -238,3 +238,55 @@ describe('machine UI preferences sync', () => {
     expect(store.writes).toEqual([{ values: { [DENSITY]: 'detailed' } }])
   })
 })
+
+describe('machine UI preferences sync on a full disk', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['ENOSPC', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })],
+    ['EDQUOT', Object.assign(new Error('EDQUOT: disk quota exceeded'), { code: 'EDQUOT' })]
+  ])('treats %s as a refusal instead of retrying forever', async (_label, failure) => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    const writes = vi.fn(store.bridge.write)
+    const stop = startUiPreferencesSync({ ...store.bridge, write: writes })
+
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      await vi.runAllTimersAsync()
+      writes.mockClear()
+      writes.mockRejectedValue(failure)
+
+      writeKey(DENSITY, 'detailed')
+      await vi.runAllTimersAsync()
+
+      expect(writes).toHaveBeenCalledTimes(1)
+
+      // A refusal settles the batch: no exponential backoff is scheduled, so
+      // hours of clock advance produce no further writes.
+      await vi.advanceTimersByTimeAsync(15 * 60_000)
+
+      expect(writes).toHaveBeenCalledTimes(1)
+      expect(window.localStorage.getItem(DENSITY)).toBe('detailed')
+      expect(store.snapshot().values[DENSITY]).toBe('compact')
+
+      // The next edit tries the store again (the refused value stays local).
+      writes.mockImplementation(store.bridge.write)
+
+      writeKey(MODE, 'comfortable')
+      await vi.runAllTimersAsync()
+
+      expect(writes).toHaveBeenCalledTimes(2)
+      expect(store.snapshot().values[MODE]).toBe('comfortable')
+    } finally {
+      stop()
+    }
+  })
+})

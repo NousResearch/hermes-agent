@@ -155,11 +155,19 @@ export function hydrateFromSnapshot(snapshot: null | undefined | UiPreferencesSn
 }
 
 /** A write the store answered "no" to (HTTP 400 / validation), as opposed to
- *  one that could not reach it; only the latter is worth retrying. */
+ *  one that could not reach it; only the latter is worth retrying.
+ *
+ *  Local-disk exhaustion is the same kind of "no": a full or over-quota disk
+ *  (`ENOSPC`, `EDQUOT`, `SQLITE_FULL`) fails identically on every retry until
+ *  space is freed, so treating it as unreachable scheduled exponential backoff
+ *  forever, one request per minute, with no user-visible cause. It stays in
+ *  this window and is retried on the next edit instead (#HADESK-916). */
 function isRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
 
-  return /^400:|unsupported preference|unsupported value|store is full/.test(message)
+  return /^400:|unsupported preference|unsupported value|store is full|ENOSPC|EDQUOT|SQLITE_FULL|no space left on device|disk quota exceeded|disk full/i.test(
+    message
+  )
 }
 
 function announce(key: string, oldValue: null | string, newValue: null | string) {

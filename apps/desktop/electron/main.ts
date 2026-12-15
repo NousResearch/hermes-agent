@@ -47,7 +47,14 @@ import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
-import { destroyKeepaliveAgents, htmlResponseError, httpStatusError, jsonAgentFor, withRetry } from './api-transport'
+import {
+  destroyKeepaliveAgents,
+  htmlResponseError,
+  httpStatusError,
+  jsonAgentFor,
+  withRequestDeadline,
+  withRetry
+} from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
@@ -226,6 +233,7 @@ import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
+import { createDesktopLogBuffer } from './desktop-log-buffer'
 import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
   createDesktopProfilePreferences,
@@ -1883,9 +1891,20 @@ let suppressBundledCliProvision = false
 // module evaluation; declaring these later crashed launch with `undefined.push`
 // in the packaged build (esbuild lowers the TDZ to undefined instead of throwing).
 const hermesLog: string[] = []
-let desktopLogBuffer = ''
-let desktopLogFlushTimer: ReturnType<typeof setTimeout> | null = null
-let desktopLogFlushPromise = Promise.resolve()
+// One buffer per process; the sync flush is reached only from the exit/crash
+// paths below, the rest coalesce onto async appends (see desktop-log-buffer.ts).
+const desktopLog = createDesktopLogBuffer({
+  appendFile: (path, chunk) => fs.promises.appendFile(path, chunk),
+  appendFileSync: (path, chunk) => fs.appendFileSync(path, chunk),
+  directory: path.dirname(DESKTOP_LOG_PATH),
+  flushMs: DESKTOP_LOG_FLUSH_MS,
+  maxChars: DESKTOP_LOG_BUFFER_MAX_CHARS,
+  mkdir: directory => fs.promises.mkdir(directory, { recursive: true }),
+  mkdirSync: directory => fs.mkdirSync(directory, { recursive: true }),
+  path: DESKTOP_LOG_PATH,
+  rotate: () => rotateDesktopLogIfNeededAsync(),
+  rotateSync: () => rotateLogIfNeededSync(DESKTOP_LOG_PATH)
+})
 
 // Land a spawn failure in desktop.log.
 function logPoolSpawnFailure(label: string, error: unknown): void {
@@ -2046,52 +2065,17 @@ async function rotateDesktopLogIfNeededAsync() {
 }
 
 function flushDesktopLogBufferSync() {
-  if (!desktopLogBuffer) {
-    return
-  }
-
-  const chunk = desktopLogBuffer
-  desktopLogBuffer = ''
-
-  try {
-    fs.mkdirSync(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
-    rotateLogIfNeededSync(DESKTOP_LOG_PATH)
-    fs.appendFileSync(DESKTOP_LOG_PATH, chunk)
-  } catch {
-    // Logging must never block app startup/shutdown.
-  }
+  desktopLog.flushSync()
 }
 
 function flushDesktopLogBufferAsync() {
-  if (!desktopLogBuffer) {
-    return desktopLogFlushPromise
-  }
-
-  const chunk = desktopLogBuffer
-  desktopLogBuffer = ''
-
-  desktopLogFlushPromise = desktopLogFlushPromise
-    .then(async () => {
-      await fs.promises.mkdir(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
-      await rotateDesktopLogIfNeededAsync()
-      await fs.promises.appendFile(DESKTOP_LOG_PATH, chunk)
-    })
-    .catch(() => {
-      // Logging must never crash the desktop shell.
-    })
-
-  return desktopLogFlushPromise
+  return desktopLog.flushAsync()
 }
 
+// The hot paths (a failed `hermes:api` invoke, a renderer error report) must
+// not block the main thread on a sick disk: coalesce onto the next async flush.
 function scheduleDesktopLogFlush() {
-  if (desktopLogFlushTimer) {
-    return
-  }
-
-  desktopLogFlushTimer = setTimeout(() => {
-    desktopLogFlushTimer = null
-    void flushDesktopLogBufferAsync()
-  }, DESKTOP_LOG_FLUSH_MS)
+  desktopLog.schedule()
 }
 
 function rememberLog(chunk) {
@@ -2111,20 +2095,7 @@ function rememberLog(chunk) {
     hermesLog.splice(0, hermesLog.length - 300)
   }
 
-  desktopLogBuffer += `${lines.join('\n')}\n`
-
-  if (desktopLogBuffer.length >= DESKTOP_LOG_BUFFER_MAX_CHARS) {
-    if (desktopLogFlushTimer) {
-      clearTimeout(desktopLogFlushTimer)
-      desktopLogFlushTimer = null
-    }
-
-    void flushDesktopLogBufferAsync()
-
-    return
-  }
-
-  scheduleDesktopLogFlush()
+  desktopLog.push(`${lines.join('\n')}\n`)
 }
 
 // Main-process stalls leave renderer-scoped lifecycle logging unable to run.
@@ -5108,83 +5079,87 @@ function fetchJson(url, token, options: any = {}) {
           return
         }
 
-        const req = client.request(
-          parsed,
-          {
-            agent,
-            method: options.method || 'GET',
-            headers: {
-              ...headersForRemoteRequest(url),
-              ...(options.headers || {}),
-              'Content-Type': contentType,
-              ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
-              // RFC 8252 native flow authenticates the gated gateway with a bearer
-              // token instead of the loopback session-token header. When
-              // ``options.bearer`` is set we send Authorization: Bearer <token>;
-              // the gateway's OAuth gate verifies it via the provider stack with
-              // no cookie involved.
-              ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
-              ...(body ? { 'Content-Length': String(body.length) } : {})
-            }
-          },
-          res => {
-            const chunks: Buffer[] = []
-            res.on('error', reject)
-            res.on('data', chunk => chunks.push(chunk))
-            res.on('end', () => {
-              const text = Buffer.concat(chunks).toString('utf8')
-
-              if ((res.statusCode || 500) >= 400) {
-                const error = httpStatusError(res.statusCode, text, res.statusMessage)
-
-                // Rate-limit answers (portal §5 429) say when to come back.
-                if (res.headers['retry-after']) {
-                  error.retryAfter = String(res.headers['retry-after'])
-                }
-
-                reject(error)
-
-                return
-              }
-
-              // http.request never follows redirects, so any 3xx -- with an HTML
-              // login page, an empty body, whatever -- is the request bouncing
-              // off a proxy or a scheme/slash mismatch, never JSON.
-              if ((res.statusCode ?? 0) >= 300) {
-                reject(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-                return
-              }
-
-              if (!text) {
-                resolve(null)
-
-                return
-              }
-
-              // A 2xx response whose body is HTML means the request fell through
-              // to the SPA index.html (e.g. an unregistered /api path). JSON.parse
-              // would throw an opaque `Unexpected token '<'` here, so surface a
-              // clear diagnostic with the offending URL instead.
-              const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-              const contentType = String(res.headers['content-type'] || '')
-
-              if (looksHtml || contentType.includes('text/html')) {
-                reject(htmlResponseError(url, res.statusCode))
-
-                return
-              }
-
-              try {
-                resolve(JSON.parse(text))
-              } catch {
-                reject(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-              }
-            })
+        const req = client.request(parsed, {
+          agent,
+          method: options.method || 'GET',
+          headers: {
+            ...headersForRemoteRequest(url),
+            ...(options.headers || {}),
+            'Content-Type': contentType,
+            ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
+            // RFC 8252 native flow authenticates the gated gateway with a bearer
+            // token instead of the loopback session-token header. When
+            // ``options.bearer`` is set we send Authorization: Bearer <token>;
+            // the gateway's OAuth gate verifies it via the provider stack with
+            // no cookie involved.
+            ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
+            ...(body ? { 'Content-Length': String(body.length) } : {})
           }
-        )
+        })
 
-        req.on('error', reject)
+        // `req.setTimeout` below only starts once the agent assigns a socket, so
+        // a request QUEUED behind the shared 50-socket pool would wait forever
+        // (#HADESK-916); the deadline bounds the whole request and settles the
+        // promise exactly once, clearing its timer.
+        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
+
+        req.on('response', res => {
+          const chunks: Buffer[] = []
+          res.on('error', fail)
+          res.on('data', chunk => chunks.push(chunk))
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8')
+
+            if ((res.statusCode || 500) >= 400) {
+              const error = httpStatusError(res.statusCode, text, res.statusMessage)
+
+              // Rate-limit answers (portal §5 429) say when to come back.
+              if (res.headers['retry-after']) {
+                error.retryAfter = String(res.headers['retry-after'])
+              }
+
+              fail(error)
+
+              return
+            }
+
+            // http.request never follows redirects, so any 3xx -- with an HTML
+            // login page, an empty body, whatever -- is the request bouncing
+            // off a proxy or a scheme/slash mismatch, never JSON.
+            if ((res.statusCode ?? 0) >= 300) {
+              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
+
+              return
+            }
+
+            if (!text) {
+              settle(null)
+
+              return
+            }
+
+            // A 2xx response whose body is HTML means the request fell through
+            // to the SPA index.html (e.g. an unregistered /api path). JSON.parse
+            // would throw an opaque `Unexpected token '<'` here, so surface a
+            // clear diagnostic with the offending URL instead.
+            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
+            const contentType = String(res.headers['content-type'] || '')
+
+            if (looksHtml || contentType.includes('text/html')) {
+              fail(htmlResponseError(url, res.statusCode))
+
+              return
+            }
+
+            try {
+              settle(JSON.parse(text))
+            } catch {
+              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
+            }
+          })
+        })
+
+        req.on('error', fail)
         req.setTimeout(timeoutMs, () => {
           req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
         })
@@ -5235,61 +5210,64 @@ function fetchPublicJson(url, options: any = {}) {
           return
         }
 
-        const req = client.request(
-          parsed,
-          {
-            agent,
-            method: options.method || 'GET',
-            headers: {
-              ...headersForRemoteRequest(url),
-              ...(options.headers || {}),
-              'Content-Type': 'application/json',
-              ...(body ? { 'Content-Length': String(body.length) } : {})
-            }
-          },
-          res => {
-            const chunks: Buffer[] = []
-            res.on('data', chunk => chunks.push(chunk))
-            res.on('end', () => {
-              const text = Buffer.concat(chunks).toString('utf8')
-
-              if ((res.statusCode || 500) >= 400) {
-                reject(httpStatusError(res.statusCode, text, res.statusMessage))
-
-                return
-              }
-
-              if ((res.statusCode ?? 0) >= 300) {
-                reject(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-                return
-              }
-
-              if (!text) {
-                resolve(null)
-
-                return
-              }
-
-              const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-              const contentType = String(res.headers['content-type'] || '')
-
-              if (looksHtml || contentType.includes('text/html')) {
-                reject(htmlResponseError(url, res.statusCode))
-
-                return
-              }
-
-              try {
-                resolve(JSON.parse(text))
-              } catch {
-                reject(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-              }
-            })
+        const req = client.request(parsed, {
+          agent,
+          method: options.method || 'GET',
+          headers: {
+            ...headersForRemoteRequest(url),
+            ...(options.headers || {}),
+            'Content-Type': 'application/json',
+            ...(body ? { 'Content-Length': String(body.length) } : {})
           }
-        )
+        })
 
-        req.on('error', reject)
+        // Wall-clock deadline, as in fetchJson: a request queued behind the
+        // shared pool must not wait forever for a socket.
+        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
+
+        req.on('response', res => {
+          const chunks: Buffer[] = []
+          res.on('error', fail)
+          res.on('data', chunk => chunks.push(chunk))
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8')
+
+            if ((res.statusCode || 500) >= 400) {
+              fail(httpStatusError(res.statusCode, text, res.statusMessage))
+
+              return
+            }
+
+            if ((res.statusCode ?? 0) >= 300) {
+              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
+
+              return
+            }
+
+            if (!text) {
+              settle(null)
+
+              return
+            }
+
+            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
+            const contentType = String(res.headers['content-type'] || '')
+
+            if (looksHtml || contentType.includes('text/html')) {
+              fail(htmlResponseError(url, res.statusCode))
+
+              return
+            }
+
+            try {
+              settle(JSON.parse(text))
+            } catch {
+              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
+            }
+          })
+        })
+
+        req.on('error', fail)
         req.setTimeout(timeoutMs, () => {
           req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
         })
@@ -15328,8 +15306,11 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
 
     // Persist the failure (full stack) before the rejection crosses to the
     // renderer, where the invoke wrapper strips it to a one-line message.
+    // Coalesced, not synchronous: this fires once per failed call while the
+    // disk may already be full, and a sync append there would stall every
+    // window's IPC on the single main thread.
     rememberLog(formatApiRequestFailure(request, error))
-    flushDesktopLogBufferSync()
+    scheduleDesktopLogFlush()
 
     throw error
   }
@@ -16138,12 +16119,13 @@ ipcMain.handle('hermes:logs:recent', async () => ({ path: DESKTOP_LOG_PATH, line
 // Renderer error-boundary catches (#79428 defect B): the component stack only
 // exists in renderer memory, so the boundary posts it here and we persist it
 // via the desktop.log pipeline. `on`, not `handle` — the sender may be mid-
-// crash and must not await. Flush immediately: a crashing window can be gone
-// before the debounced flush timer fires.
+// crash and must not await. Coalesced: it still lands within the trailing
+// flush window, without a synchronous append blocking the main thread on the
+// very disk whose failure produced the report.
 ipcMain.on('hermes:logs:renderer-error', (_event, report) => {
   const { label, boundary, message, componentStack } = report && typeof report === 'object' ? report : {}
   rememberLog(formatRendererBoundaryReport(label, boundary, message, componentStack))
-  flushDesktopLogBufferSync()
+  scheduleDesktopLogFlush()
 })
 
 // Pre-paint payloads the preload reads synchronously: the local skin, and this
@@ -16178,7 +16160,8 @@ gatewayConnectionsStore.watch({
 
 // Renderer error toasts (notifyError): the toast shows the summarized copy,
 // so the caller posts the full error here for desktop.log. Fire-and-forget,
-// like renderer-error — the toast must never depend on this round-trip.
+// like renderer-error — the toast must never depend on this round-trip, and
+// the write rides the coalesced async flush instead of blocking IPC on it.
 // Clamp: the line is renderer-supplied.
 ipcMain.on('hermes:logs:renderer-line', (_event, line) => {
   const text = typeof line === 'string' ? line.slice(0, 6000) : ''
@@ -16188,7 +16171,7 @@ ipcMain.on('hermes:logs:renderer-line', (_event, line) => {
   }
 
   rememberLog(text)
-  flushDesktopLogBufferSync()
+  scheduleDesktopLogFlush()
 })
 
 // Local filesystem + plugin-root IPC (readDir/reveal/rename/trash/…) — see fs-ipc.ts.
@@ -17378,11 +17361,7 @@ app.on('before-quit', event => {
     }
   }
 
-  if (desktopLogFlushTimer) {
-    clearTimeout(desktopLogFlushTimer)
-    desktopLogFlushTimer = null
-  }
-
+  desktopLog.cancel()
   flushDesktopLogBufferSync()
   closePreviewWatchers()
 

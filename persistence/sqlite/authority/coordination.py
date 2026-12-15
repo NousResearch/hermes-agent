@@ -89,12 +89,12 @@ def _claim_lease_row(conn, table: str, key_col: str, key: str, holder: str, now:
     return owner is not None and owner["holder"] == holder, reclaimed_holder
 
 
-def _completion_payload(conn, delegation_id, event, result, delivery):
+def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_error=None):
     """Resolve delivery under the same write lock as the outcome, including for a stale boot plan."""
     row = conn.execute("SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
     if row and row[0] == DeliveryState.DROPPED:
         delivery = DeliveryState.DROPPED
-        event, result = cancelled_delegation_payload(event, result)
+        event, result = cancelled_delegation_payload(event, result, cancelled_error)
     return json.dumps(event), json.dumps(result), delivery
 
 
@@ -531,23 +531,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             return self._ledger_write(_do)
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> Optional[DeliveryState]:
         """Merge one finished child of a still-running unit into the stored partial by ``task_index``; the caller
         redacts ``entry``, and the stored partial holds only entries redacted that way."""
         if not isinstance(entry, Mapping):
             raise AuthorityRefusal("invalid_params", field="entry")
         def _do(conn):
-            row = conn.execute("SELECT result_json FROM async_delegations WHERE delegation_id=? AND state='running'",
+            row = conn.execute("SELECT result_json, delivery_state FROM async_delegations WHERE delegation_id=? AND state='running'",
                                (delegation_id,)).fetchone()
             if row is None:
-                return
+                return None
             partial = json.loads(row[0] or "{}") or {}
             results = [r for r in partial.get("results") or [] if r.get("task_index") != entry.get("task_index")]
             results.append(dict(entry))
             conn.execute("UPDATE async_delegations SET result_json=?, updated_at=? WHERE delegation_id=? AND state='running'",
                          (json.dumps({"results": results, "partial": True}), time.time(), delegation_id))
+            return DeliveryState(row[1])
         with translated():
-            self._ledger_write(_do)
+            return self._ledger_write(_do)
 
     # Each recovery lands only while its row keeps the state and ``updated_at`` the caller read, after the subagent
     # records still held by their dead owners; the caller probes owners and builds each record and event outside the
@@ -564,7 +565,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                        updated_at=?, event_json=?, result_json=?, delivery_state=?
                        WHERE delegation_id=? AND state=? AND updated_at=?""",
                     (recovery.completed_at, now,
-                     *_completion_payload(conn, recovery.delegation_id, recovery.event, recovery.result, recovery.delivery),
+                     *_completion_payload(conn, recovery.delegation_id, recovery.event, recovery.result,
+                                          recovery.delivery, recovery.cancelled_error),
                      recovery.delegation_id, recovery.expected_state, recovery.expected_updated_at))
                 recovered += cursor.rowcount
             return recovered

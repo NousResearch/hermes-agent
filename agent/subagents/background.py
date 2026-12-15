@@ -197,7 +197,7 @@ def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delive
             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
 
 
-def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
+def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str]:
     """Durably record ONE finished child of a still-running multi-child unit on the unit's own row, so a crash before
     the unit joins loses only the children that had not finished. Stored in ``result_json`` (overwritten by the real
     result at finalize); ``recover_abandoned_delegations`` replays it. Best-effort: a failed write costs recovery
@@ -211,7 +211,7 @@ def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
         return remote.child(delegation_id, entry)
     try:
         with _DB_LOCK, _ledger() as store:
-            store.coordination.record_unit_child(delegation_id=delegation_id, entry=entry)
+            return store.coordination.record_unit_child(delegation_id=delegation_id, entry=entry)
     except Exception:
         logger.warning("Async delegation %s: could not record finished child %s", delegation_id, entry.get("task_index"), exc_info=True)
 
@@ -283,6 +283,7 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
             error = (f"Delegation owner exited before the unit finished; {done}/{len(recovered_results)} child "
                      "results were recorded and are included below, the rest are unknown.")
+        cancelled_error = error + " Parent session stopped."
         diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
         # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
         # continue or re-dispatch from the event alone instead of opening files (#116000).
@@ -320,7 +321,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         event, result = redact_completion_event(event), redact_child_result(result)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
-            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending"))
+            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending",
+            cancelled_error=cancelled_error))
     return recoveries, promised_ids
 
 
@@ -1113,8 +1115,6 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         if record is None or record.get("status") not in _ACTIVE_STATES:
             return
         snapshot = dict(record)
-    if not worker_ledger() and (get_durable_delegation(delegation_id) or {}).get("delivery_state") == "dropped":
-        return  # A session stop also revokes this early, in-memory-only offer.
     try:
         from terminal_backends.process_registry import process_registry
     except Exception as exc:  # pragma: no cover

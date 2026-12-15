@@ -7,6 +7,7 @@ Scan tracked text, including extensionless scripts and embedded shell payloads.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from pathlib import Path
 import re
 import subprocess
@@ -15,15 +16,9 @@ import subprocess
 FIXED_BASH = re.compile(rb"#![ \t]*/(?:usr/)?bin/bash\b")
 
 
-def check(root: Path) -> list[str]:
-    tracked = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True,
-    ).stdout
+def check_paths(root: Path, paths: Iterable[str]) -> list[str]:
     findings = []
-    for name in tracked.split(b"\0"):
-        if not name:
-            continue
-        relative = name.decode("utf-8", errors="surrogateescape")
+    for relative in paths:
         path = root / relative
         if path.is_symlink() or not path.is_file():
             continue
@@ -36,11 +31,22 @@ def check(root: Path) -> list[str]:
     return findings
 
 
+def check(root: Path) -> list[str]:
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True, timeout=120,
+    ).stdout
+    rels = [name.decode("utf-8", errors="surrogateescape") for name in tracked.split(b"\0") if name]
+    return check_paths(root, rels)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument(
+        "paths", nargs="*", help="optional repo-relative paths to check instead of all tracked files"
+    )
     args = parser.parse_args()
-    findings = check(args.root)
+    findings = check_paths(args.root, args.paths) if args.paths else check(args.root)
     for finding in findings:
         print(finding)
     print(f"Bash shebang check: {len(findings)} violation(s)")

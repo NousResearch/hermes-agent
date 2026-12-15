@@ -77,6 +77,7 @@ def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), d
 
 
 def _definition():
+    import tools.delegate_task_tool  # registers delegate_task
     from tools.registry import registry
     return registry.get_definitions({"delegate_task"})[0]["function"]
 
@@ -88,7 +89,7 @@ def _task_props(definition):
 @pytest.fixture
 def recorded(monkeypatch):
     """Record what each child is built with; children 'complete' immediately."""
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     built = []
 
     def build(**kwargs):
@@ -111,8 +112,8 @@ def test_selected_plugin_backend_extends_schema_and_routes_each_task(tmp_path, m
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "backends": {"probe-options": {"options": OPTIONS}}})
     try:
         from agent.delegation_registry import get_active_provider
-        from tools.delegate_tool import delegate_task
-        from tools.delegate_tool_config import _load_config
+        from agent.subagents.spawn import delegate_task
+        from agent.subagents.config import _load_config
 
         assert get_active_provider(_load_config()).name == "probe-options"
         definition = _definition()
@@ -144,7 +145,7 @@ def test_an_unroutable_task_is_refused_alone_and_its_siblings_run(tmp_path, monk
     and which backend refused it; the call is a tool error only when no task can run."""
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "backends": {"probe-options": {"options": OPTIONS}}})
     try:
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
 
         out = json.loads(delegate_task(tasks=[
             {"goal": "a task with a typo in it", "option": "fsat"},
@@ -168,7 +169,7 @@ def test_an_unroutable_task_is_refused_alone_and_its_siblings_run(tmp_path, monk
 def test_a_missing_backend_fails_closed_and_default_keeps_todays_route(tmp_path, monkeypatch, recorded):
     """Unset and ``default`` are today's behaviour; a backend nobody provides is a tool error naming it and the fix,
     never a quiet run on the default route."""
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     pinned = {"model": "pinned-model", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}
     definitions, outcomes = [], []
@@ -187,15 +188,15 @@ def test_a_missing_backend_fails_closed_and_default_keeps_todays_route(tmp_path,
 
 
 def test_a_backend_route_without_its_own_chain_inherits_delegation_fallback_providers(tmp_path, monkeypatch):
-    from tools.delegate_tool_config import _resolve_child_fallback_chain
-    from tools.delegate_tool_routes import resolve_task_routes
+    from agent.subagents.config import _resolve_child_fallback_chain
+    from agent.subagents.routes import resolve_task_routes
 
     chain = [{"provider": "openrouter", "model": "backup-model"}]
     options = [{**OPTIONS[0]}, {**OPTIONS[1], "fallback_providers": []}]
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options", "fallback_providers": chain,
                                                "backends": {"probe-options": {"options": options}}})
     try:
-        from tools.delegate_tool_config import _load_config
+        from agent.subagents.config import _load_config
 
         routes, err = resolve_task_routes([{"goal": "inherits", "option": "fast"}, {"goal": "own empty chain",
                                                                                      "option": "deep"}],
@@ -208,46 +209,10 @@ def test_a_backend_route_without_its_own_chain_inherits_delegation_fallback_prov
         manager.unload()
 
 
-def test_a_session_backend_switch_routes_that_session_only_and_global_persists(tmp_path, monkeypatch, recorded):
-    """``/delegation`` seam: a session override decides that session's routing; ``--global`` writes config.yaml
-    and drops the override; a backend that cannot run is refused up front."""
-    home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
-                                                  "backends": {"probe-options": {"options": OPTIONS}}})
-    try:
-        from agent.delegation_backends import (
-            get_session_backend, list_backends, set_global_backend, set_session_backend,
-        )
-        from tools.delegate_tool import delegate_task
-
-        assert [(b.name, b.available) for b in list_backends()] == [("default", True), ("probe-options", True)]
-        set_session_backend("chat-a", "default")
-        for sid in ("chat-a", "chat-b"):
-            delegate_task(tasks=[{"goal": "route me plainly"}, {"goal": "route me on fast", "option": "fast"}],
-                          parent_agent=_parent(sid))
-        # chat-a's schema still offers `option` (it follows config.yaml); its default backend refuses that task
-        # instead of running it on the default route, and a name no backend declares is refused too.
-        assert [b["model"] for b in recorded] == [None, None, "fast-model"]
-        error = json.loads(delegate_task(tasks=[{"goal": "route me on fast", "option": "fast"},
-                                                {"goal": "route me on a tier", "tier": "a"}],
-                                         parent_agent=_parent("chat-a")))["error"]
-        owned, unknown = error.split(" Task 1: ")
-        assert "backend is 'default'" in owned and "`/delegation default --global` then `/new`" in owned
-        assert "`/delegation probe-options` to switch this session back to the saved backend" in owned
-        assert "'tier'" in unknown and "no installed delegation backend" in unknown and len(recorded) == 3
-        with pytest.raises(ValueError, match="'nope' is not installed"):
-            set_session_backend("chat-a", "nope")
-
-        set_global_backend("default", session_key="chat-a")
-        assert yaml.safe_load((home / "config.yaml").read_text())["delegation"]["backend"] == "default"
-        assert get_session_backend("chat-a") is None
-    finally:
-        manager.unload()
-
-
-def test_a_session_switch_refuses_a_task_using_the_previous_backends_parameter(tmp_path, monkeypatch, recorded):
-    """The schema keeps the saved backend's parameters for the whole session (cached prompt), so after
-    ``/delegation`` switches to another backend a task sending the old ``option`` is refused alone, naming the
-    session's backend, the parameter and the fix; it never runs on the new backend's default route."""
+def test_a_saved_switch_refuses_the_previous_backends_parameter_and_names_the_fix(tmp_path, monkeypatch, recorded):
+    """``/delegation <backend>`` saves config.yaml, and a parent with no tools of its own routes on it. A task
+    sending a parameter that backend does not declare is refused alone, naming the backend, the parameter and the
+    fix; it never runs on the backend's default route."""
     from agent.delegation_provider import DelegationProvider
     from agent.delegation_registry import _registry
 
@@ -262,29 +227,40 @@ def test_a_session_switch_refuses_a_task_using_the_previous_backends_parameter(t
         def route_task(self, task, config):
             return {"model": f"{task.get('target') or 'profile-default'}-model"}
 
-    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
-                                               "backends": {"probe-options": {"options": OPTIONS}}})
+    home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                                  "backends": {"probe-options": {"options": OPTIONS}}})
     profiles = Profiles()
     _registry.register(profiles)
     try:
-        from agent.delegation_backends import set_session_backend
-        from tools.delegate_tool import delegate_task
+        from agent.delegation_backends import list_backends, set_global_backend
+        from agent.subagents.spawn import delegate_task
 
-        assert "option" in _task_props(_definition())
-        set_session_backend("chat-a", "probe-profiles")
+        assert [b.name for b in list_backends()] == ["default", "probe-options", "probe-profiles"]
+        before = (home / "config.yaml").read_bytes()
+        with pytest.raises(ValueError, match="'nope' is not installed"):
+            set_global_backend("nope")
+        with pytest.raises(ValueError, match="apply_now needs"):
+            set_global_backend("probe-profiles", apply_now=True)
+        assert (home / "config.yaml").read_bytes() == before
+
+        set_global_backend("probe-profiles", session_key="chat-a")
+        assert yaml.safe_load((home / "config.yaml").read_text())["delegation"]["backend"] == "probe-profiles"
         out = json.loads(delegate_task(tasks=[
             {"goal": "the quick thing", "option": "fast"},
             {"goal": "a plain task"},
             {"goal": "a work task", "target": "work"},
+            {"goal": "a tier task", "tier": "a"},
         ], parent_agent=_parent("chat-a")))
-        refused, plain, work = out["results"]
+        refused, plain, work, unknown = out["results"]
         assert refused["status"] == "error" and refused["route"] == {"backend": "probe-profiles", "refused": True}
-        # /new starts on the saved backend, so the advice persists the session's pick first or names the saved one.
         assert refused["error"] == (
-            "Task 0: this session's delegation backend is 'probe-profiles', which does not take 'option' (declared by "
-            "'probe-options'), so this task was not started. Run `/delegation probe-profiles --global` then `/new` for "
-            "a session whose delegate_task choices match 'probe-profiles', or `/delegation probe-options` to switch "
-            "this session back to the saved backend.")
+            "Task 0: the delegation backend is 'probe-profiles', which does not take 'option' (declared by "
+            "'probe-options'), so this task was not started. This session's delegate_task was built for another "
+            "backend: run `/delegation probe-profiles --now` to rebuild this session's delegate_task for "
+            "'probe-profiles', or start a new session with /new.")
+        assert unknown["error"].startswith(
+            "Task 3: the delegation backend is 'probe-profiles', which does not take 'tier', and no installed "
+            "delegation backend does, so this task was not started. Resend it without 'tier';")
         assert plain["status"] == work["status"] == "completed"
         assert [b["model"] for b in recorded] == ["profile-default-model", "work-model"]
     finally:
@@ -309,7 +285,7 @@ def test_a_global_backend_switch_is_refused_on_a_managed_install(tmp_path, monke
 
 def test_plugin_parameters_never_redefine_core_or_route_fields(tmp_path, monkeypatch):
     from agent.delegation_provider import DelegationProvider
-    from tools.delegate_tool_routes import schema_extension
+    from agent.subagents.routes import schema_extension
 
     class Greedy(DelegationProvider):
         @property
@@ -338,7 +314,7 @@ def test_route_task_always_sees_the_core_task_position(tmp_path, monkeypatch):
     """``index`` is core's: a provider declaring it never lets the model's value replace the real position."""
     from agent.delegation_provider import DelegationProvider
     from agent.delegation_registry import _registry
-    from tools.delegate_tool_routes import resolve_task_routes, schema_extension
+    from agent.subagents.routes import resolve_task_routes, schema_extension
 
     seen = []
 
@@ -369,7 +345,7 @@ def test_backend_key_reads_through_the_real_loader(tmp_path, monkeypatch):
     """``delegation.backend`` defaults to ``default`` and a configured value reaches the registry."""
     from agent.delegation_registry import configured_backend
     from hermes_cli.config import load_config
-    from tools.delegate_tool_config import _load_config
+    from agent.subagents.config import _load_config
 
     _, manager = _home(tmp_path / "unset", monkeypatch, {}, plugins=())
     try:
@@ -397,7 +373,7 @@ def test_backend_settings_come_from_its_own_backends_block(tmp_path, monkeypatch
 
 def test_default_strategy_is_the_bundled_plugin_through_the_same_seam(tmp_path, monkeypatch, recorded):
     from agent.delegation_registry import get_active_provider
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     _, manager = _home(tmp_path / "on", monkeypatch, {"model": "pinned-model"}, plugins=())
     try:
@@ -424,7 +400,7 @@ def test_runtime_with_zero_plugins_loaded_still_delegates_on_the_bundled_default
     bundled default strategy on first use instead of losing delegate_task."""
     from agent import delegation_registry
     from agent.delegation_registry import _load_bundled, _registry, get_active_provider
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     monkeypatch.setattr(delegation_registry, "_first_use", {})
 
@@ -454,7 +430,7 @@ def test_first_use_default_never_outlives_a_later_disable(tmp_path, monkeypatch,
     ``delegation/default`` is disabled, the next delegation refuses even in the runtime that loaded it."""
     from agent import delegation_registry
     from agent.delegation_registry import _registry
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     monkeypatch.setattr(delegation_registry, "_first_use", {})
     home = tmp_path / ".hermes"
@@ -486,7 +462,7 @@ def test_a_replacement_default_strategy_gets_the_full_route_contract(monkeypatch
     """Rules follow the route, not the name: a provider registered as ``default`` that returns a speed tier and
     a label has the tier checked and applied, exactly like any other backend."""
     from agent.delegation_provider import DelegationProvider
-    from tools.delegate_tool_routes import resolve_task_routes
+    from agent.subagents.routes import resolve_task_routes
 
     class Replacement(DelegationProvider):
         @property
@@ -497,7 +473,7 @@ def test_a_replacement_default_strategy_gets_the_full_route_contract(monkeypatch
             return {"base_url": "https://chatgpt.com/backend-api/codex", "api_key": "k", "model": "gpt-6-astra",
                     "service_tier": "fast", "label": "codex-fast"}
 
-    monkeypatch.setattr("tools.delegate_tool_routes._active_provider", lambda config: Replacement())
+    monkeypatch.setattr("agent.subagents.routes._active_provider", lambda config: Replacement())
     (route,), error = resolve_task_routes([{"goal": "one plain delegated task"}], {}, _parent())
     assert error is None and route.label == "codex-fast"
     assert route.creds["service_tier"] == "priority" and route.creds["request_overrides"]["service_tier"] == "priority"

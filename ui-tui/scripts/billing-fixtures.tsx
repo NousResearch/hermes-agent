@@ -5,26 +5,26 @@
  * This is a DEV/REVIEW tool, not shipped behaviour. It bypasses the gateway and
  * mounts the real Ink overlay components directly with a hand-built state object,
  * exactly the way the vitest render tests do — so what you see is pixel-identical
- * to what `/subscription` and `/topup` draw at runtime.
+ * to what `/billing upgrade` and `/billing topup` draw at runtime.
  *
  * Usage:
- *   npx tsx scripts/billing-fixtures.tsx <fixture-name>
- *   npx tsx scripts/billing-fixtures.tsx --list
+ *   pnpm exec tsx scripts/billing-fixtures.tsx <fixture-name>
+ *   pnpm exec tsx scripts/billing-fixtures.tsx --list
  *
  * Drive a specific screen of a fixture with SCREEN=<screen>, e.g.:
- *   SCREEN=confirm npx tsx scripts/billing-fixtures.tsx sub-free
- *   SCREEN=handoff npx tsx scripts/billing-fixtures.tsx sub-mid
+ *   SCREEN=confirm pnpm exec tsx scripts/billing-fixtures.tsx sub-free
+ *   SCREEN=handoff pnpm exec tsx scripts/billing-fixtures.tsx sub-mid
  *
  * The selection cursor can be moved with ↑/↓ once it's live (the components own
  * their own useInput); Esc/Enter behave as in production. Ctrl-C to exit.
  */
 import { render } from '@hermes/ink'
+import type { BillingStateResponse, SubscriptionStateResponse, SubscriptionTierOption } from '@hermes/shared/gateway-types'
 import React from 'react'
 
 import type { BillingOverlayState, SubscriptionOverlayState, SubscriptionScreen } from '../src/app/interfaces.js'
 import { BillingOverlay } from '../src/components/billingOverlay.js'
 import { SubscriptionOverlay } from '../src/components/subscriptionOverlay.js'
-import type { BillingStateResponse, SubscriptionStateResponse, SubscriptionTierOption } from '../src/gatewayTypes.js'
 import { DEFAULT_THEME } from '../src/theme.js'
 
 const t = DEFAULT_THEME
@@ -151,7 +151,7 @@ const billEl = (s: BillingStateResponse, screen: BillingOverlayState['screen'] =
   React.createElement(BillingOverlay, { onClose: () => {}, onPatch: () => {}, overlay: bill(s, screen), t })
 
 const FIXTURES: Record<string, Fixture> = {
-  // /subscription — overview states
+  // /billing upgrade — overview states
   'sub-free': {
     desc: 'Free / no sub — upgradeable (primary conversion state)',
     node: subEl(subState({ current: null }))
@@ -177,10 +177,10 @@ const FIXTURES: Record<string, Fixture> = {
     node: subEl(subState({ current: cur({ cancel_at_period_end: true, cancellation_effective_at: '2026-07-01' }), tiers: tierList('plus') }))
   },
   'sub-team': {
-    desc: 'Team org context — shared credits, redirect to /topup',
+    desc: 'Team org context — shared credits, redirect to /billing topup',
     node: subEl(subState({ context: 'team', current: null, org_name: 'Acme Engineering' }))
   },
-  // /subscription — non-overview screens
+  // /billing upgrade — non-overview screens
   'sub-confirm': {
     desc: 'Confirm plan change (deep-link, no in-terminal charge)',
     node: subEl(subState({ current: cur(), tiers: tierList('plus') }), 'confirm', 'super')
@@ -193,29 +193,29 @@ const FIXTURES: Record<string, Fixture> = {
     desc: 'Handoff transient — opening subscription page in browser',
     node: subEl(subState({ current: cur() }), 'handoff')
   },
-  // /topup (renamed /billing)
+  // /billing topup
   'topup-overview': {
-    desc: '/topup overview — admin, card on file, full menu',
+    desc: '/billing topup overview — admin, card on file, full menu',
     node: billEl(billState())
   },
   'topup-no-card': {
-    desc: '/topup overview — admin, NO saved card (card hint)',
+    desc: '/billing topup overview — admin, NO saved card (card hint)',
     node: billEl(billState({ card: null }))
   },
   'topup-not-admin': {
-    desc: '/topup overview — member, read-only',
+    desc: '/billing topup overview — member, read-only',
     node: billEl(billState({ is_admin: false }))
   },
   'topup-disabled': {
-    desc: '/topup overview — remote spending OFF for org',
+    desc: '/billing topup overview — remote spending OFF for org',
     node: billEl(billState({ cli_billing_enabled: false }))
   },
   'topup-buy': {
-    desc: '/topup buy screen — presets',
+    desc: '/billing topup buy screen — presets',
     node: billEl(billState(), 'buy')
   },
   'topup-stepup': {
-    desc: '/topup step-up — "Allow Remote Spending" (resumable, holds $100 buy)',
+    desc: '/billing topup step-up — "Allow Remote Spending" (resumable, holds $100 buy)',
     node: billEl(billState(), 'stepup')
   }
 }
@@ -227,10 +227,12 @@ const arg = process.argv[2]
 if (!arg || arg === '--list' || arg === '-l') {
   const names = Object.keys(FIXTURES)
   process.stdout.write('Billing/Subscription TUI fixtures:\n\n')
+
   for (const name of names) {
     process.stdout.write(`  ${name.padEnd(18)} ${FIXTURES[name]!.desc}\n`)
   }
-  process.stdout.write(`\n  ${names.length} fixtures. Run:  npx tsx scripts/billing-fixtures.tsx <name>\n`)
+
+  process.stdout.write(`\n  ${names.length} fixtures. Run:  pnpm exec tsx scripts/billing-fixtures.tsx <name>\n`)
   process.exit(0)
 }
 

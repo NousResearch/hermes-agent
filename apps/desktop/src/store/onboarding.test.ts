@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as notifications from '@/store/notifications'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { makeOAuthProvider } from '@/test/oauth-provider'
-import type { OAuthProvider } from '@/types/hermes'
+import type { AppHandoffStatus, OAuthProvider } from '@/types/hermes'
 
 import {
   $desktopOnboarding,
@@ -219,7 +220,10 @@ describe('refreshOnboarding', () => {
       }
 
       if (method === 'setup.runtime_check') {
-        return { ok: false, error: 'Hermes is not connected to any AI provider yet. Run `hermes model` to pick one.' } as never
+        return {
+          ok: false,
+          error: 'Hermes is not connected to any AI provider yet. Run `hermes model` to pick one.'
+        } as never
       }
 
       throw new Error(`unexpected gateway method: ${method}`)
@@ -546,6 +550,42 @@ describe('OAuth onboarding', () => {
     vi.restoreAllMocks()
   })
 
+  it('a Nous sign-in shows its account and what moved on the confirm screen, not in a dialog after it', async () => {
+    const { startProviderOAuth } = await import('./onboarding')
+    const { $freeTierSignIn } = await import('./free-tier-sign-in')
+    const { setOnboardingSurfaceActive } = await import('./onboarding-presence')
+    const handoff: AppHandoffStatus = { lines: ['Your apps moved to someone@example.com: linear.'], state: 'claimed' }
+
+    installApiMock(async ({ path }) => {
+      if (path.endsWith('/start')) {
+        return { expires_in: 600, flow: 'device_code', session_id: 's', user_code: 'C', verification_url: 'http://x' }
+      }
+
+      if (path.includes('/poll/')) {
+        return { account_email: 'someone@example.com', handoff_status: handoff, session_id: 's', status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return { providers: [{ models: ['nous/m'], name: 'Nous Portal', slug: 'nous' }] }
+      }
+
+      return path.startsWith('/api/model/recommended-default') ? { model: 'nous/m' } : { ok: true }
+    })
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    setOnboardingSurfaceActive('onboarding', true)
+
+    await startProviderOAuth(makeOAuthProvider('nous', 'Nous Portal'), {
+      requestGateway: async method =>
+        // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    })
+    await vi.waitFor(() => expect($desktopOnboarding.get().flow.status).toBe('confirming_model'), { timeout: 5000 })
+
+    expect($desktopOnboarding.get().flow).toMatchObject({ signedIn: { email: 'someone@example.com', handoff } })
+    setOnboardingSurfaceActive('onboarding', false)
+    expect($freeTierSignIn.get()).toEqual({ status: 'closed' })
+  })
+
   it('clears stale readiness errors after OAuth succeeds and model confirmation is shown', async () => {
     const model = 'anthropic/claude-opus-4.8'
     const calls: { body?: unknown; path: string }[] = []
@@ -700,6 +740,114 @@ describe('OAuth onboarding', () => {
     expect(state.flow.status === 'error' ? state.flow.message : '').toContain('Confirm this expensive model.')
     expect(requestGatewayMock).not.toHaveBeenCalledWith('setup.runtime_check', expect.anything())
   })
+
+  it('a saved_model card confirms, and names, the provider its command saved, never its own (#161244)', async () => {
+    const { recheckExternalSignin } = await import('./onboarding')
+    const assigned: unknown[] = []
+    const checked: unknown[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      if (path.startsWith('/api/model/options')) {
+        // `hermes model` already saved a named endpoint; its catalog row spells the slug differently.
+        return {
+          model: 'qwen3-coder-plus',
+          provider: 'custom:qwen-proxy',
+          providers: [
+            { models: ['coder-model'], name: 'Qwen OAuth (Portal)', slug: 'qwen-oauth' },
+            { is_current: true, models: ['qwen3-coder-plus'], name: 'Qwen Proxy', slug: 'qwen-proxy' }
+          ]
+        }
+      }
+
+      if (path === '/api/model/set') {
+        assigned.push(body)
+      }
+
+      return path.startsWith('/api/model/recommended-default') ? { model: 'coder-model' } : { ok: true }
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async (method, params) => {
+      if (method === 'setup.runtime_check') {
+        checked.push(params)
+      }
+
+      // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+      return (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    }
+
+    const qwen: OAuthProvider = {
+      ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
+      cli_command: 'hermes model',
+      completion: 'saved_model',
+      flow: 'external'
+    }
+
+    $desktopOnboarding.set(baseState({ flow: { copied: false, provider: qwen, status: 'external_pending' } }))
+
+    await recheckExternalSignin(onboardingContext(requestGateway))
+
+    expect(assigned).toEqual([])
+    expect(JSON.stringify(checked)).not.toContain('qwen-oauth')
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: 'qwen3-coder-plus',
+      // The title names the provider `hermes model` saved, not the discontinued login's card.
+      label: 'Qwen Proxy',
+      providerSlug: 'custom:qwen-proxy',
+      status: 'confirming_model'
+    })
+  })
+})
+
+describe('a CLI provider whose CLI is not installed', () => {
+  it('stops at the pick with the install sentence and saves nothing, on first run and from Settings', async () => {
+    const { recheckExternalSignin, startProviderOAuth } = await import('./onboarding')
+    const sent: string[] = []
+    installApiMock(async ({ path }: { path: string }) => {
+      sent.push(path)
+
+      return { ok: true }
+    })
+    const requestGateway: OnboardingContext['requestGateway'] = async method => {
+      sent.push(method)
+
+      return { ok: true } as never
+    }
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const claude: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      cli_login: { accounts: true },
+      cli_missing: sentence,
+      flow: 'external'
+    }
+
+    for (const manual of [false, true]) {
+      sent.length = 0
+      $desktopOnboarding.set(baseState({ manual, configured: manual }))
+      await startProviderOAuth(claude, onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      // "Run it yourself, then I've signed in" refuses the same way.
+      $desktopOnboarding.set(baseState({ manual, configured: manual, flow: { copied: false, provider: claude, status: 'external_pending' } }))
+      await recheckExternalSignin(onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      expect(sent).toEqual([])
+    }
+  })
+
+  it('Try again after "not installed" reads the card again, so an install the user just did is seen', async () => {
+    const { retryFailedSignIn } = await import('./onboarding')
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const base: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      flow: 'external'
+    }
+    const stale: OAuthProvider = { ...base, cli_missing: sentence }
+    installApiMock(async () => ({ providers: [base] }))
+    $desktopOnboarding.set(baseState({ flow: { message: sentence, provider: stale, status: 'error' } }))
+    await retryFailedSignIn(stale, onboardingContext(async () => ({ ok: true }) as never))
+    expect($desktopOnboarding.get().flow).not.toMatchObject({ message: sentence, status: 'error' })
+  })
 })
 
 describe('manual onboarding (Settings / Add provider on an already-configured install)', () => {
@@ -795,12 +943,12 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     // untouched precisely because this call never fires.
   })
 
-  it('persists the confirmed model only when the user clicks Begin', async () => {
+  it('persists the confirmed model only when the user clicks Begin, in the profile it was started for', async () => {
     const model = 'nous/hermes-5'
-    const calls: { body?: unknown; path: string }[] = []
+    const calls: { body?: unknown; path: string; profile?: string }[] = []
 
-    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
-      calls.push({ body, path })
+    installApiMock(async ({ body, path, profile }: { body?: unknown; path: string; profile?: string }) => {
+      calls.push({ body, path, profile })
 
       if (path === '/api/model/set') {
         return { ok: true, provider: 'nous', model, gateway_tools: [] }
@@ -819,7 +967,8 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
           currentModel: model,
           label: 'Nous Portal',
           saving: false
-        }
+        },
+        targetScope: { connectionId: null, profile: 'work' }
       })
     )
 
@@ -828,7 +977,53 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
 
     const assign = calls.find(c => c.path === '/api/model/set')
     expect(assign?.body).toMatchObject({ scope: 'main', provider: 'nous', model })
+    // Under multiplex an unscoped write lands in the window's default profile, not `work`'s.
+    expect(assign?.profile).toBe('work')
     expect(onCompleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('Begin on a saved_model card writes nothing: `hermes model` already saved the pair (#161244)', async () => {
+    const { recheckExternalSignin } = await import('./onboarding')
+    const assigned: unknown[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'qwen3.7-plus',
+          provider: 'alibaba',
+          providers: [{ is_current: true, models: ['qwen3.7-plus'], name: 'Qwen Cloud', slug: 'alibaba' }]
+        }
+      }
+
+      if (path === '/api/model/set') {
+        assigned.push(body)
+      }
+
+      return { ok: true }
+    })
+
+    const qwen: OAuthProvider = {
+      ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
+      cli_command: 'hermes -p work model',
+      completion: 'saved_model',
+      flow: 'external'
+    }
+
+    const ctx: OnboardingContext = {
+      profile: 'work',
+      // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+      requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    }
+
+    $desktopOnboarding.set(
+      baseState({ manual: true, configured: true, flow: { copied: false, provider: qwen, status: 'external_pending' } })
+    )
+
+    await recheckExternalSignin(ctx)
+    expect($desktopOnboarding.get().flow).toMatchObject({ providerSlug: 'alibaba', status: 'confirming_model' })
+    await confirmOnboardingModel(ctx)
+
+    expect(assigned).toEqual([])
   })
 })
 

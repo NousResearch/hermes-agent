@@ -82,6 +82,38 @@ def _source(monkeypatch, pulls):
     monkeypatch.setattr(reg_module, "enabled_source_names", lambda _cfg, _home: frozenset({"cmd"}))
 
 
+@pytest.mark.parametrize("config", ["", "secrets:\n  command:\n    enabled: false\n"])
+def test_failed_refresh_keeps_only_live_skipped_values_masked(tmp_path, monkeypatch, config):
+    home = _home(tmp_path, "a", "secrets:\n  command:\n    enabled: true\n")
+    other = "another4Opaque8Value"
+    monkeypatch.setenv("VENDOR_TOKEN", OPAQUE)
+    monkeypatch.setenv("OTHER_TOKEN", other)
+    pulls = [FetchResult(secrets={"VENDOR_TOKEN": "unused", "OTHER_TOKEN": "unused"}),
+             FetchResult(error="unavailable")]
+    monkeypatch.setattr(reg_module, "_fetch_with_timeout", lambda *_: pulls.pop(0))
+    env_loader._apply_external_secret_sources(home)
+    assert env_loader.get_secret_source_values(home) == {"VENDOR_TOKEN": OPAQUE, "OTHER_TOKEN": other}
+    with _profile(home):
+        assert OPAQUE not in redact_sensitive_text(OPAQUE)
+        assert other not in redact_sensitive_text(other)
+
+    monkeypatch.setenv("OTHER_TOKEN", "replacement")
+    env_loader.reset_secret_source_cache(home)
+    env_loader._apply_external_secret_sources(home)
+    assert not pulls
+    assert env_loader.get_secret_source_values(home) == {}
+    with _profile(home):
+        assert OPAQUE not in redact_sensitive_text(OPAQUE)
+        assert redact_sensitive_text(other) == other
+
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    env_loader.reset_secret_source_cache(home)
+    env_loader._apply_external_secret_sources(home)
+    assert os.environ["VENDOR_TOKEN"] == OPAQUE
+    with _profile(home):
+        assert redact_sensitive_text(OPAQUE) == OPAQUE
+
+
 def test_value_the_source_stops_supplying_is_unmasked(tmp_path, monkeypatch):
     home = _home(tmp_path, "a")
     monkeypatch.delenv("VENDOR_TOKEN", raising=False)

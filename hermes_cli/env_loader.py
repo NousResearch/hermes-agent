@@ -74,6 +74,10 @@ _SECRET_SOURCE_RESTORE_BY_HOME: dict[str, dict[str, str]] = {}
 # cleared by a per-home ``reset_secret_source_cache``: it describes ``os.environ``, which a reset does not
 # touch, and the next pass needs it to revoke.
 _SECRET_SOURCE_WRITES_BY_HOME: dict[str, dict[str, tuple[str, str, str | None]]] = {}
+# Per home: (source name, env name) → value for each name a source supplied but the shell/.env already
+# held (``skipped_existing``), so a failed re-pull keeps masking it. Mask bookkeeping only, never an owned
+# write (nothing here is revoked from os.environ); keyed by source because several can skip one name.
+_SKIPPED_SOURCE_VALUES_BY_HOME: dict[str, dict[tuple[str, str], str]] = {}
 # Per home: YAML-bridge claims a source released when it supplied the name (applied OR skipped as equal)
 # — name → (source name, bridge marker digest). Revoking that source hands the value back to the bridge
 # while it is still the bridged value, or a later YAML tightening would read it as the operator's.
@@ -339,6 +343,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _SECRET_SOURCE_VALUES_BY_HOME.clear()
         _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
+        _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
         return
     home_key = hermes_home_key(hermes_home)
@@ -1347,7 +1352,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     _record_secret_source_writes(home_key, report, supplied, environ_before, staged, launch_env_captured)
     if values:
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
-    _publish_live_source_values(home_key, home_path, values)
+    _publish_live_source_values(home_key, home_path, values, report.sources)
     _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
         n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
@@ -1381,15 +1386,28 @@ def _record_released_bridge_claims(home_key: str, report, supplied: set[str], en
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.pop(home_key, None)
 
 
-def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str]) -> None:
+def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str], sources=()) -> None:
     """Hand the redactor every source value live in ``os.environ`` for this home. A source whose re-pull
     FAILED keeps its earlier write (not a revocation), so its value must stay masked: publish every
-    recorded write still holding its value, not only this pass's supplied names. Revoked writes were
-    already dropped from the record, so they unregister here — an empty set included."""
+    recorded write still holding its value, not only this pass's supplied names. The same holds for a
+    value the source supplied but the shell/.env already held (``skipped_existing``): it is no recorded
+    write, so *sources* (this pass's report) carries it forward for a failed source while still live.
+    Revoked writes were already dropped from the record and a removed/disabled source is not in
+    *sources*, so both unregister here — an empty set included."""
     from agent.redact_secret_sources import publish_secret_source_values
+
+    failed = {src.name for src in sources if not src.result.ok}
+    previous = _SKIPPED_SOURCE_VALUES_BY_HOME.pop(home_key, {})
+    skipped = {(source, name): value for (source, name), value in previous.items()
+               if source in failed and os.environ.get(name) == value}
+    skipped.update({(src.name, name): values[name] for src in sources
+                    for name in src.skipped_existing if name in values})
+    if skipped:
+        _SKIPPED_SOURCE_VALUES_BY_HOME[home_key] = skipped
 
     live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
             if os.environ.get(name) == rec[1]}
+    live.update({name: value for (_, name), value in skipped.items()})
     live.update(values)
     publish_secret_source_values(home_path, live)
 

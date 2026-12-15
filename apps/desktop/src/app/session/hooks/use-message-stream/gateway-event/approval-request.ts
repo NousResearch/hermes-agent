@@ -26,11 +26,11 @@ export const approval: Handler = ctx => {
   const command = str(p.command)
   const description = str(p.description) || 'dangerous command'
 
-  if (declineIfSessionStopped(ctx)) {
+  const kindFields = approvalKindFields(p)
+
+  if (declineIfSessionStopped(ctx, kindFields.lifetime)) {
     return
   }
-
-  const kindFields = approvalKindFields(p)
 
   // A folder or site request that names no folder or site is refused: its sender gets an error
   // and no card is shown.

@@ -186,6 +186,8 @@ export interface ClientSessionState {
   adoptedRunningTurn: boolean
   pendingBranchGroup: string | null
   interrupted: boolean
+  /** The runtime itself is being closed, not just its current turn. */
+  closing?: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */
   interimBoundaryPending: boolean
   /** Stream bubble a running=false heartbeat settled before its turn's

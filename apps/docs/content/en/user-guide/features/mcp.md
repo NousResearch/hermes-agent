@@ -680,6 +680,19 @@ plugins:
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.
 
+Discovery runs in the background, so the first turn does not wait for every server. Two top-level keys
+set how long the first turn waits before it goes ahead with the servers that are already connected:
+
+```yaml
+mcp_discovery_timeout: 1.5                # interactive sessions, in seconds
+mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs
+```
+
+In an interactive session a server that misses that window still gets its tools registered and picked up
+between turns. A one-shot run has only one turn, so it waits longer by default. These keys bound only
+that startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call
+timeouts (`timeout`).
+
 ### Lazy start
 
 A server with `lazy: true` is registered from the on-disk schema cache instead: its tools appear in the registry immediately, and the process is spawned (or the HTTP endpoint connected) on the first tool call. The cache is written on every live connect, so the first run of a new or changed server is always eager. The banner and the TUI session panel show such a server as **lazy** with its cached tool count (`3 tool(s) (lazy, starts on first use)`) — it is a working server, not a failed one — and the startup discovery summary counts it as `N lazy, not spawned yet`.
@@ -901,7 +914,10 @@ mcp_servers:
       max_tool_rounds: 5       # Max tool-use rounds in sampling loops (default: 5)
       allowed_models: []       # Allowlist of model names the server may request (empty = any)
       log_level: "info"        # Audit log level: debug, info, or warning (default: info)
+      expose_client_tools: false  # Advertise tool use in sampling requests (default: false)
 ```
+
+Sampling and tool use in sampling are separate switches. With `enabled: true` Hermes answers plain text sampling requests. It only tells a server that it may attach tool definitions to a sampling request (the MCP `sampling.tools` capability) when you set `expose_client_tools: true`. With that on, the model can answer a sampling request with tool calls for the tools the server supplied. The server runs those tools, not Hermes, and `max_tool_rounds` caps how many rounds a loop can take.
 
 The sampling handler includes a sliding-window rate limiter, per-request timeouts, and tool-loop depth limits to prevent runaway usage. Metrics (request count, errors, tokens used) are tracked per server instance.
 

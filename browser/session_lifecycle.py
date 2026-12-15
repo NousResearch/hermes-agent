@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
+from browser import sensitive_pages
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -567,6 +568,8 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
+    # A handback is for this task's browser only; the next session asks again.
+    sensitive_pages.forget_task(task)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:

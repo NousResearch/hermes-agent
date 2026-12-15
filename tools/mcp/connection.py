@@ -185,7 +185,9 @@ class MCPServerTask:
         return "url" in self._config
 
     def _is_recycled_stdio(self) -> bool:
-        return not self._is_http() and self._recycled_reason is not None
+        # Covers every transport: a session recycled on idle_timeout_seconds / max_lifetime_seconds
+        # (HTTP/SSE included) keeps its registered tools and wakes on the next call.
+        return self._recycled_reason is not None
 
     def _advance_generation(self) -> int:
         self._generation = getattr(self, "_generation", 0) + 1
@@ -200,7 +202,7 @@ class MCPServerTask:
         self._advance_generation()
 
     def _stdio_recycle_deadlines(self):
-        if self._is_http() or self._rpc_lock.locked():
+        if self._rpc_lock.locked():
             return []
         limits = (
             (self._lifecycle_started_at, self._max_lifetime_seconds, "max_lifetime_seconds"),
@@ -740,7 +742,7 @@ class MCPServerTask:
             return False
         if lifecycle_reason == "recycle":
             logger.info(
-                "MCP server '%s': stdio session recycled after %s; waiting for lazy reconnect",
+                "MCP server '%s': session recycled after %s; waiting for lazy reconnect",
                 self.name,
                 self._recycled_reason,
             )
@@ -804,7 +806,7 @@ class MCPServerTask:
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
             logger.warning(
-                "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
+                "MCP server '%s': lazy reconnect after session recycle failed, marking unavailable while retrying: %s: %s",
                 self.name,
                 type(root).__name__,
                 root,
@@ -1110,7 +1112,7 @@ class MCPServerTask:
         try:
             async with transport_cm as streams:
                 async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
-                    return await self._serve_session(session, connect_timeout, label)
+                    return await self._serve_session(session, connect_timeout, label, mark_lifecycle=True)
         except BaseExceptionGroup as eg:
             return self._reconnect_or_reraise_group(eg)
 

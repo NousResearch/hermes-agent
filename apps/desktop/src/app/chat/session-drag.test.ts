@@ -84,14 +84,18 @@ function mountStackedTabs() {
 
 /** Press on `source`, drag to (x, y), release. The drag session flushes its
  *  pending move synchronously on release, so no frame wait is needed. */
-function dragTo(source: HTMLElement, x: number, y: number) {
-  startSessionDrag({ id: 'dragged', profile: 'default', title: 'Dragged chat' }, {
-    button: 0,
-    clientX: 0,
-    clientY: 0,
-    currentTarget: source,
-    pointerId: 1
-  } as unknown as ReactPointerEvent<HTMLElement>)
+function dragTo(source: HTMLElement, x: number, y: number, opts?: Parameters<typeof startSessionDrag>[2]) {
+  startSessionDrag(
+    { id: 'dragged', profile: 'default', title: 'Dragged chat' },
+    {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+      currentTarget: source,
+      pointerId: 1
+    } as unknown as ReactPointerEvent<HTMLElement>,
+    opts
+  )
 
   window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y }))
   window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y }))
@@ -111,6 +115,40 @@ afterEach(() => {
 })
 
 describe('session drop targeting across stacked tabs', () => {
+  it.each([
+    { active: 'workspace', dropX: 980, expected: ['session-tile:visible', 'workspace'] },
+    { active: 'session-tile:visible', dropX: 980, expected: ['session-tile:visible', 'workspace'] },
+    { active: 'workspace', dropX: 20, expected: ['workspace', 'session-tile:visible'] },
+    { active: 'session-tile:visible', dropX: 20, expected: ['workspace', 'session-tile:visible'] }
+  ])('places the main tab at $dropX with $active active', ({ active, dropX, expected }) => {
+    const row = mountStackedTabs()
+    const panes = ['workspace', 'session-tile:visible']
+    const zone = document.querySelector<HTMLElement>('[data-tree-group]')!
+    const strip = document.createElement('div')
+    strip.dataset.zoneTabstrip = 'g1'
+    strip.innerHTML = panes.map(id => `<div data-tree-tab="${id}"></div>`).join('')
+    zone.appendChild(strip)
+    stubRect(strip, { left: 0, top: 0, right: 1000, bottom: 40 })
+    for (const [index, tab] of [...strip.children].entries()) {
+      stubRect(tab, { left: index * 160, top: 0, right: (index + 1) * 160, bottom: 40 })
+    }
+    for (const surface of zone.querySelectorAll<HTMLElement>('[data-session-anchor]')) {
+      surface.parentElement!.toggleAttribute('data-pane-hidden', surface.dataset.sessionAnchor !== active)
+    }
+    $layoutTree.set(group(panes, { id: 'g1', active }))
+    $selectedStoredSessionId.set('dragged')
+
+    const opts = { onTap: vi.fn(), sourcePane: 'workspace' as const }
+    dragTo(row, dropX, 20, opts)
+
+    expect($layoutTree.get()).toMatchObject({ panes: expected })
+    expect($selectedStoredSessionId.get()).toBe('dragged')
+    expect(openSessionTile).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
+    expect(closeTreePane).not.toHaveBeenCalled()
+    expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
   it('links into the visible tab’s composer, not the tab kept alive behind it', () => {
     const row = mountStackedTabs()
 

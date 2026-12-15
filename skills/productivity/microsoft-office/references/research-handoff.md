@@ -53,7 +53,10 @@ from the same evidence.
 3. **Write the templates.** `brief.template.md` is the narrative with
    `{{fact:ID}}` wherever a figure goes; `deck.template.json` is a
    `pptx_create.py` spec using the same tokens (or a slide-level
-   `"facts": [IDs]`). Never type a figure by hand in either.
+   `"facts": [IDs]`). Never type a figure by hand in either. Deck chart
+   values are tokens too (`"series": {"Uptime {{fact:uptime}}":
+   ["{{fact:uptime}}"]}`): the token plots the fact's number, and `build`
+   refuses a literal number because it would keep plotting the old figure.
 4. **Build**: `"$PY" scripts/handoff_pack.py build pack.json --out-dir out/`.
    It writes `facts.xlsx` (Facts sheet, chart, Sources sheet), `brief.md`
    (with a Sources block) and `deck.pptx`. Each slide's speaker notes list
@@ -68,9 +71,12 @@ from the same evidence.
    claim, figure, source URL or caveat, a slide calling a pilot figure
    production ("not in production" and "pre-production" are fine; a title
    with no figure, such as "Now rolled out in production", speaks for every
-   pilot figure on its slide unless the slide is an explicit "pilot versus
-   production" comparison), a badge without a case ID, a chart whose series
-   points at the wrong cells, a repeated figure in the brief or on a slide
+   pilot figure on its slide unless that line itself compares the stages,
+   as in "Pilot versus production"; "measured against baseline" elsewhere on
+   the slide excuses nothing), a badge without a case ID, a workbook chart
+   whose series points at the wrong cells, a deck chart whose reopened
+   plotted numbers differ from the table (correct labels do not hide this)
+   or whose slide does not show the plotted fact's date, a repeated figure in the brief or on a slide
    (chart legend labels included) that went stale, or an output that
    disagrees with the table.
 6. **Export the brief** with `report_export.py out/brief.md` for Word/PDF.

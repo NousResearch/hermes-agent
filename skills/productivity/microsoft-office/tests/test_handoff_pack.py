@@ -197,9 +197,14 @@ def test_slide_wide_production_title_and_chart_labels_are_checked(tmp_path):
     assert code == 1 and any("presents pilot fact handling_time" in p for p in result["problems"]), result
     assert not any("uptime" in p for p in result["problems"]), result
 
+    slides[0]["bullets"].append("Measured against baseline")  # a comparison elsewhere excuses nothing
+    write_pack(tmp_path, deck=deck)
+    code, result = build(tmp_path)
+    assert code == 1 and any("presents pilot fact handling_time" in p for p in result["problems"]), result
+
     slides[0]["title"] = "Pilot versus production"
     slides.append({"layout": "title_only", "title": "Fleet uptime {{fact:uptime}}", "charts": [
-        {"title": "Fleet", "categories": ["Nov"], "series": {"Uptime {{fact:uptime}}": [99.2]}}]})
+        {"title": "Fleet", "categories": ["Fleet"], "series": {"Uptime {{fact:uptime}}": ["{{fact:uptime}}"]}}]})
     write_pack(tmp_path, deck=deck)
     code, result = build(tmp_path)
     assert code == 0 and result["deliverable"], result
@@ -213,6 +218,37 @@ def test_slide_wide_production_title_and_chart_labels_are_checked(tmp_path):
     prs.save(str(deck_path))
     code, result = check(tmp_path)
     assert code == 1 and any("shows uptime 1 of 2 times" in p for p in result["problems"]), result
+
+
+def test_deck_chart_plots_the_fact_table_value(tmp_path):
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    chart_slide = {"layout": "title_only", "title": "Fleet uptime", "charts": [
+        {"title": "Fleet", "categories": ["Fleet"], "series": {"Uptime {{fact:uptime}}": [99.2]}}]}
+    write_pack(tmp_path, deck={"slides": [chart_slide]})
+    code, result = build(tmp_path)
+    assert code == 2 and "not bound to a fact" in result["error"], result  # a literal would go stale
+
+    chart_slide["charts"][0]["series"] = {"Uptime {{fact:uptime}}": ["{{fact:uptime}}"]}
+    pack = copy.deepcopy(PACK)
+    pack["facts"][1].update(value=98.7, as_of="2026-12-12")
+    write_pack(tmp_path, pack=pack, deck={"slides": [chart_slide]})
+    code, result = build(tmp_path)
+    assert code == 0 and result["deliverable"], result
+    deck_path = tmp_path / "out" / "deck.pptx"
+    prs = Presentation(str(deck_path))
+    chart = next(s.chart for s in prs.slides[0].shapes if s.has_chart)
+    assert chart.series[0].values == (98.7,)
+    assert chart.series[0].name == "Uptime 98.7% (as of 2026-12-12)[2]"
+
+    data = CategoryChartData()  # stale plotted number under a correct label
+    data.categories = ["Fleet"]
+    data.add_series(chart.series[0].name, (99.2,))
+    chart.replace_data(data)
+    prs.save(str(deck_path))
+    code, result = check(tmp_path)
+    assert code == 1 and "slide 1 chart 1 plots uptime 99.2, fact table says 98.7 (as of 2026-12-12)" \
+        in result["problems"], result
 
 
 def test_each_repeated_brief_figure_must_agree(tmp_path):

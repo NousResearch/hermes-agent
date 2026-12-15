@@ -147,7 +147,10 @@ def output_inputs(pack):
     if pack.get("brief_text"):
         used["brief"] = list(dict.fromkeys(TOKEN.findall(pack["brief_text"])))
     if pack.get("deck_text"):
-        used["deck"] = [i for s in deck_spec(pack)["slides"] for i in slide_fact_ids(s)]
+        slides = deck_spec(pack)["slides"]
+        for s in slides:  # refuse an unbound chart value before anything is written
+            chart_bindings(s)
+        used["deck"] = [i for s in slides for i in slide_fact_ids(s)]
     out = {}
     for name, ids in used.items():
         ids = list(dict.fromkeys(ids))
@@ -243,9 +246,46 @@ def write_brief(pack, path, ids):
         fh.write(body + sources_block(pack, ids))
 
 
+def chart_bindings(spec):
+    """[chart][series] -> the fact id behind each plotted value of a template slide.
+
+    Every deck chart value must be a ``{{fact:<id>}}`` token: a literal number
+    keeps plotting the old figure after the fact table changes, under labels
+    that rebuild correctly around it."""
+    out = []
+    for cht in spec.get("charts", []):
+        series = []
+        for name, values in cht.get("series", {}).items():
+            ids = []
+            for v in values:
+                m = TOKEN.fullmatch(v) if isinstance(v, str) else None
+                if not m:
+                    raise PackError(f"deck chart series {name!r} plots {v!r}, which is not bound to a fact; "
+                                    "write {{fact:<id>}} instead")
+                ids.append(m.group(1))
+            series.append(ids)
+        out.append(series)
+    return out
+
+
+def _bind_chart_values(spec, facts):
+    """A copy of the template slide whose chart values are the facts' numbers."""
+    spec = json.loads(json.dumps(spec))
+    for cht, bound in zip(spec.get("charts", []), chart_bindings(spec)):
+        for name, ids in zip(list(cht["series"]), bound):
+            for fid in ids:
+                if fid not in facts or not isinstance(facts[fid]["value"], (int, float)):
+                    raise PackError(f"deck chart series {name!r} plots {fid}, which is not a numeric fact")
+            cht["series"][name] = [facts[fid]["value"] for fid in ids]
+    return spec
+
+
 def shown_fact_ids(spec):
     """fact id -> how often its figure is printed on the slide (tokens outside notes)."""
     visible = {k: v for k, v in spec.items() if k not in ("facts", "notes")}
+    if visible.get("charts"):  # plotted values are numbers, not printed figures; labels still count
+        visible["charts"] = [{k: (list(v) if k == "series" else v) for k, v in c.items()}
+                             for c in visible["charts"]]
     shown = {}
     for fid in TOKEN.findall(json.dumps(visible)):
         shown[fid] = shown.get(fid, 0) + 1
@@ -297,8 +337,8 @@ def _render_spec(value, facts):
 
 
 def deck_template_slides(spec):
-    """[(template position, fact ids, shown ids)] for slides that carry facts."""
-    return [(n, slide_fact_ids(raw), shown_fact_ids(raw))
+    """[(template position, fact ids, shown ids, chart bindings)] for slides that carry facts."""
+    return [(n, slide_fact_ids(raw), shown_fact_ids(raw), chart_bindings(raw))
             for n, raw in enumerate(spec["slides"], start=1) if slide_fact_ids(raw)]
 
 
@@ -310,7 +350,7 @@ def write_deck(pack, path):
     all_ids, slide_map = [], []
     for n, raw in enumerate(spec["slides"], start=1):
         ids = slide_fact_ids(raw)
-        rendered = _render_spec(raw, facts)
+        rendered = _render_spec(_bind_chart_values(raw, facts), facts)
         if ids:
             note = evidence_notes(pack, ids, pack.get("version", ""), shown_fact_ids(raw))
             rendered["notes"] = (rendered.get("notes", "") + "\n\n" + note).strip()
@@ -432,19 +472,28 @@ def promoted_facts(pack, ids, paragraphs):
 
     A phrase belongs to the facts printed in its own paragraph. A paragraph
     printing no fact (a title such as "Now rolled out in production") speaks
-    for every early-stage fact on the slide, unless the slide is an explicit
-    comparison ("Pilot versus production") that also carries a production fact.
+    for every early-stage fact on the slide, unless that paragraph is itself a
+    maturity comparison ("Pilot versus production") on a slide that also
+    carries a production fact.
     """
     facts = pack["facts_by_id"]
     early = {i for i in ids if str(facts[i].get("maturity", "")).lower() in EARLY_STAGES}
-    comparison = any(COMPARISON.search(p) for p in paragraphs)
-    slide_wide = early == set(ids) or not comparison
     hit = set()
     for para in paragraphs:
         if _affirms_production(para):
             named = {i for i in ids if fact_text(facts[i]) in para}
-            hit |= (named & early) if named else (early if slide_wide else set())
+            if named:
+                hit |= named & early
+            elif not (early != set(ids) and _compares_maturity(para)):
+                hit |= early
     return [i for i in ids if i in hit]
+
+
+def _compares_maturity(paragraph):
+    """The phrase itself sets an early stage beside production ("Pilot versus production"),
+    so a comparison word elsewhere on the slide ("against baseline") excuses nothing."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z]+", paragraph)}
+    return bool(COMPARISON.search(paragraph)) and bool(words & EARLY_STAGES)
 
 
 _NOTE_FIELDS = (("case ID", lambda f, s: f.get("case") or "NOT VERIFIED"),
@@ -492,16 +541,40 @@ def check_deck(pack, path, slide_map):
     """Check each template slide's facts on the slide built for it, wherever it now sits."""
     from pptx import Presentation
     expected = deck_template_slides(deck_spec(pack))
-    if [(e["template"], e["facts"]) for e in slide_map] != [(t, ids) for t, ids, _ in expected]:
+    if [(e["template"], e["facts"]) for e in slide_map] != [(t, ids) for t, ids, _, _ in expected]:
         return ["deck.pptx was not built from the current deck template; rebuild it"]
     by_id = {s.slide_id: (n, s) for n, s in enumerate(Presentation(path).slides, start=1)}
     problems = []
-    for (t, ids, shown), entry in zip(expected, slide_map):
+    for (t, ids, shown, bound), entry in zip(expected, slide_map):
         if entry["slide_id"] not in by_id:
             problems.append(f"deck has no slide for template slide {t} ({', '.join(ids)})")
             continue
         n, slide = by_id[entry["slide_id"]]
-        problems += _check_slide(pack, n, slide, ids, shown)
+        problems += _check_slide(pack, n, slide, ids, shown) + _check_plotted(pack, n, slide, bound)
+    return problems
+
+
+def _check_plotted(pack, n, slide, bound):
+    """Read the reopened slide's plotted numbers and compare them with the facts they are bound to."""
+    facts = pack["facts_by_id"]
+    charts = [s.chart for s in slide.shapes if getattr(s, "has_chart", False)]
+    if [len(c) for c in bound] != [len(c.series) for c in charts]:
+        return [f"slide {n} charts plot {[len(c.series) for c in charts]} series, template binds {[len(c) for c in bound]}"]
+    text, problems = "\n".join(_slide_paragraphs(slide)), []
+    for k, (chart, series_ids) in enumerate(zip(charts, bound), start=1):
+        for series, ids in zip(chart.series, series_ids):
+            values = list(series.values)
+            if len(values) != len(ids):
+                problems.append(f"slide {n} chart {k} series {series.name!r} plots {len(values)} values, "
+                                f"template binds {len(ids)}")
+                continue
+            for fid, v in zip(ids, values):
+                f = facts[fid]
+                if v != f["value"]:
+                    problems.append(f"slide {n} chart {k} plots {fid} {v!r}, fact table says "
+                                    f"{value_text(f).removesuffix(f.get('unit', ''))} (as of {f.get('as_of', 'undated')})")
+                if f.get("as_of") and str(f["as_of"]) not in text:
+                    problems.append(f"slide {n} chart {k} plots {fid} without showing its date {f['as_of']}")
     return problems
 
 

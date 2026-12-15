@@ -293,6 +293,9 @@ def _strategy_context_aware(content: str, pattern: str) -> list[Span]:
     last_pat = pattern_lines[-1].strip()
 
     def _sim(a: str, b: str) -> float:
+        # Even perfect containment cannot meet 0.80 unless 2*min/(a+b) >= 0.8.
+        if 3 * min(len(a), len(b)) < 2 * max(len(a), len(b)):
+            return 0.0
         return 1.0 if a == b else SequenceMatcher(None, a, b).ratio()
 
     def accept(i: int) -> bool:

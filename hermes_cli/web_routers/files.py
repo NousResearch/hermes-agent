@@ -1326,7 +1326,10 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
 @router.get("/api/fs/read-text")
 async def fs_read_text(
     path: str, request: Request = None, profile: Optional[str] = None, session_id: Optional[str] = None,
+    full_html: bool = False,
 ):
+    # Only an explicitly requested HTML document needs its closing markup and embedded assets.
+    limit = _FS_TEXT_SOURCE_MAX_BYTES if full_html and path.lower().endswith((".html", ".htm")) else _FS_TEXT_PREVIEW_MAX_BYTES
     session = await _fs_owned_session(session_id, profile)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
@@ -1337,7 +1340,7 @@ async def fs_read_text(
                 backend,
                 path,
                 max_bytes=_FS_TEXT_SOURCE_MAX_BYTES,
-                read_limit=_FS_TEXT_PREVIEW_MAX_BYTES,
+                read_limit=limit,
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
@@ -1349,7 +1352,7 @@ async def fs_read_text(
             "mimeType": _fs_mime_type(type_path),
             "path": target,
             "text": data.decode("utf-8", errors="replace"),
-            "truncated": size > _FS_TEXT_PREVIEW_MAX_BYTES,
+            "truncated": size > limit,
         }
     profile_home = _fs_profile_home(profile)
     # A session's /workspace is its own sandbox, resolved as download resolves it.
@@ -1362,7 +1365,7 @@ async def fs_read_text(
     if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     data = await asyncio.to_thread(
-        _fs_read_bytes, target, min(st.st_size, _FS_TEXT_PREVIEW_MAX_BYTES),
+        _fs_read_bytes, target, min(st.st_size, limit),
     )
     type_path = _fs_preview_type_path(path, target)
     return {
@@ -1372,7 +1375,7 @@ async def fs_read_text(
         "mimeType": _fs_mime_type(type_path),
         "path": str(target),
         "text": data.decode("utf-8", errors="replace"),
-        "truncated": st.st_size > _FS_TEXT_PREVIEW_MAX_BYTES,
+        "truncated": st.st_size > limit,
     }
 
 

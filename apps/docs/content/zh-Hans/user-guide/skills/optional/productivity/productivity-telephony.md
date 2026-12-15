@@ -399,26 +399,26 @@ python3 "$ERRAND" errand-plan "+12025550143" --business "Riverside Dental" \
   --on-behalf-of "Sam Rivera" --purpose "Book a cleaning next Tuesday afternoon; Wednesday or Thursday afternoon also works" \
   --permitted-info "Sam's name" --permitted-info "Existing patient" --callback "+12025550100"
 ```
-2. 把计划中的 `review` 文本原样展示给用户：拨打对象、开场白（"Hi, this is an AI assistant calling on behalf of …"，总是最先说出）、目的、助手唯一可以透露的信息、由哪个账户计费以及时长上限。按用户意见增删 `--permitted-info`；每次修改都会生成新计划和新确认码。
+2. 把计划中的 `review` 文本原样展示给用户：拨打对象、开场白（"Hi, this is an AI assistant calling on behalf of …"，总是最先说出）、目的、助手唯一可以透露的信息（包括任何 `--callback` 号码）、遇到语音信箱时会留下什么、由哪个账户计费以及时长上限。通话脚本由同一份清单生成，因此 review 会列出助手可能透露的全部内容。按用户意见增删 `--permitted-info`；每次修改都会生成新计划和新确认码。
 3. 如果用户拒绝，运行 `errand-decline <plan_id>`。该计划将永远无法拨出。
 4. 如果用户同意，使用该计划的确认码和同一号码拨号：
 ```bash
 python3 "$ERRAND" errand-call <plan_id> "+12025550143" --confirm <confirmation_code>
 ```
-   缺少或错误的确认码、不同的号码、或已拒绝的计划，都会在向服务商发出任何请求之前被拒绝。
+   缺少或错误的确认码、不同的号码、或已拒绝的计划，都会在向服务商发出任何请求之前被拒绝。联系服务商之前计划就已被预留，因此一次批准最多拨号一次。如果服务商的回复丢失（超时、网络错误），计划会变为 `dial_uncertain`，不会再次拨出：告诉用户电话可能已经打出，请其查看服务商的通话记录，只有确认未打出时才生成新计划。
 5. 通话结束后记录结果。脚本会先读取服务商的通话记录：
 ```bash
 python3 "$ERRAND" errand-outcome <plan_id> --claim confirmed --details "Tue 12 Jan 3:00 PM, ref 4471"
 ```
    `--claim` 是通话记录所显示的内容：`confirmed`（需要 `--details`）、`tentative` 或 `none`。结果含义：
    - `confirmed`：对方本人同意并给出了细节。
-   - `tentative`：对方提出或暂定了时间，但未确认。服务商无法确认是真人接听时，`confirmed` 声明会降级为此结果。
+   - `tentative`：对方提出或暂定了时间，但未确认。除非服务商表明是真人接听（Bland 的 `answered_by: human`，或 Vapi 通话以正常对话结束且被叫方说过话），`confirmed` 声明都会降级为此结果（并以非零状态退出）。静音超时和达到时长上限的结束方式永远不算。
    - `spoke_no_agreement`：有人接听，但未达成任何约定。
    - `voicemail`、`no_answer`、`failed`：无论声明如何，都没有预约成功。此时声明 `confirmed` 会以非零状态退出，并记录真实结果。
    - `in_progress`：稍后再运行一次。
 6. 用这些措辞告诉用户记录的结果。除非结果是 `confirmed`，否则绝不说"已预约"。
 
-如果未配置任何通话服务商，`errand-plan` 会返回 `status: script_only`，其 review 以 "No call has been placed" 开头。把该脚本交给用户自己照读，不要暗示已经打过电话。确认码只是把用户的同意绑定到某一个确切计划的审核步骤，不是安全控制。
+如果未配置任何通话服务商，`errand-plan` 会返回 `status: script_only`，其 review 以 "No call has been placed" 开头。把该脚本交给用户：它是写给用户本人在自己拨打的电话中照读的（要说什么、可以透露什么、要复述确认什么、语音信箱留什么言）。不要暗示已经打过电话。确认码只是把用户的同意绑定到某一个确切计划的审核步骤，不是安全控制。
 
 ## 建议的 agent 操作流程
 

@@ -11,11 +11,13 @@ steps, each a subcommand:
                      themselves, and it says no call was placed.
 - ``errand-decline`` the user said no: the plan can never be dialed.
 - ``errand-call``    dial, only with the plan's confirmation code and the same
-                     destination the user reviewed.
+                     destination the user reviewed. The plan is reserved before
+                     the provider is contacted, so one approval dials at most
+                     once; if the provider's answer is lost the plan stays blocked.
 - ``errand-outcome`` read the provider's call record and record what happened.
-                     Voicemail, no answer or a failed call can never be recorded
-                     as a confirmed booking; ``confirmed`` also needs the agreed
-                     details (date/time, reference).
+                     Only a call with positive evidence that a person answered
+                     can be recorded as a confirmed booking, and ``confirmed``
+                     also needs the agreed details (date/time, reference).
 
 The confirmation code binds the user's yes to the plan text; it is a review step,
 not an authentication factor. Plans live under ``$HERMES_HOME/telephony_errands``
@@ -25,11 +27,14 @@ and keep only a masked destination plus a hash, never the full number.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 import secrets
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,7 +68,7 @@ PROVIDERS = {
 
 OUTCOMES = {
     "confirmed": "A person agreed to the booking and gave the details.",
-    "tentative": "A person suggested a time or option but did not confirm it.",
+    "tentative": "A time or option was suggested or pencilled in, but not confirmed.",
     "spoke_no_agreement": "A person answered; nothing was agreed.",
     "voicemail": "Reached voicemail or an answering machine. Nothing is booked.",
     "no_answer": "Nobody answered or the line was busy. Nothing is booked.",
@@ -71,6 +76,26 @@ OUTCOMES = {
     "in_progress": "The call has not finished yet.",
 }
 _NOT_REACHED = {"voicemail", "no_answer", "failed", "in_progress"}
+# Vapi endedReason values for a call that connected and ended normally. Vapi has no
+# human/machine verdict, so a person counts as reached only when one of these ends a
+# call in which the callee spoke; silence and time-limit endings never count.
+_VAPI_CONVERSATION_ENDS = {
+    "customer-ended-call",
+    "assistant-ended-call",
+    "assistant-said-end-call-phrase",
+    "assistant-ended-call-after-message-spoken",
+    "assistant-ended-call-with-hangup-task",
+    "assistant-forwarded-call",
+}
+_VAPI_UNVERIFIED_ENDS = {"silence-timed-out", "exceeded-max-duration"}
+_LOCK_STALE_SECONDS = 30.0
+_REACH_TEXT = {
+    "unverified_person": "the provider's record does not show that a person answered",
+    "voicemail": "the provider reports voicemail",
+    "no_answer": "the provider reports no answer",
+    "failed": "the provider reports the call failed",
+    "in_progress": "the call has not finished",
+}
 _PERSON_CLAIMS = {"confirmed": "confirmed", "tentative": "tentative", "none": "spoke_no_agreement"}
 
 
@@ -94,8 +119,39 @@ def _load(plan_id: str) -> dict[str, Any]:
 def _save(plan: dict[str, Any]) -> dict[str, Any]:
     path = _plan_path(plan["plan_id"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    staging = path.with_suffix(".tmp")
+    staging.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(staging, path)
     return plan
+
+
+@contextlib.contextmanager
+def _locked(plan_id: str) -> Iterator[None]:
+    """Serialize state changes on one plan across processes.
+
+    Held only while a plan is read, checked and saved, never across provider I/O,
+    so a lock left by a killed process is treated as stale after a short wait.
+    """
+    lock = _plan_path(plan_id).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            with contextlib.suppress(FileNotFoundError):
+                if time.time() - lock.stat().st_mtime > _LOCK_STALE_SECONDS:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                raise TelephonyError(f"Errand {plan_id} is busy in another command; try again.") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            lock.unlink()
 
 
 def _number_hash(number: str) -> str:
@@ -106,24 +162,61 @@ def _disclosure(on_behalf_of: str) -> str:
     return f"Hi, this is an AI assistant calling on behalf of {on_behalf_of}."
 
 
-def _script(purpose: str, on_behalf_of: str, permitted: list[str], callback: str) -> str:
-    shared = "\n".join(f"- {item}" for item in permitted) or "- (nothing beyond their name)"
-    voicemail = f" Leave a short message asking them to call back at {callback}." if callback else (
-        " Do not leave personal details on voicemail."
-    )
+@dataclass(frozen=True)
+class Disclosures:
+    """What the call may reveal. The review and every script are built from this one value."""
+
+    on_behalf_of: str
+    purpose: str
+    permitted: tuple[str, ...]
+    callback: str
+
+    @property
+    def shared(self) -> list[str]:
+        return [*self.permitted, *([f"Callback number {self.callback}"] if self.callback else [])]
+
+    @property
+    def voicemail(self) -> str:
+        if self.callback:
+            return f"leave only a request to call back at {self.callback}, nothing else"
+        return "leave no message and no personal details"
+
+
+def _ai_script(d: Disclosures) -> str:
+    shared = "\n".join(f"- {item}" for item in d.shared) or "- (nothing beyond their name)"
     return (
-        f"You are an AI assistant phoning a business on behalf of {on_behalf_of}. You already said "
-        f"you are an AI assistant; if anyone asks, say so again.\n"
-        f"Purpose: {purpose}\n"
+        f"You are an AI assistant phoning a business on behalf of {d.on_behalf_of}. Your first "
+        f"sentence said you are an AI assistant; if anyone asks, say so again.\n"
+        f"Purpose: {d.purpose}\n"
         f"You may share only:\n{shared}\n"
         f"Share nothing else. If asked for anything not listed (payment card, date of birth, "
-        f"account numbers, address), say {on_behalf_of} will follow up. Do not agree to payments, "
+        f"account numbers, address), say {d.on_behalf_of} will follow up. Do not agree to payments, "
         f"deposits or cancellation fees.\n"
         f"Before ending, repeat back any date, time and reference number they agree to, and say "
         f"whether it is confirmed or only pencilled in. Never say something is booked unless the "
         f"person clearly confirms it.\n"
         f"If you reach voicemail or an automated system you cannot get past, do not claim any "
-        f"booking.{voicemail}"
+        f"booking: {d.voicemail}."
+    )
+
+
+def _person_script(d: Disclosures, business: str) -> str:
+    """Wording for the user to read on a call they place themselves."""
+    shared = "\n".join(f"  - {item}" for item in d.shared) or "  - (nothing beyond the name)"
+    voicemail = (
+        f'"Hi, this is a message for {business or "you"} on behalf of {d.on_behalf_of}. '
+        f'Please call back at {d.callback}. Thank you."'
+        if d.callback else "Hang up without leaving personal details, and try again later."
+    )
+    return (
+        f'1. Say: "Hi, I\'m calling for {d.on_behalf_of}. I\'d like to {d.purpose[:1].lower()}{d.purpose[1:]}."\n'
+        f"2. You can share:\n{shared}\n"
+        f"3. If they ask for anything else (payment card, date of birth, account numbers, address), "
+        f'say: "{d.on_behalf_of} will follow up on that." Do not agree to payments, deposits or '
+        f"cancellation fees.\n"
+        f'4. Before hanging up, repeat back the date, time and any reference number, and ask: '
+        f'"Is that confirmed, or just pencilled in?"\n'
+        f"5. If you reach voicemail: {voicemail}"
     )
 
 
@@ -136,21 +229,23 @@ def _availability(provider: str) -> tuple[bool, str]:
     return True, ""
 
 
-def _review(plan: dict[str, Any]) -> str:
+def _review(plan: dict[str, Any], d: Disclosures) -> str:
     who = plan["to_masked"] + (f" ({plan['business']})" if plan["business"] else "")
-    lines = [
-        f"Calling: {who}",
-        f"On behalf of: {plan['on_behalf_of']}",
-        f"Purpose: {plan['purpose']}",
-        f'Opening line, always spoken first: "{plan["disclosure"]}"',
-        "The assistant may share only: " + ("; ".join(plan["permitted_info"]) or "their name"),
-        "It will not share anything else or agree to payments.",
-    ]
     if not plan["call_possible"]:
         return "\n".join(
-            [f"No call has been placed, and none can be from here: {plan['unavailable_reason']}.", *lines,
+            [f"No call has been placed, and none can be from here: {plan['unavailable_reason']}.",
+             f"If you want to make it yourself, call {who}.",
              "Script to read yourself:", plan["script"]]
         )
+    lines = [
+        f"Calling: {who}",
+        f"On behalf of: {d.on_behalf_of}",
+        f"Purpose: {d.purpose}",
+        f'Opening line, always spoken first: "{plan["disclosure"]}"',
+        "The assistant may share only: " + ("; ".join(d.shared) or "their name"),
+        f"If it reaches voicemail it will {d.voicemail}.",
+        "It will not share anything else or agree to payments.",
+    ]
     spec = PROVIDERS[plan["provider"]]
     return "\n".join(
         ["Errand call review. Nothing has been dialed yet.", *lines,
@@ -177,6 +272,7 @@ def plan_errand(
     provider = (provider or telephony._ai_provider()).lower().strip()
     possible, reason = _availability(provider)
     permitted = [item.strip() for item in permitted_info or [] if item.strip()]
+    d = Disclosures(on_behalf_of.strip(), purpose.strip(), tuple(permitted), callback.strip())
     plan: dict[str, Any] = {
         "plan_id": secrets.token_hex(4),
         "to_masked": telephony._mask_phone(telephony._normalize_phone(to_number)),
@@ -186,7 +282,8 @@ def plan_errand(
         "purpose": purpose.strip(),
         "permitted_info": permitted,
         "disclosure": _disclosure(on_behalf_of.strip()),
-        "script": _script(purpose.strip(), on_behalf_of.strip(), permitted, callback.strip()),
+        "callback": d.callback,
+        "script": _ai_script(d) if possible else _person_script(d, business.strip()),
         "provider": provider,
         "max_duration_minutes": max_duration,
         "call_possible": possible,
@@ -196,41 +293,64 @@ def plan_errand(
     plan["confirmation_code"] = digest[:6].upper()
     plan["status"] = "awaiting_confirmation" if possible else "script_only"
     plan["outcome"] = ""
-    plan["review"] = _review(plan)
+    plan["review"] = _review(plan, d)
     return _save(plan)
 
 
 def decline_errand(plan_id: str) -> dict[str, Any]:
-    plan = _load(plan_id)
-    if plan["status"] not in {"awaiting_confirmation", "script_only"}:
-        raise TelephonyError(f"Errand {plan_id} is already {plan['status']}.")
-    plan["status"] = "declined"
-    _save(plan)
+    with _locked(plan_id):
+        plan = _load(plan_id)
+        if plan["status"] not in {"awaiting_confirmation", "script_only"}:
+            raise TelephonyError(f"Errand {plan_id} is already {plan['status']}.")
+        plan["status"] = "declined"
+        _save(plan)
     return {"success": True, "plan_id": plan_id, "status": "declined", "message": "Declined. No call was placed."}
 
 
+def _reserve(plan_id: str, to_number: str, confirm: str) -> dict[str, Any]:
+    """Check the approval and mark the plan ``dialing`` before any provider request."""
+    with _locked(plan_id):
+        plan = _load(plan_id)
+        if plan["status"] == "script_only":
+            raise TelephonyError(f"No call can be placed: {plan['unavailable_reason']}. Use the script instead.")
+        if plan["status"] != "awaiting_confirmation":
+            raise TelephonyError(f"Errand {plan_id} is {plan['status']}; it will not be dialed.")
+        if confirm.strip().upper() != plan["confirmation_code"]:
+            raise TelephonyError("Not dialed: the user has not approved this plan (confirmation code missing or wrong).")
+        if _number_hash(to_number) != plan["to_hash"]:
+            raise TelephonyError("Not dialed: this number is not the one the user reviewed.")
+        possible, reason = _availability(plan["provider"])
+        if not possible:
+            raise TelephonyError(f"Not dialed: {reason}.")
+        plan["status"] = "dialing"
+        return _save(plan)
+
+
+def _settle(plan_id: str, **changes: Any) -> None:
+    with _locked(plan_id):
+        _save({**_load(plan_id), **changes})
+
+
 def call_errand(plan_id: str, to_number: str, *, confirm: str) -> dict[str, Any]:
-    plan = _load(plan_id)
-    if plan["status"] == "script_only":
-        raise TelephonyError(f"No call can be placed: {plan['unavailable_reason']}. Use the script instead.")
-    if plan["status"] != "awaiting_confirmation":
-        raise TelephonyError(f"Errand {plan_id} is {plan['status']}; it will not be dialed.")
-    if confirm.strip().upper() != plan["confirmation_code"]:
-        raise TelephonyError("Not dialed: the user has not approved this plan (confirmation code missing or wrong).")
-    if _number_hash(to_number) != plan["to_hash"]:
-        raise TelephonyError("Not dialed: this number is not the one the user reviewed.")
-    possible, reason = _availability(plan["provider"])
-    if not possible:
-        raise TelephonyError(f"Not dialed: {reason}.")
+    plan = _reserve(plan_id, to_number, confirm)
     common = {"first_sentence": plan["disclosure"], "max_duration": plan["max_duration_minutes"]}
-    if plan["provider"] == "vapi":
-        placed = telephony._vapi_call(
-            to_number, plan["script"], **common, assistant_extra={"voicemailDetection": {"provider": "vapi"}}
-        )
-    else:
-        placed = telephony._bland_call(to_number, plan["script"], **common, extra_body={"answered_by_enabled": True})
-    plan.update(status="dialed", call_id=placed["call_id"])
-    _save(plan)
+    try:
+        if plan["provider"] == "vapi":
+            placed = telephony._vapi_call(
+                to_number, plan["script"], **common, assistant_extra={"voicemailDetection": {"provider": "vapi"}}
+            )
+        else:
+            placed = telephony._bland_call(
+                to_number, plan["script"], **common, extra_body={"answered_by_enabled": True}
+            )
+    except Exception as exc:
+        _settle(plan_id, status="dial_uncertain", dial_error=str(exc))
+        raise TelephonyError(
+            f"The provider did not confirm the call ({exc}). It may still have been placed: check the "
+            f"{PROVIDERS[plan['provider']].label} call log before doing anything else. This plan will not "
+            f"be dialed again; make and approve a new plan to retry."
+        ) from exc
+    _settle(plan_id, status="dialed", call_id=placed["call_id"])
     return {**placed, "plan_id": plan_id, "status": "dialed",
             "next": f"When the call ends, run errand-outcome {plan_id}."}
 
@@ -246,9 +366,11 @@ def _provider_reach(plan: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             return "voicemail", record
         if reason in {"customer-did-not-answer", "customer-busy"}:
             return "no_answer", record
-        if not reason.startswith(("customer-ended", "assistant-", "exceeded-max-duration", "silence-timed-out")):
-            return "failed", record
-        return "person", record
+        if reason in _VAPI_CONVERSATION_ENDS and record.get("callee_spoke"):
+            return "person", record
+        if reason in _VAPI_CONVERSATION_ENDS | _VAPI_UNVERIFIED_ENDS:
+            return "unverified_person", record
+        return "failed", record
     record = telephony._bland_status(plan["call_id"])
     status, answered = record.get("status"), record.get("answered_by")
     if status in {"no-answer", "busy"} or answered == "no-answer":
@@ -277,11 +399,11 @@ def record_outcome(plan_id: str, *, claim: str = "none", details: str = "") -> d
         outcome = _PERSON_CLAIMS[claim]
     if outcome == "confirmed" and not details.strip():
         raise TelephonyError("A confirmed booking needs the agreed details (date/time and any reference).")
-    plan.update(status="done" if reach != "in_progress" else "dialed", outcome=outcome, details=details.strip())
-    _save(plan)
+    _settle(plan_id, status="done" if reach != "in_progress" else "dialed", outcome=outcome, details=details.strip())
+    plan["details"] = details.strip()
     if claim == "confirmed" and outcome != "confirmed":
         raise TelephonyError(
-            f"Not recorded as confirmed: the provider reports {reach.replace('_', ' ')}. "
+            f"Not recorded as confirmed: {_REACH_TEXT.get(reach, reach.replace('_', ' '))}. "
             f"Recorded outcome: {outcome} ({OUTCOMES[outcome]})"
         )
     return {"success": True, "plan_id": plan_id, "outcome": outcome, "meaning": OUTCOMES[outcome],

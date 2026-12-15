@@ -968,6 +968,10 @@ def _vapi_status(call_id: str) -> dict[str, Any]:
         "status": payload.get("status"),
         "duration_seconds": payload.get("duration"),
         "ended_reason": payload.get("endedReason"),
+        "callee_spoke": any(
+            message.get("role") == "user"
+            for message in (payload.get("artifact") or {}).get("messages") or payload.get("messages") or []
+        ),
         "transcript": payload.get("transcript", ""),
         "recording_url": payload.get("recordingUrl"),
         "summary": payload.get("summary"),

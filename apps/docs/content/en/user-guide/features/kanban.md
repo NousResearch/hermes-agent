@@ -203,6 +203,20 @@ chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
 so path-traversal tricks can't name a board.
 
+### Team self-claim pool (opt-in)
+
+By default a card only runs when it names an assignee (or `kanban.default_assignee` fills one in). A board can instead name a **pool** of approved agents that may take the next free card themselves:
+
+```bash
+hermes kanban pool add alice --model m-fast           # alice may take unpinned cards and cards pinned to m-fast
+hermes kanban pool add bob --model m-fast --skill sdlc-review
+hermes kanban pool                                    # show the pool (empty = self-claim off)
+hermes kanban claim-next --as alice                   # claim the next free ready card alice may take
+hermes kanban pool rm bob
+```
+
+`claim-next` only looks at cards that are `ready`, unassigned and unclaimed on the current board, and skips any card pinned to a model or skill the member did not declare. The dependency re-check, the assignment and the claim happen in one transaction, so two members racing for the same card yield exactly one owner. An agent outside the pool, an agent `kanban.dispatch_profiles` does not allow, blocked cards, cards with an unfinished parent, and already-assigned cards are never touched; `claim-next` prints why nothing was claimed (`not_in_pool`, `profile_not_dispatchable`, `no_eligible_card`). Boards without a pool behave exactly as before. The pool lives in the board's `board.json` under `self_claim_pool`.
+
 ### Managing boards from the dashboard
 
 `hermes dashboard` → Kanban tab shows a board switcher at the top as soon

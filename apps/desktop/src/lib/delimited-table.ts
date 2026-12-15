@@ -127,36 +127,45 @@ const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 // `007`, `-01`: a leading zero before more digits marks an identifier, not a quantity.
 const LEADING_ZERO = /^[+-]?0\d/
 
-function columnKind(rows: TableCell[][], index: number): TableColumnKind {
-  let sawNumber = false
-
-  for (const row of rows) {
-    const cell = row[index]?.trim()
-
-    if (cell == null || cell === '') {
-      continue
-    }
-
-    if (!NUMBER.test(cell) || LEADING_ZERO.test(cell)) {
-      return 'text'
-    }
-
-    sawNumber = true
-  }
-
-  return sawNumber ? 'number' : 'text'
-}
+// Per-column typing state while walking records: unseen → number → text (text is final).
+const UNSEEN = 0
+const NUMERIC = 1
+const TEXT = 2
 
 /** First record is the header. Columns are typed from every record, not a sample,
- *  so one identifier like `007` keeps the whole column text. */
+ *  so one identifier like `007` keeps the whole column text. One pass reads each
+ *  parsed cell once: a ragged file (one wide record among many short ones) costs
+ *  its cell count, never width × height. */
 export function buildTypedTable(parsed: TableCell[][]): TypedTable {
   const [header = [], ...records] = parsed
-  const width = parsed.reduce((max, row) => Math.max(max, row.length), 0)
+  let width = header.length
+
+  for (const row of records) {
+    width = Math.max(width, row.length)
+  }
+
+  const state = new Uint8Array(width)
+
+  for (const row of records) {
+    for (let index = 0; index < row.length; index++) {
+      if (state[index] === TEXT) {
+        continue
+      }
+
+      const cell = row[index]?.trim()
+
+      if (cell == null || cell === '') {
+        continue
+      }
+
+      state[index] = NUMBER.test(cell) && !LEADING_ZERO.test(cell) ? NUMERIC : TEXT
+    }
+  }
 
   const columns = Array.from({ length: width }, (_, index): TableColumn => {
     const name = header[index]
 
-    return { index, kind: columnKind(records, index), name: name && name.trim() ? name : null }
+    return { index, kind: state[index] === NUMERIC ? 'number' : 'text', name: name && name.trim() ? name : null }
   })
 
   return { columns, rows: records.map((cells, index) => ({ cells, id: index + 1 })) }

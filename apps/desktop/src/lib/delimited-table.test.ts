@@ -39,4 +39,29 @@ describe('delimited table', () => {
     expect(table.rows).toHaveLength(1200)
     expect(table.columns[0]?.kind).toBe('number')
   })
+
+  it('types a ragged file in time proportional to its cells, not width × height', () => {
+    // 3,000 one-cell records plus one 3,000-cell record: 6,000 cells, 9M width × height slots.
+    const wide = Array.from({ length: 3000 }, (_, index) => String(index))
+    const records: (null | string)[][] = [['h'], wide, ...Array.from({ length: 3000 }, () => ['1'])]
+    let reads = 0
+
+    const counted = records.map(row =>
+      new Proxy(row, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            reads++
+          }
+
+          return Reflect.get(target, key, receiver)
+        }
+      })
+    )
+
+    const table = buildTypedTable(counted)
+
+    expect(table.columns).toHaveLength(3000)
+    expect(table.columns[0]?.kind).toBe('number')
+    expect(reads).toBeLessThan(4 * 6001)
+  })
 })

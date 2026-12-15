@@ -9,10 +9,12 @@
  * last advanced ("last confirmed"), cleared once it is current again.
  *
  * A dropped frame with nothing after it leaves no hole to notice, so a live
- * turn that has been quiet for `LIVE_TURN_PROGRESS_PROBE_MS` asks the owner
- * once per quiet stretch. An answer with nothing newer is quiet computation and
- * changes nothing on screen; only missing frames are applied. Nothing is ever
- * resubmitted.
+ * turn that has been quiet for `LIVE_TURN_PROGRESS_PROBE_MS` asks the owner.
+ * An answer with nothing newer is quiet computation and changes nothing on
+ * screen; only missing frames are applied. A turn that stays quiet is asked
+ * again with a doubling wait (capped at `LIVE_TURN_PROGRESS_PROBE_MAX_MS`),
+ * because a final frame lost after the last answer leaves the same cursor.
+ * Nothing is ever resubmitted.
  */
 
 import type { GatewayEvent } from '@hermes/shared'
@@ -34,6 +36,8 @@ export const $sessionCatchUps = atom<ReadonlyMap<string, SessionCatchUp>>(new Ma
 
 /** How long a live turn stays quiet before its owner is asked whether anything was missed. */
 export const LIVE_TURN_PROGRESS_PROBE_MS = 12_000
+/** The longest wait between two questions about one turn that stays quiet. */
+export const LIVE_TURN_PROGRESS_PROBE_MAX_MS = 60_000
 const PROBE_TICK_MS = 3_000
 
 type CatchUpPayload = GatewayEvent<'session.catch_up'>['payload']
@@ -60,8 +64,30 @@ function gateways(): HermesGateway[] {
   )
 }
 
-// The cursor each quiet session was last asked about: one question per quiet stretch.
-const askedAt = new Map<string, number>()
+interface QuietProbe {
+  at: number
+  seq: number
+  /** How long this quiet stretch waits before its next question. */
+  wait: number
+}
+
+// The cursor each quiet session was last asked about, and when to ask again.
+const askedAt = new Map<string, QuietProbe>()
+
+/** True when *runtimeId* was asked about this cursor recently enough; records a new question otherwise. */
+function claimQuietProbe(runtimeId: string, seq: number, now: number): boolean {
+  const asked = askedAt.get(runtimeId)
+
+  if (asked?.seq === seq && now - asked.at < asked.wait) {
+    return false
+  }
+
+  const wait = asked?.seq === seq ? Math.min(asked.wait * 2, LIVE_TURN_PROGRESS_PROBE_MAX_MS) : LIVE_TURN_PROGRESS_PROBE_MS
+
+  askedAt.set(runtimeId, { at: now, seq, wait })
+
+  return true
+}
 let ticker: ReturnType<typeof setInterval> | null = null
 
 /** Ask the owner of each quiet live turn whether this window missed its frames. */
@@ -86,11 +112,10 @@ export function probeQuietLiveTurns(now = Date.now()): void {
         continue
       }
 
-      if (askedAt.get(runtimeId) === progress.seq) {
+      if (!claimQuietProbe(runtimeId, progress.seq, now)) {
         break
       }
 
-      askedAt.set(runtimeId, progress.seq)
       void gateway.catchUpSession(runtimeId).then(outcome => {
         // No answer is not an answer: ask again on the next tick.
         if (outcome === 'failed' || outcome === 'skipped') {

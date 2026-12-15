@@ -94,4 +94,28 @@ describe('session catch-up', () => {
 
     expect(catchUpSession.mock.calls).toEqual([['runtime-quiet'], ['runtime-fresh'], ['runtime-quiet']])
   })
+
+  it('keeps asking about a turn that stays quiet at one cursor, waiting longer each time', () => {
+    const now = 2_000_000
+    const catchUpSession = vi.fn(async () => 'current' as const)
+
+    gatewayState().primaryGateway = {
+      catchUpSession,
+      connectionState: 'open',
+      sessionProgress: () => ({ confirmedAt: now - LIVE_TURN_PROGRESS_PROBE_MS, seq: 5 })
+    } as never
+
+    $sessionStates.set({ 'runtime-long': { ...createClientSessionState('stored-long'), busy: true } })
+
+    // A final frame lost after an answer of "nothing newer" leaves the same cursor: ask again.
+    const asks = [0, 11_000, 12_000, 35_000, 36_000, 83_000, 84_000, 143_000, 144_000].filter(offset => {
+      const before = catchUpSession.mock.calls.length
+
+      probeQuietLiveTurns(now + offset)
+
+      return catchUpSession.mock.calls.length > before
+    })
+
+    expect(asks).toEqual([0, 12_000, 36_000, 84_000, 144_000])
+  })
 })

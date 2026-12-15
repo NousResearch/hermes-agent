@@ -1141,6 +1141,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       active: string
       takenBy: string
       invalidShortcut: string
+      ask: string
+      disconnected: string
+      sendTo: string
+      targetSession: string
+      currentChat: string
+      newSession: string
+      captureExpired: string
+      unconfirmed: string
+      sendFailed: string
+      wrongChat: string
       attachWindow: string
       windowSearch: string
       windowNone: string

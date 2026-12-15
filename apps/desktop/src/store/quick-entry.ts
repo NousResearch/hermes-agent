@@ -131,6 +131,7 @@ export const QUICK_TARGET_NEW = 'new'
  * disconnected (input disabled) until the first push proves otherwise.
  */
 export interface QuickEntryStatePush {
+  locale?: string
   connected: boolean
   sessions: QuickEntrySessionOption[]
 }
@@ -445,38 +446,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'late-result': {
-      // A late outcome only reconciles a submit the window still holds as
-      // UNKNOWN. Without one it must not clobber a fresh draft.
-      if (state.unknownSubmitId === null || event.correlationId !== state.unknownCorrelationId) {
-        return { send: null, state }
-      }
-      if (event.uncertain) {
-        return { send: null, state: { ...state, error: event.message } }
-      }
-
-      return event.ok
-        ? {
-            send: null,
-            state: {
-              ...state,
-              draft: '',
-              error: null,
-              lastSubmitText: '',
-              orphanedFailure: null,
-              unknownSubmitId: null,
-              visible: false
-            }
-          }
-        : {
-            send: null,
-            state: {
-              ...state,
-              error: event.message,
-              lastSubmitText: '',
-              unknownSubmitId: null,
-              visible: true
-            }
-          }
+      return reconcileLateResult(state, event)
     }
 
     case 'submit-error': {
@@ -522,6 +492,26 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       return { send: null, state: pickReducer(state, event) }
     }
   }
+}
+
+// Only a matching timeout owns this surface. Reuse the normal result transitions
+// so a stale or ambiguous acknowledgement cannot turn into permission to retry.
+function reconcileLateResult(
+  state: QuickComposerState,
+  event: Extract<QuickComposerEvent, { type: 'late-result' }>
+): QuickComposerTransition {
+  const submitId = state.unknownSubmitId
+  if (submitId === null || event.correlationId !== state.unknownCorrelationId) {
+    return { send: null, state }
+  }
+  if (event.uncertain) {
+    return { send: null, state: { ...state, error: event.message } }
+  }
+
+  return quickComposerReducer(
+    { ...state, unknownCorrelationId: undefined },
+    event.ok ? { type: 'submit-ok', submitId } : { type: 'submit-error', message: event.message, submitId }
+  )
 }
 
 // A window capture goes to the chat in front, so the target is pinned there

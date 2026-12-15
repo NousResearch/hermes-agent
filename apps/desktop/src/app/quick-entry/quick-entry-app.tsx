@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { I18nProvider, normalizeLocale, type Translations, useI18n } from '@/i18n'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
@@ -10,7 +11,8 @@ import {
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
-  quickEntryResultEvent
+  quickEntryResultEvent,
+  type QuickEntrySubmitResult
 } from '@/store/quick-entry'
 
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
@@ -40,10 +42,31 @@ const QUICK_TARGET_OPTION_STYLE = {
  * the primary renderer's normal prompt-submit path.
  */
 export function QuickEntryApp() {
+  return (
+    <I18nProvider configClient={null} initialLocale={getRuntimeI18nLocale()}>
+      <QuickComposer />
+    </I18nProvider>
+  )
+}
+
+function deliveryMessage(result: QuickEntrySubmitResult, copy: Translations['settings']['quickEntry']) {
+  if (result.code === 'window-expired') {
+    return copy.captureExpired
+  }
+  if (result.code === 'submit-identity-mismatch') {
+    return copy.wrongChat
+  }
+  return isQuickEntryUnconfirmed(result) ? copy.unconfirmed : copy.sendFailed
+}
+
+function QuickComposer() {
   const inputRef = useRef<HTMLInputElement>(null)
   const submitIdRef = useRef(0)
   const [picking, setPicking] = useState(false)
-  const copy = useI18n().t.settings.quickEntry
+  const { setLocale, t } = useI18n()
+  const copy = t.settings.quickEntry
+  const copyRef = useRef(copy)
+  copyRef.current = copy
 
   // The reducer returns { send, state }; this wrapper performs the side effect
   // (hand the payload to the shell, ask to hide) and stores the next state, so
@@ -64,7 +87,7 @@ export function QuickEntryApp() {
         ?.submit(send)
         .catch(() => ({ ok: false, code: 'delivery-unknown' }))
         .then(result => {
-          dispatch(quickEntryResultEvent(result, submitId))
+          dispatch(quickEntryResultEvent({ ...result, message: deliveryMessage(result, copyRef.current) }, submitId))
 
           if (!result.ok) {
             requestAnimationFrame(() => inputRef.current?.focus())
@@ -111,6 +134,9 @@ export function QuickEntryApp() {
     })
 
     const offState = api?.onState(payload => {
+      if (payload?.locale) {
+        void setLocale(normalizeLocale(payload.locale))
+      }
       dispatch({
         connected: payload?.connected === true,
         sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
@@ -122,7 +148,7 @@ export function QuickEntryApp() {
       dispatch({
         correlationId: payload.correlationId,
         uncertain: isQuickEntryUnconfirmed(payload.result),
-        message: payload?.result?.message ?? 'Hermes could not deliver the prompt.',
+        message: deliveryMessage(payload.result, copyRef.current),
         ok: payload?.result?.ok === true,
         type: 'late-result'
       })
@@ -136,7 +162,7 @@ export function QuickEntryApp() {
       offState?.()
       offLateResult?.()
     }
-  }, [dispatch])
+  }, [dispatch, setLocale])
 
   return (
     <div
@@ -194,7 +220,7 @@ export function QuickEntryApp() {
             ›
           </span>
           <input
-            aria-label="Quick Entry"
+            aria-label={copy.enabledTitle}
             autoCapitalize="off"
             autoComplete="off"
             autoCorrect="off"
@@ -209,7 +235,7 @@ export function QuickEntryApp() {
                 dispatch({ type: 'dismiss' })
               }
             }}
-            placeholder={state.connected ? 'Ask Hermes…' : 'Not connected — open Hermes to reconnect'}
+            placeholder={state.connected ? copy.ask : copy.disconnected}
             readOnly={state.submitting || state.unknownSubmitId !== null}
             ref={inputRef}
             spellCheck={false}
@@ -236,10 +262,10 @@ export function QuickEntryApp() {
               userSelect: 'none'
             }}
           >
-            Send to
+            {copy.sendTo}
           </label>
           <select
-            aria-label="Target session"
+            aria-label={copy.targetSession}
             disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
@@ -261,10 +287,10 @@ export function QuickEntryApp() {
             value={state.target}
           >
             <option style={QUICK_TARGET_OPTION_STYLE} value={QUICK_TARGET_CURRENT}>
-              Current chat
+              {copy.currentChat}
             </option>
             <option style={QUICK_TARGET_OPTION_STYLE} value={QUICK_TARGET_NEW}>
-              New session
+              {copy.newSession}
             </option>
             {state.sessions.map(session => (
               <option key={session.id} style={QUICK_TARGET_OPTION_STYLE} value={session.id}>

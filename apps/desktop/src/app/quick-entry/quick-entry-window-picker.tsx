@@ -69,7 +69,7 @@ export function QuickEntryWindowPicker({
                 ? copy.windowPermission
                 : result.reason === 'x11-unavailable'
                   ? copy.windowX11Unavailable
-                  : `${copy.windowListFailed} ${result.reason}`
+                  : copy.windowListFailed
           )
         }
       })

@@ -75,6 +75,24 @@ describe('QuickEntryApp', () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith({ target: 'current', text: 'review' })
   })
 
+  it('uses the primary locale for the picker and an expired capture without resetting the draft', async () => {
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      listWindows: async () => ({ ok: true, windows: [] }),
+      submit: async () => ({ code: 'window-expired', ok: false, message: 'That window capture expired.' })
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'review' } })
+    act(() => pushState?.({ connected: true, locale: 'ja', sessions: [] }))
+    expect(screen.getByRole('button').textContent).toBe('ウィンドウ…')
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(screen.getByRole('alert').textContent).toContain('キャプチャの有効期限')
+    expect((input as HTMLInputElement).value).toBe('review')
+  })
+
   it('paints every native target option with matching theme foreground and background tokens', () => {
     render(<QuickEntryApp />)
 

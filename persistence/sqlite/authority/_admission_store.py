@@ -18,7 +18,7 @@ from typing import Any, Literal
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
 from persistence.authority.admissions import (
-    check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
+    SteerEvidence, SteerTransfers, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
@@ -153,7 +153,7 @@ def get_session_admission(holder, *, admission_id: str) -> dict | None:
         return _row(row if row is not None else terminal_admission(conn, admission_id))
 
 
-def steer_evidence(holder, *, admission_id: str) -> str | None:
+def steer_evidence(holder, *, admission_id: str) -> SteerEvidence | None:
     """The delivery evidence an interrupted transfer settled with (``settle_steer_transfers``)."""
     with holder._read_ctx() as conn:
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (steer_evidence_key(admission_id),)).fetchone()
@@ -325,7 +325,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
 
 
 def settle_session_input(holder, *, epoch: int, admission_id: str, generation: int, outcome: str,
-                         result: Mapping[str, Any] | None = None, _transfers=None, boundary=None) -> dict:
+                         result: Mapping[str, Any] | None = None, _transfers: SteerTransfers | None = None, boundary=None) -> dict:
     """``boundary`` (a ``TurnBoundary``) closes the turn on its current transcript in this same write, before the
     result and the terminal status are stored; raising rolls the settlement back."""
     if outcome not in ('completed', 'interrupted', 'rejected', 'failed'):

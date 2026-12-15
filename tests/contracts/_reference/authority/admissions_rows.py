@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import fields
 from typing import Any, Mapping
 
-from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
+from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission, SteerTransfers
 from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
@@ -226,7 +226,7 @@ def requeue_transfer(authority: dict[str, Any], admission_id: Any, epoch: int, g
     return True
 
 
-def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: Mapping[str, bool] | None, outcome: str) -> None:
+def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: SteerTransfers | None, outcome: str) -> None:
     """Settle steering transfers: an undelivered one is requeued, a delivered one's outcome becomes ``steered`` when the turn completed, else ``interrupted``."""
     for admission_id, delivered in (transfers or {}).items():
         if not delivered:

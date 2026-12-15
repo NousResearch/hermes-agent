@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Any, Generator, Optional
 
+from persistence.authority.admissions import SteerTransfers
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
@@ -196,7 +197,7 @@ def _requeue_transfer(conn, *, admission_id: str, epoch: int, generation: int) -
                         "AND generation=?", (admission_id, STEERING, epoch, generation)).rowcount == 1
 
 
-def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outcome: str) -> None:
+def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers: SteerTransfers | None, outcome: str) -> None:
     """In the receiving claim's terminal write: each admission bound to it settles ``steered`` only if
     its text reached the claim's agent (``transfers[id]``) and the claim completed; a delivered text
     under any other ending is ``interrupted`` (never replayed) and keeps its delivery evidence

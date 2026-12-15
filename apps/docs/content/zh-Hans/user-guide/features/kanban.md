@@ -117,6 +117,26 @@ hermes kanban boards rm atm10-server --delete
 
 Slug 经过验证：小写字母数字 + 连字符 + 下划线，1-64 个字符，必须以字母数字开头。大写输入会自动转为小写。其他任何内容（斜杠、空格、点、`..`）在 CLI 层被拒绝，以防止路径遍历技巧命名看板。
 
+### 拒绝不符合看板规则的卡片
+
+看板可以带有一个**创建策略**：每张新卡片在写入之前必须满足的规则。卡片可以从多个入口进入看板（`hermes kanban create`、智能体的 `kanban_create` 调用、仪表盘、`hermes kanban swarm`），它们都经过同一个检查，因此在这里设置的规则对所有入口都生效。
+
+```bash
+# 这个看板上的每张卡片都必须分配给以下 profile 之一。
+hermes kanban boards policy research --assignee analyst --assignee reviewer
+
+# ……并且必须写明内容。
+hermes kanban boards policy research --require body
+
+# 查看规则及其版本；用 --clear 删除。
+hermes kanban boards policy research
+hermes kanban boards policy research --clear
+```
+
+策略可以要求的字段：`assignee`、`body`、`skills`、`tenant`、`max_runtime_seconds`。设置了 assignee 列表时，未分配的卡片也会被拒绝，因为未分配的卡片之后会被分配给 `kanban.default_assignee`。
+
+被拒绝的卡片永远不会写入：没有任务行，也没有事件。错误信息会给出看板、卡片、违反的每条规则以及策略版本，例如 `board 'research' refused card 'Scrape the dataset': assignee 'intern' is not one of analyst, reviewer (create policy rev-3f1c…)`。swarm 在一个事务中构建，因此只要其中任何一张卡片被拒绝，所有卡片都不会创建。每张被接受的卡片会在其 `created` 事件中记录策略版本。格式错误的 `create_policy`（未知字段、非列表）会拒绝所有卡片，直到修复为止，而不是放行所有卡片。
+
 ### 通过仪表盘管理看板
 
 `hermes dashboard` → Kanban 标签页在存在多个看板（或任何看板有任务）时，顶部会显示看板切换器。单看板用户只看到一个小的 `+ New board` 按钮；切换器在需要时才显示。
